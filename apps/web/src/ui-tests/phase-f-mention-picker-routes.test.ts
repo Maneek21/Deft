@@ -171,6 +171,16 @@ test('owners and admins can choose a personal connection or connect a workspace 
     peopleOnly: true,
   });
   assert.equal(peopleOnlyModel.unboundAiHandle, null);
+
+  // A comment on a document offers no Defty, which answers none; the agents that do answer stay.
+  const defty = MEMBERS.find((member) => member.name === 'Defty')!;
+  const names = (withoutUserId: string | null) => buildMentionPickerModel({ query: '', members: MEMBERS, peopleOnly: true, withoutUserId }).allOptions.map((option) => option.name);
+  assert.ok(names(null).includes('Defty'));
+  assert.deepEqual(names(defty.id), names(null).filter((name) => name !== 'Defty'));
+  // Its name, written out, does not end the list for a person whose name begins with it.
+  const marsh: MentionMember = { id: 'u-marsh', name: 'Defty Marsh', avatar_url: null, kind: 'human' };
+  const written = buildMentionPickerModel({ query: 'defty ', members: [...MEMBERS, marsh], peopleOnly: true, withoutUserId: defty.id });
+  assert.deepEqual(written.allOptions.map((option) => option.name), ['Defty Marsh']);
 });
 
 for (const role of ['member', 'guest']) {
@@ -264,6 +274,7 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
   const win = new Window({ url: 'https://workspace.example.test/spaces/general' });
   const prevWindow = (globalThis as any).window;
   const prevDocument = (globalThis as any).document;
+  const prevStorage = (globalThis as any).localStorage;
   const prevAct = (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
   const origGet = api.get.bind(api);
   const origGetAccessToken = api.getAccessToken.bind(api);
@@ -271,12 +282,14 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
   Object.assign(globalThis, {
     window: win,
     document: win.document,
+    localStorage: win.localStorage,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
 
   const fakePayload = Buffer.from(JSON.stringify({ id: 'u-ana', org_id: 'org-1', sid: 'sess-1' })).toString('base64url');
   const fakeToken = `eyJhbGciOiJub25lIn0.${fakePayload}.sig`;
   (api as any).getAccessToken = () => fakeToken;
+  win.localStorage.setItem('deft-access-token', fakeToken);
 
   const fixtureMembers = [
     { id: 'agent-connected', kind: 'agent', name: 'Runner Live', agent_slug: 'runner-live', agent_wake_mode: 'polling', agent_is_active: true, agent_channel_connected: true },
@@ -329,6 +342,7 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
     (api as any).getAccessToken = origGetAccessToken;
     if (prevWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = prevWindow;
     if (prevDocument === undefined) delete (globalThis as any).document; else (globalThis as any).document = prevDocument;
+    if (prevStorage === undefined) delete (globalThis as any).localStorage; else (globalThis as any).localStorage = prevStorage;
     if (prevAct === undefined) delete (globalThis as any).IS_REACT_ACT_ENVIRONMENT; else (globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct;
     await win.happyDOM.close();
   }

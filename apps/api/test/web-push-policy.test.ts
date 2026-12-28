@@ -244,3 +244,11 @@ test('message payloads stay within the push size limit', () => {
   assert.equal(messagePushPayload(item({ link: `/x?${'a'.repeat(4000)}` }), { senderName: 'Alice', spaceName: null, content: 'hi' }), null,
     'an oversized payload falls back to the generic payload');
 });
+
+test('each call has a tag of its own, the one the open page rings under', () => {
+  const tag = (metadata: Record<string, unknown>, kind = 'huddle_started') => JSON.parse(safeAttentionPushPayload(item({ kind, source_type: 'space', metadata }))).tag;
+  assert.equal(tag({ huddle_id: 'h1' }), 'huddle-h1');
+  assert.equal(tag({ huddle_id: 'h2' }), 'huddle-h2');
+  assert.equal(tag({}), 'deft-attention-attention-test');
+  assert.equal(tag({ huddle_id: 'h1' }, 'mention'), 'deft-attention-attention-test');
+});

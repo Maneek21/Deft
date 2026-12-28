@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { eq, and, desc, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { agentPlans } from '@deft/db/schema';
+import { agentPlans, tasks } from '@deft/db/schema';
 import { readableSpaceSql } from '../lib/space-visibility.js';
+import { visibleTaskSql } from '../lib/task-visibility.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import {
   assertPlanEmployeeBindable,
@@ -17,6 +19,7 @@ import {
   planStepsForStorage,
   planWithDocumentReferences,
   retiredPlanToolRefusal,
+  startedPlanSteps,
   type PlanStep,
 } from '../lib/agent-plans.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -198,6 +201,14 @@ agentPlanRoutes.post('/', async (c) => {
       }
     }
 
+    // A plan is bound only to a task its creator can open. Any other id gets the answer of an unknown one.
+    if (body.task_id != null) {
+      const [task] = typeof body.task_id !== 'string' ? [] : await db.select({ id: tasks.id }).from(tasks)
+        .where(and(eq(tasks.id, body.task_id), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
+        .limit(1);
+      if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
+
     const { plan_id } = await createPlanRow({
       org_id: user.org_id,
       user_id: user.id,
@@ -258,13 +269,15 @@ agentPlanRoutes.put('/:id', async (c) => {
     const updates: Record<string, any> = { updated_at: new Date() };
     if (body.title) updates.title = body.title;
     if (body.description !== undefined) updates.description = body.description;
+    /** The steps as they are stored, from the plan as it is then. */
+    let editedSteps: ((stored: PlanStep[]) => PlanStep[]) | undefined;
     if (body.steps) {
       await assertPlanStepsAllowedFor(user.org_id, user.id, body.steps, existing.agent_employee_id);
       // M7 fix round 1 (I2): an edited plan stores no document text either.
       // Consult confirm C5: the caller sets none of the fields the executor
       // writes; each step keeps the stored step's, matched by id.
-      updates.steps = planStepsForStorage(body.steps as any[]).map((step: any) => {
-        const prior = (existing.steps as PlanStep[]).find((stored) => stored.id === step.id);
+      editedSteps = (stored) => planStepsForStorage(body.steps as any[]).map((step: any) => {
+        const prior = stored.find((one) => one.id === step.id);
         return {
           ...step,
           approved_by_user_id: prior?.approved_by_user_id,
@@ -278,15 +291,34 @@ agentPlanRoutes.put('/:id', async (c) => {
 
     // The room rule and the state are part of the update itself, read under
     // the creator's room-access lock and the plan's room-row locks (check 13).
+    const editable = and(eq(agentPlans.id, planId), eq(agentPlans.org_id, user.org_id), eq(agentPlans.user_id, user.id),
+      inArray(agentPlans.status, ['draft', 'paused']), planCreatorKeepsRoomsSql());
+    let started = false;
     const [updated] = await db.transaction(async (tx) => {
       await lockPlanRoomAccess(tx, existing.org_id, existing.user_id, planId);
+      if (editedSteps) {
+        const [held] = await tx.select({ steps: agentPlans.steps }).from(agentPlans)
+          .where(editable).for('update');
+        // Nothing is said of a plan that is not this person's to edit any more.
+        if (!held) return [];
+        const stored = (held.steps ?? []) as PlanStep[];
+        updates.steps = editedSteps(stored);
+        const begun = await startedPlanSteps(tx, existing.org_id, existing.user_id, planId);
+        const input = ({ tool, params }: PlanStep) => JSON.parse(JSON.stringify({ tool, params: params ?? {} })) as unknown;
+        started = (updates.steps as PlanStep[]).some((step) => {
+          if (!begun.has(step.id) || step.status === 'completed' || step.status === 'skipped') return false;
+          const prior = planStepsForStorage(stored).find((one) => one.id === step.id);
+          return !prior || !isDeepStrictEqual(input(prior), input(step));
+        });
+        if (started) return [];
+      }
       return tx
         .update(agentPlans)
         .set(updates)
-        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, user.org_id),
-          inArray(agentPlans.status, ['draft', 'paused']), planCreatorKeepsRoomsSql()))
+        .where(editable)
         .returning();
     });
+    if (started) return c.json({ error: 'This step was already started. Ask for a new plan for the rest.', code: 'STEP_STARTED' }, 409);
     if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
 
     return c.json(await withDestructiveMarks(updated, user.id));

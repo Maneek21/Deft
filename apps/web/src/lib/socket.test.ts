@@ -71,13 +71,17 @@ test('restarts an inactive socket with the latest token', () => {
 const token = (who: string, jti: string) => `h.${btoa(JSON.stringify({ id: who, org_id: 'org', sid: `${who}-1`, jti }))}.s`;
 
 /** A page signed in as `ana`, whose connection the server refuses for its token; `renew` is what storage holds then. */
-async function refusedSocket(t: test.TestContext, renew: (jti: string) => string) {
+async function refusedSocket(t: test.TestContext, renew: (jti: string) => string, answer: () => Response = () => new Response(JSON.stringify({ accessToken: renew('access-2'), refreshToken: renew('refresh-2') }))) {
   const values = new Map<string, string>();
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
-  const originals = ['window', 'localStorage', 'fetch'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  const originals = ['window', 'localStorage', 'fetch', 'navigator'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage } });
-  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async () => new Response(JSON.stringify({ accessToken: renew('access-2'), refreshToken: renew('refresh-2') })) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage, PushManager: class {} } });
+  let subscription: object | null = { endpoint: 'https://push.example.test/1', unsubscribe: async () => { subscription = null; return true; } };
+  const registration = { pushManager: { getSubscription: async () => subscription }, getNotifications: async () => [] };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { serviceWorker: { getRegistration: async () => registration } } });
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async (input: unknown, init: RequestInit) => { sent.push([new URL(String(input)).pathname, JSON.parse(String(init.body))]); return answer(); } });
   t.after(() => {
     disconnectSocket();
     for (const [name, descriptor] of originals) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete (globalThis as Record<string, unknown>)[name];
@@ -91,7 +95,8 @@ async function refusedSocket(t: test.TestContext, renew: (jti: string) => string
   storage.setItem('deft-access-token', renew('access-1'));
   storage.setItem('deft-refresh-token', renew('refresh-1'));
   for (const listener of socket.listeners('connect_error')) await listener(new Error('Invalid token'));
-  return { socket, connects: () => connect.mock.callCount() };
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { socket, connects: () => connect.mock.callCount(), sent, subscribed: () => subscription !== null };
 }
 
 test('a refused connection goes on with a renewed token of its own session', async (t) => {
@@ -100,11 +105,30 @@ test('a refused connection goes on with a renewed token of its own session', asy
   assert.deepEqual(socket.auth, { token: token('ana', 'access-2') });
 });
 
+test('an open page whose sign-in was ended on another device ends the notifications of its browser, on the server too', async (t) => {
+  const { connects, sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 }));
+  assert.equal(connects(), 0);
+  assert.equal(subscribed(), false);
+  const [path, body] = sent.at(-1)!;
+  assert.equal(path, '/api/auth/logout');
+  assert.equal(body.refreshToken, token('ana', 'refresh-1'));
+  assert.match(String(body.endpoint_hash), /^[0-9a-f]{64}$/);
+});
+
+for (const [what, status] of [['a server that cannot answer now', 503], ['a refusal of something in between', 403]] as const) {
+  test(`${what} ends no notifications`, async (t) => {
+    const { sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => new Response('{}', { status }));
+    assert.equal(subscribed(), true);
+    assert.deepEqual(sent.map(([path]) => path), ['/api/auth/refresh']);
+  });
+}
+
 test('a refused connection never goes on as someone else; theirs opens by itself', async (t) => {
-  const { socket, connects } = await refusedSocket(t, (jti) => token('ben', jti));
+  const { socket, connects, subscribed } = await refusedSocket(t, (jti) => token('ben', jti));
   assert.equal(connects(), 0);
   assert.deepEqual(socket.auth, { token: token('ana', 'access-1') });
   assert.equal(socket.active, false);
+  assert.equal(subscribed(), true, 'the next person’s page decides about that');
   const theirs = getSocket(token('ben', 'access-2'));
   assert.notEqual(theirs, socket);
   assert.equal(theirs.active, true);

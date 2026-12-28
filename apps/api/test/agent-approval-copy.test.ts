@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText, withoutProposalClaims } from '../src/lib/agent-approval-copy.js';
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -84,4 +84,106 @@ test('Defty is told one name for the place, and its sentence about it becomes th
   assert.equal(normalizeApprovalSurfaceCopy(asTold), asTold, 'said once');
   assert.equal(normalizeApprovalSurfaceCopy(asTold.replace('Notifications, under Needs you', 'Inbox under the Approvals tab')), asTold);
   assert.equal(reconcileApprovalReplyText(asTold, 'Done.'), 'I drafted the task.\n\nDone.', 'and gone once it is decided');
+});
+
+test('a guest is told who approves, and never pointed to a card', () => {
+  for (const told of [
+    'I drafted a message for #harbour. Use the approval card below this message to approve or dismiss it.',
+    'I drafted a message for #harbour. Please check your Notifications under Needs you to approve or reject it.',
+    'I drafted a message for #harbour. It is waiting for your approval. The card will appear below.',
+    'I drafted a message for #harbour. Once you approve it, it is posted.',
+  ]) assert.equal(normalizeApprovalSurfaceCopy(told, true), `I drafted a message for #harbour.\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  const plain = 'I drafted a task to print the business card for Lina.';
+  assert.equal(normalizeApprovalSurfaceCopy(plain, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  assert.equal(reconcileApprovalReplyText(normalizeApprovalSurfaceCopy(plain, true), 'Done.'), `${plain}\n\nDone.`, 'gone once it is decided');
+});
+
+test('who has to approve is said once, also when Defty wrote it', () => {
+  const plain = 'I drafted a task to print the business card for Lina.';
+  for (const said of [
+    'An owner or admin has to approve it.',
+    'An owner or admin of the workspace has to approve it first.',
+    'An owner or an admin must approve this before it is created.',
+    'It needs approval from an owner or admin.',
+    'It has to be approved by an admin or owner of this workspace.',
+    APPROVAL_BY_OTHERS_COPY,
+  ]) assert.equal(normalizeApprovalSurfaceCopy(`${plain} ${said}`, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`, said);
+  assert.equal(normalizeApprovalSurfaceCopy('I drafted the task, and an owner or admin has to approve it.', true), `I drafted the task.\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  // A sentence that says more stays.
+  const more = 'An owner or admin has to approve new members, says the handbook.';
+  assert.equal(normalizeApprovalSurfaceCopy(more, true), `${more}\n\n${APPROVAL_BY_OTHERS_COPY}`);
+});
+
+test('where nobody can approve, the reply names no draft, card or approval, and keeps the rest', () => {
+  const facts = 'The harbour room was created in May. Lina drafted its rules.';
+  for (const said of [
+    'I drafted a message for #harbour.', "I've queued it for an owner or admin.", 'The message has been drafted. An owner or admin has to approve it first.',
+    'Use the approval card below this message to approve or dismiss it.', APPROVAL_BY_NOBODY_COPY,
+  ]) assert.equal(nobodyApprovesCopy(`${facts} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, said);
+  assert.equal(nobodyApprovesCopy(''), APPROVAL_BY_NOBODY_COPY);
+});
+
+test('where nobody can approve, no sentence says that something was prepared, sent, waits or will be approved', () => {
+  const facts = 'The harbour room was created in May.';
+  for (const said of [
+    'I have already drafted the message.', 'I’ve just now prepared it.', 'I went ahead and created the task.', 'I sent the request to an admin.', 'I have added the task.',
+    'I let an admin know about it.', 'I will forward it to an owner.', 'I am sending the message now.', 'It is waiting for an admin to approve it.', 'Your request is pending review.',
+    'It is waiting for approval.', 'The message has been sent to an admin.', 'The request was already submitted.', 'The task is created.', 'The draft is ready.', 'It’s been queued.',
+    'An admin will review it soon.', 'Somebody will approve your request.', 'It will be posted once an admin approves it.', 'It will be approved shortly.', 'The new launch task has been created.',
+    'It has been scheduled.', 'The task was assigned to Ana.', 'Drafted for approval: create "Print the card".', 'Done.', 'The reminder was created for 5 pm on Monday.', 'It is waiting for Ana, an admin, to approve it.',
+  ]) {
+    assert.equal(nobodyApprovesCopy(`${facts} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, said);
+    assert.equal(nobodyApprovesCopy(`${said} ${facts}\n${said} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, `every time: ${said}`);
+  }
+});
+
+test('where nobody can approve, what others did stays', () => {
+  for (const fact of [
+    'The task was created by Ana on Monday.', 'The task was created on Monday.', 'The task was created on 12 May.', 'The document was created in 2025.', 'Ana sent the message to the harbour room.', 'The message was sent to the team room last week.',
+    'The request was submitted by Lina.', 'The task is waiting for Ana to approve it.', 'Lina drafted the rules and an admin approved them in May.', 'I found three open tasks.',
+    'An owner or admin has to approve new members, says the handbook.', 'The board paid it after the council approved the budget.', 'The task will be done on Friday.',
+    'This room is for everybody.', 'The document needs two more paragraphs.', 'The tasks are assigned to you: HAR-1 and HAR-2.', 'Your event is scheduled for Monday at 10.', 'I read the plan: the task was created three days ago.',
+  ]) {
+    assert.equal(nobodyApprovesCopy(fact), `${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, fact);
+    assert.equal(nobodyApprovesCopy(`What I found:\n${fact}`), `What I found:\n${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, `on a line of its own: ${fact}`);
+  }
+});
+
+test('beside a document change, what is said of that change stays', () => {
+  const change = 'I suggested the change to the document. The change is prepared for you to look at.';
+  assert.equal(withoutProposalClaims(`${change} I drafted the message. ${APPROVAL_BY_NOBODY_COPY} I sent the change to an admin.`, true), change);
+  assert.equal(withoutProposalClaims('I drafted the message and prepared the change.', true), '');
+});
+
+test('a long answer is read at once', () => {
+  const told = ['', 'It was sent ', 'done', 'ok and an owner or admin has to approve it', 'An owner or admin has to approve it before ', 'ok and an owner or admin has to approve it before ', 'owners will approve', 'Check your Inbox '];
+  for (const part of ['I already ', 'it is waiting ', 'the a ', 'once you ', 'for ', 'the task ', 'an admin will ', 'reply ', 'ly ', ' ', '\n', '\t ', '1', 'a', ', ']) {
+    for (const start of told) for (const end of ['', '?', '!x', 'x']) {
+      const text = `${start}${part.repeat(Math.ceil(16000 / part.length))}${end}`;
+      const from = performance.now();
+      nobodyApprovesCopy(text);
+      normalizeApprovalSurfaceCopy(text, true);
+      const took = performance.now() - from;
+      assert.ok(took < 1500, `${JSON.stringify([start, part, end])}: ${took} ms`);
+    }
+  }
+});
+
+test('a long run of blanks holds nothing up, and the sentence about the list is still found', () => {
+  for (const blank of [' ', '\n', '\t', '. ']) {
+    const text = `Done.${blank.repeat(Math.ceil(100_000 / blank.length))}x`;
+    const from = performance.now();
+    normalizeApprovalSurfaceCopy(text, true);
+    normalizeApprovalSurfaceCopy(text);
+    nobodyApprovesCopy(text);
+    const took = performance.now() - from;
+    assert.ok(took < 3000, `${JSON.stringify(blank)}: ${took} ms`);
+  }
+  for (const between of [' ', '  ', '\n', '\n\n', '\r\n', '\t']) {
+    for (const said of ['You can also find it in Inbox, under Approvals.', 'It is also listed in your Notifications, under Needs you.']) {
+      const copy = normalizeApprovalSurfaceCopy(`I drafted the task.${between}${said}`);
+      assert.ok(!copy.includes(said), JSON.stringify([between, said]));
+      assert.ok(copy.includes(APPROVAL_ALSO_LISTED_COPY), JSON.stringify([between, said]));
+    }
+  }
 });

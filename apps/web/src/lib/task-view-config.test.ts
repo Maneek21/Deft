@@ -108,3 +108,8 @@ test('column layout helpers bound widths and preserve frozen columns', () => {
   assert.equal(status.position, 2);
   assert.equal(assignee.position < priority.position, true);
 });
+
+test('a saved view cannot hide the number or the title of a task', () => {
+  const config = normalizeTaskViewConfig({ version: 1, view: 'table', columns: ['number', 'title', 'status'].map((id) => ({ id, visible: false, width: 90 })) });
+  assert.deepEqual(config.columns.map((column) => [column.id, column.visible, column.width]), [['number', true, 90], ['title', true, 90], ['status', false, 90]]);
+});

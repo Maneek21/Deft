@@ -9,6 +9,8 @@
 // - Line 2's credit: "by {name}", or "{Agent} for {Asker}" for an agent's
 //   version when the viewer may see both (the asker is `created_by`).
 
+import { ownAppName } from '@/lib/collab-people';
+
 export type VersionKind = 'auto' | 'named' | 'agent' | 'restore' | 'import' | 'moved';
 
 const KIND_LABEL: Record<VersionKind, string> = {
@@ -35,9 +37,11 @@ export function versionDisplayLabel(v: { kind: VersionKind; name: string | null;
 }
 
 /** Line 2's credit, after the time: " · by {name}", " · {Agent} for {Asker}", or nothing when the maker is hidden. */
-export function versionCredit(v: { kind: VersionKind; created_by: string | null; agent_user_id: string | null },
+export function versionCredit(v: { kind: VersionKind; created_by: string | null; agent_user_id: string | null; app_name?: string | null },
   names: ReadonlyMap<string, string>): string {
-  const agent = v.agent_user_id ? names.get(v.agent_user_id) : undefined;
+  // An edit through the person's own app carries their id twice.
+  const own = v.kind === 'agent' && !!v.agent_user_id && v.agent_user_id === v.created_by;
+  const agent = own ? ownAppName(v.app_name) : v.agent_user_id ? names.get(v.agent_user_id) : undefined;
   const asker = v.created_by ? names.get(v.created_by) : undefined;
   if (v.kind === 'agent' && agent && asker) return ` · ${agent} for ${asker}`;
   // As before: the agent when the version has one (a hidden agent is never replaced by the asker), else who made it.

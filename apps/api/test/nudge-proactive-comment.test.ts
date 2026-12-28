@@ -203,3 +203,203 @@ test('nudge-check: running twice within 7d dedup window creates no duplicate pro
     }
   });
 });
+
+test('nudge-check: a subscribed employee is asked about the same task once in 24 hours', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const asked = async () => Object.fromEntries((await c.query(
+      `SELECT data->>'trigger_kind' AS kind, count(*)::int AS n FROM job_queue
+        WHERE name = 'employee-trigger' AND data->>'employee_id' = $1 GROUP BY 1`, [f.employeeId],
+    )).rows.map((row) => [row.kind, row.n]));
+    try {
+      // Stalled, and its due day has passed as well.
+      await c.query(`UPDATE tasks SET due_date = now() - interval '5 days' WHERE id = $1`, [f.taskId]);
+      await handleNudgeCheck({ data: {} } as any);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await asked(), { 'event:task-overdue': 1, 'event:task-stalled': 1 });
+
+      await c.query(`UPDATE agent_nudges SET created_at = now() - interval '25 hours' WHERE org_id = $1`, [f.orgId]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await asked(), { 'event:task-overdue': 2, 'event:task-stalled': 2 });
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
+test('nudge-check: an employee kept to some projects is not asked about a task of another one', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const nudged = async () => (await c.query('SELECT nudge_type, user_id FROM agent_nudges WHERE org_id = $1 ORDER BY 1', [f.orgId])).rows.map((row) => [row.nudge_type, row.user_id]);
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await c.query(`UPDATE tasks SET due_date = now() - interval '5 days' WHERE id = $1`, [f.taskId]);
+      await c.query('UPDATE agent_employees SET project_ids = $2 WHERE id = $1', [f.employeeId, [uniqueId('proj-nudge-pc')]]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await nudged(), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'a person hears it');
+      assert.equal((await countProactiveComments(c, f.taskId, f.agentUserId)).count, 0);
+      assert.equal((await c.query("SELECT count(*)::int AS n FROM job_queue WHERE name = 'employee-trigger' AND data->>'employee_id' = $1", [f.employeeId])).rows[0].n, 0);
+
+      await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [f.orgId]);
+      await c.query('UPDATE agent_employees SET project_ids = $2 WHERE id = $1', [f.employeeId, [f.projectId]]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await nudged(), [['overdue', f.agentUserId], ['stalled', f.agentUserId]], 'its own project');
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
+test('nudge-check: a reminder that waited is not given to an employee kept to other projects since', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const keptTo = (projectIds: string[]) => c.query('UPDATE agent_employees SET project_ids = $2 WHERE id = $1', [f.employeeId, projectIds]);
+    const given = async () => (await c.query("SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1 AND action = 'trigger_dispatch'", [f.orgId])).rows[0].n;
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await handleNudgeCheck({ data: {} } as any);
+      const waiting = (await c.query("SELECT id, data FROM job_queue WHERE name = 'employee-trigger' AND data->>'employee_id' = $1", [f.employeeId])).rows;
+      assert.equal(waiting.length, 1);
+      await keptTo([uniqueId('proj-nudge-pc')]);
+      await handleEmployeeTrigger(waiting[0] as any);
+      assert.equal(await given(), 0);
+      await keptTo([f.projectId]);
+      await handleEmployeeTrigger(waiting[0] as any);
+      assert.equal(await given(), 1, 'its own project');
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
+test('nudge-check: of two subscribed employees, the one that may see the task is asked', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const secondUserId = uniqueId('agent-user-nudge-pc');
+    const nudged = async () => (await c.query('SELECT nudge_type, user_id FROM agent_nudges WHERE org_id = $1 ORDER BY 1', [f.orgId])).rows.map((row) => [row.nudge_type, row.user_id]);
+    const keptTo = (userId: string, projectIds: string[]) => c.query('UPDATE agent_employees SET project_ids = $2 WHERE user_id = $1', [userId, projectIds]);
+    try {
+      await c.query(`INSERT INTO users (id, email, name, is_agent) VALUES ($1, $1 || '@test.local', 'Second Agent PM', true)`, [secondUserId]);
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = ANY($1)`, [[f.agentUserId, secondUserId]]);
+      await c.query(`INSERT INTO agent_employees
+          (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_byoa, is_active, trigger_subscriptions, created_by, created_at)
+        SELECT $2, org_id, $3, 'Second Agent PM', $2, role, system_prompt, trust_level, is_byoa, is_active, trigger_subscriptions, $3, created_at + interval '1 minute'
+        FROM agent_employees WHERE id = $1`, [f.employeeId, uniqueId('emp-nudge-pc'), secondUserId]);
+      await c.query(`UPDATE tasks SET due_date = now() - interval '5 days' WHERE id = $1`, [f.taskId]);
+      const elsewhere = [uniqueId('proj-nudge-pc')];
+      for (const [first, second, asked] of [
+        [elsewhere, [f.projectId], secondUserId],
+        [[f.projectId], elsewhere, f.agentUserId],
+        [[], [], f.agentUserId], // both may: the one that was there first, on every pass
+        [elsewhere, elsewhere, f.humanUserId],
+      ] as const) {
+        await keptTo(f.agentUserId, [...first]);
+        await keptTo(secondUserId, [...second]);
+        await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [f.orgId]);
+        for (let pass = 0; pass < 2; pass += 1) await handleNudgeCheck({ data: {} } as any);
+        assert.deepEqual(await nudged(), [['overdue', asked], ['stalled', asked]]);
+      }
+    } finally {
+      await c.query(`DELETE FROM job_queue WHERE data->>'org_id' = $1`, [f.orgId]);
+      await teardownFixture(c, f);
+      await c.query('DELETE FROM users WHERE id = $1', [secondUserId]);
+    }
+  });
+});
+
+test('nudge-check: what an agent was asked does not keep the reminder of a person back', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const reminded = async (userId: string) => (await c.query(
+      `SELECT count(*)::int AS n FROM agent_nudges WHERE org_id = $1 AND user_id = $2 AND nudge_type = 'stalled'`, [f.orgId, userId],
+    )).rows[0].n;
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual([await reminded(f.agentUserId), await reminded(f.humanUserId)], [1, 0]);
+
+      // An hour later nobody is subscribed any more.
+      await c.query(`UPDATE agent_employees SET trigger_subscriptions = '{}'::text[] WHERE id = $1`, [f.employeeId]);
+      await handleNudgeCheck({ data: {} } as any);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual([await reminded(f.agentUserId), await reminded(f.humanUserId)], [1, 1]);
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
+test('nudge-check: a task that waits with an agent, or with somebody who has left, is told to a person', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const leader = uniqueId('lead-nudge-pc');
+    const run = async (task: { assignee: string; creator: string; due: string }) => {
+      await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [f.orgId]);
+      await c.query(`UPDATE tasks SET assignee_id = $2, created_by = $3, due_date = now() + $4::interval WHERE id = $1`, [f.taskId, task.assignee, task.creator, task.due]);
+      await handleNudgeCheck({ data: {} } as any);
+      return (await c.query('SELECT nudge_type, user_id FROM agent_nudges WHERE org_id = $1 ORDER BY 1', [f.orgId])).rows.map((row) => [row.nudge_type, row.user_id]);
+    };
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await c.query(`UPDATE agent_employees SET trigger_subscriptions = '{}'::text[] WHERE id = $1`, [f.employeeId]);
+      await c.query(`INSERT INTO users (id, email, name) VALUES ($1, $1 || '@test.local', $1)`, [leader]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`, [uniqueId('om'), f.orgId, leader]);
+      await c.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [f.projectId, leader]);
+
+      const past = '-5 days';
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'whoever made it');
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.agentUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'the lead, when an agent made it');
+      assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'whoever has it');
+      // Whoever made it leaves while the pass runs, after its first reminder: the second one waits for the next pass, and the lead.
+      await c.query(`CREATE FUNCTION leaves_${leader.replace(/\W/g, '_')}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE org_members SET is_active = false WHERE user_id = '${f.humanUserId}' AND org_id = NEW.org_id; RETURN NEW; END $$`);
+      await c.query(`CREATE TRIGGER leaves_meanwhile AFTER INSERT ON agent_nudges FOR EACH ROW WHEN (NEW.org_id = '${f.orgId}') EXECUTE FUNCTION leaves_${leader.replace(/\W/g, '_')}()`);
+      try {
+        assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: past }), [['stalled', f.humanUserId]], 'gone before the second');
+      } finally {
+        await c.query('DROP TRIGGER leaves_meanwhile ON agent_nudges');
+        await c.query(`DROP FUNCTION leaves_${leader.replace(/\W/g, '_')}()`);
+      }
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual((await c.query("SELECT user_id FROM agent_nudges WHERE org_id = $1 AND nudge_type = 'overdue'", [f.orgId])).rows, [{ user_id: leader }], 'the lead hears it next');
+      await c.query('UPDATE org_members SET is_active = true WHERE user_id = $1', [f.humanUserId]);
+
+      await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [leader]);
+      assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'somebody who has left hears nothing');
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: '1 day' }), [['stalled', f.humanUserId]], 'that it is due tomorrow is for whoever does it');
+      // Two are due tomorrow; with the first reminder the other goes to an agent.
+      const other = uniqueId('task-nudge-pc');
+      await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id, due_date)
+        SELECT $2, org_id, project_id, number + 1, title, status, created_by, created_by, now() + interval '1 day' FROM tasks WHERE id = $1`, [f.taskId, other]);
+      await c.query('UPDATE tasks SET updated_at = now() WHERE org_id = $1', [f.orgId]);
+      const passes = `passes_on_${leader.replace(/\W/g, '_')}`;
+      await c.query(`CREATE FUNCTION ${passes}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE tasks SET assignee_id = '${f.agentUserId}' WHERE org_id = NEW.org_id AND id <> NEW.task_id; RETURN NEW; END $$`);
+      await c.query(`CREATE TRIGGER passes_on_meanwhile AFTER INSERT ON agent_nudges FOR EACH ROW WHEN (NEW.org_id = '${f.orgId}' AND NEW.nudge_type = 'upcoming_due') EXECUTE FUNCTION ${passes}()`);
+      try {
+        const upcoming = (await run({ assignee: f.humanUserId, creator: f.humanUserId, due: '1 day' })).filter(([kind]) => kind === 'upcoming_due');
+        assert.deepEqual(upcoming, [['upcoming_due', f.humanUserId]], 'the other is no longer theirs to do');
+      } finally {
+        await c.query('DROP TRIGGER passes_on_meanwhile ON agent_nudges');
+        await c.query(`DROP FUNCTION ${passes}()`);
+      }
+    } finally {
+      await c.query('UPDATE projects SET lead_id = NULL WHERE id = $1', [f.projectId]);
+      await teardownFixture(c, f);
+      await c.query('DELETE FROM users WHERE id = $1', [leader]);
+    }
+  });
+});

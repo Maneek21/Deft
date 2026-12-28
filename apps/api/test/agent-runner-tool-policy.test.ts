@@ -149,11 +149,12 @@ test('W2-a6-Y: the default policy still answers a provider failure with the retr
   assert.match(response.text, /did not return a usable response/);
 });
 
+const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
+  name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
+  annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',
+});
+
 test('a call the live tool list says deletes or overwrites is proposed with that mark', async () => {
-  const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
-    name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
-    annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',
-  });
   for (const [label, lists, held] of [
     ['from the start of the turn', [[tool({ destructiveHint: true })]], true],
     ['since the turn began', [[tool({ readOnlyHint: true }, false)], [tool({ destructiveHint: true }, false)]], true],
@@ -164,6 +165,68 @@ test('a call the live tool list says deletes or overwrites is proposed with that
     const { pendingActions } = await runAgentQuery({ ...standupLikeCall, content: 'Send the invoice to the client', agentEmployeeId: randomUUID() } as any);
     assert.deepEqual(pendingActions.map((action: any) => [action.action, action.held_as_destructive]), [['mcp__books__send_invoice', held]], label);
   }
+});
+
+test('an answer that stopped at its length limit says so; one for a reader that expects a form does not', async () => {
+  const half = { content: [{ type: 'text', text: 'First, the plan for the fair: we st' }], stop_reason: 'max_tokens' };
+  nextResponses = [half];
+  const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  assert.equal(response.text, `First, the plan for the fair: we st\n\n${actualLlm.ANSWER_CUT_OFF}`);
+  assert.deepEqual(response.assistantBlocks?.map((block: any) => block.text), ['First, the plan for the fair: we st', actualLlm.ANSWER_CUT_OFF]);
+  // All of the limit went to thinking.
+  nextResponses = [{ content: [], stop_reason: 'max_tokens' }];
+  assert.equal((await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' })).text, actualLlm.ANSWER_CUT_OFF);
+  nextResponses = [half];
+  assert.equal((await runAgentQuery({ ...standupLikeCall, toolPolicy: 'none' } as any)).text, half.content[0]!.text);
+});
+
+test('a call that stopped at the length limit is not carried out; the ones before it are', async () => {
+  nextResponses = [
+    { content: [{ type: 'tool_use', id: 'whole', name: 'search_tasks', input: { query: 'fair' } }, { type: 'tool_use', id: 'half', name: 'search_messages', input: {} }], stop_reason: 'max_tokens' },
+    { content: [{ type: 'text', text: 'Here is what I found.' }], stop_reason: 'end_turn' },
+  ];
+  const before = counters.execute;
+  await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  const results = (providerCalls[1]!.messages.at(-1) as any).content.filter((block: any) => block.type === 'tool_result');
+  assert.deepEqual(results.map((block: any) => [block.tool_use_id, /CALL_CUT_OFF/.test(JSON.stringify(block.content))]), [['whole', false], ['half', true]]);
+  assert.equal(counters.execute - before, 1);
+});
+
+test('a call that was not carried out in the last round is told to the reader and is not shown as made', async () => {
+  const before = counters.execute;
+  for (const end of [{ stop_reason: 'max_tokens' }, { stop_reason: 'tool_use', unreadable_calls: ['half'] }]) {
+    nextResponses = [{ content: [{ type: 'text', text: 'Making the task now.' }, { type: 'tool_use', id: 'half', name: 'create_task', input: {} }], ...end }];
+    const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', maxIterations: 1 });
+    assert.equal(response.text, 'Making the task now.\n\nOne step could not be carried out. Ask me to try it again.');
+    assert.equal(response.stepNotMade, 'One step could not be carried out. Ask me to try it again.');
+    assert.deepEqual(response.assistantBlocks?.map((block: any) => block.type), ['text', 'text']);
+  }
+  assert.equal(counters.execute, before);
+});
+
+test('a call whose details could not be read is refused; the others are carried out', async () => {
+  const before = counters.execute;
+  nextResponses = [
+    { content: [{ type: 'tool_use', id: 'half', name: 'search_messages', input: {} }, { type: 'tool_use', id: 'whole', name: 'search_tasks', input: { query: 'fair' } }], stop_reason: 'tool_use', unreadable_calls: ['half'] },
+    { content: [{ type: 'text', text: 'Here is what I found.' }], stop_reason: 'end_turn' },
+  ];
+  await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  const results = (providerCalls.at(-1)!.messages.at(-1) as any).content.filter((block: any) => block.type === 'tool_result');
+  assert.deepEqual(results.map((block: any) => [block.tool_use_id, /CALL_NOT_READABLE/.test(JSON.stringify(block.content))]), [['half', true], ['whole', false]]);
+  assert.equal(counters.execute - before, 1);
+});
+
+test('in a conversation Defty follows, an answer cut off before it said anything is no reply', async () => {
+  for (const [said, answered] of [['', 'NO_REPLY'], ['NO_RE', 'NO_REPLY'], ['The fair is on', `The fair is on\n\n${actualLlm.ANSWER_CUT_OFF}`]] as const) {
+    nextResponses = [{ content: said ? [{ type: 'text', text: said }] : [], stop_reason: 'max_tokens' }];
+    assert.equal((await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', followed: true } as any)).text, answered, said);
+  }
+  // Something waits for a yes, so the turn is not kept quiet.
+  connectedTools = [[tool({ destructiveHint: true })]];
+  nextResponses = [toolUse('mcp__books__send_invoice', { to: 'a' }), { content: [], stop_reason: 'max_tokens' }];
+  const held = await runAgentQuery({ ...standupLikeCall, content: 'Send the invoice to the client', agentEmployeeId: randomUUID(), followed: true } as any);
+  assert.equal(held.pendingActions.length, 1);
+  assert.equal(held.text, actualLlm.ANSWER_CUT_OFF);
 });
 
 test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {

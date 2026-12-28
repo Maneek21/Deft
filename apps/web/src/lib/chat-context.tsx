@@ -20,6 +20,9 @@ type Space = {
   notification_level?: string;
   last_read_message_id?: string | null;
   last_read_at?: string | null;
+  /** Of a direct chat: who is in it, and who of them left the workspace or is paused. */
+  member_ids?: string[];
+  past_members?: Array<{ id: string; name: string; left?: boolean }>;
 };
 
 type ThreadMessage = {
@@ -68,7 +71,8 @@ type ChatContextType = {
   /** False until unreadCounts holds the server's answer (an empty map before that says nothing). Absent: a provider that does not track it, taken as loaded. */
   unreadCountsLoaded?: boolean;
   mentionCounts: Map<string, number>;
-  markSpaceRead: (spaceId: string, through?: string) => void;
+  /** Reading the whole room answers how far it was read before (a time), or null when that is not known. */
+  markSpaceRead: (spaceId: string, through?: string) => void | Promise<string | null>;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
   /** A missing handle is meaningful only after a successful member lookup. */

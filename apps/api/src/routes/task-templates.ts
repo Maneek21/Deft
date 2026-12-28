@@ -27,6 +27,7 @@ import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { labelNamedSql } from '../lib/guest-names.js';
 import { peopleViewer, type PeopleViewer } from '../lib/people-visibility.js';
 import { reserveTaskNumberRange } from '../lib/task-numbering.js';
+import { newTaskPlaces } from '../lib/task-place.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
@@ -190,11 +191,12 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
           count: countTemplateTasks(templateTasks),
           executor: tx,
         });
+        const places = await newTaskPlaces(tx, user.org_id, projectId, countTemplateTasks(templateTasks));
         const labelIds = await labelIdsByName(tx, user.org_id, wantedLabels, viewer);
 
         const rows: Array<typeof tasks.$inferInsert & { id: string }> = [];
         const attached: Array<{ task_id: string; label_id: string }> = [];
-        const add = (task: TemplateSubtask, order: number, parentId?: string) => {
+        const add = (task: TemplateSubtask, parentId?: string) => {
           const id = randomUUID();
           rows.push({
             id,
@@ -209,7 +211,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
             created_by: user.id,
             due_date: task.due_offset_days === undefined ? undefined : dueFromStart(start, task.due_offset_days),
             parent_task_id: parentId,
-            sort_order: (order + 1) * 1000,
+            sort_order: places[rows.length]!,
           });
           for (const name of task.labels ?? []) {
             const labelId = labelIds.get(labelKey(name));
@@ -217,10 +219,10 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
           }
           return id;
         };
-        templateTasks.forEach((task, index) => {
-          const parentId = add(task, index);
-          task.subtasks?.forEach((subtask, order) => add(subtask, order, parentId));
-        });
+        for (const task of templateTasks) {
+          const parentId = add(task);
+          for (const subtask of task.subtasks ?? []) add(subtask, parentId);
+        }
 
         const inserted = await tx.insert(tasks).values(rows).returning();
         if (attached.length) await tx.insert(taskLabels).values(attached);

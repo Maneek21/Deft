@@ -110,6 +110,13 @@ test('room: only tools that can run there are offered, and the instructions poin
   assert.match(instructions(), /are not offered here: if the request needs one, call ask_in_direct_message\./);
 });
 
+test('room: summing up the conversation itself is done here, not in a direct message', async () => {
+  await ask('Sum up the day in here', [{ text: 'Quiet.' }], 'room');
+  assert.match(instructions(), /For a summary of this conversation or its day, call search_messages without a query and with limit 50/);
+  await ask('Sum up the day', [{ text: 'Quiet.' }], 'dm');
+  assert.doesNotMatch(instructions(), /For a summary of this conversation/);
+});
+
 test('direct message: every lookup is offered, with no line about the ones left out of rooms', async () => {
   await ask('Hello there', [{ text: 'Hello.' }], 'dm');
   for (const name of ['search_members', 'get_team_workload', 'recall', 'check_calendar', 'read_sheet_range']) assert.ok(offered().includes(name), name);
@@ -235,13 +242,13 @@ test('App tools follow the state of an installed App: offered when active or dis
   await c.query('DELETE FROM app_installations WHERE org_id=$1', [org]);
 });
 
-const { NATIVE_MENTION_AGENT_GUIDANCE } = await import('../src/lib/native-mention-agent-contract.js');
+const { NATIVE_MENTION_PERSON_GUIDANCE } = await import('../src/lib/native-mention-agent-contract.js');
 
 test('the instructions name the calendar, App record and mention tools only when they are offered', async () => {
   const says = () => ({
     calendar: instructions().includes('check_calendar'),
     records: /module_record_\w+/.test(instructions()),
-    mentions: instructions().includes(NATIVE_MENTION_AGENT_GUIDANCE),
+    mentions: instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE),
   });
   const mentionsBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   try {

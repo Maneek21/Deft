@@ -18,6 +18,7 @@ import {
 import { useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 import { useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
+import { useLogOutQuestion } from './log-out-question';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';
 import { WorkspaceBrand, WorkspaceLogo } from './workspace-logo';
@@ -25,9 +26,11 @@ import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
+import { createCoalescedRefetch } from '@/lib/task-event-refetch';
+import { getSocket } from '@/lib/socket';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
-import { formatRelative } from '@/lib/time';
+import { formatDateTime, formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -80,6 +83,7 @@ import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
+import { firstWholeCharacters } from '@/lib/whole-characters';
 import { accepted, DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } from '@/hooks/use-own-status';
 import { isDoNotDisturbStatus } from '@/lib/notification-toast';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
@@ -114,6 +118,7 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
+  past_members?: Array<{ id: string; name: string }>;
 };
 
 type CoreNavigationItem = {
@@ -215,6 +220,9 @@ function ChatSidebarContent({
   const agentStates = agentStatesByUser(agentEmployees);
   const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
   const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
+  /** The chat an agent's own row opens. `member_ids` leaves a paused agent out. */
+  const agentChat = (userId: string) => dmSpaces.find((space) => space.type === 'dm'
+    && ((space.member_ids ?? []).includes(userId) || (space.past_members ?? []).some((m) => m.id === userId)));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -317,9 +325,12 @@ function ChatSidebarContent({
           })
           .map((space) => {
             const otherIds = (space.member_ids ?? []).filter((id) => id !== user?.id);
-            const others = otherIds
+            const present = otherIds
               .map((id) => orgMembers.find((m) => m.id === id))
               .filter((m): m is NonNullable<typeof m> => Boolean(m));
+            // A chat whose other people have all left, or are paused, keeps their names.
+            const others: Array<{ id: string; name: string; kind?: (typeof orgMembers)[number]['kind']; avatar_url?: string | null }> = present.length > 0
+              ? present : (space.past_members ?? []).filter((m) => m.id !== user?.id).map((m) => (employeeUserIds.has(m.id) ? { ...m, kind: 'agent' as const } : m));
             const active = activeSpaceId === space.id && pathname.startsWith('/chat');
             const unread = unreadCounts.get(space.id) || 0;
             const mentions = mentionCounts.get(space.id) || 0;
@@ -328,13 +339,14 @@ function ChatSidebarContent({
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
             const isAgent = !isGroup && primary?.kind === 'agent';
-            // An agent employee is listed under Agent employees, once.
-            if (isAgent && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
+            // An agent employee is listed under Agent employees, once. Another chat with it keeps its row here.
+            if (isAgent && agentChat(primary.id)?.id === space.id && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
+            // A group nobody else is named in goes by its title.
             const label = isGroup
-              ? others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', ')
+              ? (others.every((m) => m.name === space.name) ? space.name : others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', '))
               : (primary?.name ?? 'Unknown');
 
             return (
@@ -409,7 +421,7 @@ function ChatSidebarContent({
           {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
-            const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
+            const conversation = agentChat(employee.user_id);
             const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
             const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
             const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
@@ -486,6 +498,8 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const projects = useProjectList(sessionCacheScope).projects ?? [];
+  const listed = useRef(projects);
+  listed.current = projects;
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
@@ -496,6 +510,33 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
     readProjectList(sessionCacheScope).catch(() => {});
   }), [sessionCacheScope]);
+
+  // The number beside a project counts its tasks: read again once after several were made or deleted.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    // Nobody sees the numbers of a tab in the background: they are read once when it is shown again.
+    let missed = false;
+    const recount = createCoalescedRefetch(() => {
+      missed = document.hidden;
+      if (!missed) readProjectListAgain(sessionCacheScope).catch(() => {});
+    }, 1000, 5000);
+    const onTask = (task?: { project_id?: string }) => {
+      const id = task?.project_id;
+      if (!id || listed.current.some((project) => project.id === id)) recount.schedule();
+    };
+    const onShown = () => { if (missed && !document.hidden) recount.schedule(); };
+    socket.on('task:created', onTask);
+    socket.on('task:deleted', onTask);
+    document.addEventListener('visibilitychange', onShown);
+    return () => {
+      recount.cancel();
+      socket.off('task:created', onTask);
+      socket.off('task:deleted', onTask);
+      document.removeEventListener('visibilitychange', onShown);
+    };
+  }, [sessionCacheScope]);
 
   const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
@@ -737,6 +778,7 @@ export function Sidebar({
   setMobileOpen: (open: boolean) => void;
 }) {
   const { user, org, logout } = useAuth();
+  const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
   const { theme, toggleTheme } = useTheme();
@@ -882,7 +924,7 @@ export function Sidebar({
       label: 'Log out',
       icon: <LogOut size={14} strokeWidth={1.5} />,
       danger: true,
-      onSelect: logout,
+      onSelect: chooseLogOut,
     },
   ];
 
@@ -1048,12 +1090,13 @@ export function Sidebar({
         </div>
         <button onClick={() => setStatusModalOpen(true)} className="deft-control flex-1 min-w-0 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)]">
           <span
-            className="block truncate text-[13px] font-medium leading-[17px]"
+            className="flex items-center gap-1 text-[13px] font-medium leading-[17px]"
             style={{ color: 'var(--on-surface)' }}
           >
-            {user?.name}
+            <span className="min-w-0 truncate">{user?.name}</span>
+            {/* A place of its own, so a long name never hides it. */}
             {statusEmoji && (
-              <span className="text-[14px] ml-1">{statusEmoji}</span>
+              <span className="max-w-[40%] flex-shrink-0 truncate text-[14px]">{statusEmoji}</span>
             )}
           </span>
           <span className="block truncate text-[12px] leading-[17px]" style={{ color: 'var(--outline)' }}>
@@ -1087,9 +1130,9 @@ export function Sidebar({
             items={userMenuItems}
             ariaLabel="User menu"
             width={230}
-            header={user?.status_emoji ? (
+            header={user?.status_emoji || user?.status_text ? (
               <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                <span>{user.status_emoji}</span>
+                {user.status_emoji && <span>{user.status_emoji}</span>}
                 <span className="min-w-0 flex-1 truncate">{user.status_text || ''}</span>
                 <button
                   onClick={async () => {
@@ -1186,6 +1229,7 @@ export function Sidebar({
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
       </aside>
       {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
+      {logOutQuestion}
       {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
       {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
       {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
@@ -1198,11 +1242,18 @@ export function Sidebar({
   );
 }
 
+/** How long "On lunch" lasts. */
+const LUNCH_MINUTES = 30;
+
 function StatusModal({ onClose }: { onClose: () => void }) {
+  const { user } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const [emoji, setEmoji] = useState('');
-  const [text, setText] = useState('');
-  const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  // It opens with the status as it is now, and does not change under what is typed.
+  const [present] = useState(() => ({ emoji: user?.status_emoji ?? '', text: user?.status_text ?? '', end: user?.status_expires_at ?? null }));
+  const [emoji, setEmoji] = useState(present.emoji);
+  const [text, setText] = useState(present.text);
+  /** When it ends: never, at the present end, or that many minutes after it is saved. */
+  const [ends, setEnds] = useState<'never' | 'present' | number>(present.end ? 'present' : 'never');
   const [working, setWorking] = useState<'save' | 'clear' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const textRef = useRef<HTMLInputElement>(null);
@@ -1215,7 +1266,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
 
   const presets = [
     { emoji: '\u{1F3E0}', text: 'Working remotely', expires: null },
-    { emoji: '\u{1F37D}\u{FE0F}', text: 'On lunch \u2014 back soon', expires: 30 },
+    { emoji: '\u{1F37D}\u{FE0F}', text: 'On lunch \u2014 back soon', expires: LUNCH_MINUTES },
     { emoji: '\u{1F3D6}\u{FE0F}', text: 'On vacation', expires: null },
     { emoji: '\u{1F3AF}', text: 'Heads down \u2014 do not disturb', expires: null },
     { emoji: '\u{1F912}', text: 'Out sick', expires: null },
@@ -1236,9 +1287,13 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     }
   };
   const save = () => {
-    const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 60000).toISOString() : null;
-    return change('save', { status_emoji: emoji || null, status_text: text || null },
-      () => api.patch('/api/users/status', { emoji: emoji || null, text: text || null, expires_at: expiresAt }));
+    // An end that passed while the window was open is no end for what is saved now.
+    const kept = ends === 'present' && present.end && new Date(present.end).getTime() > Date.now() ? present.end : null;
+    const expiresAt = typeof ends === 'number' ? new Date(Date.now() + ends * 60000).toISOString() : kept;
+    // Without the spaces around them, as the server keeps them.
+    const [picture, words] = [emoji.trim() || null, text.trim() || null];
+    return change('save', { status_emoji: picture, status_text: words, status_expires_at: picture || words ? expiresAt : null },
+      () => api.patch('/api/users/status', { emoji: picture, text: words, expires_at: expiresAt }));
   };
   const clear = () => change('clear', NO_STATUS, () => api.delete('/api/users/status'));
 
@@ -1258,17 +1313,26 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     >
       <div className="mb-3 flex gap-2">
         <div className="w-14 flex-shrink-0">
-          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder={'\u{1F600}'} maxLength={2}
+          <input value={emoji} onChange={e => setEmoji(firstWholeCharacters(e.target.value, 2))} placeholder={'\u{1F600}'}
             aria-label="Status emoji" className="deft-input px-1 text-center text-[18px]" />
         </div>
         <input ref={textRef} value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"
           aria-label="Status" className="deft-input flex-1" />
       </div>
+      <label className="mb-3 flex items-center gap-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+        <span className="w-14 flex-shrink-0">Ends</span>
+        <select value={ends} onChange={e => setEnds(e.target.value === 'never' || e.target.value === 'present' ? e.target.value : Number(e.target.value))}
+          className="deft-input min-w-0 flex-1">
+          <option value="never">Does not end</option>
+          {present.end && <option value="present">{formatDateTime(present.end)}</option>}
+          <option value={LUNCH_MINUTES}>{LUNCH_MINUTES} minutes after you save</option>
+        </select>
+      </label>
       <div className="-mx-1 flex flex-col">
         {presets.map(p => (
-          <button key={p.text} type="button" onClick={() => { setEmoji(p.emoji); setText(p.text); setExpiresIn(p.expires); }}
+          <button key={p.text} type="button" onClick={() => { setEmoji(p.emoji); setText(p.text); setEnds(p.expires ?? 'never'); }}
             className="deft-menu-item w-full px-2 py-1.5 text-left text-[13px]">
-            {p.emoji} {p.text}
+            {p.emoji} {p.text}{p.expires && <span style={{ color: 'var(--on-surface-variant)' }}> · {p.expires} minutes</span>}
           </button>
         ))}
       </div>

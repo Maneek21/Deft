@@ -17,6 +17,7 @@ export type EventMessage = {
   reactions?: ChatReaction[];
   reply_count?: number;
   latest_reply_at?: string | null;
+  has_unread_thread_replies?: boolean;
   metadata?: unknown;
 };
 
@@ -28,7 +29,8 @@ export type MessageEvent<T extends EventMessage = EventMessage> =
   | { type: 'reaction_removed'; message_id: string; emoji: string; user_id: string }
   | { type: 'pinned'; message_id: string }
   | { type: 'unpinned'; message_id: string }
-  | { type: 'thread_updated'; parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string };
+  | { type: 'thread_updated'; parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string }
+  | { type: 'thread_unread'; parent_id: string; unread: boolean };
 
 function deliveryRevision(metadata: unknown): number {
   const value = (metadata as { delivery_revision?: unknown } | null)?.delivery_revision;
@@ -125,6 +127,8 @@ export function applyMessageEvent<T extends EventMessage>(list: readonly T[], ev
         }
         return { ...message, reply_count: event.reply_count, latest_reply_at: event.latest_reply_at };
       });
+    case 'thread_unread':
+      return updateOne(list, event.parent_id, (message) => (message.has_unread_thread_replies ?? false) === event.unread ? message : { ...message, has_unread_thread_replies: event.unread });
     default:
       return list as T[];
   }

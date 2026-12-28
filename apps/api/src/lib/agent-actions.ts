@@ -30,7 +30,8 @@ import { enqueue, QUEUE_NAMES } from './queues.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { labelNamedSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
-import { getIO } from '../socket.js';
+import { emitOrgTaskEvent, getIO } from '../socket.js';
+import { tellLinkChanged } from './task-blockers.js';
 import { logAuditEvent } from './audit.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 import {
@@ -51,7 +52,7 @@ import { resolveSpaceTarget } from './resolve-space-target.js';
 import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
-import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
+import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
@@ -1903,7 +1904,7 @@ export async function executeAction(
           actionParams: params,
           orgId,
           actorUserId: documentActorUserId,
-          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : {}),
+          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : { forUserId: userId }),
         });
         return { success: true, result };
       }
@@ -2259,13 +2260,15 @@ export async function executeAction(
         let lockedTaskFound = false;
         const invalidTransitionError: { value: string | null } = { value: null };
         let updatedTaskRow: typeof tasks.$inferSelect = existing;
+        let nextTask: SpawnNextRecurringTaskResult | undefined;
         await db.transaction(async (tx) => {
           const lockQuery = tx
             .select()
             .from(tasks)
             .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
           const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
             : await lockQuery;
           if (!locked || locked.is_deleted) return;
           lockedTaskFound = true;
@@ -2296,20 +2299,21 @@ export async function executeAction(
           }
           statusChanged = true;
           updatedTaskRow = updated;
+          // Finishing a repeating task and making the next one: both, or neither.
+          nextTask = await spawnNextRecurringTaskIfNeeded({
+            task: updated,
+            nextStatus: params.new_status,
+            actorUserId: userId,
+            finishedBy: { visibleTo: userId, approvedIn: actionId },
+          }, tx);
           await startTaskRules(tx, {
             orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
           });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
+        if (nextTask?.nextTaskId) emitOrgTaskEvent(orgId, 'task:created', { id: nextTask.nextTaskId, project_id: updatedTaskRow.project_id });
         if (statusChanged) {
-          await spawnNextRecurringTaskIfNeeded({
-            task: updatedTaskRow,
-            nextStatus: params.new_status,
-            actorUserId: userId,
-            finishedBy: { visibleTo: userId, approvedIn: actionId },
-          });
-
           await db.insert(taskActivity).values({
             org_id: orgId,
             task_id: taskId,
@@ -2333,13 +2337,24 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        // Post system message in linked spaces only when status actually changed
+        if (statusChanged) {
+          getIO()?.to(`org:${orgId}`).emit('task:updated', {
+            id: taskId,
+            project_id: updatedTaskRow.project_id,
+            changed_fields: ['status'],
+          });
+        }
+
+        // Post system message in linked spaces only when status actually changed, where every reader can open the task
         if (statusChanged) {
           try {
             const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
-            const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
+            const { roomsWhereAllSeeTask } = await import('./task-status-effects.js');
+            const allSpaces = await db.select({ space_id: projectSpaces.space_id })
               .from(projectSpaces)
               .where(eq(projectSpaces.project_id, updatedTaskRow.project_id));
+            const readable = await roomsWhereAllSeeTask(db, orgId, taskId, allSpaces.map((ls) => ls.space_id));
+            const linkedSpaces = allSpaces.filter((ls) => readable.has(ls.space_id));
 
             if (linkedSpaces.length > 0) {
               // Get project prefix
@@ -2786,7 +2801,7 @@ export async function executeAction(
         if (io) {
           io.to(`org:${orgId}`).emit('task:updated', {
             id: taskId,
-            comment_added: { id: comment!.id, content, user_id: userId },
+            changed_fields: ['comments'],
           });
         }
 
@@ -3072,13 +3087,7 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: srcId,
-            dependency_added: { target: tgtId, type: normalizedType },
-          });
-        }
+        await tellLinkChanged(orgId, { source_task_id: srcId, target_task_id: tgtId, type: normalizedType }, 'dependency_added');
 
         await logAuditEvent({
           orgId,
@@ -3144,13 +3153,7 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: srcId,
-            dependency_removed: { target: tgtId, type: normalizedType },
-          });
-        }
+        await tellLinkChanged(orgId, { source_task_id: srcId, target_task_id: tgtId, type: normalizedType }, 'dependency_removed');
 
         await logAuditEvent({
           orgId,
@@ -3355,10 +3358,9 @@ export async function executeAction(
 
         const currentTags: string[] = decision.tags ?? [];
         if (currentTags.includes('implemented')) {
-          return {
-            success: true,
-            result: { decision_id: decisionId, implemented_at: decision.updated_at, already_implemented: true },
-          };
+          const result = { decision_id: decisionId, implemented_at: decision.updated_at, already_implemented: true };
+          await db.update(agentActions).set({ result, executed_at: new Date() }).where(eq(agentActions.id, actionId));
+          return { success: true, result };
         }
 
         const now = new Date();

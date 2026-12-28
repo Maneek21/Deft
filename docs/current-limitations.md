@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.172`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.172 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.173`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.172 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.172 has eighteen database upgrades. They only add tables, columns and indexes. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.172.23`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
+- Preview.173 has no database upgrade of its own. Preview.172 has eighteen. They only add tables, columns and indexes. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.172.23`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
 - Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
@@ -84,7 +84,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. It can take several minutes in a large workspace. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
-- Members can browse, read and search public channels before they join, and join to post. Guests cannot. Use a private channel for anything the whole team should not see.
+- Members can browse public channels, read them and find their messages in search before joining. They join to post. Guests see only the channels they were added to. Use a private channel for anything the whole team should not see.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
 

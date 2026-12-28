@@ -8,7 +8,7 @@
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
-import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, TASK_KEY, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
+import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, TASK_KEY, type TaskReviewLabels } from './agent-task-review-labels';
 import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
 import { htmlToText } from './strip-html';
@@ -29,6 +29,8 @@ export type ApprovalContent = {
   withheld: boolean;
   /** What is missing when the server sent only a first part or a count, in words: "You see 3 of 240 rows." */
   part: string | null;
+  /** The ids of what has no name here. The card says so in its place and keeps the ids under Details. */
+  codes: { label: string; id: string }[];
 };
 
 type Params = Record<string, unknown>;
@@ -82,6 +84,8 @@ const LABELS: Record<string, string> = {
   body_markdown: 'Text', markdown: 'Text', depends_on: 'After', label_name: 'Label', steps: 'Steps', ops: 'Changes', sheetOps: 'Changes',
   content_preview: 'Start of the text', initial_rows: 'First rows', row_count: 'Records', rows: 'Records',
   external_system: 'External system', external_operation: 'External action', target_ref: 'Target', target_version: 'Target version',
+  decision_id: 'Decision', note_id: 'Document', document_id: 'Document', parent_document_id: 'Parent document', drive_id: 'Drive', folder_id: 'Folder',
+  visibility_space_id: 'Chat', connection_id: 'Connection', trigger_id: 'Trigger', employee_id: 'Agent',
   audience_hash: 'Audience hash', commit_sha: 'Commit', disclosure: 'Disclosure', expires_at: 'Expires', work_record_id: 'Work record',
 };
 /** The actions whose text is kept as the editor's own markup, and what that text is called there. */
@@ -95,6 +99,11 @@ const MAIN_TASK = new Set(['task_identifier', 'task_id', 'source_task_identifier
 const MAIN_TEXT = ['description', 'content', 'message', 'body', 'text', 'markdown', 'body_markdown', 'comment'];
 const DAY_KEYS = new Set(['due_date', 'dueDate', 'start_date', 'deadline']);
 const LONG_TEXT = 160;
+
+/** Stands for something only its id is known of. */
+export const NOT_NAMED = 'not named here, see Details';
+const isRecordId = (value: unknown): value is string => typeof value === 'string' && value.startsWith('module_record:') && isRawId(value.slice('module_record:'.length));
+const isCode = (value: unknown): value is string => isRawId(value) || isRecordId(value);
 
 function labelOf(key: string): string {
   return Object.hasOwn(LABELS, key) ? LABELS[key]! : wordsOf(key);
@@ -195,10 +204,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const target = action.target;
   const unnamed = target !== undefined && target !== null && (!filled(target.name) || (target.kind === 'thread' && !filled(target.starts_with)));
   // What this person may not see is never drawn, whatever the server sent with it.
-  if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null };
+  const codes: ApprovalContent['codes'] = [];
+  if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null, codes };
   const params: Params = isRecord(action.params) ? action.params : {};
-  if (action.content_withheld) return { blocks: withheldBlocks(params), unnamed, withheld: true, part: null };
-  if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null };
+  if (action.content_withheld) return { blocks: withheldBlocks(params, codes), unnamed, withheld: true, part: null, codes };
+  if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null, codes };
 
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
@@ -219,9 +229,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     const task = taskNamed(key, value);
     if (task !== null) return task;
     if (filled(value) && (key === 'assignee_id' || key === 'project_id' || key === 'resolved_project_id')) {
-      const kind = key === 'assignee_id' ? 'members' : 'projects';
-      return labels?.names[`${kind}:${value}`] ?? taskReviewTargetLabel(kind, value, labels);
+      const known = labels?.names[`${key === 'assignee_id' ? 'members' : 'projects'}:${value}`];
+      if (known) return known;
     }
+    const ids = /(?:^|_)ids?$/.test(key) || (Array.isArray(value) && action.action.startsWith('module_record')) ? [value].flat() : [];
+    if (ids.length > 0 && ids.every(isCode)) return notNamed(codes, key, ids);
     return typeof value === 'string' && rich(key) ? readableText(value) : valueText(key, value);
   };
   const rich = (key: string) => RICH_TEXT_ACTIONS.has(action.action) && RICH_TEXT_KEYS.has(key);
@@ -333,7 +345,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (typeof params.content !== 'string' && !omitted(params.content) && (filled(params.content_preview) || filled(params.content_sha256))) {
     part = filled(params.content_preview) ? 'You see only the start of the text.' : 'You are not shown the text.';
   }
-  return { blocks: changes ? [...lead, ...facts, ...texts, ...lists] : [...lead, ...texts, ...facts, ...lists], unnamed, withheld, part };
+  return { blocks: changes ? [...lead, ...facts, ...texts, ...lists] : [...lead, ...texts, ...facts, ...lists], unnamed, withheld, part, codes };
 }
 
 /**
@@ -372,13 +384,20 @@ function connectedBlocks(params: Params): ReviewBlock[] {
   });
 }
 
+/** Keeps the ids for Details, each once, and gives the words that stand in their place. */
+function notNamed(codes: ApprovalContent['codes'], key: string, ids: string[]): string {
+  const label = `${labelOf(key).replace(/ ids?$/i, '')} ID`;
+  for (const id of ids) if (!codes.some((code) => code.id === id && code.label === label)) codes.push({ label, id });
+  return NOT_NAMED;
+}
+
 /** A draft kept for someone else: its size and where it goes, and nothing that was written in it. */
-function withheldBlocks(params: Params): ReviewBlock[] {
+function withheldBlocks(params: Params, codes: ApprovalContent['codes']): ReviewBlock[] {
   const sizes = Object.values(params).filter(omitted).map((value) => Number(value.content_bytes) || 0);
   const ids = ['drive_id', 'folder_id', 'parent_document_id', 'visibility', 'visibility_space_id', 'document_id'];
   return [
     ...(sizes.length ? [{ kind: 'field' as const, name: 'size', label: 'Size', value: `${sizes.reduce((sum, size) => sum + size, 0).toLocaleString('en-US')} bytes` }] : []),
-    ...ids.flatMap((key) => filled(params[key]) ? [{ kind: 'field' as const, name: key, label: labelOf(key.replace(/_id$/, '')), value: String(params[key]) }] : []),
+    ...ids.flatMap((key) => filled(params[key]) ? [{ kind: 'field' as const, name: key, label: labelOf(key), value: isCode(params[key]) ? notNamed(codes, key, [params[key]]) : String(params[key]) }] : []),
   ];
 }
 

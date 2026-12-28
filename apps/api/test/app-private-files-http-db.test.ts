@@ -33,6 +33,8 @@ test('real HTTP upload, exact human snapshot and Runtime release preserve one PD
       new AppActionPayloadCapture(current.keys, async () => registry));
   }));
   app.route('/api/app-runtime/channel', channelRoutes.appRuntimeChannelRoutes);
+  app.use('/api/app-runs/*', (await import('../src/middleware/auth.js')).authMiddleware);
+  app.route('/api/app-runs', (await import('../src/routes/app-runs.js')).appRunRoutes);
   let server!: ReturnType<typeof serve>;
   const base = await new Promise<string>(resolve => { server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 },
     address => resolve(`http://127.0.0.1:${address.port}`)); });
@@ -195,4 +197,32 @@ test('real HTTP upload, exact human snapshot and Runtime release preserve one PD
   const completed = await sdk.result(claim, { status: 'returned', provider_succeeded: true,
     output: { operation_id: `mail-${queued.run.id}`, transport_outcome: 'accepted', sent_copy_outcome: 'confirmed' } }) as { state: string };
   assert.equal(completed.state, 'succeeded');
+
+  // Apps are for members: once the same person is a guest, no screen opens and nothing behind the open one answers.
+  const { files: [kept] } = await call(filePath);
+  const screens: Array<[string, string, unknown?]> = [
+    [`/api/app-experiences/${installed.id}/main/targets`, 'GET'],
+    [`/api/app-experiences/${installed.id}/main/sessions`, 'POST', { resource_target_key: 'personal' }],
+    [path + '/live', 'GET'], [`${path}/runs/${queued.run.id}`, 'GET'], [path + '/exposure', 'GET'],
+    [`/api/app-runs/${queued.run.id}`, 'GET'], [`/api/app-runs/${queued.run.id}/receipts`, 'GET'],
+    [path + '/access/acquire', 'POST', {}], [path + '/access/review', 'POST', {}],
+    [path + '/state/drafts', 'POST', { operation: 'list' }], [path + '/state/drafts', 'POST', { operation: 'read', record_id: draftId }],
+    [filePath, 'GET'],
+  ];
+  for (const [where, method, body] of screens) await call(where, method, body);
+  const setRole = (role: 'owner' | 'guest') => db.update(s.orgMembers).set({ role }).where(eq(s.orgMembers.user_id, owner));
+  await setRole('guest');
+  const open: string[] = [];
+  for (const [where, method, body] of [...screens,
+    [path + '/refresh', 'POST', {}], [path + '/state/drafts', 'POST', { operation: 'delete', record_id: draftId, expected_revision: 5 }],
+    [`${filePath}/${kept.file_id}`, 'DELETE', { expected_revision: 5 }], [path, 'DELETE'],
+    [humanPath + '/snapshot', 'POST', { input, draft_ref: { ...draftRef, expected_revision: 5 } }]] as typeof screens) {
+    const answer = await request(where, method, body);
+    // Refused, or "unavailable" as for a screen that is not theirs; and nothing but that.
+    if (![403, 404].includes(answer.status) || String(Object.keys(answer.body).sort()) !== 'code,error') open.push(`${method} ${where} ${answer.status}`);
+  }
+  assert.deepEqual(open, []);
+  assert.ok((await rawUpload(5, session.accessToken, pdf, randomUUID())).status >= 400);
+  await setRole('owner');
+  assert.equal((await call(path + '/state/drafts', 'POST', { operation: 'read', record_id: draftId })).output.item.revision, 5, 'nothing was changed');
 });

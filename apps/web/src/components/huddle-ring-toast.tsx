@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { AlertCircle, Headphones, X } from 'lucide-react';
 import type { HuddleRing } from '@/hooks/use-huddle';
 import type { HuddleClientError } from '@/lib/huddle-types';
+import { ringForCall } from '@/lib/call-ring';
+import { sessionHolder } from '@/lib/session-local-data';
 import { huddleErrorTitle, huddlePlace } from '@/lib/huddle-call';
 
 const AUTO_DISMISS_MS = 15000;
@@ -13,65 +15,15 @@ const CARD: CSSProperties = { background: 'var(--card-bg)', border: '1px solid v
 /** In the card's corner, its cross level with the first line. */
 const CLOSE = 'deft-icon-button -mr-3 -mt-3 min-h-[44px] min-w-[44px] flex-shrink-0';
 
-/** Play a short two-tone chime using Web Audio API */
-function playRingSound() {
-  try {
-    const ctx = new AudioContext();
-    const gain = ctx.createGain();
-    gain.connect(ctx.destination);
-    gain.gain.setValueAtTime(0.15, ctx.currentTime);
-
-    // First tone: 440Hz for 120ms
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'sine';
-    osc1.frequency.value = 440;
-    osc1.connect(gain);
-    osc1.start(ctx.currentTime);
-    osc1.stop(ctx.currentTime + 0.12);
-
-    // Second tone: 554Hz for 120ms (after 80ms gap)
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'sine';
-    osc2.frequency.value = 554;
-    osc2.connect(gain);
-    osc2.start(ctx.currentTime + 0.2);
-    osc2.stop(ctx.currentTime + 0.32);
-
-    // Fade out
-    gain.gain.setValueAtTime(0.15, ctx.currentTime + 0.3);
-    gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.4);
-
-    // Close context after sound finishes
-    setTimeout(() => ctx.close().catch(() => {}), 500);
-  } catch {
-    // AudioContext not available or blocked
-  }
-}
-
-/** Send a browser notification if tab is not focused */
-function sendBrowserNotification(ring: HuddleRing, place: string | null) {
-  if (document.hasFocus()) return;
-  if (typeof Notification === 'undefined') return;
-
-  // A background socket event is not a user gesture. Browsers may suppress or
-  // penalize unsolicited permission prompts, so permission is requested only
-  // from an explicit settings/user flow elsewhere.
-  if (Notification.permission !== 'granted') return;
-
-  const notif = new Notification(place ? `Huddle in ${place}` : 'Huddle', {
-    body: `${ring.created_by_name} started a huddle`,
-    tag: `huddle-${ring.huddle_id}`,
-  });
-  notif.onclick = () => { window.focus(); notif.close(); };
-}
-
 export function HuddleRingToast({
-  rings, spaces, busy, onJoin, onDismiss,
+  rings, spaces, busy, phoneRings, onJoin, onDismiss,
 }: {
   rings: HuddleRing[];
   /** The chats this person has: they tell a channel from a direct message. */
   spaces: Spaces;
   busy: boolean;
+  /** In the phone app: whether the phone rings for a call by itself. */
+  phoneRings?: () => Promise<boolean>;
   onJoin: (spaceId: string) => void;
   onDismiss: (ringId: string) => void;
 }) {
@@ -84,18 +36,19 @@ export function HuddleRingToast({
       aria-live="polite"
     >
       {rings.map((ring) => (
-        <RingCard key={ring.id} ring={ring} place={huddlePlace(ring, spaces)} busy={busy} onJoin={onJoin} onDismiss={onDismiss} />
+        <RingCard key={ring.id} ring={ring} place={huddlePlace(ring, spaces)} busy={busy} phoneRings={phoneRings} onJoin={onJoin} onDismiss={onDismiss} />
       ))}
     </div>
   );
 }
 
 function RingCard({
-  ring, place, busy, onJoin, onDismiss,
+  ring, place, busy, phoneRings, onJoin, onDismiss,
 }: {
   ring: HuddleRing;
   place: string | null;
   busy: boolean;
+  phoneRings?: () => Promise<boolean>;
   onJoin: (spaceId: string) => void;
   onDismiss: (ringId: string) => void;
 }) {
@@ -104,14 +57,23 @@ function RingCard({
   const pausedRef = useRef(false);
   const soundPlayedRef = useRef(false);
 
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = true;
+    return () => { shownRef.current = false; };
+  }, []);
+
   // Play sound + browser notification on mount
   useEffect(() => {
-    if (!soundPlayedRef.current) {
-      soundPlayedRef.current = true;
-      playRingSound();
-      sendBrowserNotification(ring, place);
-    }
-  }, [ring, place]);
+    if (soundPlayedRef.current) return;
+    soundPlayedRef.current = true;
+    void (async () => {
+      const person = sessionHolder();
+      if (await phoneRings?.().catch(() => false)) return;
+      // Dismissed, over, or the session ended while the phone and the server were asked.
+      if (shownRef.current && sessionHolder() === person) await ringForCall(ring, place);
+    })();
+  }, [ring, place, phoneRings]);
 
   // Its time runs only while Join can be seen: in a full column it may have to wait (components/bottom-notices.tsx).
   useEffect(() => {

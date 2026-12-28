@@ -60,10 +60,12 @@ export function useParams() {
 declare global {
   interface Window {
     __deftRouter?: typeof router;
+    __deftLateRouter?: boolean;
   }
 }
 
 if (typeof window !== 'undefined') {
   window.__deftRouter = router;
-  window.addEventListener('popstate', notify);
+  // With __deftLateRouter the page is drawn once every listener has heard it, as Next's own transition does.
+  window.addEventListener('popstate', () => { if (window.__deftLateRouter) setTimeout(notify, 0); else notify(); });
 }

@@ -47,7 +47,7 @@ const bundled = build({
           export const AuthContext = React.createContext(null);
           export const useRouter = () => router, useSearchParams = () => search;
           export const useChatContext = () => context;
-          export const isSameWebSession = (a,b) => a === b;
+          export const isSameWebSession = (a,b) => a === b; export const readStoredAccessToken = () => 'fixture-session';
           export const api = {get: path => fetch(path), fetch: (path, options) => fetch(path, options), post: path => fetch(path, {method:'POST'}), getAccessToken: () => 'fixture-session'};
           export const SpaceChat = () => null, ThreadPanel = () => null;
           export const ThreadMessageContent = ({content}) => <span>{content}</span>;`,

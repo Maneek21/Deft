@@ -83,6 +83,7 @@ export default function InboxPage() {
     error,
     isLoading,
     reads,
+    isReading,
     refresh,
     markSeen,
     acknowledge,
@@ -114,6 +115,7 @@ export default function InboxPage() {
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
     .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
   const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null; stop: AbortController } | null>(null);
+  const openedAt = useRef<{ lane: AttentionLane; reads: number } | null>(null);
   const readsNow = useRef(reads);
   // Which tab's "Mark seen" failed, said on that tab only. A late answer to an earlier press says nothing any more.
   const [notSeen, setNotSeen] = useState<Partial<Record<AttentionLane, boolean>>>({});
@@ -139,16 +141,26 @@ export default function InboxPage() {
     if (!onScreen) {
       autoSeen.current?.stop.abort();
       autoSeen.current = null;
+      openedAt.current = null;
       return;
     }
     const last = autoSeen.current;
+    if (lane && openedAt.current?.lane !== lane) openedAt.current = { lane, reads };
     if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
-    if (!items.some((item) => item.state === 'open_unseen')) return;
     const sent = { lane, failedAt: null as number | null, stop: new AbortController() };
+    if (!items.some((item) => item.state === 'open_unseen')) {
+      // The list was read and nothing in it is new: what comes from now on stays new until it is pressed, or the page is opened again.
+      if (reads > (openedAt.current?.reads ?? reads)) autoSeen.current = sent;
+      if (isReading || autoSeen.current?.lane === lane) return;
+      // Back within two seconds the list is there and not read again. A read of an older one starts in the next frame.
+      // A timer, since a hidden tab draws no frames.
+      const timer = setTimeout(() => { autoSeen.current = sent; }, 100);
+      return () => clearTimeout(timer);
+    }
     autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
     markAllSeen(lane, sent.stop.signal).catch(() => { sent.failedAt = readsNow.current; });
-  }, [error, isLoading, items, lane, markAllSeen, onScreen, reads]);
+  }, [error, isLoading, isReading, items, lane, markAllSeen, onScreen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());

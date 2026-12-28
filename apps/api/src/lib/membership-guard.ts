@@ -1,4 +1,4 @@
-import { and, arrayOverlaps, eq, isNull } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { invites, mcpTokens, type notifications, oauthAuditEvents, oauthAuthorizationCodes, orgMembers, users } from '@deft/db/schema';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
 import { personalAccountRefusal } from './agent-management.js';
@@ -67,7 +67,7 @@ type Reader = Pick<Tx, 'select'>;
 
 export type MembershipActor = { userId: string } | 'operator';
 export type LockedMembership = {
-  account: { id: string; password_version: number; email: string | null; password_hash: string | null; kind: string } | null;
+  account: { id: string; password_version: number; email: string | null; password_hash: string | null; email_verified: boolean; kind: string } | null;
   membership: { id: string; role: string; is_active: boolean } | null;
   /** Is or was owner or admin. */
   protected: boolean;
@@ -97,7 +97,8 @@ async function readProtection(reader: Reader, orgId: string, userId: string, rol
 /** Step 1: the target's account row, then their membership row, locked. */
 export async function lockMembership(tx: Tx, input: { orgId: string; targetUserId: string }): Promise<LockedMembership> {
   const [account] = await tx.select({
-    id: users.id, password_version: users.password_version, email: users.email, password_hash: users.password_hash, kind: users.kind,
+    id: users.id, password_version: users.password_version, email: users.email, password_hash: users.password_hash,
+    email_verified: users.email_verified, kind: users.kind,
   }).from(users).where(eq(users.id, input.targetUserId)).for('update');
   const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role, is_active: orgMembers.is_active }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.targetUserId))).for('update');
@@ -111,6 +112,16 @@ export async function lockMembership(tx: Tx, input: { orgId: string; targetUserI
 /** Is or was this membership owner or admin? (Also used where a link is redeemed.) */
 export function isProtectedMembership(reader: Reader, orgId: string, userId: string, role: string | null | undefined) {
   return readProtection(reader, orgId, userId, role);
+}
+
+/** Which of these accounts have a membership here that is or was owner or admin. */
+export async function protectedMemberIds(reader: Reader, orgId: string, userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const rows = await reader.select({ id: orgMembers.user_id }).from(orgMembers)
+    .leftJoin(orgMemberPrivilegeHistory, and(eq(orgMemberPrivilegeHistory.org_id, orgMembers.org_id), eq(orgMemberPrivilegeHistory.user_id, orgMembers.user_id)))
+    .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, userIds),
+      or(inArray(orgMembers.role, ['owner', 'admin']), isNotNull(orgMemberPrivilegeHistory.user_id))));
+  return new Set(rows.map((row) => row.id));
 }
 
 /**

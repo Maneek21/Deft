@@ -209,7 +209,7 @@ for (const runtime of ['claude_code', 'codex', 'hermes', 'custom_mcp', 'openclaw
       for (const field of ['canUse', 'unhealthy', 'unhealthy_reason', 'certification_status', 'last_mcp_call_at',
         'last_work_outcome_at', 'last_heartbeat_at', 'trust_level', 'last_verified_at', 'max_daily_actions',
         'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'daily_budget_cents',
-        'recent_turn_count_24h', 'last_turn_at', 'avg_latency_ms_24h', 'channel_status', 'channel_has_error']) {
+        'recent_turn_count_24h', 'last_turn_at', 'avg_latency_ms_24h', 'channel_status', 'channel_has_error', 'has_key']) {
         assert.ok(!(field in row), surface + ' exposed ' + field);
       }
     }

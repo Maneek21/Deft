@@ -41,6 +41,17 @@ export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENAB
 /** The people named by a native mention: the durable native publication owns their notice. */
 export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
   .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
+/** Whether `personId` is named in `content` by another author who may tell them, and both may open `source` (as publication asks). */
+export async function nativeMentionReaches(
+  author: { orgId: string; userId: string }, source: NativeMentionSource, content: string, personId: string,
+): Promise<boolean> {
+  // Nobody is told that they named themself.
+  return personId !== author.userId && nativeMentionRecipients(content).includes(personId)
+    && canSeePerson(await visiblePersonIds(await peopleViewer(author.orgId, author.userId)), personId)
+    && await loadNativeSource(author, source) !== null
+    && await loadNativeSource({ orgId: author.orgId, userId: personId }, source) !== null;
+}
+
 export type NativeMentionContext = {
   orgId: string; userId: string; employeeId?: string;
   /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
@@ -57,6 +68,8 @@ export type NativeMentionProjection = {
   avatar_url?: string | null; description?: string | null;
   /** On an agent the reader may not use: "Ask Dana for access". */
   ask_for_access?: string;
+  /** On an agent a search found: what it is called by after an @. */
+  agent_handle?: string;
 };
 export class NativeMentionError extends Error {
   constructor(public code: string, message: string, public status: 400 | 403 | 404 | 409 = 400) { super(message); }
@@ -556,17 +569,19 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
   const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
     AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
-  await tx.execute(sql`UPDATE notifications n SET body = ${body}
-    FROM native_mention_deliveries nd, native_reference_states nr
-    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
-      AND n.body IS DISTINCT FROM ${body}`);
-  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  // The entry before its notice, as everywhere (message-notice-edit.ts, attention-maintenance.ts).
+  // A person's item only: an agent's keeps no text, and neither does one closed long ago (attention-maintenance.ts).
+  // Its notice may be gone (old-records-retention.ts).
   await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
       AND ${stillTagged}
-      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
-      AND ai.body IS DISTINCT FROM ${body}`);
+      AND EXISTS (SELECT 1 FROM users reader WHERE reader.id = ai.user_id AND reader.kind <> 'agent')
+      AND NOT (ai.metadata ? 'retention_redacted_at') AND ai.body IS DISTINCT FROM ${body}`);
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
 }
 
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
@@ -580,23 +595,24 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
  * as the person types, and a publication whose content a later save replaced
  * stops at its hash check, so only the save after a pause tells anyone.
  * `previous` is what a task or wiki page said before this save (nothing for a
- * new one): the tags the save added are this person's.
+ * new one): the tags the save added are this person's. Answers whether a
+ * publication was queued.
  */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
   options: { delay?: number; revision?: string; previous?: string | null } = {},
-) {
-  if (!nativeMentionsEnabled()) return;
+): Promise<boolean> {
+  if (!nativeMentionsEnabled()) return false;
   const actor = await activeActor(ctx, executor);
-  if (actor?.kind !== 'human') return;
+  if (actor?.kind !== 'human') return false;
   const refs = sourceReferences(source.kind, content);
   if (!refs.some(ref => ref.resource_type === 'person')) {
     const [state] = await executor.select({ published: nativeReferenceStates.published_person_ids, refs: nativeReferenceStates.current_refs })
       .from(nativeReferenceStates).where(and(
         eq(nativeReferenceStates.org_id, ctx.orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id),
       ));
-    if (!state || !(state.published.length || state.refs.some(ref => ref.resource_type === 'person'))) return;
+    if (!state || !(state.published.length || state.refs.some(ref => ref.resource_type === 'person'))) return false;
   }
   // Recorded with the save, in its transaction: the publication may run after someone else has saved.
   if (manyEditors(source.kind)) {
@@ -613,6 +629,7 @@ export async function enqueueNativeMentionPublication(
       // A dedupe key stays taken until its finished row is pruned. A save that
       // returns to earlier content must still queue, so saves add their revision.
       dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}${edition}` });
+  return true;
 }
 
 /** The publication for a person's save of a task or wiki page: `previous` is always needed here. */
@@ -746,16 +763,20 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
   const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   // A guest finds only the people who share a space with them (lib/people-visibility.ts).
   const viewer = await peopleViewer(ctx.orgId, ctx.userId);
-  const people = rows<{ id: string }>(await db.execute(sql`SELECT id FROM (
-    SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY u.name, u.id) AS ordinal
+  // Whoever is called exactly this is among the ones that are answered, however many others match.
+  const people = rows<{ id: string; handle: string | null }>(await db.execute(sql`SELECT id, handle FROM (
+    SELECT u.id, u.kind, agent.slug AS handle, row_number() OVER (PARTITION BY u.kind
+      ORDER BY NOT (lower(u.name) = lower(${query}) OR coalesce(agent.exact, false)), u.name, u.id) AS ordinal
     FROM users u JOIN org_members om ON om.user_id = u.id
+    LEFT JOIN LATERAL (SELECT ae.slug, lower(${query}) IN (lower(ae.name), lower(ae.slug)) AS exact FROM agent_employees ae
+      WHERE u.kind = 'agent' AND ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
+        AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern} OR ae.slug ILIKE ${pattern})
+      ORDER BY exact DESC, ae.id LIMIT 1) agent ON true
     WHERE om.org_id = ${ctx.orgId} AND om.is_active = true
       AND ${personVisibleSql(viewer, sql`u.id`)}
       AND ${personVisibleToAudienceSql(ctx.audience, sql`u.id`)}
-      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR (u.kind = 'agent' AND EXISTS (SELECT 1 FROM agent_employees ae
-        WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
-          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern}))))
-    ) candidates WHERE ordinal <= 8 ORDER BY kind, name LIMIT 16`));
+      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR agent.slug IS NOT NULL)
+    ) candidates WHERE ordinal <= 8 ORDER BY kind, ordinal LIMIT 16`));
   const tasks = rows<{ id: string }>(await db.execute(sql`SELECT t.id FROM tasks t
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
     WHERE t.org_id = ${ctx.orgId} AND t.is_deleted = false AND p.is_deleted = false
@@ -775,7 +796,10 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     ...tasks.map(row => nativeMentionRef('task', row.id)),
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
     ...docs.map(row => nativeMentionRef('document', row.id)),
-  ])).filter(item => item.state === 'available');
+  ])).filter(item => item.state === 'available').map(item => {
+    const handle = item.group === 'Agents' && people.find(row => row.id === item.ref.resource_id)?.handle;
+    return handle ? { ...item, agent_handle: handle } : item;
+  });
   if (!spaceId) return items;
   const absent = await agentsOutside(ctx, spaceId, people.map(row => row.id));
   return items.map(item => {
@@ -945,6 +969,10 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId),
     )).for('update');
     if (!pending || pending.status === 'suppressed') return null;
+    // Told before, and the notice was read or deleted since: not told again. Its entry goes a year after it was closed
+    // (attention-maintenance.ts), the notice after that (old-records-retention.ts).
+    if (pending.status === 'delivered' && (await tx.select({ id: notifications.id }).from(notifications)
+      .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId), eq(notifications.is_read, false)))).length === 0) return null;
     const [state] = await tx.select().from(nativeReferenceStates).where(and(
       eq(nativeReferenceStates.id, pending.source_state_id), eq(nativeReferenceStates.org_id, orgId),
     ));

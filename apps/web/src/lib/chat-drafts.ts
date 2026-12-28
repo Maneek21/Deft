@@ -57,6 +57,17 @@ export function readChatDraft(key: string | null): JSONContent | null {
   return null;
 }
 
+/** What `chatDraftKey` was given after `start` for each draft that is kept for the person signed in. */
+export function keptDraftPlaces(start: string): string[] {
+  const store = tabStorage();
+  if (!store || !owner) return [];
+  const mine = owner;
+  try {
+    return keysFrom(store, mine + encodeURIComponent(start)).filter((key) => readChatDraft(key))
+      .map((key) => decodeURIComponent(key.slice(mine.length)).slice(start.length));
+  } catch { return []; }
+}
+
 // Whose drafts this tab may write ("<prefix><org>:<user>:"): set when /me confirms a
 // session, null once it is over. A save still pending for anyone else is refused.
 let owner: string | null = null;

@@ -345,8 +345,11 @@ test('a plan step leaves the review gate once its creator loses a room of its pl
   const { executeToolCall } = await import('../src/lib/agent-context.js');
   const activity = async () => JSON.stringify((await executeToolCall('get_agent_activity', { limit: 100 }, orgId, ids.mia, undefined, employee)).result);
   assert.ok((await activity()).includes(byEmployee), 'in the employee activity she reads while she has both rooms');
-  assert.ok(JSON.stringify((await executeToolCall('get_agent_activity', { limit: 100 }, orgId, peer, undefined, employee)).result).includes(byEmployee),
-    'in the activity another member reads through the employee while Mia has both rooms');
+  // Another member does not see a step of her plan, by themselves or through the employee they share.
+  for (const through of [undefined, employee]) {
+    assert.ok(!JSON.stringify((await executeToolCall('get_agent_activity', { limit: 100 }, orgId, peer, undefined, through)).result).includes(byEmployee),
+      `another member while Mia has both rooms, ${through ? 'through the employee' : 'by themselves'}`);
+  }
   // The employee's own pending-work queues (fetch_unread, poll_pending_work).
   const { fetchUnread } = await import('../src/lib/mcp-tools/messages.js');
   const { pollPendingWork } = await import('../src/lib/mcp-tools/cooperative.js');

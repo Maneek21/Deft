@@ -1,7 +1,8 @@
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, users } from '@deft/db/schema';
+import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm';
+import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
+import { againAfterDeadlock } from '../../lib/deadlock.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { getIO } from '../../socket.js';
 import type { JobData } from '../types.js';
@@ -12,55 +13,87 @@ import {
   toMessageAttachment,
 } from '../../lib/message-attachments.js';
 import { notADriveFileSql } from '../../lib/drive-file-guards.js';
+import { releaseScheduledMessageAttachments } from '../../lib/scheduled-message-cancel.js';
+import { holdSenderMembership, tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
 
 type ScheduledMessageJobData = {
   scheduledId?: unknown;
 };
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Whether the message is more than an hour late, by the database's clock. The column holds UTC without a zone. */
+const tooLate = sql<boolean>`clock_timestamp() > (${scheduledMessages.scheduled_for} + interval '1 hour') AT TIME ZONE 'UTC'`;
+
+/**
+ * Whether the sender may still post in the room, held until the transaction ends: a removal or an archiving at the same
+ * moment is ordered before this (nothing is sent) or after the commit. The locks are taken as a removal takes them:
+ * account, membership, seat, room (lib/membership-guard.ts, routes/spaces.ts). The room is held as strongly as the
+ * message insert needs it, so messages for one room wait for each other here.
+ */
+async function holdSenderPlace(tx: Tx, scheduled: typeof scheduledMessages.$inferSelect): Promise<boolean> {
+  const { org_id, user_id, space_id } = scheduled;
+  if (!(await holdSenderMembership(tx, scheduled))) return false;
+  const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
+    .where(and(eq(spaceMembers.space_id, space_id), eq(spaceMembers.user_id, user_id))).for('share');
+  if (!seat) return false;
+  const [room] = await tx.select({ id: spaces.id }).from(spaces)
+    .where(and(eq(spaces.id, space_id), eq(spaces.org_id, org_id), eq(spaces.is_archived, false))).for('update');
+  return Boolean(room);
+}
+
+/** What the same person planned for the same room before this message and is not sent yet, in order. */
+async function plannedBefore(scheduledId: string): Promise<string[]> {
+  const { rows } = await db.execute(sql`
+    SELECT earlier.id FROM scheduled_messages own
+    JOIN scheduled_messages earlier
+      ON earlier.org_id = own.org_id AND earlier.user_id = own.user_id AND earlier.space_id = own.space_id
+      AND earlier.status = 'pending'
+      AND (earlier.scheduled_for, earlier.created_at, earlier.id) < (own.scheduled_for, own.created_at, own.id)
+    WHERE own.id = ${scheduledId} AND own.status = 'pending'
+    ORDER BY earlier.scheduled_for, earlier.created_at, earlier.id`);
+  return (rows as Array<{ id: string }>).map((row) => row.id);
+}
+
+/**
+ * Sends one scheduled message, after those the same person planned earlier for the same room. An earlier one that
+ * cannot be sent now does not hold it up: its own job tries it again.
+ */
+export async function sendScheduledMessage(scheduledId: string): Promise<boolean> {
+  for (const earlierId of await plannedBefore(scheduledId)) {
+    await sendOne(earlierId).catch(() => console.warn('[scheduled-message] an earlier message was not sent yet'));
+  }
+  return sendOne(scheduledId);
+}
 
 /**
  * Sends one scheduled message exactly once at the database layer.
  *
  * The pending -> sending claim, message insert, and sent transition share one
  * transaction. A crash rolls the claim back; a retry after commit observes the
- * terminal status and becomes a no-op. Socket delivery remains best-effort —
- * clients recover the committed message through the normal history fetch.
+ * terminal status and becomes a no-op. A message more than an hour late is
+ * called off in that same transaction, with the notice to its sender. Socket
+ * delivery remains best-effort — clients recover the committed message through
+ * the normal history fetch.
+ * A transaction ended by a deadlock runs again here, within the same try of the job.
  */
-export async function sendScheduledMessage(scheduledId: string): Promise<boolean> {
-  const result = await db.transaction(async (tx) => {
-    const [scheduled] = await tx
+async function sendOne(scheduledId: string): Promise<boolean> {
+  const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const [claimed] = await tx
       .update(scheduledMessages)
       .set({ status: 'sending' })
       .where(and(
         eq(scheduledMessages.id, scheduledId),
         eq(scheduledMessages.status, 'pending'),
       ))
-      .returning();
+      .returning({ ...getTableColumns(scheduledMessages), late: tooLate });
 
-    if (!scheduled) return null;
+    if (!claimed) return null;
+    const { late, ...scheduled } = claimed;
 
-    // Permission revocation is an immediate boundary. Lock the current space,
-    // space-membership, and active org-membership rows so a concurrent removal
-    // is ordered either before this check (delivery is cancelled) or after the
-    // message transaction commits.
-    const accessResult = await tx.execute(sql`
-      SELECT 1
-      FROM space_members AS sm
-      INNER JOIN spaces AS s
-        ON s.id = sm.space_id
-      INNER JOIN org_members AS om
-        ON om.org_id = s.org_id
-       AND om.user_id = sm.user_id
-      WHERE sm.space_id = ${scheduled.space_id}
-        AND sm.user_id = ${scheduled.user_id}
-        AND s.org_id = ${scheduled.org_id}
-        AND s.is_archived = false
-        AND om.is_active = true
-      LIMIT 1
-      FOR SHARE OF sm, s, om
-    `);
-    const accessRows = (accessResult as { rows?: unknown[] }).rows
-      ?? (Array.isArray(accessResult) ? accessResult : []);
-    if (accessRows.length === 0) {
+    if (late || !(await holdSenderPlace(tx, scheduled))) {
+      // Who left the workspace is not told.
+      const tells = await holdSenderMembership(tx, scheduled);
       await tx
         .update(scheduledMessages)
         .set({ status: 'cancelled' })
@@ -68,7 +101,10 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
           eq(scheduledMessages.id, scheduledId),
           eq(scheduledMessages.status, 'sending'),
         ));
-      return null;
+      await releaseScheduledMessageAttachments(tx, {
+        orgId: scheduled.org_id, userId: scheduled.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(scheduled.content))),
+      });
+      return { showNotice: tells ? await tellUnsentScheduledMessage(tx, scheduled) : null };
     }
 
     const [message] = await tx
@@ -133,9 +169,13 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
       userId: scheduled.user_id,
       attachments: messageAttachments,
     };
-  });
+  }));
 
   if (!result) return false;
+  if ('showNotice' in result) {
+    result.showNotice?.();
+    return false;
+  }
 
   // Read again with files, as routes/messages.ts does: their pictures' sizes come with them.
   const attachments = result.attachments.length === 0 ? []

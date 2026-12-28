@@ -15,7 +15,7 @@ export function logId(value: unknown): string {
 const JOB_NAMES = new Set([
   'agent-reply', 'defty-document-notice', 'observe-chat-message', 'task-extract', 'cross-reference',
   'native-mention-reconcile', 'native-mention-publish', 'native-mention-deliver',
-  'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
+  'wiki-page-notices', 'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
   'blocked-alert', 'duplicate-detect', 'clip-process', 'agent-employee-message', 'agent-delivery-line',
   'agent-employee-task', 'plan-executor', 'agent-employee-trigger', 'employee-trigger',
   'workflow-execute', 'task-status-effects', 'task-rule-web-send', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
@@ -25,9 +25,9 @@ const JOB_NAMES = new Set([
   'manager-pulse', 'burnout-detect', 'weekly-digest', 'wiki-lint', 'agent-daily-reset',
   'reminder-fire', 'event-reminder-fire', 'event-reminder-zone', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
-  'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention',
+  'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention', 'old-records-retention',
   'app-integration-notification',
-  'attention-delivery', 'notification-attention-sync', 'message-alerts', 'missed-mail',
+  'attention-delivery', 'attention-wake', 'notification-attention-sync', 'message-alerts', 'missed-mail',
 ]);
 
 export function logJobName(value: unknown): string {
@@ -79,6 +79,8 @@ const STARTUP_HINTS: ReadonlyArray<readonly [string, string]> = [
   ['DEFT_SETUP_TOKEN_SHA256 must be', 'Invalid DEFT_SETUP_TOKEN_SHA256: use a SHA-256 hash in 64 lowercase hex characters.'],
   ['DEFT_SETUP_TOKEN_EXPIRES_AT must be', 'Invalid DEFT_SETUP_TOKEN_EXPIRES_AT: use a real ISO 8601 timestamp with a zone.'],
   ['DEFT_SETUP_TOKEN_EXPIRES_AT is required', 'DEFT_SETUP_TOKEN_EXPIRES_AT is required when DEFT_SETUP_TOKEN_SHA256 is set.'],
+  ['DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS must be', 'Invalid DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS: use a whole number of seconds from 30 to 86400, or leave it unset.'],
+  ['DEFT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS must be', 'Invalid DEFT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS: use a whole number of seconds from 1 to 3600, or leave it unset.'],
   ['Hosted mode needs a usable seat statement setup:', 'Invalid hosted seat setup: check DEFT_CELL_ID, DEFT_SEAT_PUBLIC_KEYS, DEFT_SEAT_STATEMENT_URL, DEFT_SEAT_FETCH_TOKEN and DEFT_HOSTED_SEATS_URL.'],
 ];
 

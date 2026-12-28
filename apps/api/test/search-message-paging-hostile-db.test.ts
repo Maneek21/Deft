@@ -274,7 +274,7 @@ test('first page: at most 10; messages_next_cursor is null at exactly 10, a curs
 
   // Each message carries what it carried before and its sender's kind (170), and nothing about the cursor.
   const [first] = r11.body.messages;
-  assert.deepEqual(Object.keys(first).sort(), ['content', 'created_at', 'id', 'space_id', 'space_name', 'user_kind', 'user_name']);
+  assert.deepEqual(Object.keys(first).sort(), ['content', 'created_at', 'id', 'space_id', 'space_label', 'space_name', 'space_type', 'user_kind', 'user_name']);
   assert.ok(!Number.isNaN(Date.parse(first.created_at)));
   assert.equal(first.user_name, 'Ben Ortiz');
   assert.equal(first.user_kind, 'human');

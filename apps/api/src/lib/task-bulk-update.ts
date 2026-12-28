@@ -7,15 +7,16 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
-  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
 import { startTaskRules, type TaskRuleChange } from './task-rules.js';
+import { changeOrderSchema, orderedThings, taskChangeOrder, type ChangeOrder } from './task-change-order.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
+import { holdAccount, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -41,6 +42,9 @@ export const bulkTaskUpdateSchema = z.object({
     message: 'At least one update is required',
   }),
 });
+
+/** The same from the web, which also says when the change was made. */
+export const orderedBulkTaskUpdateSchema = bulkTaskUpdateSchema.extend({ order: changeOrderSchema.optional() });
 
 export type BulkTaskUpdateInput = z.infer<typeof bulkTaskUpdateSchema>;
 
@@ -69,14 +73,14 @@ function parseDate(value: string | null | undefined): Date | null | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTaskActor) {
+export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTaskActor, order?: ChangeOrder) {
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
     throw new BulkTaskUpdateError(parsed.error.issues[0]?.message ?? 'Invalid bulk update', 'VALIDATION_ERROR');
   }
   const taskIds = [...new Set(parsed.data.task_ids)];
   const updates = parsed.data.updates;
-  const targetTasks = await db.select({
+  let targetTasks = await db.select({
     id: tasks.id,
     project_id: tasks.project_id,
     status: tasks.status,
@@ -103,6 +107,16 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
   if (targetTasks.some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
 
+  const things = order ? orderedThings(updates) : [];
+  const changesLabels = Boolean(updates.add_label_ids?.length || updates.remove_label_ids?.length);
+  /** The fields of a task of which this person made something later: they are left out there. */
+  const laterOf = (id: string): ReadonlySet<string> => (order ? taskChangeOrder.later(actor, order, id, things) : new Set());
+  const nothingLeft = (left: ReadonlySet<string>) => things.length > 0 && !changesLabels && left.size === things.length;
+  let leftOut = new Map(targetTasks.map((task) => [task.id, laterOf(task.id)]));
+  targetTasks = targetTasks.filter((task) => !nothingLeft(leftOut.get(task.id)!));
+  /** Whether a field is changed in this task. */
+  const changes = (id: string, field: keyof typeof updates) => updates[field] !== undefined && !leftOut.get(id)?.has(field);
+
   const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {
@@ -126,7 +140,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.status) {
     for (const task of targetTasks) {
       if (!statusConfigs.has(task.project_id)) statusConfigs.set(task.project_id, await getProjectResolvedConfig(task.project_id));
-      if (!isValidTransition(task.status, updates.status, statusConfigs.get(task.project_id)!)) {
+      if (changes(task.id, 'status') && !isValidTransition(task.status, updates.status, statusConfigs.get(task.project_id)!)) {
         throw new BulkTaskUpdateError(
           `Cannot move every selected task to ${updates.status}`,
           'INVALID_STATUS_TRANSITION',
@@ -200,7 +214,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
 
   const updatedIds = [...changedIds];
-  if (!updatedIds.length) return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
+  // With its place in the order, what the tasks hold is asked with their rows locked.
+  if (!updatedIds.length && (!order || !targetTasks.length)) return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
 
   const updateData: Partial<typeof tasks.$inferInsert> = { updated_at: new Date() };
   if (updates.status !== undefined) updateData.status = updates.status;
@@ -209,6 +224,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.due_date !== undefined) updateData.due_date = nextDueDate ?? null;
   if (updates.start_date !== undefined) updateData.start_date = nextStartDate ?? null;
   if (updates.estimation !== undefined) updateData.estimation = updates.estimation;
+  const updateDataFor = (left: Iterable<string>) => {
+    const data: Record<string, unknown> = { ...updateData };
+    for (const field of left) delete data[field];
+    return data as typeof updateData;
+  };
 
   const assignmentRevisionByTaskId = new Map<string, string>();
   type LockedBulkTaskRow = {
@@ -224,13 +244,15 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let actualAssigneeChangedTasks: typeof targetTasks = [];
   let actualAssigneeChangedIds = new Set<string>();
   let finalActivityRows: Array<typeof taskActivity.$inferInsert> = [];
+  /** The next ones of repeating tasks this finished. */
+  const nextTasks: Array<{ id: string; project_id: string }> = [];
   let finalUpdatedIds: string[] = [];
   const committedUpdatedIds = new Set<string>();
   const committedAssigneeChangedIds = new Set<string>();
 
+  let endTurn: (() => void) | undefined;
   await db.transaction(async (tx) => {
-    // The account before the tasks, as someone's removal holds them (membership-guard.ts).
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
+    await holdAccount(tx, actor.userId);
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
@@ -256,14 +278,22 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       ))
       .orderBy(tasks.id);
     const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-      ? await (lockQuery as { for: (mode: 'update') => Promise<LockedBulkTaskRow[]> }).for('update')
+      // The next repeating tasks wait for their project below, and whoever holds that may be adding a subtask here.
+      ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
+        .for(isRecurrenceTerminalStatus(updates.status) && targetTasks.some((task) => task.recurrence) ? 'no key update' : 'update')
       : await lockQuery;
-    liveById = new Map(lockedRows.map((row) => [row.id, row]));
+    if (order) endTurn = await taskChangeOrder.turn(lockedRows.map((row) => row.id));
+    // One that was closed to this person meanwhile, or all of them once they are removed, is as one that is not there.
+    const open = await tasksStillOpen(tx, actor.orgId, actor.userId, lockedRows.map((row) => row.id));
+    if ([...open.values()].some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
+    // Asked again: something later may have been saved while this one waited.
+    leftOut = new Map(lockedRows.map((row) => [row.id, laterOf(row.id)]));
+    liveById = new Map(lockedRows.filter((row) => open.has(row.id) && !nothingLeft(leftOut.get(row.id)!)).map((row) => [row.id, row]));
 
     if (updates.status !== undefined) {
       for (const task of targetTasks) {
         const live = liveById.get(task.id);
-        if (!live) continue;
+        if (!live || !changes(task.id, 'status')) continue;
         const liveStatus = live.status ?? task.status;
         if (liveStatus !== updates.status && !isValidTransition(liveStatus, updates.status, statusConfigs.get(task.project_id)!)) {
           throw new BulkTaskUpdateError(
@@ -277,7 +307,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     actualAssigneeChangedTasks = updates.assignee_id !== undefined
       ? targetTasks.filter((task) => {
         const live = liveById.get(task.id);
-        if (!live) return false;
+        if (!live || !changes(task.id, 'assignee_id')) return false;
         const liveAssignee = 'assignee_id' in live ? live.assignee_id : task.assignee_id;
         return liveAssignee !== nextAssigneeId;
       })
@@ -310,23 +340,23 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
           acting_agent_employee_id: actor.agentEmployeeId ?? null,
         });
       };
-      if (updates.status !== undefined && updates.status !== liveStatus) {
-        pushLive('status_changed', 'status', liveStatus, updates.status);
+      if (changes(task.id, 'status') && updates.status !== liveStatus) {
+        pushLive('status_changed', 'status', liveStatus, updates.status!);
       }
-      if (updates.priority !== undefined && updates.priority !== livePriority) {
-        pushLive('priority_changed', 'priority', livePriority, updates.priority);
+      if (changes(task.id, 'priority') && updates.priority !== livePriority) {
+        pushLive('priority_changed', 'priority', livePriority, updates.priority!);
       }
-      if (updates.assignee_id !== undefined && nextAssigneeId !== liveAssigneeId) {
+      if (changes(task.id, 'assignee_id') && nextAssigneeId !== liveAssigneeId) {
         pushLive('assigned', 'assignee_id', liveAssigneeId, nextAssigneeId ?? null);
       }
-      if (updates.due_date !== undefined && !sameDate(liveDueDate ?? null, nextDueDate)) {
+      if (changes(task.id, 'due_date') && !sameDate(liveDueDate ?? null, nextDueDate)) {
         pushLive('due_date_changed', 'due_date', liveDueDate?.toISOString() ?? null, nextDueDate?.toISOString() ?? null);
       }
-      if (updates.start_date !== undefined && !sameDate(liveStartDate ?? null, nextStartDate)) {
+      if (changes(task.id, 'start_date') && !sameDate(liveStartDate ?? null, nextStartDate)) {
         pushLive('start_date_changed', 'start_date', liveStartDate?.toISOString() ?? null, nextStartDate?.toISOString() ?? null);
       }
-      if (updates.estimation !== undefined && updates.estimation !== liveEstimation) {
-        pushLive('estimation_changed', 'estimation', liveEstimation ?? null, updates.estimation);
+      if (changes(task.id, 'estimation') && updates.estimation !== liveEstimation) {
+        pushLive('estimation_changed', 'estimation', liveEstimation ?? null, updates.estimation ?? null);
       }
     }
     for (const row of activityRows) {
@@ -343,13 +373,19 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         .filter((row) => row.field !== 'labels' && !actualAssigneeChangedIds.has(row.task_id))
         .map((row) => row.task_id),
     )];
-    if (nonAssigneeCanonicalIds.length) {
-      const nonAssigneeUpdate = { ...updateData };
+    // Those that leave out the same fields are written together.
+    const alike = new Map<string, string[]>();
+    for (const id of nonAssigneeCanonicalIds) {
+      const left = JSON.stringify([...leftOut.get(id) ?? []]);
+      alike.set(left, [...alike.get(left) ?? [], id]);
+    }
+    for (const [left, ids] of alike) {
+      const nonAssigneeUpdate = updateDataFor(JSON.parse(left) as string[]);
       delete nonAssigneeUpdate.assignee_id;
       const updatedRows = await tx.update(tasks)
         .set(nonAssigneeUpdate)
         .where(and(
-          inArray(tasks.id, nonAssigneeCanonicalIds),
+          inArray(tasks.id, ids),
           eq(tasks.org_id, actor.orgId),
           eq(tasks.is_deleted, false),
         ))
@@ -364,7 +400,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       // never reverted, and guard against concurrent deletion.
       const [updatedRow] = await tx.update(tasks)
         .set({
-          ...updateData,
+          ...updateDataFor(leftOut.get(task.id) ?? []),
           metadata: buildTaskAssignmentRevisionMetadataSql(revisionId),
         })
         .where(and(
@@ -417,7 +453,28 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
           : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
     });
-  });
+    // Finishing repeating tasks and making the next ones: all, or none. Project by project, so that two of these never
+    // wait for each other.
+    if (isRecurrenceTerminalStatus(updates.status)) {
+      for (const task of [...targetTasks].sort((a, b) => (a.project_id < b.project_id ? -1 : a.project_id > b.project_id ? 1 : 0))) {
+        if (!committedUpdatedIds.has(task.id)) continue;
+        const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
+        if (task.recurrence && changes(task.id, 'status') && liveStatusBeforeUpdate !== updates.status) {
+          const next = await spawnNextRecurringTaskIfNeeded({
+            task,
+            nextStatus: updates.status,
+            actorUserId: actor.userId,
+            finishedBy: by,
+          }, tx);
+          if (next?.nextTaskId) nextTasks.push({ id: next.nextTaskId, project_id: task.project_id });
+        }
+      }
+    }
+  }).then(() => {
+    if (order) for (const id of liveById.keys()) taskChangeOrder.note(actor, order, id, things);
+  }).finally(() => endTurn?.());
+
+  for (const task of nextTasks) emitOrgTaskEvent(actor.orgId, 'task:created', task);
 
   if (!finalUpdatedIds.length) {
     return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
@@ -436,21 +493,6 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       });
       const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
       if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
-    }
-  }
-
-  if (isRecurrenceTerminalStatus(updates.status)) {
-    for (const task of targetTasks) {
-      if (!committedUpdatedIds.has(task.id)) continue;
-      const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
-      if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
-        await spawnNextRecurringTaskIfNeeded({
-          task,
-          nextStatus: updates.status,
-          actorUserId: actor.userId,
-          finishedBy: by,
-        });
-      }
     }
   }
 

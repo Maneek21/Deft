@@ -17,6 +17,7 @@ import {
   Link2,
   Lock,
   MessageSquare,
+  Pencil,
   Plus,
   Search,
   Shield,
@@ -29,6 +30,7 @@ import {
 import { api } from '@/lib/api';
 import { bringIntoView, read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
+import { NamingForm } from '@/components/naming-form';
 import { priorityVisual } from '@/lib/task-visuals';
 import { useAuth } from '@/lib/auth-context';
 import { dueDateAsLocalDay } from '@/lib/due-date';
@@ -173,7 +175,7 @@ const TEAM_ROLES = ['lead', 'member', 'viewer'] as const;
 /** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
 type Lookup = 'loading' | 'ok' | { refused: boolean };
 
-const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: string; rows: (data: any) => any[]; option: (row: any) => ResourceOption }> = {
+const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: string; pageSize?: number; rows: (data: any) => any[]; option: (row: any) => ResourceOption }> = {
   project: {
     url: '/api/projects',
     rows: (data) => (Array.isArray(data) ? data : data.projects ?? []),
@@ -186,6 +188,8 @@ const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: 
   },
   wiki_page: {
     url: '/api/wiki?limit=100',
+    // Knowledge answers this many at a time; the picker asks on until it has them all.
+    pageSize: 100,
     rows: (data) => (Array.isArray(data) ? data : data.pages ?? data.items ?? []),
     option: (row) => ({ id: row.id, label: row.title || row.name || row.slug, hint: row.kind || row.slug }),
   },
@@ -330,6 +334,7 @@ export default function TeamsSettingsPage() {
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState('');
   const [workingKey, setWorkingKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [archiveConfirm, setArchiveConfirm] = useState<'archive' | 'restore' | null>(null);
   const [resourceOptions, setResourceOptions] = useState<Record<string, ResourceOption[]>>({});
   const [memberForm, setMemberForm] = useState<{ user_id: string; role: (typeof TEAM_ROLES)[number] }>({ user_id: '', role: 'member' });
@@ -388,9 +393,18 @@ export default function TeamsSettingsPage() {
   async function loadResource(type: (typeof LINKABLE_RESOURCE_TYPES)[number]) {
     const source = RESOURCE_SOURCES[type];
     setResourceLookups((prev) => ({ ...prev, [type]: 'loading' }));
-    const answer = await read<any>(api.get(source.url));
+    const rows = new Map<string, any>();
+    let answer = await read<any>(api.get(source.url));
+    for (let page = 2; answer.ok; page++) {
+      const batch = source.rows(answer.data);
+      const known = rows.size;
+      for (const row of batch) rows.set(row.id, row);
+      // The end: a page that is not full, or one that brings nothing new.
+      if (!source.pageSize || batch.length < source.pageSize || rows.size === known) break;
+      answer = await read<any>(api.get(`${source.url}&page=${page}`));
+    }
     if (answer.ok) {
-      const options = source.rows(answer.data).map(source.option).filter((row) => row.id && row.label);
+      const options = [...rows.values()].map(source.option).filter((row) => row.id && row.label);
       setResourceOptions((prev) => ({ ...prev, [type]: options }));
     }
     setResourceLookups((prev) => ({ ...prev, [type]: answer.ok ? 'ok' : { refused: answer.refused } }));
@@ -433,6 +447,7 @@ export default function TeamsSettingsPage() {
   }, [showArchived]);
 
   useEffect(() => {
+    setEditing(false);
     loadTeamDetail(selectedId);
   }, [selectedId]);
 
@@ -595,6 +610,14 @@ export default function TeamsSettingsPage() {
     } finally {
       setWorkingKey(null);
     }
+  }
+
+  async function handleEditTeam(teamId: string, changes: object): Promise<string | null> {
+    const saved = await read<Team>(api.patch(`/api/teams/${teamId}`, changes));
+    if (!saved.ok) return saved.reason;
+    if (chosenTeam.current === teamId) setEditing(false);
+    await Promise.all([loadTeamDetail(teamId), loadTeams()]);
+    return null;
   }
 
   async function handleArchiveSelectedTeam(isArchived: boolean) {
@@ -826,6 +849,11 @@ export default function TeamsSettingsPage() {
                     </div>
                     <div className="min-w-0 flex flex-col gap-2 sm:w-[320px] sm:max-w-full">
                       {canManageSelectedTeam && (
+                        <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)} className="deft-btn deft-btn-secondary">
+                          <Pencil size={14} /> Edit team
+                        </button>
+                      )}
+                      {canManageSelectedTeam && (
                         archiveConfirm === (detail.team.is_archived ? 'restore' : 'archive') ? (
                           <div
                             className="rounded-md p-2"
@@ -877,6 +905,16 @@ export default function TeamsSettingsPage() {
                       </div>
                     </div>
                   </div>
+                  {editing && canManageSelectedTeam && (
+                    <div className="mt-4 border-t border-[var(--ghost-border)] pt-4">
+                      <NamingForm
+                        label={`Edit ${detail.team.name}`}
+                        initial={detail.team}
+                        onSave={(changes) => handleEditTeam(detail.team.id, changes)}
+                        onCancel={() => setEditing(false)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {figuresFailed && (

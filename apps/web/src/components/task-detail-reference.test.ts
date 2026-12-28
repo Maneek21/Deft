@@ -7,11 +7,11 @@ import React from 'react';
 import { branchNameKey } from './copy-branch-name-button';
 import { RecordKey } from './record-key';
 
-// Exercise the header and its clipboard handler without mounting the task editor.
+// Exercise the header and its copy handler without mounting the task editor.
 const source = readFileSync(new URL('./task-detail.tsx', import.meta.url), 'utf8');
 const prefix = source.match(/const taskPrefix = [^;]+;/)?.[0] ?? '';
 const title = source.match(/!hidePrefixIds && \(\s*(<RecordKey\b[^]*?\/>)/)?.[1];
-const copy = source.match(/(const url = [^;]+;\s*navigator\.clipboard\.writeText\(url\);)/)?.[1];
+const copy = source.match(/(const url = [^;]+;\s*void copyOrShow\(url\);)/)?.[1];
 assert.ok(title && copy);
 const script = ts.transpileModule(`${prefix}\n${copy}\n(${title})`, {
   compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
@@ -22,7 +22,7 @@ function taskReference(project_prefix: string) {
   const label = vm.runInNewContext(script, {
     React, branchNameKey, RecordKey, projectPrefix: 'REF', task: { project_prefix, number: 42 },
     window: { location: { origin: 'https://workspace.test' } },
-    navigator: { clipboard: { writeText: (url: string) => { link = url; } } },
+    copyOrShow: (url: string) => { link = url; },
   });
   assert.equal(label.type, RecordKey);
   return { title: label.props.value, link };

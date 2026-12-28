@@ -764,7 +764,7 @@ test('importing a zip: an answer without the lists of an older server still show
       if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
       return method === 'POST' && p === '/api/documents/import' ? { status: 201, body: { import: report } } : undefined;
     });
-    await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refused'); } } })`);
+    await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refused'); } } }); document.execCommand = () => false;`);
     await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
     await tab.getByRole('button', { name: 'Import', exact: true }).click();
     await tab.getByText(summary, { exact: true }).waitFor({ timeout: 5_000 });

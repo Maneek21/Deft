@@ -52,7 +52,7 @@ export type { VersionKind } from '@/lib/version-labels';
 export { versionLabel } from '@/lib/version-labels';
 
 export type VersionSummary = {
-  id: string; kind: VersionKind; name: string | null; title: string | null; created_by: string | null; agent_user_id: string | null;
+  id: string; kind: VersionKind; name: string | null; title: string | null; created_by: string | null; agent_user_id: string | null; app_name?: string | null;
   created_at: string; size_bytes: number;
 };
 type VersionPage = { versions: VersionSummary[]; next_before: string | null; history_over_limit?: boolean };

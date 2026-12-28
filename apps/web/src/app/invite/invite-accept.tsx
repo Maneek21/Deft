@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { beginSignIn } from '@/lib/browser-push';
 import { endAppSession } from '@/lib/deft-app-bridge';
 import { keepReturnAddress } from '@/lib/return-address';
 import { clearSessionLocalData } from '@/lib/session-local-data';
@@ -149,6 +150,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         return;
       }
       // A new person's session: whoever used this tab before leaves no kept drafts or colour, even if /me then fails.
+      beginSignIn(data.accessToken);
       clearSessionLocalData();
       api.setTokens(data.accessToken, data.refreshToken);
       await refreshUser();

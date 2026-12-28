@@ -44,6 +44,7 @@ import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   bulkCreateHistoryParamsForRow,
   hasHumanMcpBulkProvenance,
@@ -59,7 +60,7 @@ import { DOCUMENT_EDIT_ACTION, syncSuggestionWithAction } from './document-sugge
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { markWorkIntentConvertedForAction, markWorkIntentFailedForAction } from './work-intents.js';
 import { forcedApprovalFailure } from './test-failure-switches.js';
-import { isTerminalRefusalResult, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
+import { isTerminalRefusalResult, TERMINAL_REFUSAL_RESULT, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
 import { CONNECTED_TOOL_UNAVAILABLE_ERROR } from './connected-tool-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
@@ -487,13 +488,16 @@ export async function executeClaimedApproval(
     // Idempotency keys are single-use terminal claims. A failed approved edge
     // mutation is never reopened after the executor scrubbed its raw key.
     // A typed wiki proposal refusal keeps its code, so a replay can name it.
+    // Any other final refusal keeps the mark alone, so a plan does not run the step again.
+    const finalRefusal = isTerminalRefusalResult(execResult.result) || error === CONNECTED_TOOL_UNAVAILABLE_ERROR;
     const refusal = wikiProposalRefusalCode(row.action, execResult.result, error);
     const [written] = await db
       .update(agentActions)
       .set({
         result: refusal
           ? wikiProposalRefusal(refusal)
-          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null : null,
+          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null
+            : finalRefusal ? TERMINAL_REFUSAL_RESULT : null,
         error,
         executed_at: new Date(),
       })
@@ -629,7 +633,10 @@ export async function recoverInterruptedApproval(
   if (!token) return { kind: 'raced' };
   // DFX3: an interrupted approval whose requester has since lost a room it
   // came from (or its plan's room) is settled as failed, never run again.
-  const next = receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
+  // So is a step of a plan whose maker may not give the agent work any longer.
+  const stillGiven = !row.plan_id || !row.agent_employee_id
+    || await personMayGiveAgentWork(row.org_id, row.user_id, row.agent_employee_id);
+  const next = stillGiven && receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
     ? await takeOverWhileRoomsKept(row, token)
     : 'room_lost';
   if (next !== 'room_lost') {

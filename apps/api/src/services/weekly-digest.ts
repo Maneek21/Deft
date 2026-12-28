@@ -11,10 +11,11 @@ import {
   users,
   projects,
 } from '@deft/db/schema';
-import { eq, and, gte, sql, desc } from 'drizzle-orm';
+import { eq, and, gte, inArray, sql, desc } from 'drizzle-orm';
 import { velocityCalculator, workloadAnalyzer } from './team-analytics.js';
 import { calendarDayInZone, getOrgTimezone, overdueSql } from '../lib/task-dates.js';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
+import { decisionState } from '../lib/wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export async function generateWeeklyDigest(
@@ -84,6 +85,8 @@ export async function generateWeeklyDigest(
   const weekDecisions = await db
     .select({
       decision_text: wikiPages.title,
+      type: wikiPages.type,
+      tags: wikiPages.tags,
       decided_by_name: users.name,
     })
     .from(wikiPages)
@@ -101,15 +104,20 @@ export async function generateWeeklyDigest(
     .orderBy(desc(wikiPages.created_at))
     .limit(10);
 
-  // 6. Blockers — open/resolved nudges
+  // 6. Blockers: the tasks that are stalled or overdue now. A task still so is
+  // nudged again every day by the hourly check, so it is counted once.
   const [openBlockersRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count: sql<number>`count(DISTINCT ${agentNudges.task_id})::int` })
     .from(agentNudges)
     .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
     .where(
       and(
         eq(agentNudges.org_id, orgId),
         eq(agentNudges.is_dismissed, false),
+        inArray(agentNudges.nudge_type, ['stalled', 'overdue']),
+        gte(agentNudges.created_at, new Date(Date.now() - 26 * 60 * 60 * 1000)),
+        eq(tasks.is_deleted, false),
+        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         // A nudge about a restricted task is not counted (lib/task-visibility.ts).
         unrestrictedTaskCondition(),
       ),
@@ -192,6 +200,7 @@ export async function generateWeeklyDigest(
     decisions: weekDecisions.map((d) => ({
       decision: d.decision_text,
       by: d.decided_by_name,
+      ...decisionState(d),
     })),
     blockers: {
       open: openBlockers,
@@ -275,7 +284,7 @@ function generateFallbackDigest(data: any): string {
   if (data.decisions.length > 0) {
     lines.push('### Decisions');
     for (const d of data.decisions.slice(0, 5)) {
-      lines.push(`- ${d.decision} (by ${d.by ?? 'agent'})`);
+      lines.push(`- ${d.decision} (by ${d.by ?? 'agent'}${d.is_reversed ? ', reversed' : ''})`);
     }
     lines.push('');
   }

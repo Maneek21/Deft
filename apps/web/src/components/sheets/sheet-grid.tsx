@@ -92,6 +92,23 @@ const withIndex = (index: number | undefined) => (range: Range) => {
   return index === undefined || drawn.includes(index) ? drawn : [...drawn, index].sort((a, b) => a - b);
 };
 
+/** What React says when it refuses an update, in development and in production. */
+const REFUSED = /^Maximum update depth exceeded|^Minified React error #185;/;
+
+/**
+ * Takes what was typed. React refuses an update, once, while something else on the page keeps updating, and would then
+ * take the letter out of the field again. The refusal is still reported. `take` may run twice, so it sets and never adds.
+ */
+function takeTyped(take: () => void): void {
+  try {
+    take();
+  } catch (error) {
+    if (!(error instanceof Error && REFUSED.test(error.message))) throw error;
+    take();
+    reportError(error);
+  }
+}
+
 type FormulaPickDrag = {
   startRowId: string;
   startColId: string;
@@ -461,6 +478,11 @@ export function SheetGrid({
     [stopFormulaPick, endTypingInCell, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
   );
 
+  // The page closes with a cell still open for typing (Back, a notice): no blur comes, so the text goes in here.
+  const commitRef = useRef(commitEdit);
+  useLayoutEffect(() => { commitRef.current = commitEdit; });
+  useLayoutEffect(() => () => commitRef.current(false, false), []);
+
   const cancelEdit = useCallback(() => {
     // Synchronous guards prevent the inline input's blur handler from committing the cancelled draft.
     cancellingRef.current = true;
@@ -483,13 +505,15 @@ export function SheetGrid({
       return;
     }
     if (!typedInCellRef.current) {
-      beginEdit('', 'inline');
-      typing.start();
+      takeTyped(() => {
+        beginEdit('', 'inline');
+        typing.start();
+      });
     } else {
       showEditor(cell, typedEnd(cell));
     }
     draftRef.current = text;
-    setDraft(text);
+    takeTyped(() => setDraft(text));
   };
 
   // A cancelled composition that leaves nothing typed leaves the cell as it was.
@@ -898,7 +922,7 @@ export function SheetGrid({
 
       if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
-        if (canWriteSelection()) beginEdit(undefined, 'inline');
+        if (canWriteSelection()) takeTyped(() => beginEdit(undefined, 'inline'));
         return;
       }
       if (e.key === ' ' && activeColMeta?.type === 'checkbox') {
@@ -918,7 +942,7 @@ export function SheetGrid({
         // A digit is left to the browser: the date field that opens has the focus by the time it is written.
         const digit = activeColMeta?.type === 'date' && /^\d$/.test(e.key) ? e.key : null;
         if (digit === null) e.preventDefault();
-        if (canWriteSelection()) beginEdit(digit === null ? e.key : '', 'inline', digit);
+        if (canWriteSelection()) takeTyped(() => beginEdit(digit === null ? e.key : '', 'inline', digit));
       }
     },
     [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, goOnInInput, typing, typedInCellRef],
@@ -1224,7 +1248,8 @@ export function SheetGrid({
               }}
               onFocus={() => { editSourceRef.current = 'inline'; }}
               onChange={(e) => {
-                setDraft(e.target.value);
+                const { value } = e.target;
+                takeTyped(() => setDraft(value));
                 showEditor(e.currentTarget);
               }}
               onKeyDown={(e) => {
@@ -1234,15 +1259,13 @@ export function SheetGrid({
                 if (digit !== null && !e.currentTarget.value && !e.currentTarget.validity.badInput && /^[^\s]$/.test(e.key)) {
                   // This browser did not hand the first digit on: go on as text rather than save another day.
                   e.preventDefault();
-                  setDateAsText(true);
-                  setDraft(digit + e.key);
+                  takeTyped(() => { setDateAsText(true); setDraft(digit + e.key); });
                   return;
                 }
                 if (e.currentTarget.type === 'date' && !e.altKey && !e.ctrlKey && !e.metaKey && beginsWithYear(dateKeysRef.current, e.key)) {
                   e.preventDefault();
                   yearFirstRef.current = true;
-                  setDateAsText(true);
-                  setDraft(dateKeysRef.current + e.key);
+                  takeTyped(() => { setDateAsText(true); setDraft(dateKeysRef.current + e.key); });
                   return;
                 }
                 dateKeysRef.current = typedWith(dateKeysRef.current, e.key);
@@ -1413,8 +1436,8 @@ export function SheetGrid({
         editing={editingHere}
         canEdit={canEdit && activeRowId !== null && activeColId !== null}
         inputRef={formulaBarInputRef}
-        onChange={setDraft}
-        onFocusEdit={() => beginEdit(undefined, 'bar')}
+        onChange={(text) => takeTyped(() => setDraft(text))}
+        onFocusEdit={() => takeTyped(() => beginEdit(undefined, 'bar'))}
         onCommit={commitEdit}
         onCancel={cancelEdit}
       />

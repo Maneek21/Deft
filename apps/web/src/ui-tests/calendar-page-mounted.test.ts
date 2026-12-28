@@ -16,11 +16,13 @@ const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { setUserTimezone } from '@/lib/time';
+import { deliver } from '@/lib/socket';
 import { AuthContext } from '@/lib/auth-context';
 import CalendarPage from ${JSON.stringify(path.join(web, 'src/app/(app)/calendar/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 setUserTimezone(window.__zone);
+window.__deftDeliver = deliver;
 createRoot(document.getElementById('root')).render(createElement('div', { style: { height: '100vh', display: 'flex' } },
   createElement(AuthContext.Provider, { value: { sessionCacheScope: 'mounted-session' } }, createElement(CalendarPage))));`;
 
@@ -248,5 +250,24 @@ test('an hour before midnight is proposed until midnight of the next day', async
 
   await slot.nth(22).click();
   assert.deepEqual(await fields(), ['2026-03-08', '22:00', '2026-03-08', '23:00']);
+  await done();
+});
+
+test('an event moved on another device shows when the page is looked at again, and when the connection is back', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01', { events: [event('call', 'Print call', '2026-03-10T09:00:00.000Z', '2026-03-10T10:00:00.000Z')] });
+  const renamed = (title: string) => page.evaluate((name: string) => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string) => {
+      const answer = before(method, bare);
+      return bare === '/api/calendar' ? { body: { ...answer.body, events: answer.body.events.map((one: object) => ({ ...one, title: name })) } } : answer;
+    };
+  }, title);
+  await page.getByRole('button', { name: /Print call/ }).waitFor();
+  await renamed('Paper call');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('button', { name: /Paper call/ }).waitFor({ timeout: 3_000 });
+  await renamed('Ink call');
+  await page.evaluate(() => { const w = window as any; w.__deftDeliver('disconnect', 'transport close'); w.__deftDeliver('presence:init', []); });
+  await page.getByRole('button', { name: /Ink call/ }).waitFor({ timeout: 3_000 });
   await done();
 });

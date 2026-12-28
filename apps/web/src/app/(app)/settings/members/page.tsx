@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
 import { emailedFrom, INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
@@ -105,6 +106,7 @@ type InviteRow = {
   expires_at: string | null;
   created_at: string | null;
   status: 'pending' | 'accepted' | 'expired';
+  owner_only?: boolean;
 };
 
 type MemberDetail = {
@@ -155,7 +157,7 @@ type OffboardingPreview = {
     groups: Array<{ id: string; name: string; handle: string }>;
     secondary_task_assignments: number;
     /** The agents they own, which pause. */
-    agents?: Array<{ id: string; name: string; owner_only?: boolean }>;
+    agents?: Array<{ id: string; name: string; owner_only?: boolean; personal?: boolean }>;
     active_mcp_tokens: number;
     active_api_keys: number;
     active_channel_keys?: number;
@@ -195,16 +197,18 @@ function endingKeyCount({ revoke_now: keys }: OffboardingPreview): number {
   return keys.active_mcp_tokens + keys.active_api_keys + (keys.active_channel_keys ?? 0);
 }
 
-function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }>, workspaceOwner: boolean): string {
+function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; personal?: boolean }>, workspaceOwner: boolean): string {
   const list = new Intl.ListFormat('en', { type: 'conjunction' });
-  const message = (ownerOnly: boolean) => {
-    const names = agents.filter(agent => Boolean(!workspaceOwner && agent.owner_only) === ownerOnly).map(agent => agent.name);
-    if (!names.length) return '';
-    const them = names.length === 1 ? 'it' : 'them';
-    const next = ownerOnly ? `Only the workspace owner can take ${them} over.` : `You can take ${them} over from the agents list.`;
-    return `${list.format(names)} will pause. ${next}`;
-  };
-  return [message(false), message(true)].filter(Boolean).join(' ');
+  const message = (some: typeof agents, next: (them: string) => string) => (some.length === 0 ? ''
+    : `${list.format(some.map(agent => agent.name))} will pause. ${next(some.length === 1 ? 'it' : 'them')}`);
+  const shared = agents.filter(agent => !agent.personal);
+  const ownerOnly = (agent: { owner_only?: boolean }) => Boolean(!workspaceOwner && agent.owner_only);
+  return [
+    message(shared.filter(agent => !ownerOnly(agent)), them => `You can take ${them} over from the agents list.`),
+    message(shared.filter(ownerOnly), them => `Only the workspace owner can take ${them} over.`),
+    // Nobody takes over somebody's own Claude or Codex.
+    message(agents.filter(agent => agent.personal), them => `You can delete ${them} from the agents list.`),
+  ].filter(Boolean).join(' ');
 }
 
 function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {
@@ -394,6 +398,9 @@ function inviteEmailNote(email: string, emailed?: boolean): string | undefined {
 /** Why an action was refused, beside the button that was pressed: `at` is the person or the invite it was for. */
 type Refusal = { at: string; reason: string; seatsHref?: string | null };
 
+/** The invite form, as the place of a refusal. */
+const INVITE_FORM = 'invite-form';
+
 function RefusalNote({ refusal, at }: { refusal: Refusal | null; at: string }) {
   if (refusal?.at !== at) return null;
   return (
@@ -446,6 +453,8 @@ export default function MembersPage() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState('');
   const [inviteSeatsHref, setInviteSeatsHref] = useState<string | null>(null);
+  /** The open invitation of the address that was just typed, for who may send it again. */
+  const [openInvite, setOpenInvite] = useState<Pick<InviteRow, 'id' | 'email'> | null>(null);
   const [shareLink, setShareLink] = useState<ShareLink | null>(null);
   const [copied, setCopied] = useState(false);
   const [roleDropdown, setRoleDropdown] = useState<string | null>(null);
@@ -504,6 +513,9 @@ export default function MembersPage() {
   const showInviteError = (message: string, seatsHref: string | null = null) => {
     setInviteError(message);
     setInviteSeatsHref(seatsHref);
+    setOpenInvite(null);
+    // What was said about a fresh link was for the address before.
+    setRefusal((current) => (current?.at === INVITE_FORM ? null : current));
   };
 
   // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
@@ -732,6 +744,7 @@ export default function MembersPage() {
           ? INVITE_VALIDATION_GUIDANCE
           : data.error || 'Failed to create invite';
         showInviteError(message, buySeatsHrefForRefusal(data));
+        if (data.code === 'ALREADY_INVITED' && data.invite_id) setOpenInvite({ id: data.invite_id, email: inviteEmail });
         return;
       }
       const { emailed } = emailedFrom(data);
@@ -746,7 +759,7 @@ export default function MembersPage() {
       setShowInvite(false);
       const listed = await fetchDirectory();
       // The list is newest first.
-      const made = listed.find((invite) => invite.status === 'pending' && invite.email.toLowerCase() === inviteEmail.toLowerCase());
+      const made = listed.find((invite) => invite.email.toLowerCase() === inviteEmail.toLowerCase());
       if (made && emailed !== undefined) {
         noteEmailed([{ id: made.id, emailed }]);
         setShareLink((link) => (link && link.url === data.invite_url ? { ...link, inviteId: made.id } : link));
@@ -870,7 +883,8 @@ export default function MembersPage() {
     setRecoveringId(null);
   };
 
-  const handleReissueInvite = async (invite: InviteRow) => {
+  /** `at`: where a refusal is said, when not beside the invitation in the list. */
+  const handleReissueInvite = async (invite: Pick<InviteRow, 'id' | 'email'>, at = invite.id) => {
     setWorkingInviteId(invite.id);
     setShareLink(null);
     setRefusal(null);
@@ -886,9 +900,15 @@ export default function MembersPage() {
         note: inviteEmailNote(invite.email, emailed),
         inviteId: invite.id,
       });
+      if (at === INVITE_FORM) {
+        setInviteEmail('');
+        setInviteRole('member');
+        setShowInvite(false);
+        showInviteError('');
+      }
       await fetchDirectory().catch(() => {});
     } else {
-      setRefusal({ at: invite.id, reason: answer.reason });
+      setRefusal({ at, reason: answer.reason });
     }
     setWorkingInviteId(null);
   };
@@ -915,7 +935,7 @@ export default function MembersPage() {
 
   const copyShareLink = async () => {
     if (!shareLink) return;
-    await navigator.clipboard.writeText(shareLink.url);
+    if (!(await copyOrShow(shareLink.url))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -995,6 +1015,8 @@ export default function MembersPage() {
         {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel
             existingActiveEmails={existingActiveEmails}
+            invites={invites}
+            viewerIsOwner={user?.role === 'owner'}
             seatStatus={seatStatus}
             onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={fetchDirectory}
@@ -1022,13 +1044,24 @@ export default function MembersPage() {
               <div role="alert" className="mb-3 rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
                 {inviteError}
                 <BuySeatsLink href={inviteSeatsHref} />
+                {openInvite && (
+                  <button
+                    type="button"
+                    disabled={workingInviteId === openInvite.id}
+                    onClick={() => handleReissueInvite(openInvite, INVITE_FORM)}
+                    className="deft-btn deft-btn-secondary deft-btn-sm mt-2 flex"
+                  >
+                    <RefreshCw size={12} /> Send the invitation again
+                  </button>
+                )}
+                <RefusalNote refusal={refusal} at={INVITE_FORM} />
               </div>
             )}
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_130px_auto]">
               <input
                 type="email"
                 value={inviteEmail}
-                onChange={e => setInviteEmail(e.target.value)}
+                onChange={e => { setInviteEmail(e.target.value); if (openInvite) showInviteError(''); }}
                 placeholder="name@company.com"
                 className="deft-input min-w-0"
                 required

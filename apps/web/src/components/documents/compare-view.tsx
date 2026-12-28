@@ -117,6 +117,12 @@ export function CompareView({ documentId, scope, from, to, agentsOnly, names }: 
     );
   }
   return (
+    <>
+    {agentsOnly && (
+      <p className="mb-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+        Paragraphs an agent changed, each shown whole. People may have written in them too.
+      </p>
+    )}
     <ol aria-label="Changes" className="flex max-h-[40vh] min-w-0 flex-col overflow-y-auto">
       {data.changes.map((change) => {
         const ops = inlineOps(change);
@@ -139,5 +145,6 @@ export function CompareView({ documentId, scope, from, to, agentsOnly, names }: 
         );
       })}
     </ol>
+    </>
   );
 }

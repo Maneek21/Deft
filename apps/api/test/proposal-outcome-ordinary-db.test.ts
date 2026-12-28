@@ -37,12 +37,15 @@ test('malformed CRM update and valid wiki proposal report the single persisted p
   const resolved = await resolvePendingActionTargets(org, owner, space, [malformed,rawWiki], 'Update the CRM role and append the reviewed ownership sentence to the existing wiki page.');
   assert.equal(resolved.actions.length, 1); assert.equal(resolved.actions[0]!.action, 'module_record_update');
   assert.match(resolved.warnings.join(' '), /placeholder/);
+  const stepNotMade = 'One step could not be carried out. Ask me to try it again.';
   const rejected = await persistAgentReplyWithActions({ orgId: org, userId: owner, agentUserId: agent, spaceId: space,
-    content: 'I drafted 2 related changes for approval.', metadata: { action_graph: { actions: [{ tool: 'module_record_update' }, { tool: 'wiki_write' }] }, proposal_preparation_warnings: resolved.warnings }, pendingActions: resolved.actions });
+    content: `I drafted 2 related changes for approval.\n\n${stepNotMade}`, stepNotMade,
+    metadata: { action_graph: { actions: [{ tool: 'module_record_update' }, { tool: 'wiki_write' }] }, proposal_preparation_warnings: resolved.warnings }, pendingActions: resolved.actions });
   assert.equal(rejected.actions.length, 0);
   assert.match(rejected.message.content, /could not prepare any approval proposals/);
   assert.match(rejected.message.content, /module record update, wiki write/);
   assert.match(rejected.message.content, /placeholder/);
+  assert.equal(rejected.message.content.split(stepNotMade).length, 2, 'a step that was not carried out is still told, once');
   const final = await client.query('SELECT count(*)::int AS count FROM agent_actions WHERE message_id=$1', [rejected.message.id]);
   assert.equal(final.rows[0].count, 0);
   const project = randomUUID(), task = randomUUID();

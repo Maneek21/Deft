@@ -140,7 +140,7 @@ async function submit(text: string, expectation: 'reply' | 'card'): Promise<Call
       }
       return route.abort();
     });
-    await tab.goto('http://127.0.0.1/chat');
+    await tab.goto('http://127.0.0.1/chat?space=space-1&thread=parent-1');
     await tab.evaluate(`localStorage.setItem('deft-access-token', ${JSON.stringify(TOKEN_A)}); localStorage.setItem('deft-refresh-token', ${JSON.stringify(TOKEN_A)});`);
     await tab.addStyleTag({ content: await css() });
     await tab.addScriptTag({ content: await bundle() });

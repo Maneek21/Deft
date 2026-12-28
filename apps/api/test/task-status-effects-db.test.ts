@@ -41,6 +41,7 @@ before(async () => {
     VALUES($1,$2,$3,'Claude',$1,'custom','test',true,true,$4,$5)`, [employee, org, agent, owner, [project]]);
   await c.query('UPDATE users SET agent_employee_id=$1 WHERE id=$2', [employee, agent]);
   await c.query(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'effects','private',$3)`, [space, org, owner]);
+  for (const id of [owner, member]) await c.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), space, id]);
   await c.query(`INSERT INTO project_spaces(id,project_id,space_id) VALUES($1,$2,$3)`, [randomUUID(), project, space]);
   await c.query(`INSERT INTO workflow_rules(id,org_id,name,trigger_type,trigger_config,action_type,action_config,is_active,created_by)
     VALUES($1,$2,'Closed','task.status_changed','{"to_status":"done"}','add_comment','{"template":"Closed."}',true,$3)`, [rule, org, owner]);
@@ -55,6 +56,7 @@ after(async () => {
     await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]).catch(() => undefined);
   }
   await c.query('DELETE FROM project_spaces WHERE project_id=$1', [project]).catch(() => undefined);
+  await c.query('DELETE FROM space_members WHERE space_id=$1', [space]).catch(() => undefined);
   for (const table of ['spaces', 'projects', 'org_members']) await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]).catch(() => undefined);
   await c.query('DELETE FROM orgs WHERE id=$1', [org]).catch(() => undefined);
   await c.query('DELETE FROM users WHERE id=ANY($1)', [[owner, member, guest, agent]]).catch(() => undefined);
@@ -476,8 +478,11 @@ test('the change, its activity, its job, its lines and then its task rules are o
   const from = sent.findIndex((one) => /^begin/i.test(one.text));
   const to = sent.findIndex((one) => /^commit/i.test(one.text));
   assert.deepEqual(sent.slice(from, to + 1).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
-    ['begin', 'select "id" from', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
-      'select "project_spaces"."space_id", "users"."name"', 'insert into "messages"', 'WITH started AS', 'commit']);
+    // Under the row lock the task is read once more, for whoever may see it by then.
+    ['begin', 'select "id" from', 'select "id", "org_id",', 'select "tasks"."id", "tasks"."created_by",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
+      'select "project_spaces"."space_id", "users"."name"',
+      // Who reads the linked space, and whether all of them can open the task.
+      'savepoint sp1', 'SELECT conv.id AS', 'SELECT CASE WHEN', 'release savepoint sp1', 'insert into "messages"', 'WITH started AS', 'commit']);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
 });

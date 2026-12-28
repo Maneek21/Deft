@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applySuggestionBlocks, blockText, handleApplyOutcome, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
+  applySuggestionBlocks, blockText, handleApplyOutcome, pointByPoint, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
   suggestionBannerText, suggestionPreviewModel, suggestionReviewHref,
   type SuggestionReview,
 } from './suggestion-review';
@@ -126,5 +126,46 @@ test('DOCS-UI U6: suggestionPreviewModel gives the editor the review\'s blocks, 
   assert.equal(suggestionPreviewModel(undefined, selected, 1), null);
   for (const status of ['accepted', 'partially_accepted', 'rejected', 'expired', 'cancelled']) {
     assert.equal(suggestionPreviewModel({ ...REVIEW, status }, selected, null), null, status);
+  }
+});
+
+const listOf = (id: string, items: string[]) => ({ type: 'bulletList', attrs: { id }, content: items.map((text, at) => ({ type: 'listItem', content: [paragraph(`${id}-${at}`, text)] })) });
+const LISTED: SuggestionReview = { ...REVIEW, blocks: [
+  REVIEW.blocks[0]!,
+  { block_id: 'list', before: listOf('list', ['Paper', 'Printer', 'Maps', 'Boxes']), after: listOf('list', ['Paper', 'Printer today', 'Maps twice', 'Boxes', 'Door']), conflict: false },
+  REVIEW.blocks[1]!,
+] };
+
+test('each changed point of a list is a change of its own; a list that changed since stays one', () => {
+  const review = pointByPoint(LISTED);
+  assert.deepEqual(review.blocks.map((block) => [block.block_id, blockText(block.before), blockText(block.after)]), [
+    ['b-changed', 'Five attempts or two minutes', 'Three attempts'],
+    ['list.p0', 'Printer', 'Printer today'], ['list.p1', 'Maps', 'Maps twice'], ['list.p2', '', 'Door'],
+    ['b-added', '', 'Every failed attempt is logged'],
+  ]);
+  assert.deepEqual(reviewModel(review, new Set()).map((row) => row.state), ['changed', 'changed', 'changed', 'added', 'added']);
+  const since = { ...LISTED, blocks: LISTED.blocks.map((block) => ({ ...block, conflict: true })) };
+  assert.deepEqual(pointByPoint(since).blocks, since.blocks);
+});
+
+test('the document draws the list once, with the points that are ticked', () => {
+  const review = pointByPoint(LISTED);
+  const model = suggestionPreviewModel(review, new Set(['list.p1', 'b-added']), 4)!;
+  assert.deepEqual(model.blocks.map((block) => block.block_id), ['b-changed', 'list', 'b-added']);
+  assert.deepEqual([...model.selected], ['list', 'b-added']);
+  assert.equal(blockText(model.blocks[1]!.after), 'Paper\nPrinter\nMaps twice\nBoxes');
+  assert.deepEqual(model.blocks[1]!.changes, ['list.p0', 'list.p1', 'list.p2']);
+  assert.equal(model.activeIndex, 2, 'the third point is the list’s marker');
+  // None ticked: the whole proposal, not taken.
+  const none = suggestionPreviewModel(review, new Set(), null)!;
+  assert.deepEqual([none.selected.size, blockText(none.blocks[1]!.after)], [0, 'Paper\nPrinter today\nMaps twice\nBoxes\nDoor']);
+});
+
+test('the points accepted are counted as the person chose them', async () => {
+  const client = (applied: string[]) => ({ post: async () => respond(200, { status: 'partially_accepted', applied_block_ids: applied, version_id: 'v' }) });
+  const review = pointByPoint(LISTED);
+  for (const [chosen, applied] of [[['list.p0', 'list.p2'], ['list.p0', 'list.p2']], [['list.p0', 'list.p1', 'list.p2'], ['list']]] as const) {
+    const outcome = await applySuggestionBlocks(client([...applied]), { documentId: 'd', review, blockIds: [...chosen] });
+    assert.deepEqual(outcome, { kind: 'applied', status: 'partially_accepted', appliedBlockIds: [...chosen] });
   }
 });

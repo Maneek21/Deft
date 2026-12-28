@@ -8,7 +8,7 @@ import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
-import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { AGENT_ATTENTION_REFUSAL, AGENT_ATTENTION_TOOLS, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
@@ -45,6 +45,7 @@ import {
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
+import { decisionState } from './wiki-low-confidence.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
@@ -67,7 +68,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
-import { visibleTaskCondition } from './task-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { toldTaskActivitySql, visibleTaskCondition } from './task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
@@ -82,7 +84,7 @@ import {
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
 import { withContentVisible } from './action-content.js';
-import { redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { redactActionContent, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -94,6 +96,7 @@ import {
   executeAppActionOperation,
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
+import { assertNobodyBehindAgent, personBehindAgent } from './person-behind-agent.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
@@ -104,7 +107,7 @@ import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-s
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -126,7 +129,8 @@ export async function buildModuleReadActor(
     agentEmployeeId?: string;
   },
 ) {
-  if (context?.agentEmployeeId) {
+  // Defty reads as the person who asks, also under its own agent row.
+  if (context?.agentEmployeeId && !(await answersAsDefty(orgId, context.agentEmployeeId))) {
     const policy = await getActiveAgentToolPolicy(orgId, context.agentEmployeeId);
     if (!policy) {
       throw new Error('Agent employee is inactive, deleted, or outside this organization');
@@ -148,6 +152,9 @@ export async function buildModuleReadActor(
     ...(context?.actionId ? { actionId: context.actionId } : {}),
   });
 }
+
+/** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
+const OF_AN_APP = /^(module|capability|app)_/;
 
 /**
  * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
@@ -182,6 +189,15 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  // An agent's own mentions, whoever's run this is: it reads them over its own connection only.
+  if (AGENT_ATTENTION_TOOLS.has(toolName)) return { result: { error: AGENT_ATTENTION_REFUSAL, code: 'AGENT_OWN_MENTIONS' }, citations: [] };
+  // A step of a plan that is given to an agent: its maker gets the result, so it shows what both of them may see.
+  // Documents are read as the maker already, and held as before.
+  const person = await personBehindAgent(orgId, _userId, agentEmployeeId);
+  if (person) {
+    if ((person.narrowReaderIds.length > 0 || !person.readerIds.length) && OF_AN_APP.test(toolName)) return { result: { error: 'Apps are open to workspace members.', code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, person, null);
+  }
   if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
     return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
   }
@@ -261,6 +277,23 @@ async function executeToolCallFor(
     return { ...held, withheldDocuments: withheld, ...(leftOut ? { withheld: true } : {}) };
   };
 
+  // A list of documents, notes or drives. In a shared conversation its rows are the ones every reader can open, chosen
+  // before the limit; the asker's own list is read only for the private notice of what was left out.
+  const holdDocumentList = async (read: (readers?: DeftyAudience) => Promise<{ result: any; citations: Citation[] }>): Promise<ToolCallResponse> => {
+    const own = await read();
+    const ownHeld = await holdDocuments(own);
+    const readers = documentAudience ?? (conversationId ? await deftyConversationAudience(orgId, conversationId, _userId) : null);
+    if (!sharedAudience(readers) || own.result?.error || ownHeld.result?.withheld) return ownHeld;
+    const room = await holdDocuments(await read(readers!));
+    const rows = (result: any): number => (result.documents ?? result.notes ?? result.drives ?? []).length;
+    // A page as long as the asker's own is not short of anything.
+    const short = ownHeld.result.some_left_out === true && rows(room.result) < rows(own.result);
+    return {
+      ...room, result: short ? { ...room.result, some_left_out: true } : room.result,
+      withheldDocuments: ownHeld.withheldDocuments, ...(ownHeld.withheld || room.withheld ? { withheld: true } : {}),
+    };
+  };
+
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
   if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
     const {installedToolSchemas,executeInstalledTool}=await import('./app-installed-tool-discovery.js');
@@ -274,6 +307,7 @@ async function executeToolCallFor(
 
   if (isRuntimeWorkflowTool(toolName)) {
     try {
+      await assertNobodyBehindAgent(orgId, _userId, agentEmployeeId);
       const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
       const result = await executeRuntimeWorkflowTool(toolName, params, actor);
       const batch = result && typeof result === 'object' && 'batch' in result ? result.batch : undefined;
@@ -288,12 +322,12 @@ async function executeToolCallFor(
 
   if(toolName==='app_runtime_action_request'){
     const {requestRuntimeActionForAgent}=await import('./app-experience-human-action-agent-tool.js');
-    try{return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
+    try{await assertNobodyBehindAgent(orgId,_userId,agentEmployeeId);return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
     catch(error){return {result:{error:'Runtime action unavailable or requires different input.',code:error instanceof Error && 'code' in error?error.code:'APP_RUN_INPUT_INVALID'},citations:[]};}
   }
 
-  if (NATIVE_MENTION_AGENT_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
-    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId);
+  if (NATIVE_MENTION_PERSON_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
+    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId, audience);
     const items = 'items' in result && Array.isArray(result.items) ? result.items : [];
     const citations = items.filter(item => item.state === 'available' && item.href).map(item => ({
       type: item.ref.resource_type, id: item.ref.resource_id, title: item.label!, url: item.href!,
@@ -312,6 +346,10 @@ async function executeToolCallFor(
       conversationId,
       agentEmployeeId,
     });
+    // A run the person behind the agent may not see is refused with their own answer.
+    if (appActionOperation === 'app_run_get' && await personBehindAgent(orgId, _userId, agentEmployeeId)) {
+      await executeAppActionOperation({ actor: await buildNativeAppActionActor({ orgId, userId: _userId, conversationId }) }, appActionOperation, params);
+    }
     return {
       result: await executeAppActionOperation({ actor }, appActionOperation, params),
       citations: [],
@@ -359,6 +397,9 @@ async function executeToolCallFor(
     if (!access.unrestricted) conditions.push(inArray(tasks.project_id, access.projectIds));
     return conditions;
   };
+
+  // What the history of a task tells the asker and everyone who reads the answer.
+  const toldTaskActivity = toldTaskActivitySql([fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)]);
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
@@ -473,7 +514,7 @@ async function executeToolCallFor(
 
   if (isModuleReadOperation(toolName)) {
     const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
-    const response = await executeModuleReadOperation(actor, toolName, params);
+    const response = await executeModuleReadOperation(actor, toolName, params, await personBehindAgent(orgId, _userId, agentEmployeeId) ?? undefined);
     if (toolName !== 'module_list') return response;
     const modules = (response.result as { modules: import('@deft/shared/modules').ModuleSummary[] }).modules;
     try {
@@ -860,7 +901,7 @@ async function executeToolCallFor(
           created_at: taskActivity.created_at,
         })
         .from(taskActivity)
-        .where(eq(taskActivity.task_id, taskId))
+        .where(and(eq(taskActivity.task_id, taskId), toldTaskActivity))
         .orderBy(desc(taskActivity.created_at))
         .limit(5);
 
@@ -926,9 +967,9 @@ async function executeToolCallFor(
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        agentEmployeeId
-          ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
-          : liveHumanCalendarEventCondition(orgId, _userId),
+        // An agent that reads for a person shows them only what is on their own calendar as well.
+        liveHumanCalendarEventCondition(orgId, _userId),
+        ...(agentEmployeeId ? [liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)] : []),
       ];
 
       if (params.query) {
@@ -939,16 +980,16 @@ async function executeToolCallFor(
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
       }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
       const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
-      // An employee reads as its own member of the workspace, as the condition above does.
-      const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
-        .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];
-      const results = await withMeetingChannels({ orgId, userId: agentEmployeeId ? employee?.user_id ?? '' : _userId }, rows);
+      const results = await withMeetingChannels({ orgId, userId: _userId }, rows);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };
     }
 
     case 'check_github_prs': {
+      if ((await peopleViewer(orgId, _userId)).guest) {
+        return { result: { error: "Pull requests are shown to the workspace's members.", code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+      }
       const conditions: any[] = [eq(events.source, 'github'), eq(events.org_id, orgId)];
       if (params.state === 'open') conditions.push(eq(events.event_type, 'pr_opened'));
       if (params.state === 'merged') conditions.push(eq(events.event_type, 'pr_merged'));
@@ -1213,6 +1254,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
           ),
         )
         .orderBy(desc(taskActivity.created_at))
@@ -1498,6 +1540,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
             gte(taskActivity.created_at, since),
           ),
         )
@@ -2400,6 +2443,7 @@ async function executeToolCallFor(
           content: read.page.content,
           summary: read.page.summary,
           confidence: read.page.confidence,
+          ...decisionState(read.page),
           version: read.page.version,
           updated_at: read.page.updated_at,
           linked_pages: read.linked_pages,
@@ -2623,9 +2667,8 @@ async function executeToolCallFor(
       if (!agentEmployeeId) conditions.push(visibleCaptureActionSql({ id: _userId, org_id: orgId }));
       // Read as an employee on a person's behalf (Defty or an employee
       // answering them, or a plan of theirs run as an employee): the result
-      // reaches that person, so their own room rule applies too, unless they
-      // are an owner or admin (check 13, DFX3). A person no longer an active
-      // member reads nothing.
+      // reaches that person, so their own row rule applies too (check 13,
+      // DFX3). A person no longer an active member reads nothing.
       // An employee's read also leaves out the steps of a plan whose creator
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
@@ -2642,8 +2685,9 @@ async function executeToolCallFor(
           .limit(1);
         if (person?.kind === 'human') {
           contentRole = person.role ?? undefined;
-          if (!person.active) conditions.push(sql`false`);
-          else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
+          // Their own row rule in full, as when they ask themselves: the content rule below relies on it.
+          if (person.active) conditions.push(visibleModuleActionSql(contentRole, { userId: _userId, orgId }), visibleCaptureActionSql({ id: _userId, org_id: orgId }));
+          else conditions.push(sql`false`);
         }
       }
       if (employee_id) {
@@ -2799,10 +2843,12 @@ async function executeToolCallFor(
       if (!query) return { result: { error: 'query is required', code: 'QUERY_REQUIRED' }, citations: [] };
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
-      const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
-      return holdDocuments({
-        result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
+      return holdDocumentList(async (audience) => {
+        const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit, audience });
+        return {
+          result: { notes: rows, count: rows.length },
+          citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
+        };
       });
     }
 
@@ -2823,8 +2869,9 @@ async function executeToolCallFor(
     // Documents (M3): read with the asker's access (lib/agent-document-tools.ts),
     // then held to a shared conversation's audience (lib/document-audience.ts).
     case 'search_documents':
-    case 'read_document':
     case 'list_drive':
+      return holdDocumentList((audience) => runDocumentReadTool(toolName, params, orgId, _userId, audience, deftyReader(_userId, conversationId)));
+    case 'read_document':
       return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId, undefined, deftyReader(_userId, conversationId)));
 
     case 'read_sheet_range':

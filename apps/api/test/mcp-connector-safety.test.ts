@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   MCPClientManager,
   clientOptionsForTransport,
@@ -207,7 +210,267 @@ test('tool discovery explicitly bypasses the SDK response cache', async (t) => {
   });
 
   await manager.discoverTools(connectionConfig);
-  assert.deepEqual(listOptions, { cacheMode: 'refresh' });
+  const { signal, ...rest } = listOptions as { signal: AbortSignal };
+  assert.deepEqual(rest, { cacheMode: 'refresh', timeout: 15_000 });
+  assert.equal(signal.aborted, false);
+});
+
+test('two answers that connect at the same moment keep one connection and close the other', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: number[] = [];
+  let made = 0;
+  (manager as any).connectFreshClient = async () => {
+    const number = ++made;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { number, close: async () => { closed.push(number); } };
+  };
+  const [first, second] = await Promise.all([manager.connect(connectionConfig), manager.connect(connectionConfig)]);
+  assert.equal(first, second);
+  assert.deepEqual([made, closed], [2, [2]]);
+});
+
+test('nobody waits for the spare connection to close', async (t) => {
+  const manager = new MCPClientManager();
+  let closedAtLast = () => {};
+  const isClosed = new Promise<void>((resolve) => { closedAtLast = resolve; });
+  t.after(() => { closedAtLast(); return manager.shutdown(); });
+  const kept = { close: async () => undefined }, spare = { close: () => isClosed };
+  const made = [kept, spare];
+  (manager as any).connectFreshClient = async () => made.shift();
+  const answers = Promise.all([manager.connect(connectionConfig), manager.connect(connectionConfig)]);
+  const late = new Promise((resolve) => setTimeout(() => resolve('late'), 500));
+  assert.deepEqual(await Promise.race([answers, late]), [kept, kept]);
+});
+
+test('an answer that fails to connect leaves the connection another one keeps, and closes its own', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: string[] = [];
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const kept = { listTools: async () => { throw new Error('it went away'); }, callTool: async () => ({ content: [] }), close: async () => { closed.push('kept'); } };
+  let made = 0;
+  (manager as any).connectFreshClient = async () => {
+    if (++made === 1) { await wait(10); return kept; }
+    await wait(30);
+    throw new Error('did not answer');
+  };
+  const [first, ...failed] = await Promise.allSettled([
+    manager.connect(connectionConfig), manager.discoverToolDiscovery(connectionConfig), manager.executeTool(connectionConfig, 'look', {}),
+  ]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(failed[0]!.status, 'rejected');
+  assert.equal((failed[1] as PromiseFulfilledResult<{ success: boolean }>).value.success, false);
+  assert.deepEqual(closed, []);
+  assert.equal(await manager.connect(connectionConfig), kept, 'still there for the next answer');
+  await assert.rejects(() => manager.discoverToolDiscovery(connectionConfig), /it went away/);
+  assert.deepEqual(closed, ['kept']);
+});
+
+test('an older sign-in that is refused late says nothing about the connection made with the new one', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: string[] = [], told: string[] = [];
+  manager.setAuthErrorHandler((id) => told.push(id));
+  const renewed = { callTool: async () => ({ content: [] }), close: async () => { closed.push('renewed'); } };
+  let refuse = () => {};
+  (manager as any).connectFreshClient = () => new Promise((_, reject) => { refuse = () => reject(new Error('401 Unauthorized')); });
+  const late = manager.executeTool(connectionConfig, 'look', {});
+  await new Promise((resolve) => setImmediate(resolve));
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true);
+  refuse();
+  const { success, error } = await late;
+  assert.deepEqual([success, error], [false, '401 Unauthorized']);
+  assert.deepEqual([closed, told], [[], []]);
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true, 'it is not made to wait either');
+});
+
+test('what began with the settings of before leaves the new ones alone, whether it is refused or connects', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: string[] = [], told: string[] = [];
+  manager.setAuthErrorHandler((id) => told.push(id));
+  const old = { listTools: async () => ({ tools: [] }), close: async () => { closed.push('old'); } };
+  let settle: Array<(refused: boolean) => void> = [];
+  (manager as any).connectFreshClient = () => new Promise((resolve, reject) => { settle.push((refused) => refused ? reject(new Error('401 Unauthorized')) : resolve(old)); });
+  const late = [manager.executeTool(connectionConfig, 'look', {}), manager.discoverTools(connectionConfig).then(() => 'found', (error: Error) => error.message)] as const;
+  await new Promise((resolve) => setImmediate(resolve));
+  // Somebody saves the right sign-in; nothing has connected with it yet.
+  await manager.disconnect(connectionConfig.connectionId);
+  settle[0]!(true);
+  assert.equal((await late[0]).error, '401 Unauthorized');
+  settle[1]!(false);
+  assert.match(String(await late[1]), /changed meanwhile/);
+  assert.deepEqual([closed, told], [['old'], []]);
+  const renewed = { callTool: async () => ({ content: [] }), close: async () => undefined };
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true, 'it is not made to wait');
+  assert.equal(await manager.connect(connectionConfig), renewed);
+});
+
+/** A workspace that may keep one connection, to servers a and b that answer when told to: `arrive[n]` lets the n-th attempt through. */
+function onePlace(t: { after(done: () => unknown): void }) {
+  const manager = new MCPClientManager();
+  const limit = process.env.MCP_MAX_CONNECTIONS_PER_ORG;
+  process.env.MCP_MAX_CONNECTIONS_PER_ORG = '1';
+  t.after(async () => {
+    if (limit === undefined) delete process.env.MCP_MAX_CONNECTIONS_PER_ORG; else process.env.MCP_MAX_CONNECTIONS_PER_ORG = limit;
+    await manager.shutdown();
+  });
+  const closed: string[] = [], arrive: Array<() => void> = [];
+  (manager as any).connectFreshClient = (config: { connectionId: string }) => new Promise((resolve) => {
+    const name = `${config.connectionId}${arrive.length}`;
+    arrive.push(() => resolve({ name, close: async () => { closed.push(name); } }));
+  });
+  const connect = (id: string) => manager.connect({ ...connectionConfig, connectionId: id }).then((client) => (client as any).name as string, (error: Error) => error.message);
+  return { manager, closed, arrive, connect, turn: () => new Promise((resolve) => setImmediate(resolve)) };
+}
+
+test('a connection closed to make room for another is still good when it comes through', async (t) => {
+  const { closed, arrive, connect, turn } = onePlace(t);
+  const first = connect('a'), second = connect('a');
+  await turn();
+  arrive[0]!();
+  assert.equal(await first, 'a0');
+  const other = connect('b');
+  await turn();
+  arrive[2]!();
+  assert.equal(await other, 'b2');
+  arrive[1]!();
+  assert.equal(await second, 'a1');
+  assert.deepEqual(closed, ['a0'], 'the other is in use as well');
+  assert.equal(await connect('a'), 'a1');
+});
+
+test('a connection whose settings changed meanwhile takes nobody\'s place', async (t) => {
+  const { manager, closed, arrive, connect, turn } = onePlace(t);
+  const old = connect('a');
+  await turn();
+  await manager.disconnect('a');
+  const other = connect('b');
+  await turn();
+  arrive[1]!();
+  assert.equal(await other, 'b1');
+  arrive[0]!();
+  assert.match(await old, /changed meanwhile/);
+  assert.deepEqual(closed, ['a0']);
+  assert.equal(await connect('b'), 'b1');
+});
+
+test('two connections that come through in the same moment can both be used, and the next one makes room', async (t) => {
+  const { closed, arrive, connect, turn } = onePlace(t);
+  const both = [connect('a'), connect('b')];
+  await turn();
+  arrive[0]!();
+  arrive[1]!();
+  assert.deepEqual(await Promise.all(both), ['a0', 'b1']);
+  assert.deepEqual(closed, []);
+  const next = connect('c');
+  await turn();
+  arrive[2]!();
+  assert.equal(await next, 'c2');
+  assert.deepEqual(closed, ['a0']);
+});
+
+test('a connection that is being closed is given to nobody', async (t) => {
+  const manager = new MCPClientManager();
+  let closedAtLast = () => {};
+  const isClosed = new Promise<void>((resolve) => { closedAtLast = resolve; });
+  t.after(() => { closedAtLast(); return manager.shutdown(); });
+  const slow = { close: () => isClosed }, renewed = { close: async () => undefined };
+  (manager as any).connectFreshClient = async () => slow;
+  assert.equal(await manager.connect(connectionConfig), slow);
+  const closing = manager.disconnect(connectionConfig.connectionId);
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal(await manager.connect(connectionConfig), renewed);
+  closedAtLast();
+  await closing;
+  assert.equal(await manager.connect(connectionConfig), renewed, 'nor does its end take the new one away');
+});
+
+test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {
+  const reply = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: '2.0', id, result });
+  // One hangs at once, one after the handshake, and one lists page after page, each soon enough.
+  let greets: boolean | 'pages' = false;
+  let pages = 0;
+  const waiting = new Set<unknown>();
+  const server = createServer(async (request, response) => {
+    waiting.add(response);
+    response.on('close', () => waiting.delete(response));
+    if (!greets || request.method !== 'POST') return;
+    let text = '';
+    for await (const part of request) text += part;
+    const { id, method } = JSON.parse(text);
+    if (method === 'tools/list' && greets !== 'pages') return;
+    response.setHeader('content-type', 'application/json');
+    if (method === 'tools/list') {
+      const page = ++pages;
+      setTimeout(() => response.end(reply(id, { tools: [{ name: `tool-${page}`, inputSchema: { type: 'object' } }], nextCursor: `${page}` })), 100);
+      return;
+    }
+    if (method === 'initialize') response.end(reply(id, { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'slow', version: '1' } }));
+    else if (id === undefined) { response.statusCode = 202; response.end(); }
+    else response.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const env = { hosted: process.env.DEFT_SELF_HOSTED, allowed: process.env.DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST };
+  Object.assign(process.env, { DEFT_SELF_HOSTED: 'true', DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST: origin });
+  const manager = new MCPClientManager();
+  (manager as any).answerLimits = { look: 400, use: 600 };
+  t.after(async () => {
+    await manager.shutdown();
+    server.closeAllConnections();
+    server.close();
+    for (const [name, value] of [['DEFT_SELF_HOSTED', env.hosted], ['DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST', env.allowed]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  for (const [transport, handshake] of [['streamable-http', false], ['sse', false], ['streamable-http', true], ['streamable-http', 'pages']] as const) {
+    greets = handshake;
+    const config = { ...connectionConfig, connectionId: `hangs-${transport}-${handshake}`, transport, url: `${origin}/mcp` };
+    for (const ask of [() => manager.testToolDiscovery(config), () => manager.getCachedToolDiscovery(config)]) {
+      const from = Date.now();
+      await assert.rejects(ask, handshake === true ? /timed out|did not answer within/i : /did not answer within/);
+      const took = Date.now() - from;
+      assert.ok(took >= 350 && took < 4_000, `${transport}, handshake ${handshake}: ${took} ms`);
+      for (let tries = 0; waiting.size > 0 && tries < 40; tries++) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(waiting.size, 0, `${transport}, handshake ${handshake}: nothing still waits for it`);
+    }
+  }
+});
+
+test('an older program that leaves the first question unanswered is still greeted the older way, and one that answers nothing is closed', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'deft-mcp-'));
+  const program = `require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method } = JSON.parse(line);
+    const result = method === 'initialize' ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'older', version: '1' } }
+      : method === 'tools/list' ? { tools: [{ name: 'look', inputSchema: { type: 'object' } }] } : null;
+    if (result) console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });`;
+  const settings = { DEFT_SELF_HOSTED: 'true', DEFT_MCP_ENABLE_UNSAFE_STDIO: 'true', MCP_STDIO_ALLOWED_COMMANDS: process.execPath };
+  const before = Object.keys(settings).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, settings);
+  const manager = new MCPClientManager();
+  (manager as any).stdioLimits = { request: 2_000, answer: 10_000 };
+  t.after(async () => {
+    await manager.shutdown();
+    await rm(folder, { recursive: true, force: true });
+    for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  const config = { ...connectionConfig, transport: 'stdio' as const, url: undefined, command: process.execPath };
+  const { tools } = await manager.testToolDiscovery({ ...config, connectionId: 'older', args: ['-e', program] });
+  assert.deepEqual(tools.map((tool) => tool.originalName), ['look']);
+
+  (manager as any).stdioLimits = { request: 20_000, answer: 1_500 };
+  const silent = `require('node:fs').writeFileSync(process.argv[1], String(process.pid)); process.stdin.resume();`;
+  await assert.rejects(() => manager.testToolDiscovery({ ...config, connectionId: 'silent', args: ['-e', silent, join(folder, 'pid')] }), /did not answer within/);
+  const pid = Number(await readFile(join(folder, 'pid'), 'utf8'));
+  const runs = () => { try { return process.kill(pid, 0); } catch { return false; } };
+  for (let tries = 0; runs() && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(runs(), false);
 });
 
 test('one listTools call yields exact legacy tools and a pre-policy provider projection', async (t) => {

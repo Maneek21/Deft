@@ -182,4 +182,11 @@ test('bounded Runtime batches atomically freeze and approve exact inputs under c
   // Database updates cannot swap a reviewed item, title or batch membership.
   await assert.rejects(db.execute(orm.sql`UPDATE app_action_batches SET title='changed' WHERE org_id=${org} AND id=${consentBatch.batch.id}`));
   await assert.rejects(db.execute(orm.sql`UPDATE app_action_batch_items SET label='changed' WHERE org_id=${org} AND batch_id=${consentBatch.batch.id}`));
+  // Batches belong to members, also those somebody prepared before their role changed.
+  assert.equal((await service.get(caller,consentBatch.batch.id)).batch.id,consentBatch.batch.id);
+  for(const change of [{role:'guest' as const},{role:'member' as const,is_active:false}]) {
+    await db.update(s.orgMembers).set(change).where(orm.and(orm.eq(s.orgMembers.org_id,org),orm.eq(s.orgMembers.user_id,owner)));
+    await assert.rejects(service.get(caller,consentBatch.batch.id),{code:'APP_RUN_ACCESS_DENIED'});
+    await assert.rejects(service.cancel(caller,consentBatch.batch.id),{code:'APP_RUN_ACCESS_DENIED'});
+  }
 });

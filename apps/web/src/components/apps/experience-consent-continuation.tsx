@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import {appApiError} from '@/lib/apps';
 import {appConnectionSessionTag} from '@/lib/app-connection-session-flow';
 import {selectConsentTarget} from '@/lib/app-consent-target-selection';
@@ -13,7 +14,7 @@ export function ExperienceConsentContinuation(props:Props){
  const [context,setContext]=useState<ConsentContinuationContext|null>(null),[selected,setSelected]=useState(props.targetKey??''),[until,setUntil]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false),[reload,setReload]=useState(0),[version,setVersion]=useState(0);
  const flow=useRef<ReturnType<typeof createConsentContinuationFlow>|null>(null),generation=useRef(0),operation=useRef(false),onBusy=useRef(props.onBusy);onBusy.current=props.onBusy;
  useEffect(()=>{const ticket=++generation.current,anchor=api.getAccessToken();let alive=true;
-  const current=()=>alive&&ticket===generation.current&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken());
+  const current=()=>alive&&ticket===generation.current&&!document.hidden&&isSignedInStill(anchor);
   const hidden=()=>{if(document.hidden){alive=false;flow.current?.dispose();flow.current=null;operation.current=false;setContext(null);setWorking(false);onBusy.current(false);}else setReload(n=>n+1);};document.addEventListener('visibilitychange',hidden);
   void(async()=>{if(!anchor||!current())return;const sessionTag=await appConnectionSessionTag(props.sessionScope);if(!current())return;
    const fetchJson=async(path:string,init?:RequestInit)=>{if(!current())throw Error('Account access changed.');const response=await api.fetch(path,init);if(!response.ok)throw Error(await appApiError(response,'Account permission is unavailable.'));const text=await response.text();if(text.length>256*1024)throw Error('Account permission response exceeds its limit.');return JSON.parse(text);};

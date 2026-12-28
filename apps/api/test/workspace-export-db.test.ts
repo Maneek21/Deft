@@ -7,7 +7,9 @@
  */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import fileSystem, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import test, { after, before } from 'node:test';
@@ -101,6 +103,30 @@ test('the archive is verifiable: SHA256SUMS lists every other file with its hash
     const count = summary.path.endsWith('.jsonl') ? rows(exported, summary.path).length : 1;
     assert.equal(summary.records, count, summary.path);
   }
+});
+
+test('an export that is kept as a folder is on disk when it is written, or is not complete', { skip }, async (t) => {
+  const openFile = fileSystem.promises.open;
+  let opened: { path: string; complete: boolean }[] = [], broken = false;
+  const mocked = t.mock.method(fileSystem.promises, 'open', async (...args: Parameters<typeof openFile>) => {
+    const path = String(args[0]), complete = existsSync(join(path, 'SHA256SUMS'));
+    opened.push({ path, complete });
+    if (broken && complete) throw Object.assign(new Error('stand-in EIO'), { code: 'EIO' });
+    return openFile(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  const scope = { kind: 'workspace' as const };
+  const kept = await runExport({ scope, onDisk: true });
+  assert.ok(opened.some(({ path }) => path === join(kept.root, 'data')), 'the folders in it');
+  assert.deepEqual(opened.filter(({ path }) => path === kept.root).map(({ complete }) => complete), [false, true], 'before it is marked as complete, and after');
+  opened = [];
+  const packed = await runExport({ scope });
+  assert.deepEqual(opened.filter(({ path }) => path === packed.root), [], 'a folder that is packed into a file is not');
+  broken = true;
+  await assert.rejects(runExport({ scope, onDisk: true }), /EIO/);
+  assert.equal(existsSync(join(scratch, `export-${counter}`, 'manifest.json')), true);
+  assert.equal(existsSync(join(scratch, `export-${counter}`, 'SHA256SUMS')), false);
 });
 
 test('nothing from another workspace reaches the archive, in any scope', { skip }, async () => {
@@ -894,6 +920,7 @@ test('readable: one escaped transcript per exported space, holding exactly the e
       const messages = rows(exported, 'data/messages.jsonl');
       const spaceIds = rows(exported, 'data/spaces.jsonl').map((row) => row.id).sort();
       const fileRows = rows(exported, 'data/files.jsonl');
+      const voiceRows = rows(exported, 'data/voice_messages.jsonl');
       const transcriptSpaces: string[] = [];
       const transcriptIds: string[] = [];
       const index = exported.files.get('conversations/index.html')!.toString('utf8');
@@ -907,12 +934,12 @@ test('readable: one escaped transcript per exported space, holding exactly the e
         assert.ok(!/<script|<img/i.test(html), `${path} contains active markup`);
         assert.equal(html.match(/<\/body>/g)?.length, 1, `${path} has one end of body`);
         assert.ok(html.includes(`href="${match[1]}.html"`) || index.includes(`href="${match[1]}.html"`), `${path} is in the index`);
-        // Each message's attachment links are exactly its included files.
+        // Each message's attachment links are exactly its included files and recordings.
         for (const block of html.split('<div class="message').slice(1)) {
           const messageId = /id="m-([^"]+)"/.exec(block)![1]!;
           const linked = [...block.matchAll(/href="\.\.\/(attachments\/[^"]+)"/g)].map((found) => decodeURIComponent(found[1]!)).sort();
-          const expected = fileRows.filter((file) => file.attached_to?.message_id === messageId && file.included)
-            .map((file) => file.archive_path).sort();
+          const expected = [...fileRows.filter((file) => file.attached_to?.message_id === messageId), ...voiceRows.filter((voice) => voice.message_id === messageId)]
+            .filter((row) => row.included).map((row) => row.archive_path).sort();
           assert.deepEqual(linked, expected, `attachment links of ${messageId}`);
           for (const target of linked) assert.ok(exported.files.has(target), `${path} links to a missing file ${target}`);
           transcriptIds.push(messageId);
@@ -1042,7 +1069,7 @@ test('attachments: a declared one-workspace database copies, keeping the checks 
   const exported = await runExport({ scope: { kind: 'workspace' } });
   assert.equal(exported.manifest.attachments.single_workspace_declared, true);
   const files = new Map(rows(exported, 'data/files.jsonl').map((row) => [row.id, row]));
-  assert.equal(exported.manifest.attachments.files_copied, [...files.values()].filter((row) => row.included).length);
+  assert.equal(exported.manifest.attachments.files_copied, [...files.values(), ...rows(exported, 'data/voice_messages.jsonl')].filter((row) => row.included).length);
   const actual = (row: any) => createHash('sha256').update(exported.files.get(row.archive_path)!).digest('hex');
   const onGeneral = files.get(world.a.files.onGeneral!)!;
   assert.equal(onGeneral.sha256, actual(onGeneral));

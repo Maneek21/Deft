@@ -54,20 +54,28 @@ export function channelChoices(memberSpaces: readonly SpaceRow[], publicSpaces: 
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
+const BROWSE_PAGE = 100;
+
 export const CHANNEL_LIST_ERROR = "Couldn't load the channel list. Reload the page to try again.";
 
 /**
  * Loads the channels an admin may tick. Either request failing throws, so a
  * page never shows a short list and a save never drops channels from it.
- * The public list is the first 100 by name (the browse endpoint's limit).
+ * The public list comes 100 at a time (the browse endpoint's limit), to its end.
  */
 export async function fetchChannelChoices(fetchFn: (path: string) => Promise<Response>): Promise<ChannelChoice[]> {
-  const [mine, browse] = await Promise.all([
-    fetchFn('/api/spaces'),
-    fetchFn('/api/spaces/browse?include_joined=1&limit=100'),
-  ]);
-  if (!mine.ok || !browse.ok) throw new Error(CHANNEL_LIST_ERROR);
+  const publicSpaces = async (): Promise<SpaceRow[]> => {
+    const all: SpaceRow[] = [];
+    for (;;) {
+      const browse = await fetchFn(`/api/spaces/browse?include_joined=1&limit=${BROWSE_PAGE}&offset=${all.length}`);
+      if (!browse.ok) throw new Error(CHANNEL_LIST_ERROR);
+      const page = (await browse.json() as { spaces?: SpaceRow[] }).spaces ?? [];
+      all.push(...page);
+      if (page.length < BROWSE_PAGE) return all;
+    }
+  };
+  const [mine, open] = await Promise.all([fetchFn('/api/spaces'), publicSpaces()]);
+  if (!mine.ok) throw new Error(CHANNEL_LIST_ERROR);
   const mineBody = await mine.json() as SpaceRow[] | { spaces?: SpaceRow[] };
-  const browseBody = await browse.json() as { spaces?: SpaceRow[] };
-  return channelChoices(Array.isArray(mineBody) ? mineBody : mineBody.spaces ?? [], browseBody.spaces ?? []);
+  return channelChoices(Array.isArray(mineBody) ? mineBody : mineBody.spaces ?? [], open);
 }

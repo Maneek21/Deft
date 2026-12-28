@@ -23,6 +23,10 @@ export async function initScheduler(): Promise<void> {
   // `document-history-retention:<yyyy-mm-dd>`.
   const { ensureDocumentHistoryRetention } = await import('../workers/handlers/document-history-retention.js');
   await ensureDocumentHistoryRetention();
+  // Read notices and technical logs older than 12 months go: once a day, each
+  // day's run keyed `old-records-retention:<yyyy-mm-dd>`.
+  const { ensureOldRecordsRetention } = await import('../workers/handlers/old-records-retention.js');
+  await ensureOldRecordsRetention();
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'people-graph', 'cron:people-graph');
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'manager-pulse', 'cron:manager-pulse');
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'burnout-detect', 'cron:burnout-detect');

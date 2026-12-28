@@ -38,6 +38,7 @@ const clipboard = {
 };
 w.__setClipboard = (present) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: present ? clipboard : undefined });
 w.__setClipboard(true);
+document.execCommand = () => false; // no other way to copy here (copy-buttons-mounted.test.ts has that one)
 // The panel around the button closes on Escape from document, like the task page does.
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') w.__panelEscapes += 1; });
 const root = createRoot(document.getElementById('root'));
@@ -141,6 +142,7 @@ test('blind: a missing clipboard says so and shows the name', async () => {
     await copyButton(page).click();
     await failure(page).waitFor();
     assert.ok((await failure(page).innerText()).includes(NAME));
+    assert.equal(await page.evaluate(() => String(getSelection())), NAME, 'the name is selected');
   });
 });
 

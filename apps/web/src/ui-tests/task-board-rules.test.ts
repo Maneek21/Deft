@@ -77,6 +77,14 @@ test('between two cards that follow each other there is room', () => {
   assert.deepEqual(boardDrop({ draggedId: 'c', originalStatus: 'todo', overId: 'b', columns: close }), { status: null, sortOrder: 1.5 });
 });
 
+test('between two cards that share a place it names the card it goes after', () => {
+  const same = { todo: ['a', 'b', 'c'].map((id) => ({ id, sort_order: 0 })), done: [] };
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'b', columns: same }), { status: null, sortOrder: null, afterId: 'b' });
+  assert.deepEqual(boardDrop({ draggedId: 'x', originalStatus: 'done', overId: 'b', columns: same }), { status: 'todo', sortOrder: null, afterId: 'a' });
+  assert.deepEqual(boardDrop({ draggedId: 'c', originalStatus: 'todo', overId: 'a', columns: same }), { status: null, sortOrder: -1000 }, 'the top is free');
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'c', columns: same }), { status: null, sortOrder: 1000 }, 'and so is the end');
+});
+
 test('a card let go over itself keeps its order', () => {
   assert.deepEqual(boardDrop({ draggedId: 'b', originalStatus: 'todo', overId: 'b', columns }), { status: null, sortOrder: null });
   // Shown in its new column while it is dragged, and let go there.

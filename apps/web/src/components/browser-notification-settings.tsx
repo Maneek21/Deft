@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Check, Monitor, Send, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { activePushRegistration, currentPushDevice, subscribeBrowserPush } from '@/lib/browser-push';
 import { appPushAccount, appPushErrorText, appPushStatus, deftApp, enableAppPush, isAppDevice, isPermissionRefusal, onAppPushChanged, refreshAppPush, rememberedAppPush, removeAppDevice } from '@/lib/deft-app';
 import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
@@ -84,6 +84,7 @@ export function BrowserNotificationSettings() {
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [workspacePreviews, setWorkspacePreviews] = useState(false);
+  const [mailAlerts, setMailAlerts] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
@@ -124,6 +125,7 @@ export function BrowserNotificationSettings() {
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
     setWorkspacePreviews(body.message_previews === true);
+    setMailAlerts(body.mail_alerts !== false);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     if (app) {
       if (status) setPermission(status.permission);
@@ -200,18 +202,7 @@ export function BrowserNotificationSettings() {
       setPermission(nextPermission);
       if (nextPermission !== 'granted') throw new Error('Browser permission was not granted');
       const registration = await activePushRegistration(navigator.serviceWorker);
-      const existing = await registration.pushManager.getSubscription();
-      const subscription = existing ?? await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: decodeApplicationKey(publicKey),
-      });
-      const json = subscription.toJSON();
-      const response = await api.post('/api/push/subscribe', {
-        endpoint: subscription.endpoint,
-        keys: json.keys,
-        device_name: browserLabel(),
-      });
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not register this browser');
+      await subscribeBrowserPush(registration, decodeApplicationKey(publicKey), browserLabel());
       await savePreferences({ ...preferences, enabled: true });
       await loadStatus();
       setMessage({ text: 'Browser notifications enabled' });
@@ -257,23 +248,28 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
-    if (app && account && (id === currentDeviceId || isAppDevice(account, id))) {
-      if (await removeAppDevice(app, account, id).catch(() => false)) await loadStatus();
+    try {
+      if (app && account && (id === currentDeviceId || isAppDevice(account, id))) {
+        if (await removeAppDevice(app, account, id).catch(() => false)) await loadStatus();
+        return;
+      }
+      const response = await api.delete(`/api/push/${id}`);
+      if (response.ok) await loadStatus();
+    } finally {
       setBusy(false);
-      return;
     }
-    const response = await api.delete(`/api/push/${id}`);
-    if (response.ok) await loadStatus();
-    setBusy(false);
   };
 
   const test = async () => {
     setBusy(true);
     setMessage(null);
-    const response = await api.post('/api/push/test');
-    const body = await response.json().catch(() => ({}));
-    setMessage(response.ok && body.sent > 0 ? { text: 'Test notification sent' } : { text: body.error || 'No registered device received the test', error: true });
-    setBusy(false);
+    try {
+      const response = await api.post('/api/push/test');
+      const body = await response.json().catch(() => ({}));
+      setMessage(response.ok && body.sent > 0 ? { text: 'Test notification sent' } : { text: body.error || 'No registered device received the test', error: true });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -310,7 +306,8 @@ export function BrowserNotificationSettings() {
       {preferences.enabled && (
         <>
           <div className="flex flex-wrap gap-2">
-            {CATEGORIES.map((category) => (
+            {/* No Email where nothing can tell this person about new mail. What was chosen before is kept. */}
+            {CATEGORIES.filter((category) => category.key !== 'email' || mailAlerts).map((category) => (
               <button key={category.key} type="button" disabled={busy} aria-pressed={preferences[category.key]} onClick={() => void update({ ...preferences, [category.key]: !preferences[category.key] })} className="deft-btn" style={preferences[category.key]
                 ? { background: 'var(--bg-active)', color: 'var(--primary)', borderColor: 'var(--primary-container)' }
                 : { background: 'var(--surface-container)', color: 'var(--on-surface-variant)', borderColor: 'var(--outline-variant)' }}>

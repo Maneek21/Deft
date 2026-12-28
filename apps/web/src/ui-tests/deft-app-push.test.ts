@@ -10,7 +10,7 @@ import { openPage } from './appearance-dom';
 import { settled } from './appearance-server';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { IosInstallHint } from '@/components/ios-install-hint';
-import { api } from '@/lib/api';
+import { api, readStoredAccessToken } from '@/lib/api';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
 import { appPushAccount, endAppSession, keepAppPushCurrent } from '@/lib/deft-app';
 
@@ -38,7 +38,7 @@ function pushServer() {
   const requests: string[] = [];
   const preferences = new Map<string, Record<string, unknown>>();
   const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail' | 'lost' | 'cut', configured: true,
-    me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
+    me: 200, meCode: null as null | string, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
     holdSubscribe: null as null | Array<() => void> };
   let made = 0;
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -48,17 +48,21 @@ function pushServer() {
     const sent = init.body ? JSON.parse(String(init.body)) : {};
     if (pathname.startsWith('/api/push') || pathname === '/api/auth/logout' || pathname === '/api/auth/refresh') requests.push(`${method} ${pathname}`);
     if (pathname === '/api/auth/login') return reply(200, { accessToken: token(sent.email), refreshToken: token(sent.email) });
-    if (pathname === '/api/auth/logout') return reply(200, { ok: true });
+    if (pathname === '/api/auth/logout') {
+      const at = rows.findIndex((row) => row.endpoint_hash === sent.endpoint_hash && row.user === whoHas(sent.refreshToken));
+      if (at >= 0) rows.splice(at, 1);
+      return reply(200, { ok: true });
+    }
     if (pathname === '/api/auth/refresh') {
-      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'INVALID_TOKEN' });
       const id = whoHas(sent.refreshToken);
       if (state.delete === 'expired') state.delete = 'ok';
       return reply(200, { accessToken: token(id), refreshToken: token(id) });
     }
     const user = userOf(init);
-    if (!user) return reply(401, { code: 'UNAUTHORIZED' });
+    if (!user) return reply(401, { code: 'INVALID_TOKEN' });
     if (pathname === '/api/auth/me') {
-      if (state.me !== 200) return reply(state.me, { code: 'REFUSED' });
+      if (state.me !== 200) return reply(state.me, { code: state.meCode ?? (state.me === 403 ? 'ORG_MEMBERSHIP_INACTIVE' : 'INVALID_TOKEN') });
       if (method === 'PATCH') preferences.set(user, sent.notification_preferences);
       const [id, org = 'org'] = user.split('/');
       return reply(200, { user: { id, notification_preferences: preferences.get(user) ?? null }, org: { id: org } });
@@ -94,7 +98,7 @@ function pushServer() {
     }
     if (pathname.startsWith('/api/push/') && method === 'DELETE') {
       if (state.delete === 'fail') return reply(500, { code: 'INTERNAL' });
-      if (state.delete === 'expired') return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.delete === 'expired') return reply(401, { code: 'INVALID_TOKEN' });
       if (state.delete === 'offline') throw new TypeError('offline');
       if (state.delete === 'hang') return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
       const name = pathname.split('/').pop();
@@ -463,6 +467,26 @@ for (const [how, end] of Object.entries(ENDINGS)) {
   });
 }
 
+for (const status of [401, 403]) {
+  test(`the sign-in check refused with ${status} by something in between: the app keeps its keys, and the notifications go on`, async (t) => {
+    const app = fakeApp();
+    const f = setup(t, app);
+    await f.start('ana');
+    await f.click('Enable');
+    const before = app.endpoint(), asked = app.calls.filter((call) => call === 'push.disable').length;
+    Object.assign(f.server.state, { me: status, meCode: 'BLOCKED' });
+    await f.run(() => f.seen.auth.refreshUser());
+    assert.equal(f.seen.auth.user?.id, undefined);
+    assert.equal(app.calls.filter((call) => call === 'push.disable').length, asked);
+    assert.equal(app.endpoint(), before);
+    f.server.state.me = 200;
+    await f.run(() => f.seen.auth.refreshUser());
+    assert.equal(f.seen.auth.user?.id, 'ana');
+    assert.deepEqual(f.server.rows.map((row) => row.endpoint), [before]);
+    assert.match(f.text(), /Enabled/);
+  });
+}
+
 test('an app that does not answer holds the way to the sign-in page up for a second at most', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
@@ -693,6 +717,114 @@ test('a Sign out counts at once: the page may close while a renewal is still on 
   assert.ok(f.button('Enable'));
 });
 
+test('what names this phone\'s row to the server is sent while no renewal can change it, and never waits for one that hangs', async (t) => {
+  const { withThisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const before = app.endpoint()!;
+  const named: unknown[] = [];
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  const answer = withThisAppPush(app, 'ana:org', async (push) => { named.push(push); await ended; return 'done'; });
+  app.tokenChanged();
+  await f.changed();
+  assert.deepEqual([...named], [sha(before)]);
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [before], 'the renewal waits');
+  await f.run(end);
+  assert.equal(await answer, 'done');
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'and comes after it');
+
+  const held: Array<() => void> = [];
+  f.server.state.holdSubscribe = held;
+  app.tokenChanged();
+  await f.changed();
+  assert.equal(held.length, 1, 'the server does not answer');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = withThisAppPush(app, 'ana:org', async (push) => { named.push(push); return 'done'; });
+  t.mock.timers.tick(10_000);
+  t.mock.timers.reset();
+  assert.equal(await late, 'done');
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held.forEach((resolve) => resolve()));
+  assert.deepEqual(named, [sha(before), undefined], 'sent once, without the hash: every row stays');
+});
+
+test('a call rings by the phone\'s own alert only where the server sends one here, as it is when the call comes', async (t) => {
+  const { appPushRings } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  assert.equal(await appPushRings('ana:org'), false, 'not turned on here');
+  await f.click('Enable');
+  assert.equal(await appPushRings('ana:org'), true);
+  assert.equal(await appPushRings('ana:two'), false, 'another workspace');
+  assert.equal(await appPushRings('ben:org'), false);
+  app.permission = 'denied';
+  assert.equal(await appPushRings('ana:org'), false, 'turned off in the phone\'s settings');
+  app.permission = 'granted';
+
+  // On another device, while the page here stays open.
+  const wants = (push: object) => f.server.preferences.set('ana', { push });
+  wants({ enabled: true, chat: false });
+  assert.equal(await appPushRings('ana:org'), false);
+  wants({ enabled: true });
+  assert.equal(await appPushRings('ana:org'), true, 'chat alerts are on until somebody turns them off');
+  wants({ enabled: false, chat: true });
+  assert.equal(await appPushRings('ana:org'), false);
+  wants({ enabled: true, chat: true });
+  assert.equal(await appPushRings('ana:org'), true);
+  f.server.rows[0]!.expired = true;
+  assert.equal(await appPushRings('ana:org'), false, 'the server has given its address up');
+  f.server.rows[0]!.expired = false;
+  f.server.state.status = 'fail';
+  assert.equal(await appPushRings('ana:org'), false, 'the server does not say');
+  f.server.state.status = 'ok';
+  const call = app.call;
+  for (const silent of ['the server', 'the app']) {
+    const held: Array<() => void> = [];
+    if (silent === 'the server') f.server.state.holdStatus = held;
+    else app.call = async (method, params) => { await new Promise<void>((resolve) => { held.push(resolve); }); return call(method, params); };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const late = assert.rejects(appPushRings('ana:org'), /did not answer/, `${silent} takes too long`);
+    while (!held.length) await new Promise((resolve) => { setImmediate(resolve); });
+    t.mock.timers.tick(3_000);
+    t.mock.timers.reset();
+    await late;
+    f.server.state.holdStatus = null;
+    app.call = call;
+    held.forEach((resolve) => resolve());
+  }
+  f.server.rows.length = 0;
+  assert.equal(await appPushRings('ana:org'), false, 'removed');
+});
+
+for (const how of ['its turn comes', 'the wait is over']) test(`what one person asked for is not sent as the next one: ${how}`, async (t) => {
+  const { withThisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const held: Array<() => void> = f.server.state.holdSubscribe = [];
+  app.tokenChanged();
+  await f.changed();
+  assert.equal(held.length, 1, 'a renewal is on its way');
+  if (how === 'the wait is over') t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sentAs: Array<string | null> = [];
+  const answer = withThisAppPush(app, 'ana:org', async () => { sentAs.push(readStoredAccessToken()); return 'done'; });
+  api.clearTokens();
+  api.setTokens(token('ben'), token('ben'));
+  if (how === 'the wait is over') {
+    t.mock.timers.tick(10_000);
+    t.mock.timers.reset();
+  }
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held.forEach((resolve) => resolve()));
+  assert.equal(await answer, null);
+  assert.deepEqual(sentAs, []);
+});
+
 test('Remove while this phone\'s subscription is being renewed also removes the new row', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
@@ -840,6 +972,45 @@ for (const removed of [true, false]) for (const session of ['the same session', 
   assert.equal(app.subscription === null, removed);
   assert.equal(f.page.stored('deft-app-push-remove'), null);
   assert.equal(Boolean(f.button('Enable')), removed);
+});
+
+test('a renewal whose answer never came is kept while the server does not say which rows it has', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  app.tokenChanged();
+  f.server.state.subscribe = 'cut';
+  await f.changed();
+  f.server.state.subscribe = 'ok';
+  await ENDINGS['another tab signed out']!(f);
+  await f.signIn('ana');
+  assert.equal(app.subscription, null);
+  assert.deepEqual(f.server.rows.map((row) => row.id), ['device-1'], 'removing works, but this may be the phone\'s own row');
+  f.server.state.status = 'ok';
+  await f.changed();
+  assert.deepEqual(f.server.rows.map((row) => [row.id, row.endpoint]), [['device-1', app.endpoint()]]);
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+});
+
+test('the same subscription saved again without an answer: the next look at the server settles it', async (t) => {
+  const { refreshAppPush, thisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  // On another page than the card's, which would ask by itself.
+  await f.close();
+  f.server.rows[0]!.expired = true;
+  f.server.state.subscribe = 'lost';
+  await assert.rejects(refreshAppPush(app, 'ana:org'), /never came/);
+  assert.equal(f.server.rows[0]!.expired, false, 'saved');
+  assert.equal(await thisAppPush(app, 'ana:org'), undefined, 'not known yet');
+  f.server.state.subscribe = 'ok';
+  await refreshAppPush(app, 'ana:org');
+  assert.equal(await thisAppPush(app, 'ana:org'), sha(app.endpoint()!));
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  assert.equal(f.server.rows.length, 1);
 });
 
 test('Remove on this phone\'s row before the card knows that it is this phone\'s: notifications stay off', async (t) => {
@@ -1110,8 +1281,9 @@ for (const [name, bridge] of [['no bridge', undefined], ['a bridge of another ve
     const endpoint = 'https://fcm.googleapis.com/fcm/send/abc';
     const registration = { pushManager: {
       getSubscription: async () => subscription,
-      subscribe: async () => (subscription = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BBrowser', auth: 'auth' } }) }),
-    } };
+      subscribe: async () => (subscription = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BBrowser', auth: 'auth' } }),
+        unsubscribe: async () => { subscription = null; return true; } }),
+    }, getNotifications: async () => [] };
     const notification = { permission: 'default', requestPermission: async () => { asked += 1; notification.permission = 'granted'; return 'granted'; } };
     const serviceWorker = { register: async () => registration, ready: Promise.resolve(registration), getRegistration: async () => registration };
     const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
@@ -1130,9 +1302,29 @@ for (const [name, bridge] of [['no bridge', undefined], ['a bridge of another ve
     await f.changed();
     assert.deepEqual(f.server.requests, []);
     await f.run(() => f.seen.auth.logout());
-    assert.deepEqual(f.server.requests, ['POST /api/auth/logout'], 'sign-out sends what it always sent');
-    assert.equal(f.server.rows.length, 1);
+    assert.deepEqual(f.server.requests, ['POST /api/auth/logout'], 'sign-out needs one request');
+    assert.deepEqual([f.server.rows, subscription], [[], null], 'and ends the notifications of this browser');
     assert.equal(f.page.stored('deft-app-push'), null);
     if (bridge) assert.deepEqual(bridge.calls, []);
   });
 }
+
+test('setting up an authenticator in the phone app names this phone, so its notifications go on', async (t) => {
+  const { twoStepApi } = await import('@/lib/two-step');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const sent: unknown[] = [];
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).includes('/enrol/')) return answer(input, init);
+    sent.push(JSON.parse(String(init!.body)).this_browser_push);
+    return Response.json({});
+  }) as typeof fetch;
+  await twoStepApi.startEnrolment({ current_password: 'pw' });
+  await twoStepApi.confirmEnrolment('123456');
+  // Before anybody is signed in there is nothing to keep.
+  await twoStepApi.confirmEnrolment('123456', 'enrol-token');
+  assert.deepEqual(sent, [sha(app.endpoint()!), sha(app.endpoint()!), undefined]);
+});

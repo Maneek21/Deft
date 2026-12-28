@@ -28,6 +28,8 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { blockersByTask } from '../lib/task-blockers.js';
+import { newTaskPlaceSql } from '../lib/task-place.js';
 import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -342,7 +344,19 @@ const updateProjectSchema = z.object({
   color: z.string().nullable().optional(),
   lead_id: z.string().nullable().optional(),
   is_archived: z.boolean().optional(),
+  /** What the sender saw in these fields: a change made by somebody else meanwhile is answered with 409, not written over. */
+  expected: z.object({ name: z.string(), description: z.string().nullable(), color: z.string().nullable() }).partial().strict().optional(),
 }).strict();
+
+const TEXT_FIELDS = ['name', 'description', 'color'] as const;
+type ProjectTexts = Partial<Record<(typeof TEXT_FIELDS)[number], string | null>>;
+
+/** The fields of `updates` that hold neither what the sender saw nor the new value, with what they hold; null when there is none. */
+function changedMeanwhile(held: ProjectTexts, expected: ProjectTexts, updates: ProjectTexts): ProjectTexts | null {
+  const changed = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined
+    && ![expected[field], updates[field]].some((value) => (value || null) === (held[field] || null)));
+  return changed.length > 0 ? Object.fromEntries(changed.map((field) => [field, held[field] ?? null])) : null;
+}
 
 // PATCH /api/projects/:id — partial update of name/color/description/lead/
 // icon/is_archived. `prefix` is immutable after creation (task IDs depend on
@@ -359,7 +373,7 @@ projectRoutes.patch('/:id', async (c) => {
 
     // Empty patch is a no-op but we still return the current row so clients
     // have a consistent shape to work with.
-    const updates = parsed.data;
+    const { expected = {}, ...updates } = parsed.data;
     const hasChanges = Object.keys(updates).length > 0;
 
     // Verify project belongs to user's org (and isn't already soft-deleted).
@@ -422,14 +436,31 @@ projectRoutes.patch('/:id', async (c) => {
     // A guest who gets here is changing the project's details.
     if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
-    const [updated] = await db.update(projects)
+    const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
+    const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
+    let held: ProjectTexts = existing;
+    const write = () => db.update(projects)
       .set(updates)
       .where(and(
         eq(projects.id, projectId),
+        // Written only while these fields hold what was compared just now.
+        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
         leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
         archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
       ))
       .returning();
+    let updated: typeof projects.$inferSelect | undefined;
+    for (let attempt = 0; !updated; attempt += 1) {
+      const changed = changedMeanwhile(held, expected, updates);
+      if (changed) return fieldChanged(changed);
+      if (attempt === 3) break;
+      [updated] = await write();
+      if (updated || compared.length === 0) break;
+      const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));
+      if (!now) break;
+      held = now;
+    }
     if (!updated) {
       const refusal = (leadChanging ? await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id) : null)
         ?? (archiveChanging ? await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id) : null);
@@ -625,6 +656,7 @@ async function listProjectTasks(c: any) {
 
     // Fetch only top-level tasks (no subtasks)
     const creator = alias(users, 'creator');
+    const waits = blockersByTask(user, (id) => sql`${id} IN (SELECT waiting.id FROM tasks waiting WHERE waiting.org_id = ${user.org_id} AND waiting.project_id = ${projectId})`);
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
@@ -637,6 +669,7 @@ async function listProjectTasks(c: any) {
       due_date: tasks.due_date,
       start_date: tasks.start_date,
       estimation: tasks.estimation,
+      recurrence: tasks.recurrence,
       sort_order: tasks.sort_order,
       project_id: tasks.project_id,
       source_message_id: tasks.source_message_id,
@@ -649,11 +682,13 @@ async function listProjectTasks(c: any) {
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
       creator_name: creator.name,
+      blockers: waits.blockers,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
       .leftJoin(creator, eq(tasks.created_by, creator.id))
+      .leftJoin(waits, eq(waits.task_id, tasks.id))
       .where(
         and(
           eq(tasks.project_id, projectId),
@@ -664,7 +699,7 @@ async function listProjectTasks(c: any) {
           taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
-      // Tasks nobody has dragged share one sort_order: those stay in the order they were made in.
+      // Tasks from before each had a place share one sort_order: those stay in the order they were made in.
       .orderBy(tasks.sort_order, tasks.number);
 
     // Fetch labels
@@ -696,6 +731,7 @@ async function listProjectTasks(c: any) {
     const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
       labels: labelsMap.get(t.id) ?? [],
+      blockers: t.blockers ?? [],
       project_prefix: project.prefix,
       project_name: project.name,
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
@@ -786,7 +822,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         assignee_id: assigneeId ?? undefined,
         created_by: user.id,
         due_date: parsed.data.due_date ? new Date(parsed.data.due_date) : undefined,
-        sort_order: parsed.data.sort_order ?? 0,
+        sort_order: parsed.data.sort_order ?? newTaskPlaceSql(user.org_id, projectId),
         source_message_id: parsed.data.source_message_id || undefined,
         parent_task_id: parsed.data.parent_task_id || undefined,
         metadata: createMetadata ?? undefined,

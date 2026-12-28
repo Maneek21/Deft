@@ -196,6 +196,7 @@ export function retryableApprovalMessage(result: unknown): string | null {
   const body = objectValue(result);
   if (body?.status !== 'pending' || body.retryable !== true) return null;
   const reason = typeof body.error === 'string' && body.error.trim() ? ` Reason: ${body.error.trim()}` : '';
+  if (body.approve_again === false) return `This did not complete, and approving it again will not change that. You can dismiss it.${reason}`;
   return `This did not complete. It is still waiting for approval, so you can approve it again.${reason}`;
 }
 
@@ -883,8 +884,13 @@ export function guestsLosePage(action: AgentActionForPresentation): string {
   return `Guests in ${room} will no longer see this page.${room.startsWith('#') ? ` To keep it open for them, ask in ${room} instead.` : ''}`;
 }
 
-/** Who will see it once it is there, as far as the place says. */
+/** Who will see it once it is there, as far as the place says, and that guests are among them. */
 export function approvalAudience(action: AgentActionForPresentation): string {
+  const audience = audienceOf(action);
+  return audience && action.target?.guests ? `${audience}, guests too` : audience;
+}
+
+function audienceOf(action: AgentActionForPresentation): string {
   const { target } = action;
   if (action.connected_tool || action.action.startsWith('mcp__')) {
     const { connection } = humanizeToolName(action.action);
@@ -898,6 +904,9 @@ export function approvalAudience(action: AgentActionForPresentation): string {
     return `everyone in the workspace${action.guest_readers.reads ? ` and guests in ${guestRoom(action.guest_readers)}` : ''} will see it`;
   }
   if (!target || !cleanText(target.name)) return '';
+  if (action.action === 'workspace_plan_import') {
+    return Array.isArray(action.params.projects) && action.params.projects.length > 1 ? 'everyone in the projects will see it' : 'everyone in the project will see it';
+  }
   if (KNOWLEDGE_ACTIONS.has(action.action)) {
     const scope = action.action === 'wiki_create' ? newPageScope(action.params) : null;
     if (scope === 'user') return `only ${pageKeeper(action)} will see it`;
@@ -906,6 +915,7 @@ export function approvalAudience(action: AgentActionForPresentation): string {
   }
   if (target.kind === 'space' || target.kind === 'thread') return target.direct ? 'everyone in the conversation will see it' : 'everyone in the channel will see it';
   if (target.kind === 'person') return `${cleanText(target.name)} will see it`;
+  if (action.action === 'comment_on_document') return 'everyone who can open the document will see it';
   if (target.kind === 'project') return 'everyone in the project will see it';
   return target.id === 'knowledge' ? 'everyone in the workspace will see it' : '';
 }

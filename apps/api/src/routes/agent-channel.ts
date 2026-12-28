@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, gt, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { closeExpiredRequests } from '../lib/agent-work-lease.js';
 import { logId } from '../lib/log-metadata.js';
@@ -1722,6 +1722,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   );
   const reclaimAutonomousAttempt = async (
     attempt: typeof agentChannelDeliveryAttempts.$inferSelect,
+    tx: DbTransaction,
   ) => {
     if (!autonomousReply || !attemptCanReconcile(attempt)) return undefined;
     const reclaimableState = attempt.status === 'failed'
@@ -1733,7 +1734,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     // Merge in SQL (not from the snapshot) so a marker the previous
     // generation wrote after this request read the row (the daily action
     // charge) is carried over.
-    const [reclaimed] = await db
+    const [reclaimed] = await tx
       .update(agentChannelDeliveryAttempts)
       .set({
         status: 'started',
@@ -1975,13 +1976,54 @@ agentChannelRoutes.post('/reply', async (c) => {
       return errorResponse(c, 409, 'ANCHOR_STALE', anchorCheck.detail);
     }
   }
+  // One delivery has one answer. Another one can arrive at the same moment
+  // under its own key, also as a second try of an earlier key: the lock lets
+  // one through. A try that ended or stopped before the delivery was given
+  // out again does not count. A connection test has one key.
+  const takeReply = <Row>(take: (tx: DbTransaction) => Promise<Row>) => db.transaction(async (tx): Promise<{ row?: Row; refused?: Response }> => {
+    if (event.source_kind === 'certification') return { row: await take(tx) };
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-reply:${event.id}`}, 0))`);
+    const [other] = await tx.select({ status: agentChannelDeliveryAttempts.status }).from(agentChannelDeliveryAttempts).where(and(
+      eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
+      eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
+      eq(agentChannelDeliveryAttempts.event_id, event.id),
+      eq(agentChannelDeliveryAttempts.direction, 'inbound_reply'),
+      ne(agentChannelDeliveryAttempts.idempotency_key, idempotencyKey),
+      or(
+        eq(agentChannelDeliveryAttempts.status, 'completed'),
+        and(eq(agentChannelDeliveryAttempts.status, 'started'), gt(agentChannelDeliveryAttempts.updated_at, leaseExpiredBefore)),
+      ),
+      sql`${agentChannelDeliveryAttempts.updated_at} >= (
+        SELECT coalesce(asked.claimed_at, asked.acked_at) FROM agent_channel_events asked WHERE asked.id = ${event.id})`,
+    )).limit(1);
+    if (other?.status === 'started') {
+      return { refused: errorResponse(c, 409, 'IDEMPOTENCY_IN_PROGRESS', 'Another answer to this request is being posted') };
+    }
+    // An answer that settled a claimed delivery took its claim, and with it the time asked for above. The same answer
+    // sent twice is not another one: it goes on to its own attempt.
+    const [asked] = other || autonomousReply ? [] : await tx.select({
+      claim_token: agentChannelEvents.claim_token,
+      settled: sql<boolean>`${agentChannelEvents.status} IN ('completed', 'failed', 'cancelled')`,
+      sent: sql<boolean>`EXISTS (SELECT 1 FROM agent_channel_delivery_attempts mine WHERE mine.org_id = ${principal.org_id}
+        AND mine.agent_employee_id = ${principal.employee_id} AND mine.idempotency_key = ${idempotencyKey})`,
+    }).from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+    if (other || (asked?.settled && !asked.sent)) {
+      return { refused: errorResponse(c, 409, 'DELIVERY_ALREADY_SETTLED', 'This request already has an answer') };
+    }
+    if (asked && !asked.sent && asked.claim_token !== parsed.data.claim_token) {
+      return { refused: errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker') };
+    }
+    return { row: await take(tx) };
+  });
   // The row this request's claim replaced (null for a fresh insert), so a
   // claim whose charge is refused can be released exactly.
   let claimedFrom: typeof agentChannelDeliveryAttempts.$inferSelect | null = null;
   if (existingAttempt?.status === 'failed') {
     claimedFrom = existingAttempt;
     if (autonomousReply) {
-      claim = await reclaimAutonomousAttempt(existingAttempt);
+      const taken = await takeReply((tx) => reclaimAutonomousAttempt(existingAttempt, tx));
+      if (taken.refused) return taken.refused;
+      claim = taken.row;
     } else if (event.source_kind !== 'certification') {
       return c.json({
         ok: false,
@@ -2011,7 +2053,9 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
   } else if (existingAttempt && autonomousReply && attemptCanReconcile(existingAttempt)) {
     claimedFrom = existingAttempt;
-    claim = await reclaimAutonomousAttempt(existingAttempt);
+    const taken = await takeReply((tx) => reclaimAutonomousAttempt(existingAttempt, tx));
+    if (taken.refused) return taken.refused;
+    claim = taken.row;
     if (!claim) {
       return errorResponse(c, 409, 'IDEMPOTENCY_IN_PROGRESS', 'The expired reply attempt was already reclaimed');
     }
@@ -2020,7 +2064,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   }
   if (!claim) {
     claimedFrom = null;
-    const [insertedClaim] = await db
+    const inserted = await takeReply(async (tx) => (await tx
       .insert(agentChannelDeliveryAttempts)
       .values({
         org_id: principal.org_id,
@@ -2038,8 +2082,9 @@ agentChannelRoutes.post('/reply', async (c) => {
           agentChannelDeliveryAttempts.idempotency_key,
         ],
       })
-      .returning();
-    claim = insertedClaim;
+      .returning())[0]);
+    if (inserted.refused) return inserted.refused;
+    claim = inserted.row;
   }
 
   if (!claim) {
@@ -2149,7 +2194,9 @@ agentChannelRoutes.post('/reply', async (c) => {
     if (latestAttempt?.status === 'failed') {
       claimedFrom = latestAttempt;
       if (autonomousReply) {
-        claim = await reclaimAutonomousAttempt(latestAttempt);
+        const taken = await takeReply((tx) => reclaimAutonomousAttempt(latestAttempt, tx));
+        if (taken.refused) return taken.refused;
+        claim = taken.row;
       } else if (event.source_kind !== 'certification') {
         return c.json({
           ok: false,
@@ -2179,7 +2226,9 @@ agentChannelRoutes.post('/reply', async (c) => {
       }
     } else if (latestAttempt && autonomousReply && attemptCanReconcile(latestAttempt)) {
       claimedFrom = latestAttempt;
-      claim = await reclaimAutonomousAttempt(latestAttempt);
+      const taken = await takeReply((tx) => reclaimAutonomousAttempt(latestAttempt, tx));
+      if (taken.refused) return taken.refused;
+      claim = taken.row;
       if (!claim) {
         return errorResponse(c, 409, 'IDEMPOTENCY_IN_PROGRESS', 'The expired reply attempt was already reclaimed');
       }

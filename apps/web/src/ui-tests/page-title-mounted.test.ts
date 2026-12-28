@@ -13,7 +13,9 @@ function Named({ name }) { usePageTitle(name); return null; }
 function Page() {
   const [name, setName] = useState(null);
   window.__name = (next) => flushSync(() => setName(next));
-  return name === undefined ? <p>Left</p> : <><p>Open</p><Named name={name} /></>;
+  const [second, setSecond] = useState(undefined);
+  window.__second = (next) => flushSync(() => setSecond(next));
+  return <>{name === undefined ? <p>Left</p> : <><p>Open</p><Named name={name} /></>}{second !== undefined && <Named name={second} />}</>;
 }`, '<Page />');
   browser = await launch();
 });
@@ -56,3 +58,25 @@ for (const name of ['Floor  plan', 'Floor\tplan', 'Floor\r\nplan', ' Floor \n\t 
     await tab.close();
   });
 }
+
+test('of two names the newer one is on the tab, and leaving gives back what is under it', async () => {
+  const { tab } = await openPage(browser, script, '/f/file-1', () => null);
+  await tab.getByText('Open').waitFor();
+  const show = (which: '__name' | '__second', next: string | null | undefined) => tab.evaluate(async ([to, name]: [string, string | null | undefined]) => {
+    (window as any)[to](name);
+    // Two that write over each other would never stop.
+    await new Promise((done) => setTimeout(done, 50));
+    return document.title;
+  }, [which, next]);
+  const own = await tab.title();
+  assert.equal(await show('__name', 'Floor plan'), 'Floor plan — Deft');
+  assert.equal(await show('__second', 'Comment'), 'Comment — Deft');
+  assert.equal(await show('__name', 'Site plan'), 'Comment — Deft', 'a rename of the one under it stays under it');
+  await tab.evaluate(() => { document.querySelector('title')!.textContent = 'File — Deft'; });
+  assert.equal(await show('__second', undefined), 'Site plan — Deft');
+  assert.equal(await show('__second', 'Again'), 'Again — Deft');
+  assert.equal(await show('__name', undefined), 'Again — Deft', 'the older one leaves first');
+  assert.equal(await show('__second', undefined), 'File — Deft');
+  assert.notEqual(own, 'File — Deft');
+  await tab.close();
+});

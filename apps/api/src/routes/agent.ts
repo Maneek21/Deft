@@ -1,3 +1,4 @@
+import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -17,7 +18,7 @@ import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
-import { eq, and, asc, desc, sql, inArray, isNull, notInArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, ne, notInArray } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
@@ -77,6 +78,7 @@ import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { emitOrgTaskEvent, getIO } from '../socket.js';
 import { QUEUED_WORK_ACTIONS } from '../lib/agent-usage.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
+import { resolveViewerTimezone } from '../lib/task-dates.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
   claimPendingApproval,
@@ -213,10 +215,14 @@ async function maybePostApprovalConfirmation(params: {
       row.executed_at === null && !releasedAppActionIds.has(row.id)
     ))) return null;
 
+    // A conversation of one person with the agent that proposed it: nobody else reads the line.
+    const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
+      && (await tx.select({ user_id: spaceMembers.user_id }).from(spaceMembers)
+        .where(and(eq(spaceMembers.space_id, approvalMessage.space_id), ne(spaceMembers.user_id, approvalMessage.user_id))).limit(2)).length === 1;
     const rejectedCountSummary = `${rejectedActions.length} proposed action${rejectedActions.length === 1 ? '' : 's'}`;
     const rejectedDetails = rejectedActions.length === 0
       ? ''
-      : `\n${rejectedActions.map((row) => `- ${rejectedActionLabel(row)}.`).join('\n')}`;
+      : `\n${rejectedActions.map((row) => `- ${rejectedActionLabel(row, ownChat)}.`).join('\n')}`;
     const rejectedSummary = rejectedActions.length === 0
       ? ''
       : `Rejected ${rejectedCountSummary}.${rejectedDetails}`;
@@ -226,13 +232,26 @@ async function maybePostApprovalConfirmation(params: {
       : releasedAppActions.length === 1
         ? 'Approved the app action and queued it for execution.'
         : `Approved ${releasedAppActions.length} app actions and queued them for execution.`;
+    const reminder = executedApprovedActions.find((row) => row.action === 'create_reminder');
     const approvedSummary = [
-      executedApprovedActions.length > 0 ? formatApprovalConfirmation(executedApprovedActions) : '',
+      executedApprovedActions.length > 0 ? formatApprovalConfirmation(executedApprovedActions, {
+        timezone: reminder ? await resolveViewerTimezone({ userId: reminder.user_id, orgId: params.orgId, reader: tx }) : undefined,
+        ownChat,
+      }) : '',
       releasedAppSummary,
     ].filter(Boolean).join('\n');
     const content = approvedActions.length === 0
       ? `Done - rejected ${rejectedCountSummary}.${rejectedDetails}`
       : [approvedSummary, rejectedSummary].filter(Boolean).join('\n');
+    // In a direct conversation an edit's outcome goes under its own suggestion once anything was said after it: at the
+    // end it would stand below another suggestion, and read as that one's.
+    const [saidSince] = direct && siblingActions.every((row) => row.action === 'edit_document')
+      ? await tx.select({ id: messages.id }).from(messages).where(and(
+          eq(messages.org_id, params.orgId), eq(messages.space_id, approvalMessage.space_id), eq(messages.is_deleted, false),
+          isNull(messages.parent_id), isConversationMessageSql(messages.metadata), sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'tool_result'`,
+          sql`${messages.created_at} > (SELECT proposal.created_at FROM messages proposal WHERE proposal.id = ${approvalMessage.id} AND proposal.org_id = ${params.orgId})`,
+        )).limit(1)
+      : [];
     const proposingEmployeeId = siblingActions.find((row) => row.agent_employee_id)?.agent_employee_id;
     const [proposingEmployee] = proposingEmployeeId
       ? await tx
@@ -261,7 +280,7 @@ async function maybePostApprovalConfirmation(params: {
         space_id: approvalMessage.space_id,
         user_id: confirmationAuthorId,
         content,
-        parent_id: approvalMessage.parent_id ?? (direct ? null : approvalMessage.id),
+        parent_id: approvalMessage.parent_id ?? (direct && !saidSince ? null : approvalMessage.id),
         metadata: {
           is_agent_reply: true,
           subtype: 'approval_confirmation',
@@ -373,7 +392,7 @@ function actionParamString(params: unknown, key: string): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function rejectedActionLabel(action: { action: string; params: unknown }): string {
+function rejectedActionLabel(action: { action: string; params: unknown }, ownChat = false): string {
   // M7 fix round 1 (I3): posted in the room, so a document draft or edit is
   // never named; nor, since fix round 5, a note or canvas draft.
   if (action.action === DOCUMENT_DRAFT_ACTION) return 'Defty\'s document draft';
@@ -381,8 +400,8 @@ function rejectedActionLabel(action: { action: string; params: unknown }): strin
   if (action.action === 'write_canvas') return 'Defty\'s canvas draft';
   if (action.action === 'edit_document') return 'Defty\'s document edit';
   const actionLabel = action.action.replace(/_/g, ' ');
-  // Nor is a Knowledge page (lib/agent-action-confirmation.ts).
-  if (['wiki_write', 'add_knowledge', 'note_to_wiki'].includes(action.action)) return actionLabel;
+  // Nor is a Knowledge page (lib/agent-action-confirmation.ts), but in the person's own chat.
+  if (!ownChat && ['wiki_write', 'add_knowledge', 'note_to_wiki'].includes(action.action)) return actionLabel;
   const target = actionParamString(action.params, 'title')
     ?? actionParamString(action.params, 'task_identifier')
     ?? actionParamString(action.params, 'resource_id');
@@ -1545,7 +1564,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         // A failed execution is an answer, not a server error. A failure that
         // left the action pending can be approved again.
         const settled = await loadOrgAction(actionId, user.org_id);
-        if (settled?.approval_status === 'pending') return c.json(approvalRetryableBody(result.message));
+        if (settled?.approval_status === 'pending') return c.json(approvalRetryableBody(result.message, action.action));
         return c.json(approvedButFailedBody(result.message, action.action, settled?.result));
       }
       // A document edit suggestion that wasn't applied is still pending: the
@@ -1872,7 +1891,7 @@ async function ownedApprovalResponse(
   if (!execResult.success) {
     const error = execResult.error ?? 'Action failed';
     // A retryable failure left the action pending: it can be approved again.
-    if (outcome.kind === 'reopened') return c.json(approvalRetryableBody(error));
+    if (outcome.kind === 'reopened') return c.json(approvalRetryableBody(error, action.action));
     // A typed refusal ended the approval: answer with the failed result a replay gives.
     const refusal = wikiProposalRefusalCode(action.action, execResult.result, execResult.error);
     return c.json(approvedButFailedBody(refusal ? WIKI_PROPOSAL_REFUSALS[refusal] : error, action.action, execResult.result));
@@ -2097,11 +2116,18 @@ function approvedButFailedBody(error: string, actionName: string, result?: unkno
  * Answer for an approval whose execution failed in a way that can be retried:
  * the action is still pending, and approving it again runs it again.
  */
-function approvalRetryableBody(error: string) {
+/** A status change refused for the task as it is: running it again gives the same answer. */
+const sameAnswerAgain = (actionName: string, error: string) =>
+  ['update_task_status', 'close_task', 'reopen_task'].includes(actionName) && /^(?:Task not found|Invalid status\b)/.test(error);
+
+function approvalRetryableBody(error: string, actionName: string) {
+  const noUse = sameAnswerAgain(actionName, error);
   return {
     status: 'pending' as const,
     retryable: true as const,
-    message: 'approved, but it did not complete; it is still pending and can be approved again',
+    message: noUse ? 'approved, but it did not complete; it is still pending, and approving it again would not change that'
+      : 'approved, but it did not complete; it is still pending and can be approved again',
+    ...(noUse ? { approve_again: false as const } : {}),
     error: clientSafeErrorText(error, 'approval retry'),
   };
 }
@@ -2193,8 +2219,8 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         }
 
         case 'update_task_status': {
-          await tx.update(tasks).set({ status: beforeState?.status, updated_at: new Date() })
-            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
+          const [back] = await tx.update(tasks).set({ status: beforeState?.status, updated_at: new Date() })
+            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id))).returning();
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
             task_id: targetId,
@@ -2204,12 +2230,17 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.status,
             new_value: beforeState?.status,
           });
+          // Done again: a task that repeats by now has its next one, unless that is there already.
+          const next = back && await spawnNextRecurringTaskIfNeeded({ task: back, nextStatus: back.status, actorUserId: user.id }, tx);
           await startTaskRules(tx, {
             orgId: user.org_id, actorUserId: user.id,
             changes: [{ taskId: targetId!, start: 'task.status_changed', status: beforeState?.status }],
           });
           await logUndo('task', beforeState);
-          return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
+          return () => {
+            emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
+            if (back && next?.nextTaskId) emitOrgTaskEvent(user.org_id, 'task:created', { id: next.nextTaskId, project_id: back.project_id });
+          };
         }
 
         case 'assign_task': {

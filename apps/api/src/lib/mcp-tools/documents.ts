@@ -69,14 +69,14 @@ import { agentActions, agentChannelEvents, agentEmployees, messages, taskComment
 import { documentCommentReplies, documentComments } from '@deft/db/documents';
 import { db } from '../db.js';
 import { stoppedAgentMessage } from '../agent-tool-policy.js';
-import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
+import { ASKER_INACTIVE_ERROR, readDocumentForAgent, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
 import { employeeReader, personReader } from '../document-agent-reads.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
   CREATE_DOCUMENT_ACTION, DocumentWriteStopped, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
-  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall,
+  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall, sheetCellsRefusal, createDocumentParamsRefusal,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
 import { noteContentJson } from '../legacy-notes.js';
@@ -87,6 +87,7 @@ import { actionAskerAuthoritySql, agentMayActOnEventSql, currentAgentActionSourc
 import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { personAppName } from '../person-app-name.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import {
   acceptedAutonomousEventSql,
@@ -153,6 +154,10 @@ const agentScopeError = (scope: string) => errorResult(scope === 'write:workspac
   ? "This agent may not change documents yet. Turn on 'Can edit workspace documents' on its Developer page."
   : "This agent may not read documents yet. Turn on 'Can read workspace documents' on its Developer page.");
 
+const DOCUMENT_NOT_FOUND = { code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' } as const;
+/** What an agent reads instead, the same whether the document exists or not, so it can tell the person who asked what to do. */
+export const AGENT_NEEDS_SHARE_COPY = 'Document not found. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. If someone asked you about this document, tell them to share it with you, then to ask again.';
+
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
@@ -164,7 +169,7 @@ async function readFor(
   const params = isRecord(args) ? args : {};
   const missing = () => tool === 'drive_list'
     ? failure({ code: 'DRIVE_NOT_FOUND', error: 'Drive not found' })
-    : failure({ code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' });
+    : failure(DOCUMENT_NOT_FOUND);
   if (audience && tool === 'sheet_read_range' && typeof params.document_id === 'string') {
     const id = params.document_id.trim();
     if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
@@ -300,6 +305,11 @@ const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${c
 /** The person's client, as a reader of documents (lib/document-agent-reads.ts). */
 const readerOf = (ctx: HumanToolContext) => personReader(ctx.user_id, clientOf(ctx));
 
+/** The caller was just answered with the note: that counts as reading it (lib/document-agent-reads.ts). */
+export async function noteShownTo(ctx: HumanToolContext, documentId: string): Promise<void> {
+  await readDocumentForAgent(ctx.org_id, ctx.user_id, documentId, undefined, readerOf(ctx));
+}
+
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
   const record = isRecord(args) ? args : {};
@@ -320,18 +330,13 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
 }
 
 export const SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'sheet_write_cells needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
-
-const invalidSheetEdit = () => failure({
-  error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
-  code: 'VALIDATION_ERROR',
-});
 
 /** sheet_write_cells for a person: same landing, idempotency_key, and Undo/Suggest rules as document_edit. */
 export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
@@ -340,9 +345,9 @@ export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext)
   const idempotencyKey = idempotencyKeyOf(args);
   if (!idempotencyKey) return failure({ error: SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidSheetEdit();
+  if (!key) return failure(sheetCellsRefusal(args));
   const outcome = await runMcpSheetEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -423,7 +428,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
   if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
@@ -507,7 +512,9 @@ function employeeRead(tool: DocumentReadToolName) {
   return async function employeeDocumentRead(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
-    return readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
+    const answer = await readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
+    return answer.isError && answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
+      ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
   };
 }
 
@@ -515,6 +522,20 @@ export const employeeDocumentSearch = employeeRead('document_search');
 export const employeeDocumentGet = employeeRead('document_get');
 export const employeeSheetReadRange = employeeRead('sheet_read_range');
 export const employeeDriveList = employeeRead('drive_list');
+
+/** The requests that run now, by their key. */
+const runningRequests = new Map<string, Promise<unknown>>();
+
+/** Two calls of one request run one after the other, so the second answers what the first one made. One process serves the tools. */
+async function oneAtATime<T>(requestKey: string, run: () => Promise<T>): Promise<T> {
+  const mine = (runningRequests.get(requestKey) ?? Promise.resolve()).then(run, run);
+  runningRequests.set(requestKey, mine);
+  try {
+    return await mine;
+  } finally {
+    if (runningRequests.get(requestKey) === mine) runningRequests.delete(requestKey);
+  }
+}
 
 /**
  * document_create for an employee: create_document as an ordinary governed
@@ -533,33 +554,38 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   const requestKey = idempotencyKey
     ? `document-create:${createHash('sha256').update(`${ctx.org_id}\u0000${ctx.employee_id}\u0000${idempotencyKey}`).digest('hex')}`
     : null;
-  if (requestKey) {
-    const [prior] = await db.select({
-      id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
-      executed_at: agentActions.executed_at, params: agentActions.params,
-    }).from(agentActions).where(and(
-      eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
-      eq(agentActions.action, CREATE_DOCUMENT_ACTION),
-    )).limit(1);
-    if (prior) return createReplay(prior, ctx.room?.audience);
-  }
-  if (actor.stopped) return errorResult(actor.stopped);
-  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
-  try {
-    outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
-      ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
-    });
-  } catch (error) {
-    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
-    throw error;
-  }
-  if (outcome.requiresApproval) {
-    return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The document will be created once a person approves it.' });
-  }
-  if (!outcome.success) return failure({ error: outcome.error ?? 'The document could not be created', code: 'CREATE_FAILED', action_id: outcome.actionId });
-  const documentId = isRecord(outcome.result) ? storableRef(outcome.result.document_id) : null;
-  return textResult({ created: true, document_id: documentId, url: documentId ? `/d/${documentId}` : null, action_id: outcome.actionId });
+  const create = async (): Promise<ToolResult> => {
+    if (requestKey) {
+      const [prior] = await db.select({
+        id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
+        executed_at: agentActions.executed_at, params: agentActions.params,
+      }).from(agentActions).where(and(
+        eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
+        eq(agentActions.action, CREATE_DOCUMENT_ACTION),
+      )).limit(1);
+      if (prior) return createReplay(prior, ctx.room?.audience);
+    }
+    if (actor.stopped) return errorResult(actor.stopped);
+    const unusable = createDocumentParamsRefusal(params);
+    if (unusable) return failure(unusable);
+    let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+    try {
+      outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+        agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
+        ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
+      });
+    } catch (error) {
+      if (error instanceof DocumentWriteStopped) return errorResult(error.message);
+      throw error;
+    }
+    if (outcome.requiresApproval) {
+      return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The document will be created once a person approves it.' });
+    }
+    if (!outcome.success) return failure({ error: outcome.error ?? 'The document could not be created', code: 'CREATE_FAILED', action_id: outcome.actionId });
+    const documentId = isRecord(outcome.result) ? storableRef(outcome.result.document_id) : null;
+    return textResult({ created: true, document_id: documentId, url: documentId ? `/d/${documentId}` : null, action_id: outcome.actionId });
+  };
+  return requestKey ? oneAtATime(requestKey, create) : create();
 }
 
 /**
@@ -579,32 +605,34 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   const key = commentRequestKey(ctx.org_id, ['employee', ctx.employee_id, `key:${idempotencyKey}`], params);
   if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
-  const prior = await employeeCommentReplay(ctx.org_id, key);
-  if (prior) return prior;
-  if (actor.stopped) return errorResult(actor.stopped);
-  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
-  try {
-    outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
-      ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
-    });
-  } catch (error) {
-    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
-    // A refusal is fixed text (no access, a missing block), made before any action is written.
-    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
-    // Two calls of one request raced: the other one's thread and action answer this one.
-    if (isCommentRequestConflict(error)) {
-      const raced = await employeeCommentReplay(ctx.org_id, key);
-      if (raced) return raced;
+  return oneAtATime(key, async () => {
+    const prior = await employeeCommentReplay(ctx.org_id, key);
+    if (prior) return prior;
+    if (actor.stopped) return errorResult(actor.stopped);
+    let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+    try {
+      outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+        agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
+        ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
+      });
+    } catch (error) {
+      if (error instanceof DocumentWriteStopped) return errorResult(error.message);
+      // A refusal is fixed text (no access, a missing block), made before any action is written.
+      if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
+      // Two calls of one request raced: the other one's thread and action answer this one.
+      if (isCommentRequestConflict(error)) {
+        const raced = await employeeCommentReplay(ctx.org_id, key);
+        if (raced) return raced;
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (outcome.requiresApproval) {
-    return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The comment will be posted once a person approves it.' });
-  }
-  if (!outcome.success) return failure({ error: outcome.error ?? 'The comment could not be added', code: 'COMMENT_FAILED', action_id: outcome.actionId });
-  const result = isRecord(outcome.result) ? outcome.result : {};
-  return textResult({ commented: true, document_id: storableRef(result.document_id), comment_id: storableRef(result.comment_id), action_id: outcome.actionId });
+    if (outcome.requiresApproval) {
+      return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The comment will be posted once a person approves it.' });
+    }
+    if (!outcome.success) return failure({ error: outcome.error ?? 'The comment could not be added', code: 'COMMENT_FAILED', action_id: outcome.actionId });
+    const result = isRecord(outcome.result) ? outcome.result : {};
+    return textResult({ commented: true, document_id: storableRef(result.document_id), comment_id: storableRef(result.comment_id), action_id: outcome.actionId });
+  });
 }
 
 /**
@@ -1097,7 +1125,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
 export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): Promise<ToolResult> {
   const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES.sheet_write_cells);
   if (!isActor(actor)) return actor;
-  if (!parseWriteSheetCellsInput(args)) return invalidSheetEdit();
+  if (!parseWriteSheetCellsInput(args)) return failure(sheetCellsRefusal(args));
   const record = isRecord(args) ? args : {};
   const item = await resolveAuthorizingWorkItem(ctx, record.work_item_id);
   if (item === 'unprompted') return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
@@ -1111,7 +1139,7 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
   path.replayOnly = actor.stopped;
   const idempotencyKey = idempotencyKeyOf(args);
   const key = mcpSheetEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id, ...(idempotencyKey ? [`key:${idempotencyKey}`] : [])], args);
-  if (!key) return invalidSheetEdit();
+  if (!key) return failure(sheetCellsRefusal(args));
   const outcome = await runMcpSheetEditCall({
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
     executeDirect: executeActionDirect, executeExisting: executeAction,

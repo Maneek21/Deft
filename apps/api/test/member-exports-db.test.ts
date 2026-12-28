@@ -404,6 +404,31 @@ test('every table added since 0.3.0-preview.171 is read by the export or named i
   for (const [table, words] of Object.entries(LEFT_OUT)) assert.equal(NOT_INCLUDED.filter((entry) => words.test(entry)).length, 1, table);
 });
 
+test('every table is read by the export or named in what it leaves out', { skip }, async () => {
+  // Tables of the same kind by their first word; everything else by its name, so a new table has to be placed here.
+  const LEFT_OUT: Array<[tables: RegExp, words: RegExp]> = [
+    [/^(email|native_email)_/, /^Mail and mail attachments/],
+    [/^(scheduled_messages|reminders|event_reminders)$/, /^Scheduled messages/],
+    [/^(task_time_entries|task_sign_offs|project_updates)$/, /^Hours written down/],
+    [/^document_event_links$/, /meeting links/],
+    [/^(drive_file_links|drive_file_link_settings|document_outside_links|document_outside_link_images)$/, /^Links for people outside/],
+    [/^(notifications|native_mention_deliveries|attention_(deliveries|events|items)|web_push_subscriptions|action_receipts|native_create_requests|agent_(action_approvers|actions|certification_challenges|cooperative_log|heartbeat_turns|mcp_call_audit|memory|nudges|plans|session_turns)|agent_channel_\w+|automation_runs|workflow_runs|work_intents|space_memory|wiki_memory_syncs|standups|meeting_briefs|oneone_preps|burnout_alerts|duplicate_flags|message_(classifications|observations)|people_\w+|team_(dashboard|health)_snapshots|manager_settings)$/, /^Notifications, agent actions/],
+    [/^(api_keys|connected_accounts|integrations|mcp_\w+|tools|oauth_\w+|ics_\w+|channel_hooks|triggers|agent_(schedules|webhooks|employee_templates|employee_skills)|workflow_(rules|rule_settings|web_sends)|workspace_web_search|capability_provider_snapshots|invites|web_sessions|revoked_tokens|two_step_challenges|user_two_step|user_two_step_recovery_codes)$/, /^Integration settings/],
+    [/^(message_bookmarks|saved_views|module_saved_views|favorites|doc_favorites|drive_file_favorites|space_sections|space_section_channels|user_appearance|document_user_settings|onboarding_state|(message|note|wiki_page)_versions)$/, /^Personal preferences/],
+    [/^document_block_authors$/, /^The live-editing state/],
+    [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
+    [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_\w+)$/, /^Teams and groups/],
+    [/^resource_relation_(edges|receipts|sets)$/, /^Links from module records/],
+  ];
+  const { rows } = await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`);
+  const tables = rows.map((row) => row.table_name as string);
+  assert.ok(tables.length > 250);
+  const placed = (table: string) => Number((EXPORT_TABLES as readonly string[]).includes(table)) + LEFT_OUT.filter(([named]) => named.test(table)).length;
+  assert.deepEqual(tables.filter((table) => placed(table) === 0), [], 'neither read by the export nor named in what it leaves out');
+  assert.deepEqual(tables.filter((table) => placed(table) > 1), [], 'both, or named twice');
+  for (const [, sentence] of LEFT_OUT) assert.equal(NOT_INCLUDED.filter((entry) => sentence.test(entry)).length, 1, String(sentence));
+});
+
 test('the file is made with the server’s own database address, also when the setting is missing or the example', { skip, timeout: 60_000 }, async () => {
   const before = process.env.DATABASE_URL;
   try {

@@ -14,7 +14,9 @@ const { build } = require('esbuild');
 const ORIGIN = 'http://127.0.0.1';
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import useSWR from 'swr';
+import useSWR, { SWRConfig } from 'swr';
+import { readByTheFrame } from '@/lib/shared-lists';
+import { announceProjectsAgain } from '@/lib/project-changes';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { Document } from '@tiptap/extension-document';
 import { Paragraph } from '@tiptap/extension-paragraph';
@@ -25,6 +27,8 @@ import { useModuleRealtime } from '@/hooks/use-modules';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
 import CalendarPage from ${JSON.stringify(path.join(web, 'src/app/(app)/calendar/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+// The app's frame asks for them after a lost connection.
+window.__projectsAgain = announceProjectsAgain;
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function AppTasks() {
   useModuleRealtime();
@@ -35,9 +39,9 @@ function InDocument() {
   const editor = useEditor({ immediatelyRender: false, extensions: [Document, Paragraph, Text, TaskViewWithView], content: { type: 'doc', content: [{ type: 'taskView' }, { type: 'paragraph' }] } });
   return createElement(EditorContent, { editor });
 }
-createRoot(document.getElementById('root')).render(createElement('div', null, createElement(CalendarPage), createElement(InDocument), createElement(AppTasks)));`;
+createRoot(document.getElementById('root')).render(createElement('div', null, createElement(CalendarPage), createElement(SWRConfig, { value: { use: [readByTheFrame] } }, createElement(InDocument)), createElement(AppTasks)));`;
 
-test('the calendar, a view of tasks in a document and the task lists of an app read again only for what they show', async (t) => {
+async function mount(t: any) {
   const result = await build({
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -54,6 +58,7 @@ test('the calendar, a view of tasks in a document and the task lists of an app r
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => (route.request().url().startsWith(`${ORIGIN}/`) ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' }) : route.abort()));
@@ -62,10 +67,16 @@ test('the calendar, a view of tasks in a document and the task lists of an app r
     (window as any).__deftApiOverride = (_method: string, bare: string) => {
       if (bare === '/api/calendar') return { body: { tasks: [], events: [], notes: [], reminders: [], documents: [], automations: [] } };
       if (bare === '/api/task-views/rows') return { body: { rows: [] } };
+      if (bare === '/api/projects') return { body: [{ id: 'p1', name: (window as any).__projectName ?? 'Harbor Lit Fest', can_post_update: false }] };
       return { body: [] };
     };
   });
   await page.addScriptTag({ content: result.outputFiles[0].text });
+  return { page, errors };
+}
+
+test('the calendar, a view of tasks in a document and the task lists of an app read again only for what they show', async (t) => {
+  const { page, errors } = await mount(t);
   const READS = { calendar: '/api/calendar', document: '/api/task-views/rows', app: '/api/modules/crm/task-queue' };
   const reads = (): Promise<Record<string, number>> => page.evaluate((paths: Record<string, string>) => Object.fromEntries(Object.entries(paths)
     .map(([name, address]) => [name, (window as any).__deftApiCalls.filter((call: any) => call.path.split('?')[0] === address).length])), READS);
@@ -85,5 +96,26 @@ test('the calendar, a view of tasks in a document and the task lists of an app r
     const after = await reads();
     assert.deepEqual(Object.keys(after).filter((name) => after[name]! > before[name]!), expected, what);
   }
+  assert.deepEqual(errors, []);
+});
+
+test('the projects to choose from in a view of tasks in a document are read again, once, after a lost connection', async (t) => {
+  const { page, errors } = await mount(t);
+  await page.getByRole('button', { name: 'Edit view' }).click();
+  const project = page.getByRole('button', { name: /^Project/ }).or(page.getByRole('combobox', { name: /^Project/ })).first();
+  await project.click();
+  await page.getByRole('menuitemradio', { name: 'Harbor Lit Fest' }).waitFor();
+  await page.keyboard.press('Escape');
+  const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path === '/api/projects').length);
+  const before = await reads();
+  await page.evaluate(() => {
+    (window as any).__projectName = 'Harbor Book Fair';
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    (window as any).__projectsAgain();
+  });
+  await project.click();
+  await page.getByRole('menuitemradio', { name: 'Harbor Book Fair' }).waitFor();
+  assert.equal(await reads() - before, 1);
   assert.deepEqual(errors, []);
 });

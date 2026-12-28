@@ -296,6 +296,35 @@ test('the box that asks once more names both ends of a link between tasks', () =
   assert.equal(approvalRequest({ action: 'remove_dependency', params: both, proposer: 'defty' }).headline, 'Defty wants to unlink BCN-3 and BCN-9');
 });
 
+test('something only known by its id is said in words, and its id is kept for Details', () => {
+  const id = '7b1d0c52-3c0e-4a53-9f0a-5d1c2e3f4a5b';
+  const other = '0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70';
+  const read = (action: string, params: Record<string, unknown>, extra = {}, names?: Record<string, string>) => {
+    const { blocks, codes } = approvalContent({ id: 'a', action, params, ...extra }, names && { key: 'k', names });
+    return { text: blocksText(blocks), codes: codes.map((code) => `${code.label}: ${code.id}`) };
+  };
+  for (const [action, params, line, code] of [
+    ['wiki_update', { page_id: id, patch: { title: 'Lease' } }, 'Page', 'Page ID'],
+    ['mark_decision_implemented', { decision_id: id }, 'Decision', 'Decision ID'],
+    ['task_update', { task_id: 'ENG-7', patch: { assignee_id: id } }, 'Assignee', 'Assignee ID'],
+    ['module_record_update', { record_id: id, patch: { role: 'Lead' } }, 'Record', 'Record ID'],
+    ['module_record_task_link', { resource_id: `module_record:${id}`, task_identifier: 'ENG-7' }, 'Record', 'Record ID'],
+    ['module_record_update', { record_id: 'r', patch: {}, relations: { company: [id] } }, 'company', 'Company ID'],
+  ] as const) {
+    const { text, codes } = read(action, params);
+    assert.ok(text.includes(`${line}: not named here, see Details`), `${action}: ${text}`);
+    assert.ok(!text.includes(id), `${action} keeps the id off the card`);
+    assert.deepEqual(codes, [`${code}: ${action === 'module_record_task_link' ? 'module_record:' : ''}${id}`]);
+  }
+  // A field that has no words of its own here is called by its name, without its "id".
+  assert.deepEqual(read('add_event', { calendar_id: id, attendee_ids: [id] }).codes, [`Calendar ID: ${id}`, `Attendee ID: ${id}`]);
+  assert.deepEqual(read('create_document', { title: 'T', drive_id: id }, { content_withheld: true }), { text: 'Drive: not named here, see Details', codes: [`Drive ID: ${id}`] });
+  // A name that was found stands alone, and a connected tool's fields stay exactly as they are sent.
+  assert.deepEqual(read('task_update', { task_id: 'ENG-7', patch: { assignee_id: id, project_id: other } }, {}, { [`members:${id}`]: 'Noah Chen', [`projects:${other}`]: 'Northstar' }),
+    { text: 'Task: ENG-7\n\nAssignee: Noah Chen\n\nProject: Northstar', codes: [] });
+  assert.match(read('mcp__tracker__move', { board_id: id }).text, new RegExp(id));
+});
+
 test('a task held by its raw id is said by its key and title, or as "a task", and never by the id', () => {
   const [one, two] = ['986c32e8-6818-4c7a-90e3-20a616df5f3d', '33333333-3333-4333-8333-333333333333'];
   const names = { [`tasks:${one}`]: 'BCN-11 "Press embargo list"', [`tasks:${two}`]: 'BCN-3 "Call the venue"' };

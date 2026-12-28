@@ -22,7 +22,8 @@ import { randomUUID } from 'node:crypto';
 import { after, before, mock, test, type TestContext } from 'node:test';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { and, eq, inArray, type SQL } from 'drizzle-orm';
-import type { jsonToText } from '@deft/doc-schema';
+import * as Y from 'yjs';
+import { jsonToYDoc, yDocToJson, type jsonToText } from '@deft/doc-schema';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -98,6 +99,7 @@ const { _getScheduledJobHandlerForTest, _processDequeuedJobForTest } = await imp
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
+const { documentRoutes } = await import('../src/routes/documents.js');
 /** The comment routes, for RED runs against code that has none yet. */
 const commentRoutesModule = await import('../src/routes/document-comments.js').catch(() => null) as Record<string, any> | null;
 const { DRIVES_DOCUMENTS } = await import('../src/lib/workspace-export/datasets-documents.js');
@@ -120,6 +122,7 @@ before(async () => {
   fx = await setupDrivesFixture('s1', {
     routes: [
       { path: '/api/agent', app: agentRoutes },
+      { path: '/api/documents', app: documentRoutes },
       ...(comments ? [{ path: '/api/documents/:id/comments', app: comments }] : []),
     ],
   });
@@ -864,4 +867,71 @@ test('the comment list and export queries plan within budget', { skip }, async (
     assert.ok(growth.anon < 24 * 1024, `${name} at ${size} documents, private memory: ${growth.anon} kB`);
     assert.ok(growth.peak < 48 * 1024, `${name} at ${size} documents, peak: ${growth.peak} kB`);
   }
+});
+
+/** The document as Yjs keeps it, with a comment's anchor on `words` in block `at`, as the web editor makes one. */
+function onWords(doc: Y.Doc, at: number, words: string) {
+  const line = (doc.getXmlFragment('default').get(at) as Y.XmlElement).get(0) as Y.XmlText;
+  const from = line.toString().indexOf(words);
+  assert.ok(from >= 0, words);
+  const place = (index: number) => Buffer.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(line, index))).toString('base64');
+  return { line, from, anchor: { from: place(from), to: place(from + words.length), quote: words } };
+}
+
+test('a thread whose words were deleted is listed as orphaned, while its paragraph and other threads stay', { skip }, async () => {
+  const { member } = fx.people;
+  const blocks = [paragraph(token('w-a'), 'Order the blue lamps today'), paragraph(token('w-b'), 'Call the printer')];
+  const id = await fx.insertDocument({ driveId: await memberDrive('S1: words'), title: 'Lamp plan', json: { type: 'doc', content: blocks } });
+  const live = jsonToYDoc({ type: 'doc', content: blocks } as never);
+  const store = () => fx.client.query('UPDATE documents SET ydoc_state = $1, content_json = $2::jsonb, revision = revision + 1 WHERE id = $3',
+    [Buffer.from(Y.encodeStateAsUpdate(live)), JSON.stringify(yDocToJson(live)), id]);
+  await store();
+  const start = (at: number, words: string) => startThread(member, id, blocks[at]!.attrs!.id as string, commentBody(`On ${words}`), onWords(live, at, words).anchor);
+  const lamps = await start(0, 'blue lamps');
+  const today = await start(0, 'today');
+  const printer = await start(1, 'printer');
+  const plain = await startThread(member, id, blocks[0]!.attrs!.id as string, commentBody('On the line'));
+  const orphans = async () => (await threads(member, id)).filter((thread) => thread.orphaned).map((thread) => thread.id);
+  assert.deepEqual(await orphans(), []);
+
+  const { line, from } = onWords(live, 0, 'blue lamps');
+  line.delete(from, 'blue '.length);
+  await store();
+  assert.deepEqual(await orphans(), [], 'some of the words are left');
+  line.delete(from, 'lamps '.length);
+  await store();
+  assert.deepEqual(await orphans(), [lamps], 'the words are gone, the paragraph is not');
+  assert.ok([today, printer, plain].every(Boolean));
+
+  // The words again in the same place, as a restored version writes them.
+  line.insert(from, 'blue lamps ');
+  await store();
+  assert.deepEqual(await orphans(), []);
+});
+
+test('U+0000 in a title, a version name or a comment answers 400 with a sentence, and nothing is saved', { skip }, async () => {
+  const { member } = fx.people;
+  const NUL = String.fromCharCode(0);
+  const doc = await twoBlocks(await memberDrive('S1: characters'), token('nul'), 'Character plan');
+  const thread = await startThread(member, doc.id, doc.a, commentBody('Fine'));
+  const bad = commentBody(`Not${NUL}fine`);
+  const path = `/api/documents/${doc.id}`;
+  for (const [method, url, body] of [
+    ['POST', '/api/documents', { title: `New${NUL}plan` }],
+    ['POST', '/api/documents', { title: `New${NUL}sheet`, kind: 'spreadsheet' }],
+    ['PATCH', path, { title: `Character${NUL}plan` }],
+    ['POST', `${path}/versions`, { name: `First${NUL}draft` }],
+    ['POST', `${path}/comments`, { block_id: doc.a, body_json: bad }],
+    ['POST', `${path}/comments`, { block_id: doc.a, anchor: { quote: `Al${NUL}pha` }, body_json: commentBody('Fine') }],
+    ['POST', `${path}/comments/${thread}/replies`, { body_json: bad }],
+    ['PATCH', `${path}/comments/${thread}`, { body_json: bad }],
+  ] as const) {
+    const answer = await fx.request(member, method, url, body);
+    const said = await answer.json() as { error: string; code: string };
+    assert.equal(answer.status, 400, `${method} ${url}: ${JSON.stringify(said)}`);
+    assert.equal(said.code, 'VALIDATION_ERROR');
+    assert.match(said.error, /holds the character U\+0000/);
+  }
+  const [only] = await threads(member, doc.id);
+  assert.deepEqual([only.id, only.replies.length, (await threads(member, doc.id)).length], [thread, 0, 1]);
 });

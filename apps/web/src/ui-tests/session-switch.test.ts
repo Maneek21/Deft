@@ -34,7 +34,7 @@ async function twoWindows(t: TestContext) {
   globalThis.fetch = ((input: unknown, init?: RequestInit) => {
     if (String(input).endsWith('/api/auth/me')) looks += 1;
     const wait = held.get(new URL(String(input)).pathname);
-    if (wait) return wait.then((status) => (status ? new Response('{}', { status }) : back.fetch(input, init)));
+    if (wait) return wait.then((status) => (status ? Response.json({ code: 'INVALID_TOKEN' }, { status }) : back.fetch(input, init)));
     const bearer = new Headers(init?.headers).get('Authorization');
     if (bearer) sentAs = who(bearer);
     return back.fetch(input, init);

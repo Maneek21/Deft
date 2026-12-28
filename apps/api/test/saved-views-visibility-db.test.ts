@@ -29,11 +29,15 @@ const GUEST_ROOM = p('guest-room');
 const CONNECTED = p('connected-project'); // linked to GUEST_ROOM
 const HIDDEN = p('hidden-project');       // connected to nothing the guest can see
 
+const NAMED = p('named-project');         // seen only through a task that names the guest
+
 const SHARED_CONNECTED = p('shared-connected');
 const SHARED_HIDDEN = p('shared-hidden');
 const SHARED_PROJECTLESS = p('shared-projectless');
 const SHARED_CONFIG_HIDDEN = p('shared-config-hidden');
 const SHARED_FILTER_HIDDEN = p('shared-filter-hidden');
+const SHARED_NAMED = p('shared-named');
+const SHARED_CONFIG_NAMED = p('shared-config-named');
 const MEMBER_PRIVATE = p('member-private');
 const GUEST_OWN_HIDDEN = p('guest-own-hidden');
 const GUEST_OWN = p('guest-own');
@@ -72,9 +76,10 @@ before(async () => {
   }
   const suffix = String(stamp).slice(-5);
   await q(
-    `INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $3, $1, $4, NULL), ($2, $3, $5, $6, NULL)`,
-    [CONNECTED, HIDDEN, ORG, `C${suffix}`, `${SECRET} hidden project`, `H${suffix}`],
+    `INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $3, $1, $4, NULL), ($2, $3, $5, $6, NULL), ($7, $3, $7, $8, NULL)`,
+    [CONNECTED, HIDDEN, ORG, `C${suffix}`, `${SECRET} hidden project`, `H${suffix}`, NAMED, `N${suffix}`],
   );
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by) VALUES (gen_random_uuid()::text, $1, $2, 1, 'For the guest', $3, $4)`, [ORG, NAMED, GUEST, ADMIN]);
   await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [CONNECTED, GUEST_ROOM]);
 
   const views: Array<[string, string, string | null, string, boolean, unknown]> = [
@@ -83,6 +88,8 @@ before(async () => {
     [SHARED_PROJECTLESS, ADMIN, null, `${SECRET} shared projectless`, true, { filters: { assigneeIds: [MEMBER] } }],
     [SHARED_CONFIG_HIDDEN, ADMIN, CONNECTED, `${SECRET} shared config hidden`, true, { projectId: HIDDEN }],
     [SHARED_FILTER_HIDDEN, ADMIN, CONNECTED, `${SECRET} shared filter hidden`, true, { filters: { projectId: HIDDEN } }],
+    [SHARED_NAMED, ADMIN, NAMED, `${SECRET} shared named`, true, { projectId: NAMED }],
+    [SHARED_CONFIG_NAMED, ADMIN, CONNECTED, `${SECRET} shared config named`, true, { projectId: NAMED }],
     [MEMBER_PRIVATE, MEMBER, null, `${SECRET} member private`, false, {}],
     // Made while the guest could still see the project: their own view stays theirs.
     [GUEST_OWN_HIDDEN, GUEST, HIDDEN, 'Guest own on hidden', false, { projectId: HIDDEN }],
@@ -100,6 +107,7 @@ after(async () => {
   await q(`DELETE FROM oauth_audit_events WHERE org_id = $1`, [ORG]).catch(() => undefined);
   await q(`DELETE FROM saved_views WHERE org_id = $1`, [ORG]);
   await q(`DELETE FROM project_spaces WHERE project_id = ANY($1)`, [[CONNECTED, HIDDEN]]);
+  await q(`DELETE FROM tasks WHERE org_id = $1`, [ORG]);
   await q(`DELETE FROM projects WHERE org_id = $1`, [ORG]);
   await q(`DELETE FROM space_members WHERE space_id = $1`, [GUEST_ROOM]);
   await q(`DELETE FROM spaces WHERE org_id = $1`, [ORG]);
@@ -143,7 +151,7 @@ const viewCount = async (userId: string) => Number((await q(`SELECT count(*)::in
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
-test('a guest sees their own views and shared views on projects they can see, nothing else (REST and MCP)', async () => {
+test('a guest sees their own views and shared views on projects shared with them, nothing else (REST and MCP)', async () => {
   const restList = await rest(GUEST, 'GET', '/saved-views');
   assert.equal(restList.status, 200, restList.text);
   const mcpList = await mcp('list', GUEST, { limit: 100 });
@@ -152,7 +160,7 @@ test('a guest sees their own views and shared views on projects they can see, no
     assert.deepEqual(ids(rows), new Set([SHARED_CONNECTED, GUEST_OWN_HIDDEN, GUEST_OWN]), surface);
     assert.ok(!text.includes(SECRET), `${surface}: no hidden view name or project reaches the guest`);
   }
-  for (const id of [SHARED_HIDDEN, SHARED_PROJECTLESS, SHARED_CONFIG_HIDDEN, SHARED_FILTER_HIDDEN, MEMBER_PRIVATE]) {
+  for (const id of [SHARED_HIDDEN, SHARED_PROJECTLESS, SHARED_CONFIG_HIDDEN, SHARED_FILTER_HIDDEN, SHARED_NAMED, SHARED_CONFIG_NAMED, MEMBER_PRIVATE]) {
     const got = await mcp('get', GUEST, { saved_view_id: id });
     assert.equal(got.isError, true, `task_saved_view_get ${id}`);
     assert.ok(!got.text.includes(SECRET), got.text);
@@ -170,7 +178,7 @@ test('owners, admins and members still see every shared view, projectless ones i
     const mcpList = await mcp('list', user, { limit: 100 });
     for (const rows of [restList.json as ViewRow[], JSON.parse(mcpList.text) as ViewRow[]]) {
       const seen = ids(rows);
-      for (const id of [SHARED_CONNECTED, SHARED_HIDDEN, SHARED_PROJECTLESS, SHARED_CONFIG_HIDDEN, SHARED_FILTER_HIDDEN]) {
+      for (const id of [SHARED_CONNECTED, SHARED_HIDDEN, SHARED_PROJECTLESS, SHARED_CONFIG_HIDDEN, SHARED_FILTER_HIDDEN, SHARED_NAMED, SHARED_CONFIG_NAMED]) {
         assert.ok(seen.has(id), `${ROLES[user]} sees ${id}`);
       }
       assert.equal(seen.has(MEMBER_PRIVATE), user === MEMBER, `${ROLES[user]}: a private view is its owner's only`);

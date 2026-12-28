@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { and, eq, inArray, isNull, sql, type Placeholder } from 'drizzle-orm';
-import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { webSessions, users, revokedTokens, orgMembers, webPushSubscriptions } from '@deft/db/schema';
 import { userTwoStep } from '@deft/db/two-step';
 import { webSessionRenewals } from '@deft/db/web-session-renewals';
 import { db } from './db.js';
@@ -15,7 +15,8 @@ import {
   secondStepPolicyForEnrolment, sessionMeetsSecondStep,
 } from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
-import { canSignIn } from './account-sign-in.js';
+import { awaitsInvitation, canSignIn } from './account-sign-in.js';
+import { closeOpenInvites } from './open-invites.js';
 
 const claimsSchema = z.object({
   id: z.string().min(1).max(256), email: z.string(), org_id: z.string().min(1).max(256),
@@ -118,6 +119,7 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
     // clock_timestamp(), not the transaction's start: a session must never
     // look older than an enrolment that committed while this waited for it.
     await tx.insert(webSessions).values({ id: sid, user_id: identity.id, org_id: identity.org_id, refresh_token_hash: hash(pair.refreshToken), expires_at: expiresAt, created_at: sql`clock_timestamp()` });
+    await closeOpenInvites(tx, identity.org_id, user);
   });
   return pair;
 }
@@ -193,7 +195,7 @@ export async function rotateWebSession(token: string) {
       return null;
     }
     // An account that is no longer a person's keeps no session: revoked, not rotated.
-    const [account] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
+    const [account] = await tx.select({ id: users.id, email: users.email, kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
     if (!account || !canSignIn(account.kind)) {
       await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, session.id), eq(webSessions.org_id, session.org_id)));
       return null;
@@ -214,6 +216,8 @@ export async function rotateWebSession(token: string) {
     if (isCurrent) {
       await tx.update(webSessionRenewals).set({ refresh_token_hash: hash(replacement), refresh_rotated_at: new Date() })
         .where(and(eq(webSessionRenewals.id, session.id), eq(webSessionRenewals.org_id, session.org_id)));
+      // For someone who came in before signing in did this.
+      await closeOpenInvites(tx, session.org_id, account, { skipLocked: true });
     }
     return pair;
   });
@@ -228,9 +232,17 @@ export async function rotateWebSession(token: string) {
   return result;
 }
 
-export async function revokeWebSession(token: string) {
+/** `endpointHash`: the notification subscription of the browser that logs out. It ends too, if it is this person's. */
+export async function revokeWebSession(token: string, endpointHash?: string) {
   const payload = claims(token, 'web-refresh');
-  await db.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+  await db.transaction(async (tx) => {
+    // The account, the sign-ins, then the subscriptions: the order of everything that ends them together (lib/sign-ins.ts).
+    if (endpointHash) await tx.select({ id: users.id }).from(users).where(eq(users.id, payload.id)).for('no key update');
+    await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+    if (endpointHash) {
+      await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.endpoint_hash, endpointHash), eq(webPushSubscriptions.user_id, payload.id)));
+    }
+  });
   webSessionEvents.emit('revoked', payload.sid);
 }
 
@@ -250,6 +262,7 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       await authority.mailLink(tx, user);
     } else if ('resetToken' in authority) {
       if (user.password_version !== authority.passwordVersion) throw new WebCredentialsChangedError('Reset link superseded');
+      if (awaitsInvitation(user)) throw new WebCredentialsChangedError('Invitation not accepted');
       const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, authority.orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).for('share');
       if (!membership) throw new OrgMembershipError('Reset membership is no longer active');
       // The maker must still count when the link is used (lib/membership-guard.ts
@@ -268,7 +281,10 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       throw new WebCredentialsChangedError('Credentials changed');
     }
     await tx.update(users).set({ password_hash: passwordHash, password_version: user.password_version + 1 }).where(eq(users.id, userId));
-    return tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
+    const ended = await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
+    // Every browser of the person is signed out by this, in every workspace: their notifications end too.
+    await tx.delete(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, userId));
+    return ended;
   });
   emitWebSessionRevocations(sessions.map(session => session.id));
 }
