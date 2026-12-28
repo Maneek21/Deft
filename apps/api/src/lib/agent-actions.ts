@@ -27,7 +27,7 @@ import {
   moduleRecords,
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
-import { loadMessagesForReader } from './space-membership.js';
+import { holdSeat, loadMessagesForReader } from './space-membership.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { labelNamedSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
@@ -2636,7 +2636,7 @@ export async function executeAction(
         }
         const space = resolvedSpace.space;
 
-        const [msg] = await db
+        const [msg] = await db.transaction(async (tx) => !(await holdSeat(tx, space.id, userId)) ? [] : tx
           .insert(messages)
           .values({
             org_id: orgId,
@@ -2644,7 +2644,8 @@ export async function executeAction(
             user_id: userId,
             content: params.content,
           })
-          .returning();
+          .returning());
+        if (!msg) return { success: false, result: null, error: `Space ${space.id} was not found or is archived.` };
 
         await db
           .update(agentActions)
@@ -3459,7 +3460,7 @@ export async function executeAction(
           };
         }
 
-        const [msg] = await db
+        const [msg] = await db.transaction(async (tx) => !(await holdSeat(tx, parent.space_id, userId)) ? [] : tx
           .insert(messages)
           .values({
             org_id: orgId,
@@ -3468,7 +3469,8 @@ export async function executeAction(
             content,
             parent_id: rootId,
           })
-          .returning();
+          .returning());
+        if (!msg) return { success: false, result: null, error: 'Parent message not found in this org' };
 
         await db
           .update(agentActions)
