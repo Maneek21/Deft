@@ -813,7 +813,7 @@ test('6b final review I1: another reviewer or an admin who isn\'t the requester 
 
 // ---------------------------------------------------------------------------
 // The new list queries plan within F3's budget (document-access-planning-db):
-// under 24 MB private, 48 MB peak, in workspaces of 10, 50 and 200 documents.
+// under 24 MB private, 36 MB at its peak, in workspaces of 10, 50 and 200 documents.
 // The export datasets are also measured there with every DRIVES_DOCUMENTS dataset.
 
 const SIZES = [10, 50, 200] as const;
@@ -865,7 +865,7 @@ test('the comment list and export queries plan within budget', { skip }, async (
     .map(([name, size, growth]) => `${name} at ${size} documents ${mb(growth.anon)} / ${mb(growth.peak)}`).join('; ')}`);
   for (const [name, size, growth] of measured) {
     assert.ok(growth.anon < 24 * 1024, `${name} at ${size} documents, private memory: ${growth.anon} kB`);
-    assert.ok(growth.peak < 48 * 1024, `${name} at ${size} documents, peak: ${growth.peak} kB`);
+    assert.ok(growth.peak < 36 * 1024, `${name} at ${size} documents, peak: ${growth.peak} kB`);
   }
 });
 
