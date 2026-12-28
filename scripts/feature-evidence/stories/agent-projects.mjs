@@ -56,9 +56,11 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
     await choice(page, /Only some projects/).check();
     await box(page, /Autumn fair/).waitFor();
     await check('Nothing ticked cannot be saved', () => save(page).isDisabled());
+    await save(page).scrollIntoViewIfNeeded();
     await photo(page, 'Only some projects, nothing ticked yet');
     await box(page, /Autumn fair/).check();
     await check('One ticked can be saved', () => save(page).isEnabled());
+    await save(page).scrollIntoViewIfNeeded();
     await photo(page, 'One project ticked');
   }
   await check('Nothing was saved by looking', async () => (await list()).length === 0);
@@ -69,6 +71,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
     await leo.goto(`/chat?space=${company.spaces.general}`);
     await seen(leo, 'I will bring the big screen.');
     await step(nadia, 'Nadia, on the left, has the Access page of the agent Scout open. Scout works in every project');
+    await check('Every project is chosen', () => choice(nadia, /Every project/).isChecked());
     await sleep(HOLD);
     await step(leo, 'Scout reads its tasks and writes into #general what it can see');
     await check('Tasks of both projects', async () => { const came = await tells(company); return came.includes(TICKETS) && came.includes(POSTERS); });
