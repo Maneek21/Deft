@@ -44,6 +44,7 @@ import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   bulkCreateHistoryParamsForRow,
   hasHumanMcpBulkProvenance,
@@ -632,7 +633,10 @@ export async function recoverInterruptedApproval(
   if (!token) return { kind: 'raced' };
   // DFX3: an interrupted approval whose requester has since lost a room it
   // came from (or its plan's room) is settled as failed, never run again.
-  const next = receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
+  // So is a step of a plan whose maker may not give the agent work any longer.
+  const stillGiven = !row.plan_id || !row.agent_employee_id
+    || await personMayGiveAgentWork(row.org_id, row.user_id, row.agent_employee_id);
+  const next = stillGiven && receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
     ? await takeOverWhileRoomsKept(row, token)
     : 'room_lost';
   if (next !== 'room_lost') {
