@@ -154,8 +154,8 @@ before(async () => {
       );
     }
     await c.query(
-      `INSERT INTO notifications (id, org_id, user_id, type, title, is_read, created_at, updated_at)
-       VALUES (gen_random_uuid()::text, $1, $2, 'system', 's4 org B notification', false, NOW(), NOW())`,
+      `INSERT INTO notifications (id, org_id, user_id, type, title, metadata, is_read, created_at, updated_at)
+       VALUES (gen_random_uuid()::text, $1, $2, 'system', 's4 org B notification', '{"action_required": true}'::jsonb, false, NOW(), NOW())`,
       [ORG_B, CALLER],
     );
   });
@@ -187,7 +187,7 @@ after(async () => {
   });
 });
 
-type RouteName = 'daily-notes' | 'spaces' | 'dashboard';
+type RouteName = 'daily-notes' | 'spaces' | 'dashboard' | 'attention';
 
 async function call(route: RouteName, who: { id: string; org: string; role?: string }, method: string, path: string, body?: unknown) {
   const app = new Hono();
@@ -198,6 +198,7 @@ async function call(route: RouteName, who: { id: string; org: string; role?: str
   if (route === 'daily-notes') app.route('/api/daily-notes', (await import('../src/routes/daily-notes.js')).dailyNoteRoutes);
   if (route === 'spaces') app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   if (route === 'dashboard') app.route('/api/dashboard', (await import('../src/routes/dashboard.js')).dashboardRoutes);
+  if (route === 'attention') app.route('/api/attention', (await import('../src/routes/attention.js')).attentionRoutes);
   const init: RequestInit = { method };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
@@ -354,22 +355,25 @@ test('S4-e: guests do not receive the org standup on the dashboard', async () =>
   assert.match(String((member.json as { standup: { summary: string } | null }).standup?.summary), /standup summary/);
 });
 
-test('S4-f: dashboard recent activity hides restricted tasks and the notification count is bound to the active org', async () => {
+test('S4-f: dashboard recent activity hides restricted tasks and the Inbox badge is bound to the active org', async () => {
   const res = await call('dashboard', callerA, 'GET', '/api/dashboard?tz=UTC');
   assert.equal(res.status, 200, res.text);
-  const body = res.json as { recent_activity: Array<{ task_id: string }>; unread_notifications: number };
+  const body = res.json as { recent_activity: Array<{ task_id: string }> };
   const ids = body.recent_activity.map((a) => a.task_id);
   assert.ok(ids.includes(TASK_OPEN), 'open task activity should be visible');
   assert.ok(!ids.includes(TASK_RESTRICTED), 'restricted task activity leaked');
-  assert.equal(body.unread_notifications, 0, 'org-B notification counted in an org-A session');
 
   // The restricted task's creator still sees it.
   const creator = await call('dashboard', { id: OTHER, org: ORG_A }, 'GET', '/api/dashboard?tz=UTC');
   const creatorIds = (creator.json as { recent_activity: Array<{ task_id: string }> }).recent_activity.map((a) => a.task_id);
   assert.ok(creatorIds.includes(TASK_RESTRICTED));
 
-  const inB = await call('dashboard', callerB, 'GET', '/api/dashboard?tz=UTC');
-  assert.equal((inB.json as { unread_notifications: number }).unread_notifications, 1);
+  // The badge's own read (apps/web use-inbox-count.ts). Org B first: that read raises the notice's item.
+  for (const [caller, unseen, label] of [[callerB, 1, 'counted in org B'], [callerA, 0, 'org-B notification counted in an org-A session']] as const) {
+    const badge = await call('attention', caller, 'GET', '/api/attention?lane=needs_you&limit=1&count_only=1');
+    assert.equal(badge.status, 200, badge.text);
+    assert.equal((badge.json as { counts: { needs_you: { unseen: number } } }).counts.needs_you.unseen, unseen, label);
+  }
 });
 
 test('S4-a/c review: removed members leave the old share list', async () => {

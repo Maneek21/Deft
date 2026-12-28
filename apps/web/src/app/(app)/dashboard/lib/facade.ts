@@ -145,7 +145,6 @@ export type DashboardCore = {
   projects: Project[];
   attention?: DashboardAttention[];
   agent_activity?: DashboardAgentActivity[];
-  unread_notifications?: number;
   recent_decisions?: DashboardDecision[];
   calendar_events?: unknown[];
   github_activity?: unknown[];

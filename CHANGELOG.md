@@ -17,6 +17,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
 Repairs after 172. Saved work, notifications and chats behave as you expect in many small places, and guests see less of what is not theirs. No new settings.
+**If your workspace has guests or AI agents, please install it soon.**
 This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
@@ -30,7 +31,10 @@ This is a core release with no Hermes compatibility claim.
 
 ### Changed
 
-- **Guests see less.** They see shared views only of projects shared with them, of an agent only whether it is connected, and no parts of deleted tasks. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Guests see less.** They see shared views only of projects shared with them, and no parts of deleted tasks. Of an agent they get no figures about how much it works and no notes about its connection. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Defty and agents give a person only the messages, tasks, files, Knowledge pages and calendar entries that person may see,** and post a file only where that person may post.
+- **Plans are given to agents by members.** The agent's Access page says who may give it work, and Deft asks it again before each step. Guests keep plans of their own. A plan that no longer fits these rules stops. Apps' screens, the results of app runs and the list of pull requests are for members.
+- **Connected tools work through the agents they are assigned to.** If a plan stops at such a step, make it again and choose the agent. An app's own actions belong to the person who connected the app, so they no longer run in a plan that is given to an agent.
 - **Agents in a shared chat** answer only from what everybody there may open, and read a document before they replace a part of it.
 - **Somebody invited back** who can still sign in is a member at once. Agents, documents and drives that were shared with them by name are shared again only when somebody names them again. Someone who had already come back before this update keeps what they had.
 - An owner can take guests out of the general room also when its maker is a guest.
@@ -70,6 +74,8 @@ This is a core release with no Hermes compatibility claim.
 - **Text can go missing** when one person changes the kind of a paragraph, for example into a heading, while another types in it.
 - While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
 - Somebody who leaves a room, or is taken out of it, is not told that the messages they had planned for it are called off.
+- **A browser you logged out of before this update** may still show your notifications. Open Deft in that browser once, or remove it from the list under **Browser notifications** in **Settings → Profile**.
+- After the update, a connected tool's step that had already run, in a plan that nobody resumed, can be shown as failed. Look in the connected system before you repeat it.
 - Notifications on phones and in Safari were not tested on real devices.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
