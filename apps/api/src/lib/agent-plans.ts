@@ -47,7 +47,8 @@ import { personalChangeAllowed, PERSONAL_AGENT_REFUSAL } from './agent-managemen
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { personalEmployeeSql } from './agent-personal-program.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
-import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
+import { agentToolPolicyError, getActiveAgentToolPolicy } from './agent-tool-policy.js';
+import { answersAsDefty } from './defty-audience.js';
 import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   CONNECTED_TOOL_UNAVAILABLE_ERROR,
@@ -1107,6 +1108,14 @@ async function executePlanUnlocked(
   // only. The plan row keeps its references (completeStep).
   const liveResults: PlanContext = {};
   const readableContext = (): PlanContext => ({ ...context, ...liveResults });
+  // A step reads as the agent the plan is given to. Defty reads as the person who asks, also when the plan names its row.
+  const asDefty = await answersAsDefty(orgId, plan.agent_employee_id);
+  const readForStep = async (tool: string, params: Record<string, any>, origin?: Parameters<typeof executeToolCall>[6]) => {
+    const refused = asDefty ? await agentToolPolicyError(orgId, plan.agent_employee_id, tool) : null;
+    return refused ? { result: { error: refused } } : executeToolCall(
+      tool, params, orgId, userId, plan.conversation_id ?? undefined, asDefty ? undefined : plan.agent_employee_id ?? undefined, origin,
+    );
+  };
   // Fix round 2: a step naming a document read that completed in an earlier
   // run reads it again now, as the creator, through the same access-checked
   // read tool (the plan kept its ids only). A read that can't be made again
@@ -1117,9 +1126,7 @@ async function executePlanUnlocked(
       const source = steps.find((candidate) => candidate.id === stepId);
       if (!source || source.status !== 'completed' || !REREADABLE_STEP_TOOLS.has(source.tool)) continue;
       try {
-        const { result } = await executeToolCall(
-          source.tool, { ...source.params }, orgId, userId, plan.conversation_id ?? undefined, plan.agent_employee_id ?? undefined,
-        );
+        const { result } = await readForStep(source.tool, { ...source.params });
         liveResults[stepId] = { result };
       } catch {
         // Unresolved: a document write that needs it can't run (PLAN_DOCUMENT_TEXT_ERROR).
@@ -1199,6 +1206,16 @@ async function executePlanUnlocked(
         .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
       onEvent?.({ type: 'plan:pause', stepId: step.id, data: { reason: 'approval_boundary_failed', error: reserved } });
       return;
+    }
+
+    // A plan given to an agent looks at nothing more, its conditions included,
+    // once its maker may not give the agent work. Asked again when the step starts.
+    if (plan.agent_employee_id) {
+      const mayGoOn = await claimPlanStep(planId, orgId);
+      if (mayGoOn !== 'ok') {
+        onEvent?.({ type: 'plan:pause', data: { reason: mayGoOn === 'stopped' ? 'externally paused' : 'source_room_access_lost' } });
+        return;
+      }
     }
 
     // CONN-A1 (fix round 1): a plan stored before write_canvas was retired
@@ -1323,13 +1340,9 @@ async function executePlanUnlocked(
 
       if (!isWriteAction && !priorDecision) {
         // Read-only tool — execute directly
-        const { result } = await executeToolCall(
+        const { result } = await readForStep(
           step.tool,
           resolvedParams,
-          orgId,
-          userId,
-          plan.conversation_id ?? undefined,
-          plan.agent_employee_id ?? undefined,
           // A plan made by this step keeps the parent's source message and
           // provenance, and only those (DFX3): never a source from its params.
           step.tool === 'create_plan'
