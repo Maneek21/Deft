@@ -28,6 +28,7 @@ import { agentRoutes } from '../src/routes/agent.js';
 import { auditRoutes } from '../src/routes/audit.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
+import { NO_RECORD_CHANGES } from '../src/lib/agent-document-access.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
@@ -1037,6 +1038,14 @@ test('a proposal of an agent is saved only while the agent is active and may cha
   const late = await saveApprovedAppReminder(paused, (await rows()).at(-1)!.params, fx.orgId, fx.people.owner);
   assert.deepEqual([late.success, (await saved()).length], [false, 0]);
   await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employeeId]);
+  // Stopped as unhealthy between the two.
+  const stopped = await card(5);
+  await q(`UPDATE agent_employees SET unhealthy = true, unhealthy_reason = 'It repeated itself' WHERE id = $1`, [employeeId]);
+  await q(`UPDATE agent_actions SET approval_status = 'approved' WHERE id = $1`, [stopped]);
+  const refused = await saveApprovedAppReminder(stopped, (await rows()).at(-1)!.params, fx.orgId, fx.people.owner);
+  assert.deepEqual([refused.success, (await saved()).length], [false, 0]);
+  assert.match(refused.success ? '' : refused.error, /was stopped/);
+  await q('UPDATE agent_employees SET unhealthy = false, unhealthy_reason = NULL WHERE id = $1', [employeeId]);
   assert.equal((await approve(fx.people.owner, await card(3))).status, 200);
   await ask(fx.people.owner, { days_before: 4 });
   assert.equal((await approve(fx.people.owner, (await rows()).at(-1)!.id)).status, 200);
@@ -1098,6 +1107,26 @@ test('an agent reads its waiting proposal without the sentence that holds an ema
     await q('DELETE FROM api_keys WHERE org_id = $1', [fx.orgId]);
     await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]);
   }
+});
+
+test('an agent that may not change records puts up no card, by its tool, a step of a plan or a chat, and is told why', opts, async () => {
+  const { params, employeeId, ctx, rows } = await proposals();
+  const [{ user_id: agentUser }] = await q('SELECT user_id FROM agent_employees WHERE id = $1', [employeeId]) as [{ user_id: string }];
+  const step = () => executeActionDirect('app_reminder_propose', params, fx.orgId, fx.people.owner, null, 'full', { source: 'plan', agentEmployeeId: employeeId });
+  const chat = () => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: agentUser, content: 'I prepared it.', metadata: {},
+    pendingActions: [{ action: 'app_reminder_propose', params, approval_tier: 'full', source: 'agent_chat', agent_employee_id: employeeId }] });
+  await q(`UPDATE mcp_tokens SET scopes = '{read:modules}' WHERE agent_employee_id = $1`, [employeeId]);
+  await assert.rejects(step(), { message: NO_RECORD_CHANGES });
+  const reply = await chat();
+  assert.equal(reply.actions.length, 0);
+  assert.ok(reply.message.content.includes(NO_RECORD_CHANGES), reply.message.content);
+  for (const key of [ctx, { ...ctx, token_id: 't', scopes: ['read:modules'] }]) assert.equal(said(await appReminderPropose(params, key)), NO_RECORD_CHANGES);
+  assert.equal((await rows()).length, 0);
+  // Read again after its card was decided, a step puts up nothing and is not asked.
+  await preflightPlanActionInput('app_reminder_propose', params, fx.orgId, fx.people.owner, employeeId, { replay: true });
+  await q(`UPDATE mcp_tokens SET scopes = '{read:modules,write:modules}' WHERE agent_employee_id = $1`, [employeeId]);
+  assert.equal((await step()).requiresApproval, true);
+  assert.equal((await rows()).length, 1);
 });
 
 test('a proposal keeps what names its request, and asking twice makes one card', opts, async () => {
