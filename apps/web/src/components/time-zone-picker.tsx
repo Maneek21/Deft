@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Check } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import { findZones, timeZones, zoneLabel, zoneTime } from '@/lib/time-zones';
 
 /**
@@ -67,38 +67,41 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <input
-        ref={fieldRef}
-        id={id}
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open && found.length > 0 ? `${listId}-${current}` : undefined}
-        aria-describedby={describedBy}
-        autoComplete="off"
-        spellCheck={false}
-        disabled={disabled}
-        value={query ?? zoneLabel(value)}
-        placeholder={open ? 'Search for a city or region' : undefined}
-        onClick={show}
-        onChange={(event) => {
-          // The first letter typed over the closed field starts a search of its own.
-          search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
-        }}
-        onPaste={(event) => {
-          // So does pasting over it.
-          if (open) return;
-          event.preventDefault();
-          search(event.clipboardData.getData('text/plain').trim());
-        }}
-        onBlur={() => {
-          if (scrolling.current) requestAnimationFrame(() => fieldRef.current?.focus());
-          else close();
-        }}
-        onKeyDown={onKeyDown}
-        className="deft-input w-full"
-      />
+      <div className="relative">
+        <input
+          ref={fieldRef}
+          id={id}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open && found.length > 0 ? `${listId}-${current}` : undefined}
+          aria-describedby={describedBy}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled}
+          value={query ?? zoneLabel(value)}
+          placeholder={open ? 'Search for a city or region' : undefined}
+          onClick={show}
+          onChange={(event) => {
+            // The first letter typed over the closed field starts a search of its own.
+            search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
+          }}
+          onPaste={(event) => {
+            // So does pasting over it.
+            if (open) return;
+            event.preventDefault();
+            search(event.clipboardData.getData('text/plain').trim());
+          }}
+          onBlur={() => {
+            if (scrolling.current) requestAnimationFrame(() => fieldRef.current?.focus());
+            else close();
+          }}
+          onKeyDown={onKeyDown}
+          className="deft-input w-full pr-9"
+        />
+        <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--on-surface-variant)]" />
+      </div>
       {open && (found.length === 0 ? (
         <p role="status" className="px-1 text-[13px] text-[var(--on-surface-variant)]">No time zone matches “{query}”.</p>
       ) : (
