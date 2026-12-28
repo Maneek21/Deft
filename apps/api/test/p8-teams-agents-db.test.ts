@@ -6,7 +6,7 @@
  *   return 404 when hidden; cost_cents and cost_summary_24h are null for guests only.
  * - 036 counts: group and team member counts (and team agent counts) follow
  *   person visibility (REST + MCP).
- * - N2: agent:heartbeat:turn and agent:presence realtime events route by people
+ * - N2: agent:presence realtime events route by people
  *   visibility (never raw org: broadcast to unshared guests).
  */
 import assert from 'node:assert/strict';
@@ -598,7 +598,7 @@ test('036 Counts: group and team member counts (and agent counts) follow person 
   assert.equal(mcpMemberTeam?.agent_count, 2);
 });
 
-test('N2 Realtime: agent:presence and agent:heartbeat:turn route by people visibility (hidden agent never reaches unshared guest)', async (t) => {
+test('N2 Realtime: agent:presence routes by people visibility (hidden agent never reaches unshared guest), and nobody is told live that an agent woke up', async (t) => {
   const server = createServer();
   const sockets = setupSocket(server, {
     verifyAccess: async (token: string) => ({
@@ -632,7 +632,7 @@ test('N2 Realtime: agent:presence and agent:heartbeat:turn route by people visib
     });
     clients.push(client);
     client.onAny((event, data) => {
-      if (event === 'agent:presence' || event === 'agent:heartbeat:turn') {
+      if (event.startsWith('agent:')) {
         events.push({ event, data });
       }
     });
@@ -697,26 +697,14 @@ test('N2 Realtime: agent:presence and agent:heartbeat:turn route by people visib
     'unshared guest must not receive agent:presence for visible employee',
   );
 
-  // 3. agent:heartbeat:turn for BOTH employees via handleAgentEmployeeHeartbeat
+  // 3. A wake-up is written down for the usage page and told to nobody live.
   await handleAgentEmployeeHeartbeat({} as any);
-  await waitUntil(
-    () =>
-      memberEvents.some((e) => e.event === 'agent:heartbeat:turn' && e.data.agent_employee_id === HIDDEN_EMPLOYEE_ID) &&
-      memberEvents.some((e) => e.event === 'agent:heartbeat:turn' && e.data.agent_employee_id === VISIBLE_EMPLOYEE_ID) &&
-      sharedGuestEvents.some((e) => e.event === 'agent:heartbeat:turn' && e.data.agent_employee_id === VISIBLE_EMPLOYEE_ID),
-    'member + sharedGuest agent:heartbeat:turn events',
-  );
+  const turns = await client.query('SELECT DISTINCT agent_employee_id FROM agent_heartbeat_turns WHERE org_id = $1', [ORG_ID]);
+  assert.equal(turns.rowCount, 2);
   await delay(250);
-  assert.equal(
-    sharedGuestEvents.some((e) => e.event === 'agent:heartbeat:turn' && e.data.agent_employee_id === HIDDEN_EMPLOYEE_ID),
-    false,
-    'guest sharing no space with hidden agent must not receive agent:heartbeat:turn',
-  );
-  assert.equal(
-    unsharedGuestEvents.some((e) => e.event === 'agent:heartbeat:turn'),
-    false,
-    'unshared guest must not receive any agent:heartbeat:turn',
-  );
+  for (const events of [memberEvents, sharedGuestEvents, unsharedGuestEvents]) {
+    assert.deepEqual(events.filter((e) => e.event !== 'agent:presence'), []);
+  }
 
   // 4. Defense-in-depth raw org: emit uses ONE batched SQL query (SPEED1) and never leaks to unshared guests
   memberEvents.length = 0;

@@ -183,6 +183,7 @@ for (const scope of ['user', 'space', 'org'] as const) {
         const notices = await recipients(method === 'POST' ? `New wiki page: ${title}` : `Wiki updated: ${title}`, expected.length > 0);
         assert.deepEqual(notices.map(row => row.user_id).sort(), expected.sort(), `${method} ${scope} recipient set`);
         for (const row of notices) {
+          if (method === 'PATCH') assert.equal(row.body, 'Changed: text');
           assert.equal(row.metadata?.wiki_page_id, page.id, 'new notices retain canonical wiki identity');
           assert.equal(row.metadata?.delivery_policy?.channel, 'chat');
         }

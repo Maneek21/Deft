@@ -50,12 +50,14 @@ const omitted = (value: unknown): value is Params => isRecord(value) && value.co
 const HOST_KEYS = new Set([
   'caller_employee_slug', 'idempotency_key', 'input_digest', 'preview_digest', 'manifest_digest', 'expected_manifest_digest',
   'content_sha256', 'source_content_sha256', 'source_message_id', 'source_space_id', 'source_user_id', 'source_file_id',
-  'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
+  'origin_message_id', 'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
   'capture_kind', 'capture_reason', 'policy_reason', 'confidence', 'capture_confidence', 'classification_confidence', 'extraction',
   'source_message_content', 'source_message_space_id', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
   'resolved_task_id', 'changed_fields', 'requested_by_agent', 'requester_visible_task_ids',
 ]);
 const HOST_PREFIXES = ['__deft_', 'proposal_', 'debug_'];
+/** What the server keeps in a proposal's `metadata` about the message that asked for it (apps/api workers/handlers/agent-reply.ts). The rest of `metadata` is the proposal's own. */
+const HOST_METADATA = new Set(['command_message_id', 'context_mode', 'discussion_source_message_ids']);
 
 const MESSAGE_ROUTE = ['space_id', 'resolved_space_id', 'space_name', 'target', 'parent_id', 'parent_message_id', 'thread_id', 'user_id', 'user_name', 'target_user_id'];
 const PROJECT_ROUTE = ['project_id', 'resolved_project_id', 'project_name', 'project_title', 'project'];
@@ -299,6 +301,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
 
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || hidden(key)) continue;
+    if (key === 'metadata' && isRecord(value) && !omitted(value) && Object.keys(value).some((name) => HOST_METADATA.has(name))) {
+      const own = Object.entries(value).filter(([name]) => !HOST_METADATA.has(name));
+      if (own.length > 0) add(key, Object.fromEntries(own));
+      continue;
+    }
     if (key === 'title' && filled(value)) { lead.push({ kind: 'text', name: key, text: value, lead: true }); continue; }
     // The name a proposal gives a person or a project is not checked; the one looked up by id is.
     if (key === 'assignee_name' && filled(params.assignee_id)) continue;
