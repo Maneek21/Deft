@@ -37,6 +37,7 @@ import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.j
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { newWikiPageNotices, queueNewWikiPageNotices, writeWikiNotices } from '../lib/wiki-notices.js';
+import { changedParts } from '@deft/shared/knowledge-changes';
 import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
 
 export const wikiRoutes = new Hono();
@@ -1429,7 +1430,7 @@ wikiRoutes.patch('/:slug', async (c) => {
 
     // The change is saved: whether its notices are written does not alter the answer.
     await writeWikiNotices({ orgId: user.org_id, actorId: user.id, pageId: existing.id, slug,
-      title: `Wiki updated: ${existing.title}`, body: `Fields changed: ${Object.keys(updates).join(', ')}` }, db).catch(() => {});
+      title: `Wiki updated: ${existing.title}`, body: changedParts(Object.keys(updates)) }, db).catch(() => {});
 
     return c.json({ success: true, slug });
   } catch (err) {

@@ -17,12 +17,12 @@ function storable(key: string): string {
     return `_${key}`;
   }
 }
-/** Field types whose values are written from a record's data. Relations come from their own table. */
+/** Field types whose values are written from a record's data. Relations and links come from their own tables. */
 const DATA_FIELD_TYPES = new Set(['text', 'long_text', 'email', 'url', 'date', 'datetime', 'number', 'boolean',
   'single_select', 'multi_select', 'member', 'tags']);
 
 type Field = { key: string; label: string; type: string; required: boolean; multiple: boolean | null;
-  options: { value: string; label: string }[] | null; target_collection: string | null };
+  options: { value: string; label: string }[] | null; target_module_id: string | null; target_collection: string | null };
 type Collection = { key: string; name: string; fields: Field[] };
 
 const str = (value: unknown) => (typeof value === 'string' ? value : null);
@@ -47,7 +47,9 @@ function collectionsOf(manifest: unknown): Collection[] {
         options: Array.isArray(field.options)
           ? field.options.flatMap((option: any) => (str(option?.value) ? [{ value: option.value, label: str(option.label) ?? option.value }] : []))
           : null,
-        target_collection: str(field.target_collection),
+        // A link to a record of another app names that app; a relation stays within its own.
+        target_module_id: str(field.target?.module_id),
+        target_collection: str(field.target_collection) ?? str(field.target?.resource_type),
       }];
     });
     return [{ key, name: str(collection.name) ?? key, fields }];
@@ -70,7 +72,8 @@ type Installation = { id: string; module_id: string; slug: string; source: strin
 /**
  * Installed modules (Contacts and any other): each module's collections and
  * fields, its records with only the fields its manifest declares, and its
- * record-to-record relations. The member scope reads a module only when the
+ * record-to-record relations and links, also to records of other modules, when
+ * both records are in the export. The member scope reads a module only when the
  * product would let that member read it (assertInstallationAccess: no
  * guests, no disabled modules).
  */
@@ -84,6 +87,7 @@ export async function exportModules(snapshot: Snapshot, writer: ArchiveWriter, c
   const members = new Set((await snapshot.all<{ user_id: string }>(sql`SELECT user_id FROM org_members WHERE org_id = ${ctx.orgId}`))
     .map((row) => row.user_id));
   const listed = await writer.jsonl('data/modules.jsonl');
+  const exported = new Map<string, string>();
   for (const installation of installations) {
     if (ctx.scope.kind === 'member') {
       try {
@@ -117,6 +121,7 @@ export async function exportModules(snapshot: Snapshot, writer: ArchiveWriter, c
     await writer.writeJson(`${folder}/schema.json`, { module_id: installation.module_id, slug: installation.slug, version: installation.version, collections: active });
     await listed.write({ id: installation.id, module_id: installation.module_id, slug: installation.slug, source: installation.source,
       is_enabled: installation.is_enabled, version: installation.version, folder, created_at: installation.created_at });
+    exported.set(installation.id, folder);
 
     // One collection file open at a time: records arrive ordered by collection.
     const open: { current: { key: string; file: JsonlFile } | null } = { current: null };
@@ -167,5 +172,29 @@ export async function exportModules(snapshot: Snapshot, writer: ArchiveWriter, c
     summaries.push({ path: `${folder}/relations.jsonl`, records: relations.records });
   }
   await listed.close();
+
+  // Links to records of any module, after the loop has settled which modules this export holds. Their positions are
+  // counted here: a gap in the stored ones would tell of a link that is left out.
+  const held = sql.join([...exported.keys()].map((id) => sql`${id}`), sql`, `);
+  for (const [installation, folder] of exported) {
+    const links = await writer.jsonl(`${folder}/links.jsonl`);
+    for await (const link of snapshot.rows(sql`SELECT s.relation_key AS field, source.id AS source_record_id, i.module_id AS target_module_id,
+        target.collection_key AS target_collection, target.id AS target_record_id,
+        (row_number() OVER (PARTITION BY s.id ORDER BY e.position, e.id) - 1)::int AS position, e.created_at
+        FROM resource_relation_sets s
+        JOIN resource_relation_edges e ON e.relation_set_id = s.id AND e.org_id = ${ctx.orgId} AND e.is_deleted = false AND e.target_provider_kind = 'module'
+        JOIN module_records source ON source.id = s.source_resource_id AND source.org_id = ${ctx.orgId} AND source.is_deleted = false
+          AND source.installation_id = s.source_provider_instance_id AND source.collection_key = s.source_resource_type
+        JOIN module_records target ON target.id = e.target_resource_id AND target.org_id = ${ctx.orgId} AND target.is_deleted = false
+          AND target.installation_id = e.target_provider_instance_id AND target.collection_key = e.target_resource_type
+        JOIN module_installations i ON i.id = target.installation_id AND i.org_id = ${ctx.orgId}
+        WHERE s.org_id = ${ctx.orgId} AND s.source_provider_kind = 'module' AND s.source_provider_instance_id = ${installation}
+          AND target.installation_id IN (${held})
+        ORDER BY source.id, s.relation_key, e.position, e.id`)) {
+      await links.write(link);
+    }
+    await links.close();
+    summaries.push({ path: `${folder}/links.jsonl`, records: links.records });
+  }
   return [{ path: 'data/modules.jsonl', records: listed.records }, ...summaries];
 }

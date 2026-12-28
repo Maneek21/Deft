@@ -58,6 +58,13 @@ export function browserZone(): string {
 
 export const zoneLabel = (zone: string) => zone.replaceAll('_', ' ');
 
+/** A person's zone as others read it: the place, or the hours from UTC where the zone has none ("Etc/GMT+8" is eight hours behind). */
+export function zoneText(zone: string): string {
+  const [, sign, hours] = /^Etc\/GMT([+-])(\d{1,2})$/.exec(zone) ?? [];
+  if (hours) return Number(hours) === 0 ? 'UTC' : `UTC${sign === '+' ? '-' : '+'}${hours}`;
+  return zoneLabel(currentZoneName(zone));
+}
+
 /** The zones whose name, now or before, has every word typed. */
 export function findZones(zones: string[], query: string): string[] {
   const words = query.toLowerCase().split(/[\s,/_]+/).filter(Boolean);

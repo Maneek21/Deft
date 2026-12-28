@@ -4,6 +4,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Download, FileCheck2, Loader2, RefreshCw, X } from 'lucide-react';
 import { describeVersionNotHigher } from '@deft/shared/modules';
 import type { ModuleManifestPreview, ModuleManifestUploadDecision } from '@/lib/modules';
+import { MODULE_ACCESS_SENTENCE } from '@/lib/module-describe';
 import { compareVersions } from '@/lib/module-version-bump';
 
 function plural(count: number, one: string, many = `${one}s`) {
@@ -14,6 +15,8 @@ function plural(count: number, one: string, many = `${one}s`) {
 export function ModuleUploadReview({
   preview,
   decision,
+  refusal = null,
+  stopped = '',
   busy,
   locked = false,
   onCancel,
@@ -22,6 +25,10 @@ export function ModuleUploadReview({
 }: {
   preview: ModuleManifestPreview;
   decision: ModuleManifestUploadDecision;
+  /** Why the server would refuse this update now, or null. */
+  refusal?: string | null;
+  /** The reminders that this update would stop, as a sentence with a space before it, or nothing. */
+  stopped?: string;
   busy: boolean;
   /** True while any other action on the page runs: confirming waits. */
   locked?: boolean;
@@ -32,7 +39,8 @@ export function ModuleUploadReview({
 }) {
   const upgrade = decision.mode === 'upgrade';
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { headingRef.current?.focus(); }, []);
+  // Also when a refusal takes the Update button away.
+  useEffect(() => { headingRef.current?.focus(); }, [refusal]);
   const fromVersion = upgrade ? decision.target.manifest.version : null;
   // The server refuses an update that is not a higher version, so say so here and offer no Update.
   const notHigher = fromVersion !== null && (compareVersions(preview.version, fromVersion) ?? 1) <= 0;
@@ -85,11 +93,13 @@ export function ModuleUploadReview({
             This file’s version is not higher than the installed one, so it can’t update {decision.target?.manifest.name || preview.name}.{' '}
             {describeVersionNotHigher(fromVersion, preview.version)}
           </p>
+        ) : refusal ? (
+          <p role="alert" className="whitespace-pre-line text-[0.8125rem] leading-relaxed" style={{ color: 'var(--error)' }}>{refusal}</p>
         ) : (
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
-              ? 'Every record is kept. If a change would break a record that already exists, Deft refuses the update and tells you which field.'
-              : `${summary ? '' : 'Owners, admins and members can use it. Guests can’t. '}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
+              ? `Every record is kept. Deft tried this update, and everything in the app fits it.${stopped}`
+              : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
           </p>
         )}
         <details className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -109,7 +119,7 @@ export function ModuleUploadReview({
           >
             Cancel
           </button>
-          {notHigher ? null : (
+          {notHigher || refusal ? null : (
             <button
               type="button"
               onClick={onConfirm}

@@ -63,6 +63,15 @@ export async function resourceSyncWebAuthority(authorization: string | undefined
   return { actor, guard, web_session: { sid: user.sid, expires_at: user.exp * 1000 } };
 }
 
+/** The same, for what only members have: the sources and settings of connected apps. */
+export async function resourceSyncMemberAuthority(authorization: string | undefined) {
+  const authority = await resourceSyncWebAuthority(authorization);
+  if (authority.actor.kind !== 'human' || authority.actor.role === 'guest') {
+    throw new AppError('Private resource sync access denied', 'APP_ACCESS_DENIED', 403);
+  }
+  return authority;
+}
+
 export function assertResourceSyncManager(actor: ModuleActor) {
   if (actor.kind !== 'human' || !['owner', 'admin'].includes(actor.role)
     || !['rest', 'ui'].includes(actor.source)) {

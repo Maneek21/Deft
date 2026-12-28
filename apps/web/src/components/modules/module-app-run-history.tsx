@@ -9,6 +9,7 @@ import { appApiError } from '@/lib/apps';
 import { useAuth } from '@/lib/auth-context';
 import { APPS_ENABLED } from '@/lib/feature-flags';
 import { resourceRefKey, resourceRefPayload, type ResourceRef } from '@/lib/modules';
+import { getUserTimezone } from '@/lib/time';
 import { appRunPresentation } from '@/lib/app-run-presentation';
 import { moduleSessionPostCacheKey, moduleSessionRequestPath } from '@/lib/module-session-cache';
 import type { AppRunState } from '@/lib/app-actions';
@@ -44,7 +45,7 @@ export function ModuleAppRunHistory({ resourceRef }: { resourceRef: ResourceRef 
         {run.from_merged_record && <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>From a merged record</p>}
         <p className="mt-1 text-sm">{presentation.label}</p>
         <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{presentation.detail}</p>
-        <time className="mt-1 block text-xs" dateTime={run.created_at} style={{ color: 'var(--on-surface-variant)' }}>{new Date(run.created_at).toLocaleString()}</time>
+        <time className="mt-1 block text-xs" dateTime={run.created_at} style={{ color: 'var(--on-surface-variant)' }}>{new Date(run.created_at).toLocaleString(undefined, { timeZone: getUserTimezone() })}</time>
         <div className="mt-2 flex flex-wrap gap-3">
           {run.can_inspect_receipts && <button type="button" className="min-h-11 text-xs underline" onClick={() => setInspectId(run.id)}>View receipts</button>}
           {run.state === 'pending_approval' && <Link className="inline-flex min-h-11 items-center text-xs underline" href="/inbox">Open Notifications</Link>}

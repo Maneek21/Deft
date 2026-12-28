@@ -143,6 +143,7 @@ test('a .131 head applies the tail once and the second run is a no-op',
         to_regclass('document_outside_links') IS NOT NULL AND to_regclass('document_outside_link_images') IS NOT NULL AS document_links,
         to_regclass('event_reminders') IS NOT NULL AND to_regclass('event_repeating_org_time_idx') IS NOT NULL AS event_dates,
         to_regclass('workspace_web_search') IS NOT NULL AS web_search,
+        to_regclass('app_date_reminders') IS NOT NULL AND to_regclass('app_date_reminder_marks') IS NOT NULL AS app_reminders,
         to_regclass('agent_action_usage_idx') IS NOT NULL AND to_regclass('agent_action_failed_usage_idx') IS NOT NULL
           AND to_regclass('message_agent_reply_usage_idx') IS NOT NULL AS usage_indexes,
         to_regclass('member_exports') IS NOT NULL AND to_regclass('member_export_settings') IS NOT NULL AS member_exports,
@@ -152,7 +153,7 @@ test('a .131 head applies the tail once and the second run is a no-op',
       'agent_action_org_employee_created_idx', 'agent_action_capture_params_idx')) AS action_lookup_indexes,
         to_regclass('address_apps') IS NOT NULL AS address_apps`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
-        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, sign_offs: true, project_updates: true, task_time: true, document_links: true, event_dates: true, web_search: true, usage_indexes: true, member_exports: true, task_rules: true, app_events_index: true, action_lookup_indexes: 4, address_apps: true },
+        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, sign_offs: true, project_updates: true, task_time: true, document_links: true, event_dates: true, web_search: true, app_reminders: true, usage_indexes: true, member_exports: true, task_rules: true, app_events_index: true, action_lookup_indexes: 4, address_apps: true },
         'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links, the .172.10 sections, the .172.11 sign-offs, the .172.12 project updates, the .172.13 hours on tasks, the .172.14 document links, the .172.15 event dates and reminders, the .172.17 usage indexes, the .172.19 member exports, the .172.20 task rule settings, the .172.21 web search setting, the .172.22 index of app events, the .172.23 indexes of agent actions and the .174 apps at their own address exist after upgrade');
 
       const before = (await client.query('SELECT version FROM deft_schema_migrations ORDER BY version')).rows
@@ -204,6 +205,7 @@ async function tailState(client: pg.Client) {
     to_regclass('document_outside_links') IS NOT NULL AS document_links,
     to_regclass('event_reminders') IS NOT NULL AS event_dates,
     to_regclass('workspace_web_search') IS NOT NULL AS web_search,
+    to_regclass('app_date_reminders') IS NOT NULL AS app_reminders,
     (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('agent_action_usage_idx', 'agent_action_failed_usage_idx', 'message_agent_reply_usage_idx')) AS usage_indexes,
     to_regclass('member_exports') IS NOT NULL AS member_exports,
     to_regclass('workflow_rule_settings') IS NOT NULL AS task_rules,
@@ -246,6 +248,7 @@ test('PR424-F11: --status and --dry-run on a .131 head change nothing',
       assert.equal(before.shape.document_links, false, '.172.14 document links are absent at the head');
       assert.equal(before.shape.event_dates, false, '.172.15 event reminders are absent at the head');
       assert.equal(before.shape.web_search, false, '.172.21 web search setting is absent at the head');
+      assert.equal(before.shape.app_reminders, false, '.174.2 app reminders are absent at the head');
       assert.equal(before.shape.usage_indexes, 0, '.172.17 usage indexes are absent at the head');
       assert.equal(before.shape.member_exports, false, '.172.19 member exports are absent at the head');
       assert.equal(before.shape.task_rules, false, '.172.20 task rule settings are absent at the head');
@@ -299,6 +302,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.document_links, true);
       assert.equal(state.shape.event_dates, true);
       assert.equal(state.shape.web_search, true);
+      assert.equal(state.shape.app_reminders, true);
       assert.equal(state.shape.usage_indexes, 3, 'the .172.17 usage indexes are built once');
       assert.equal(state.shape.member_exports, true);
       assert.equal(state.shape.task_rules, true);

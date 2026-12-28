@@ -1,4 +1,5 @@
-import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS, NATIVE_MENTION_CONTENT_GUIDANCE } from './native-mention-agent-contract.js';
+import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from './app-reminder-action.js';
+import { NATIVE_MENTION_CONTENT_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -63,6 +64,7 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
  * not one of them: runs of connected tools exist without an App.
  */
 export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  APP_REMINDER_ACTION,
   'app_runtime_action_request',
   ...[...RUNTIME_WORKFLOW_TOOL_SCHEMAS, ...MODULE_AGENT_TOOLS, ...APP_ACTION_AGENT_TOOLS]
     .map((tool) => tool.name).filter((name) => name !== 'app_run_get'),
@@ -84,7 +86,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     input_schema: tool.inputSchema as Anthropic.Tool['input_schema'] })),
   {name:'app_runtime_action_request',description:'Request one declared Runtime action for a binding supplied in authorized context. The assigned owner must approve exact input before any external effect. Owner policy can deny requests; installation grants no autonomy. Never invent a binding or actor.',
     input_schema:{type:'object',additionalProperties:false,properties:{runtime_binding_id:{type:'string',format:'uuid'},idempotency_key:{type:'string',minLength:1,maxLength:80},input:{type:'object',additionalProperties:{anyOf:[{type:'string',maxLength:16384},{type:'number'},{type:'boolean'}]}}},required:['runtime_binding_id','idempotency_key','input']}},
-  ...NATIVE_MENTION_AGENT_TOOL_SCHEMAS.map(tool => ({
+  ...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map(tool => ({
     name: tool.name, description: tool.description, input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
   })),
   {
@@ -376,6 +378,11 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       },
       required: ['content', 'remind_at'],
     },
+  },
+  {
+    name: APP_REMINDER_ACTION,
+    description: APP_REMINDER_DESCRIPTION,
+    input_schema: { type: 'object' as const, properties: APP_REMINDER_PROPERTIES, required: APP_REMINDER_REQUIRED },
   },
   {
     name: 'add_dependency',
@@ -1060,6 +1067,7 @@ export const ACTION_TOOLS = new Set([
   'assign_task',
   'post_message',
   'create_reminder',
+  APP_REMINDER_ACTION,
   'add_knowledge',
   'wiki_write',
   // Task 3.4 — new task-mutation tools

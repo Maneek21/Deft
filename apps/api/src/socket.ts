@@ -712,8 +712,8 @@ async function deliverEmployeeEventToVisiblePeople(
  *   nothing to non-reading guests).
  * - `user:status_changed` sent to `org:<orgId>` is intercepted and routed
  *   through `deliverToVisiblePeople` (people visibility + actor's own sockets).
- * - `agent:presence` and `agent:heartbeat:turn` sent to `org:<orgId>` are
- *   intercepted and routed through `deliverEmployeeEventToVisiblePeople`.
+ * - `agent:presence` sent to `org:<orgId>` is intercepted and routed through
+ *   `deliverEmployeeEventToVisiblePeople`.
  */
 function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions): [BroadcastPacket, BroadcastOptions] {
   const data = packet?.data;
@@ -725,8 +725,7 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
   const isAgentProgress = event === 'task:agent_progress';
   const isUserStatus = event === 'user:status_changed';
   const isAgentPresence = event === 'agent:presence';
-  const isAgentHeartbeat = event === 'agent:heartbeat:turn';
-  if (!orgEvent && !isAgentProgress && !isUserStatus && !isAgentPresence && !isAgentHeartbeat) return [packet, opts];
+  if (!orgEvent && !isAgentProgress && !isUserStatus && !isAgentPresence) return [packet, opts];
 
   const rooms = opts?.rooms;
   const reachesOrg = !rooms || rooms.size === 0 || [...rooms].some((room) => room.startsWith('org:'));
@@ -771,10 +770,9 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
     return [packet, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
   }
 
-  if (isAgentPresence || isAgentHeartbeat) {
+  if (isAgentPresence) {
     const raw = data[1] && typeof data[1] === 'object' ? (data[1] as Record<string, unknown>) : null;
-    const rawId = isAgentPresence ? raw?.employee_id : raw?.agent_employee_id;
-    const employeeId = typeof rawId === 'string' && rawId.length > 0 ? rawId : null;
+    const employeeId = typeof raw?.employee_id === 'string' && raw.employee_id.length > 0 ? raw.employee_id : null;
     const routed = new Set<string>();
     for (const room of rooms) {
       if (!room.startsWith('org:')) {

@@ -93,12 +93,30 @@ export function userWallTimeToIso(dateKey: string, time: string): string {
   return instant.toISOString();
 }
 
+/**
+ * As userWallTimeToIso, but for every time. One that is skipped, because the clocks jump, moves on by the size of the jump.
+ * One that comes twice, because they go back, is the earlier.
+ */
+export function userWallTimeOrLaterToIso(dateKey: string, time: string): string {
+  const wall = Date.parse(`${dateKey}T${time}Z`);
+  if (!Number.isFinite(wall)) throw new Error('Invalid calendar date or time');
+  const wallAt = (instant: number) => {
+    const shown = wallTimePartsInUserTimezone(new Date(instant));
+    return Date.parse(`${shown.date}T${shown.time}Z`);
+  };
+  // No zone is a day away from UTC, so these two offsets stand on either side of a change near this time.
+  // The day after the end of the year 9999 cannot be read back: there only the offset before counts.
+  const [before, after] = [-86_400_000, 86_400_000].map((away) => wall - (wallAt(wall + away) - (wall + away)));
+  const instants = [before!, after!].filter((instant) => Number.isFinite(instant) && wallAt(instant) === wall);
+  return new Date(instants.length ? Math.min(...instants) : before!).toISOString();
+}
+
 /** Date and time input values for an instant in the signed-in user's timezone. */
 export function wallTimePartsInUserTimezone(value: string | Date): { date: string; time: string } {
   const instant = typeof value === 'string' ? parseDate(value) : value;
   const { year, month, day, hour, minute } = partsFor(instant);
   return {
-    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    date: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
   };
 }

@@ -1,0 +1,598 @@
+{
+  "schema_version": "1",
+  "id": "com.example.client-work",
+  "slug": "client-work",
+  "version": "1.0.0",
+  "name": "Client work",
+  "description": "What clients pay, what waits for their yes and which invoices are open. Not for accounting or signatures.",
+  "icon": "folder",
+  "collections": [
+    {
+      "key": "sign_offs",
+      "name": "Sign-offs",
+      "singular_name": "Sign-off",
+      "description": "What a client decided, and on which version. This is your own note of it, not a signature.",
+      "fields": [
+        { "key": "title", "label": "What needs approval", "type": "text", "required": true },
+        { "key": "client_id", "label": "Client", "type": "relation", "target_collection": "clients" },
+        { "key": "version", "label": "Version", "type": "text" },
+        {
+          "key": "state",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "draft",
+          "options": [
+            { "value": "draft", "label": "Draft" },
+            { "value": "with_client", "label": "With client" },
+            { "value": "changes_asked", "label": "Changes asked" },
+            { "value": "approved", "label": "Approved" }
+          ]
+        },
+        { "key": "decider", "label": "Who decides", "description": "The person at the client who says yes.", "type": "text" },
+        { "key": "due_on", "label": "Answer due", "type": "date" },
+        { "key": "file_url", "label": "Link to file", "type": "url" },
+        { "key": "decided_on", "label": "Decided on", "type": "date" },
+        { "key": "note", "label": "What was said", "type": "long_text" }
+      ],
+      "search": { "title_field": "title", "subtitle_fields": ["decider"], "fields": ["title", "decider", "version", "note"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["title", "client_id", "version", "decider", "due_on"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "Waiting for an answer",
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody decides",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "decider", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_file",
+              "name": "No link to file",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "file_url", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All sign-offs",
+          "type": "table",
+          "fields": ["title", "client_id", "version", "state", "decider", "due_on", "decided_on"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "Waiting for an answer",
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody decides",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "decider", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_file",
+              "name": "No link to file",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "file_url", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "answers",
+          "name": "Answers due",
+          "type": "timeline",
+          "start_field": "due_on",
+          "fields": ["title", "client_id", "state"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "Waiting for an answer",
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "with_client" },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody decides",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "decider", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_file",
+              "name": "No link to file",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "file_url", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a sign-off",
+          "type": "form",
+          "fields": ["title", "client_id", "version", "state", "decider", "due_on", "file_url", "decided_on", "note"]
+        },
+        {
+          "key": "detail",
+          "name": "Sign-off",
+          "type": "detail",
+          "fields": ["title", "client_id", "version", "state", "decider", "due_on", "file_url", "decided_on", "note"]
+        }
+      ]
+    },
+    {
+      "key": "invoices",
+      "name": "Invoices",
+      "singular_name": "Invoice",
+      "description": "Where each invoice stands. Write and book the invoice in your accounting tool.",
+      "fields": [
+        { "key": "number", "label": "Number", "type": "text", "required": true },
+        { "key": "client_id", "label": "Client", "type": "relation", "target_collection": "clients" },
+        { "key": "amount", "label": "Amount", "type": "number" },
+        {
+          "key": "currency",
+          "label": "Currency",
+          "type": "single_select",
+          "options": [
+            { "value": "usd", "label": "USD" },
+            { "value": "eur", "label": "EUR" },
+            { "value": "gbp", "label": "GBP" },
+            { "value": "inr", "label": "INR" },
+            { "value": "cad", "label": "CAD" },
+            { "value": "aud", "label": "AUD" },
+            { "value": "jpy", "label": "JPY" },
+            { "value": "cny", "label": "CNY" },
+            { "value": "sgd", "label": "SGD" },
+            { "value": "aed", "label": "AED" },
+            { "value": "chf", "label": "CHF" },
+            { "value": "nzd", "label": "NZD" }
+          ]
+        },
+        {
+          "key": "state",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "draft",
+          "options": [
+            { "value": "draft", "label": "Draft" },
+            { "value": "sent", "label": "Sent" },
+            { "value": "disputed", "label": "In dispute" },
+            { "value": "paid", "label": "Paid" }
+          ]
+        },
+        { "key": "sent_on", "label": "Sent on", "type": "date" },
+        { "key": "due_on", "label": "Due on", "type": "date" },
+        { "key": "paid_on", "label": "Paid on", "type": "date" },
+        { "key": "file_url", "label": "Link to invoice", "type": "url" },
+        { "key": "note", "label": "Notes", "description": "For an invoice in dispute: what the client says.", "type": "long_text" }
+      ],
+      "search": { "title_field": "number", "fields": ["number", "note"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["number", "client_id", "amount", "currency", "due_on"],
+          "summary": { "value_field": "amount", "unit_field": "currency" },
+          "quick_filters": [
+            { "key": "unpaid", "name": "Not paid yet", "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
+            { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_link",
+              "name": "No link",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "file_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All invoices",
+          "type": "table",
+          "fields": ["number", "client_id", "state", "amount", "currency", "due_on", "paid_on"],
+          "quick_filters": [
+            { "key": "unpaid", "name": "Not paid yet", "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
+            { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_link",
+              "name": "No link",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "file_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Sent to due",
+          "type": "timeline",
+          "start_field": "sent_on",
+          "end_field": "due_on",
+          "fields": ["number", "client_id", "state"],
+          "quick_filters": [
+            { "key": "unpaid", "name": "Not paid yet", "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due next 7 days",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
+            { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_link",
+              "name": "No link",
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "file_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add an invoice",
+          "type": "form",
+          "fields": ["number", "client_id", "amount", "currency", "state", "sent_on", "due_on", "file_url", "paid_on", "note"]
+        },
+        {
+          "key": "detail",
+          "name": "Invoice",
+          "type": "detail",
+          "fields": ["number", "client_id", "amount", "currency", "state", "sent_on", "due_on", "file_url", "paid_on", "note"]
+        }
+      ]
+    },
+    {
+      "key": "retainers",
+      "name": "Retainers",
+      "singular_name": "Retainer",
+      "description": "What a client pays every month, and for how many hours.",
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        { "key": "client_id", "label": "Client", "type": "relation", "target_collection": "clients" },
+        { "key": "monthly_amount", "label": "Amount per month", "type": "number" },
+        {
+          "key": "currency",
+          "label": "Currency",
+          "type": "single_select",
+          "options": [
+            { "value": "usd", "label": "USD" },
+            { "value": "eur", "label": "EUR" },
+            { "value": "gbp", "label": "GBP" },
+            { "value": "inr", "label": "INR" },
+            { "value": "cad", "label": "CAD" },
+            { "value": "aud", "label": "AUD" },
+            { "value": "jpy", "label": "JPY" },
+            { "value": "cny", "label": "CNY" },
+            { "value": "sgd", "label": "SGD" },
+            { "value": "aed", "label": "AED" },
+            { "value": "chf", "label": "CHF" },
+            { "value": "nzd", "label": "NZD" }
+          ]
+        },
+        { "key": "hours", "label": "Hours per month", "type": "number" },
+        { "key": "renews_on", "label": "Renews on", "type": "date" },
+        {
+          "key": "state",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "active",
+          "options": [{ "value": "active", "label": "Active" }, { "value": "paused", "label": "Paused" }, { "value": "ended", "label": "Ended" }]
+        }
+      ],
+      "search": { "title_field": "name", "fields": ["name"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["name", "client_id", "monthly_amount", "currency", "hours", "renews_on"],
+          "summary": { "value_field": "monthly_amount", "unit_field": "currency" },
+          "quick_filters": [
+            { "key": "active", "name": "Active", "filters": [{ "field": "state", "operator": "eq", "value": "active" }] },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "active" },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All retainers",
+          "type": "table",
+          "fields": ["name", "client_id", "state", "monthly_amount", "currency", "hours", "renews_on"],
+          "quick_filters": [
+            { "key": "active", "name": "Active", "filters": [{ "field": "state", "operator": "eq", "value": "active" }] },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "active" },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "renewals",
+          "name": "Renewals",
+          "type": "timeline",
+          "start_field": "renews_on",
+          "fields": ["name", "client_id", "state"],
+          "quick_filters": [
+            { "key": "active", "name": "Active", "filters": [{ "field": "state", "operator": "eq", "value": "active" }] },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
+              "filters": [
+                { "field": "state", "operator": "eq", "value": "active" },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a retainer",
+          "type": "form",
+          "fields": ["name", "client_id", "monthly_amount", "currency", "hours", "renews_on", "state"]
+        },
+        {
+          "key": "detail",
+          "name": "Retainer",
+          "type": "detail",
+          "fields": ["name", "client_id", "monthly_amount", "currency", "hours", "renews_on", "state"]
+        }
+      ]
+    },
+    {
+      "key": "clients",
+      "name": "Clients",
+      "singular_name": "Client",
+      "description": "Open a client to see its retainers, sign-offs and invoices together.",
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        {
+          "key": "state",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "active",
+          "options": [{ "value": "active", "label": "Active" }, { "value": "paused", "label": "Paused" }, { "value": "past", "label": "Past" }]
+        },
+        { "key": "lead", "label": "Who looks after them", "type": "member" },
+        { "key": "contact_name", "label": "Main contact", "type": "text" },
+        { "key": "contact_email", "label": "Contact email", "type": "email" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["contact_name", "contact_email"], "fields": ["name", "contact_name", "contact_email"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["name", "lead", "contact_name"],
+          "quick_filters": [
+            { "key": "active", "name": "Active", "filters": [{ "field": "state", "operator": "eq", "value": "active" }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "lead", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_contact",
+              "name": "No main contact",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "contact_name", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All clients",
+          "type": "table",
+          "fields": ["name", "state", "lead", "contact_name", "contact_email"],
+          "quick_filters": [
+            { "key": "active", "name": "Active", "filters": [{ "field": "state", "operator": "eq", "value": "active" }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "lead", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_contact",
+              "name": "No main contact",
+              "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "contact_name", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        { "key": "form", "name": "Add a client", "type": "form", "fields": ["name", "lead", "contact_name", "contact_email", "state"] },
+        { "key": "detail", "name": "Client", "type": "detail", "fields": ["name", "lead", "contact_name", "contact_email", "state"] }
+      ],
+      "latest_related": [
+        {
+          "key": "last_approval",
+          "label": "Last approval",
+          "source_collection": "sign_offs",
+          "relation_field": "client_id",
+          "date_field": "decided_on",
+          "where": [{ "field": "state", "values": ["approved"] }]
+        },
+        {
+          "key": "last_invoice",
+          "label": "Last invoice sent",
+          "source_collection": "invoices",
+          "relation_field": "client_id",
+          "date_field": "sent_on",
+          "where": [{ "field": "state", "values": ["sent", "disputed", "paid"] }]
+        }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "sign_offs", "default_view": "board" }
+}

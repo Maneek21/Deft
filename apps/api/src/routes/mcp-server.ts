@@ -473,5 +473,5 @@ mcpServerRoutes.get('/actions/:id/status', async (c) => {
   }
 
   // M7 fix round 5: a draft tool's result is shown as references (it names the document).
-  return c.json(documentTextParamsForViewer(action, actor.userId));
+  return c.json(documentTextParamsForViewer(action, actor.userId, actor.agentEmployeeId ? 'agent' : 'person'));
 });

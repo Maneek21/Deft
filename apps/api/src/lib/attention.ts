@@ -35,6 +35,7 @@ import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers, withActionRequesterSql } from './agent-action-requester.js';
@@ -91,7 +92,7 @@ export const ATTENTION_SOURCE_TYPES = [
 
 export type AttentionSourceType = typeof ATTENTION_SOURCE_TYPES[number];
 
-/** What `readAttentionWithSourceTypes` read: the rows' source types, and the scope of the approval items' actions. */
+/** What a read or a change found on its rows: their source types, the scope of the approval items' actions, and what their notices name. */
 function isReadScope(scope: AttentionSourceScope): scope is AttentionReadScope {
   return scope !== 'all' && !Array.isArray(scope);
 }
@@ -202,7 +203,8 @@ const reviewedItems = Symbol('reviewedItems');
 export const ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE: readonly string[] = Object.keys(SOURCE_TYPE_ACCESS);
 
 /**
- * What `readAttentionWithSourceTypes` read on its snapshot: the source types
+ * What `readAttentionWithSourceTypes` read on its snapshot, or
+ * `writeAttentionWithSourceTypes` on the rows it locked: the source types
  * of the rows, and the review gate's scope for the actions of the approval
  * items among them (`ReviewGateScope`), kept apart from the types.
  */
@@ -217,9 +219,10 @@ export type AttentionReadScope = Readonly<{
 
 /**
  * Which rows a visibility condition must cover: `'all'`, the types of the
- * rows it will be evaluated on (`attentionSourceTypesOf`,
- * `writeAttentionWithSourceTypes`: the approval rule is the whole gate), or
- * what `readAttentionWithSourceTypes` read (the approval rule narrowed).
+ * rows it will be evaluated on (`attentionSourceTypesOf`: the approval and
+ * the notice rule are whole), what `readAttentionWithSourceTypes` read (both
+ * narrowed), or what `writeAttentionWithSourceTypes` read (the approval rule
+ * is the whole gate, the notice rule narrowed).
  */
 export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScope;
 
@@ -432,8 +435,22 @@ export async function readAttentionWithSourceTypes<T>(
  * For a change gated on visibility: locks the items `where` selects (FOR NO
  * KEY UPDATE, as the update itself would, in id order: an insert that only
  * references an item, such as its events and deliveries, does not wait) and
- * runs `write` in the same transaction with their
- * source types and ids. `write` changes ONLY those locked ids (`lockedIds`),
+ * runs `write` in the same transaction with their source types, what the
+ * notices they came from name, and their ids, so the rule plans only the
+ * checks they need, as a read's does (`readAttentionWithSourceTypes`).
+ *
+ * The types and names are read from the items' own columns alone
+ * (`source_type`, `metadata`, `link`, `kind`), by the statement that locks
+ * them. When it waited for another change of an item, PostgreSQL works out
+ * its `where` and these columns again from the row that change committed, and
+ * nobody else can change a locked row before this transaction ends: `write`
+ * meets each item as it was read here. The first statement of `write` that
+ * changes an item is the last to ask the rule about it. What the items name
+ * (a room, a task, a document) is not locked: the rule reads it when `write`
+ * runs. So is the action of an approval, whose kind may change meanwhile: its
+ * rule stays the whole review gate.
+ *
+ * `write` changes ONLY those locked ids (`lockedIds`),
  * so no item's type can change before `write` reads it, and the change never
  * waits on, or partly takes, an item that arrived or reopened after the lock:
  * such an item is left out of it whole, as if it had arrived a moment later.
@@ -443,15 +460,16 @@ export async function readAttentionWithSourceTypes<T>(
  */
 export async function writeAttentionWithSourceTypes<T>(
   where: SQL | undefined,
-  write: (tx: AttentionTx, sourceTypes: string[], lockedIds: string[]) => Promise<T>,
+  write: (tx: AttentionTx, sourceTypes: AttentionReadScope, lockedIds: string[]) => Promise<T>,
   nothingLocked: T,
 ): Promise<T> {
   if (!where) throw new Error('writeAttentionWithSourceTypes needs a filter');
   return againAfterDeadlock(() => db.transaction(async (tx) => {
-    const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type }).from(attentionItems)
+    const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type, ...itemNoticeColumns }).from(attentionItems)
       .where(where).orderBy(attentionItems.id).for('no key update');
     if (rows.length === 0) return nothingLocked;
-    return write(tx, attentionSourceTypesOf(rows), rows.map((row) => row.id));
+    const scope = Object.freeze({ types: attentionSourceTypesOf(rows), approvals: EVERY_REVIEW_GATE_ACTION, notices: noticeShapeOf(rows) });
+    return write(tx, scope, rows.map((row) => row.id));
   }));
 }
 
@@ -770,7 +788,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
 }
 
 function approvalActionLabel(action: AgentAction, userId: string): string {
-  if (isModuleGovernedWriteActionName(action.action)) return action.action.replaceAll('_', ' ');
+  if (isModuleGovernedWriteActionName(action.action) && action.action !== APP_REMINDER_ACTION) return action.action.replaceAll('_', ' ');
   // M7 fix round 2 (I3): a document draft's item never carries its title.
   if (action.action === DOCUMENT_DRAFT_ACTION) return DOCUMENT_DRAFT_ITEM_BODY;
   // M7 fix round 4: a note or canvas draft's title or text only on the item of
@@ -789,7 +807,8 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     ?? action.conversation_id;
   const sourceMessageId = metadataString(params, 'source_message_id') ?? action.message_id;
   const destructive = isDestructiveAction(action.action, action.params);
-  const link = sourceSpaceId
+  // Its reviewer need not be in the room it was asked in.
+  const link = sourceSpaceId && action.action !== APP_REMINDER_ACTION
     ? `/chat?space=${encodeURIComponent(sourceSpaceId)}${sourceMessageId ? `&message=${encodeURIComponent(sourceMessageId)}` : ''}`
     : `/inbox?lane=needs_you&action=${encodeURIComponent(action.id)}`;
   return {
@@ -802,7 +821,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     sourceType: 'agent_action',
     sourceId: action.id,
     sourceEventId: `approval-requested:${action.id}`,
-    title: `Review ${action.action.replaceAll('_', ' ')}`,
+    title: action.action === APP_REMINDER_ACTION ? 'Review a reminder for an app' : `Review ${action.action.replaceAll('_', ' ')}`,
     body: approvalActionLabel(action, userId),
     link,
     metadata: {
@@ -1658,8 +1677,8 @@ export async function transitionAttentionItem(params: {
     eq(attentionItems.user_id, params.userId),
   );
   // A user's change applies only while they may still open the item; the
-  // item is locked first so its source type cannot change before the update
-  // reads it (writeAttentionWithSourceTypes).
+  // item is locked first so its source type and what it names cannot change
+  // before the update reads them (writeAttentionWithSourceTypes).
   const change = (executor: Pick<typeof db, 'update'>, viewerSourceTypes: AttentionSourceScope, lockedIds?: string[]) => executor
     .update(attentionItems)
     .set({
@@ -1745,8 +1764,8 @@ export async function recordAttentionFeedback(params: {
     eq(attentionItems.user_id, params.userId),
   );
   const now = new Date();
-  // Locked first: the item's source type cannot change between the read and
-  // the update (writeAttentionWithSourceTypes).
+  // Locked first: the item's source type and what it names cannot change
+  // between the read and the update (writeAttentionWithSourceTypes).
   const item = await writeAttentionWithSourceTypes(itemWhere, async (tx, sourceTypes, lockedIds) => {
     const [current] = await tx
       .select()

@@ -1,3 +1,4 @@
+import { restartReminders } from './app-date-reminder-marks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -109,9 +110,12 @@ export async function activateAttachmentApp(actor: ModuleActor, installationId: 
       const owned = await tx.select().from(appModuleBindings).where(and(eq(appModuleBindings.org_id, actor.org_id),
         eq(appModuleBindings.app_installation_id, installationId), eq(appModuleBindings.app_version_id, current.version.id), eq(appModuleBindings.ownership, 'app')));
       if (owned.length !== current.manifest.modules.length || current.manifest.modules.some(reference => !owned.some(binding => binding.module_id === reference.module_id))) throw attachmentStale();
-      for (const binding of owned) await tx.update(moduleInstallations).set({ is_enabled: true, disabled_at: null,
-        updated_by_actor_type: actor.kind, updated_by_actor_id: actor.actor_id }).where(and(eq(moduleInstallations.org_id, actor.org_id),
-        eq(moduleInstallations.id, binding.module_installation_id), eq(moduleInstallations.is_deleted, false)));
+      for (const binding of owned) {
+        await restartReminders(tx, actor.org_id, binding.module_installation_id);
+        await tx.update(moduleInstallations).set({ is_enabled: true, disabled_at: null,
+          updated_by_actor_type: actor.kind, updated_by_actor_id: actor.actor_id }).where(and(eq(moduleInstallations.org_id, actor.org_id),
+          eq(moduleInstallations.id, binding.module_installation_id), eq(moduleInstallations.is_deleted, false)));
+      }
     }
     const [prior] = await tx.select().from(appGrantSnapshots).where(and(eq(appGrantSnapshots.org_id, actor.org_id),
       eq(appGrantSnapshots.app_installation_id, installationId), eq(appGrantSnapshots.snapshot_kind, 'effective')))

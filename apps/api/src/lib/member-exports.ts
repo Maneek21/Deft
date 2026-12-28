@@ -123,8 +123,8 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Records Deft keeps for its own work, such as those of imports, email it sent and downloads like this one.',
   'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.':
     'Teams and groups for mentions, tags, task templates, who changed what on a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what connected Apps keep for themselves.',
-  'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.':
-    'Links from app records, such as Contacts, to other things in Deft.',
+  'Links from app records (such as Contacts) to other Deft items, such as tasks. Links between app records are included when both records are.':
+    'Links from app records, such as Contacts, to other things in Deft, such as tasks. Links between app records are included when both records are.',
 };
 /** What the page says is left out, after the two things this download adds. */
 export const NOT_IN_DOWNLOAD: ReadonlyArray<{ of: string | null; text: string }> = [

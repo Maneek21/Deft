@@ -3,9 +3,7 @@
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { isPausedStart } from './paused-start.js';
-import {
-  csvLine, exporting, fileNamePart, openTemporaryFile, readAndClose, takeTurn, TaskExportError, type TaskCsvFile, type TemporaryFile,
-} from './task-csv-export.js';
+import { csvLine, fileNamePart, makeCsvFile, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
 import { timeExportReads, type TimeQuery, type TimeRow, type TimeViewer } from './task-time.js';
 
 export const TIME_EXPORT_MAX_ROWS = 100_000;
@@ -18,16 +16,7 @@ const csvRow = ({ day, person, project, task, minutes, note }: TimeRow) => csvLi
 ]);
 
 export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal?: AbortSignal): Promise<TaskCsvFile> {
-  if (exporting.has(viewer.id)) {
-    throw new TaskExportError(409, 'EXPORT_RUNNING', 'You already have an export running. Wait for it to finish, then try again.');
-  }
-  exporting.add(viewer.id);
-  let file: TemporaryFile | null = null;
-  let giveBack: (() => void) | undefined;
-  try {
-    giveBack = await takeTurn(signal);
-    file = await openTemporaryFile();
-    const out = file.handle;
+  return makeCsvFile(viewer.id, signal, async (out) => {
     const { rows, projectName } = await db.transaction(async (tx) => {
       const { projectName } = await timeExportReads.requireScope(tx, viewer, query);
       const ids = await timeExportReads.chosenIds(tx, timeExportReads.chosenTimeSql(viewer, query), TIME_EXPORT_MAX_ROWS + 1);
@@ -54,14 +43,7 @@ export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal
       metadata: { rows, list: query.scope },
     }, db);
 
-    const { size } = await out.stat();
     const whose = query.scope === 'mine' ? 'my' : query.scope === 'everyone' ? 'everyone' : fileNamePart(projectName ?? '');
-    return { name: `${whose}-hours-${query.from}-to-${query.to}`, size, body: readAndClose(file, size, () => exporting.delete(viewer.id)) };
-  } catch (error) {
-    exporting.delete(viewer.id);
-    await file?.close();
-    throw error;
-  } finally {
-    giveBack?.();
-  }
+    return `${whose}-hours-${query.from}-to-${query.to}`;
+  });
 }

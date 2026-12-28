@@ -8,6 +8,9 @@ import { MCP_APPROVAL_WRITE_SCOPES, mcpApprovableActionNames } from '../src/lib/
 
 const WRITE_SCOPES = ['write:tasks', 'write:messages', 'write:wiki', 'write:calendar', 'write:modules', 'write:workspace', 'invoke:apps'];
 
+/** Kinds that nobody approves over MCP, whatever their key may do: an owner or admin presses the button on the web. */
+const WEB_ONLY = ['app_reminder_propose'];
+
 test('every action kind that can wait for approval says which scopes approving it over MCP needs', () => {
   const kinds = new Set<string>([
     ...Object.keys(TOOL_APPROVAL_TIERS),
@@ -17,7 +20,7 @@ test('every action kind that can wait for approval says which scopes approving i
     'app_record_mirror_nominate',
   ]);
   const missing = [...kinds].filter((kind) => !Object.hasOwn(MCP_APPROVAL_WRITE_SCOPES, kind));
-  assert.deepEqual(missing, [], 'add these kinds to MCP_APPROVAL_WRITE_SCOPES');
+  assert.deepEqual(missing, WEB_ONLY, 'add these kinds to MCP_APPROVAL_WRITE_SCOPES');
   for (const [kind, scopes] of Object.entries(MCP_APPROVAL_WRITE_SCOPES)) {
     for (const scope of scopes) assert.ok(WRITE_SCOPES.includes(scope), `${kind} needs ${scope}, which is not a write scope`);
   }
@@ -40,6 +43,7 @@ test('a token approves only what it could do directly', () => {
   assert.ok(mcpApprovableActionNames(['write:workspace', 'write:modules', 'write:tasks']).includes('module_record_task_link'));
 
   const everything = mcpApprovableActionNames(WRITE_SCOPES);
+  for (const kind of WEB_ONLY) assert.ok(!everything.includes(kind), kind);
   assert.deepEqual([...everything].sort(), Object.keys(MCP_APPROVAL_WRITE_SCOPES).sort());
 });
 

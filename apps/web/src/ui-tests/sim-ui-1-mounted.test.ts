@@ -242,7 +242,7 @@ test('U1: replacing a key the agent has used asks first, says it stops working a
   await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token', '/api/agent-employees/e1/regenerate-token']);
   await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy' && !document.activeElement.hasAttribute('data-focused-before'));
-  assert.deepEqual(sent[1]!.body, { keep_document_access: true }, 'the request is the one the page always sent');
+  assert.deepEqual(sent[1]!.body, { keep_access: true }, 'the new key keeps every right the agent has');
   assert.deepEqual(errors, []);
   await tab.close();
 });

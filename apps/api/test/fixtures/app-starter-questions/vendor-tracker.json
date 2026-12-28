@@ -1,0 +1,72 @@
+{
+  "starter": "vendor-tracker",
+  "mine": [{ "record": "Acme Hosting", "field": "owner" }, { "record": "Design tool", "field": "owner" }],
+  "questions": [
+    {
+      "question": "What renews in the next 30 days, the soonest first?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "vendors",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+            { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
+          ],
+          "sort": { "field": "renews_on", "direction": "asc" }
+        }
+      },
+      "expected": ["Design tool", "Acme Hosting"]
+    },
+    {
+      "question": "What must we cancel in the next 30 days if we do not want it?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "vendors",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+            { "field": "cancel_by", "operator": "date_relative", "value": "next_30_days" }
+          ]
+        }
+      },
+      "expected": ["Acme Hosting", "Design tool"]
+    },
+    {
+      "question": "Which renewal date passed without anybody looking?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "vendors",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+            { "field": "renews_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      },
+      "expected": ["Newsletter tool"]
+    },
+    {
+      "question": "Which software do we pay for by the seat?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "vendors",
+          "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "category", "operator": "eq", "value": "software" }, { "field": "seats", "operator": "is_empty", "value": false }],
+          "sort": { "field": "name", "direction": "asc" }
+        }
+      },
+      "expected": ["Design tool", "Newsletter tool"]
+    },
+    {
+      "question": "Which vendors does nobody look after?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "vendors",
+          "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+        }
+      },
+      "expected": ["Newsletter tool", "Office internet", "Office insurance"]
+    }
+  ]
+}

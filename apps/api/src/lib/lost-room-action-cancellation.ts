@@ -33,6 +33,7 @@ import { actionReceipts, agentActions, attentionItems } from '@deft/db/schema';
 import { db } from './db.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { closedPendingActionParams, finishClosedModuleAction } from './agent-approval-resolver.js';
 import { resolveAttentionBySources } from './attention.js';
 import { clearPendingCommentsInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
@@ -261,7 +262,8 @@ async function repairOnce(orgId?: string): Promise<void> {
   const missingReceipt = await db.select({ id: agentActions.id, org_id: agentActions.org_id }).from(agentActions)
     .where(and(
       closedRow,
-      inArray(agentActions.action, [...MODULE_GOVERNED_WRITE_ACTION_NAMES]),
+      // A reminder of an app has no receipt of its closing to make up for.
+      inArray(agentActions.action, MODULE_GOVERNED_WRITE_ACTION_NAMES.filter((name) => name !== APP_REMINDER_ACTION)),
       sql`NOT EXISTS (SELECT 1 FROM ${actionReceipts} WHERE ${actionReceipts.action_id} = ${agentActions.id})`,
     ))
     .limit(100);
