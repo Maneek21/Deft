@@ -54,6 +54,17 @@ describe('readable manifest issues', () => {
     assert.doesNotMatch(result.message, /schema_version/);
   });
 
+  test('a choice whose value does not start with a letter is told so, with a value that would do', () => {
+    const rating = (value: string) => {
+      const manifest = hiring();
+      manifest.collections[1]!.fields = [{ key: 'rating', label: 'Rating', type: 'single_select', options: [{ value, label: 'Best' }] }] as never;
+      return readable(manifest).lines;
+    };
+    assert.deepEqual(rating('5'), ['Candidates → Rating → Best → value: must start with a letter, such as five or stars_5 (found "5")']);
+    assert.deepEqual(rating('_five'), ['Candidates → Rating → Best → value: must start with a letter, such as five or stars_5 (found "_five")']);
+    assert.deepEqual(rating('Five'), ['Candidates → Rating → Best → value: must use lowercase letters, digits and underscores, like first_name']);
+  });
+
   test('a bad version and an unknown key read as plain sentences', () => {
     const result = readable(hiring({ version: 'one', script: 'alert(1)' }));
     assert.deepEqual(result.lines, [

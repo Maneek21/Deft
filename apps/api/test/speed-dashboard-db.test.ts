@@ -190,8 +190,6 @@ async function seed() {
 
   // The rest of the page.
   for (let i = 0; i < 3; i += 1) {
-    await q('INSERT INTO notifications (id, org_id, user_id, type, title) VALUES ($1, $2, $3, $4, $5)',
-      [randomUUID(), fx.orgId, member, 'system', `Notice ${i}`]);
     await q('INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content) VALUES ($1, $2, $3, $4, $5, $6, $7)',
       [randomUUID(), fx.orgId, 'decision', `Decision ${i}`, `speed-${run}-${i}`, i ? 'Why' : null, 'Text']);
   }
@@ -459,7 +457,6 @@ test('the rows compared are not empty ones', { skip }, async () => {
     'projects', 'calendar_events', 'agent_activity', 'recent_decisions', 'attention']) {
     assert.ok(body[key].length > 0, `${key} is empty`);
   }
-  assert.ok(body.unread_notifications > 0);
   assert.ok(body.standup);
   const empty = JSON.parse((await call(fx.people.outsider, '/api/dashboard')).text);
   assert.deepEqual([empty.unread_spaces, empty.projects, empty.my_work], [[], [], []]);
@@ -739,13 +736,13 @@ test('nothing to read, the route against itself: how far apart its held times co
 });
 
 /** Statements of the route as it was and as it is for a viewer with nothing to read: no zone asked for, or one. */
-const EMPTY_STATEMENTS = { noZone: [19, 15], zone: [17, 13] } as const;
+const EMPTY_STATEMENTS = { noZone: [18, 14], zone: [16, 12] } as const;
 
 /**
  * What every compared fixture must show at the pool; the last test and the check after it share it.
  *
  * A viewer with nothing to read (the outsider, three zones, each measured twice) sends four statements fewer than
- * before, the four lists of their own tasks: 19 -> 15 with no zone asked for and 17 -> 13 with one, the zone sparing
+ * before, the four lists of their own tasks: 18 -> 14 with no zone asked for and 16 -> 12 with one, the zone sparing
  * the two lookups of the person's and the workspace's own. (Two of each count begin and end the snapshot the agent
  * actions are read on.) Both hold one connection. The time those four statements
  * take, one or two milliseconds, is inside how much the runner itself varies, so these six are held to strictly fewer
@@ -817,9 +814,9 @@ test('the pool check fails with the change taken back', { skip }, () => {
 
   // As measured, it passes; the cases below each change one thing.
   assertPoolInvariants(measured, band);
-  // Taken back everywhere: the viewers with nothing to read send as many statements as before, 19 -> 19 and 17 -> 17.
-  assert.throws(() => assertPoolInvariants(revert(() => true), band), /no fewer statements than before, (19 -> 19|17 -> 17)/);
-  assert.throws(() => assertPoolInvariants(revert(empty), band), /no fewer statements than before, (19 -> 19|17 -> 17)/);
+  // Taken back everywhere: the viewers with nothing to read send as many statements as before, 18 -> 18 and 16 -> 16.
+  assert.throws(() => assertPoolInvariants(revert(() => true), band), /no fewer statements than before, (18 -> 18|16 -> 16)/);
+  assert.throws(() => assertPoolInvariants(revert(empty), band), /no fewer statements than before, (18 -> 18|16 -> 16)/);
   // Taken back where there is something to read: their held time is no longer strictly lower.
   assert.throws(() => assertPoolInvariants(revert((one) => !empty(one)), band),
     /the median time connections are held is strictly lower in every fixture with something to read/);

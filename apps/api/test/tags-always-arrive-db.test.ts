@@ -179,7 +179,7 @@ test('a muted room, or one set to "nothing", still tells a direct tag; an ordina
     const muted = await tag(fx.spaces.team, 'muted room, still for you.');
     assert.equal(muted.delivery?.status, 'delivered');
     assert(muted.item, 'the tag is in the Inbox');
-    const ordinary = await explainNotificationPolicy({ user_id: tagged(), type: 'message' }, { channel: 'chat', spaceId: fx.spaces.team, isMention: false });
+    const ordinary = await explainNotificationPolicy({ org_id: fx.orgId, user_id: tagged(), type: 'message' }, { channel: 'chat', spaceId: fx.spaces.team, isMention: false });
     assert.equal(ordinary.reason, 'space_muted', 'an ordinary message in the muted room stays silent');
   } finally { await setRoom(fx.spaces.team, { is_muted: false }); }
   await setRoom(fx.spaces.team, { notification_level: 'nothing' });
@@ -187,7 +187,7 @@ test('a muted room, or one set to "nothing", still tells a direct tag; an ordina
     const nothing = await tag(fx.spaces.team, 'room set to nothing, still for you.');
     assert.equal(nothing.delivery?.status, 'delivered');
     assert(nothing.item);
-    const ordinary = await explainNotificationPolicy({ user_id: tagged(), type: 'message' }, { channel: 'chat', spaceId: fx.spaces.team, isMention: false });
+    const ordinary = await explainNotificationPolicy({ org_id: fx.orgId, user_id: tagged(), type: 'message' }, { channel: 'chat', spaceId: fx.spaces.team, isMention: false });
     assert.equal(ordinary.allowed, false, 'an ordinary message there stays silent');
   } finally { await setRoom(fx.spaces.team, { notification_level: 'all' }); }
 });

@@ -58,7 +58,7 @@ test('the install confirm names the record types and what installing means', asy
   const preview = await previewModuleManifestJson(JSON.stringify({ schema_version: '1', id: 'workspace.hiring', slug: 'hiring', version: '1.1.0', name: 'Hiring pipeline', collections: [{ key: 'candidates', name: 'Candidates', fields: [{ key: 'name', label: 'Name', type: 'text' }] }] }));
   const install = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'install', target: null }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(install, /Candidates.*1 field · 0 views/);
-  assert.match(install, /Guests can’t.*turn an app off later, but not delete it/);
+  assert.match(install, /Everyone in the workspace except guests can see and change these records\..*turn an app off later, but not delete it/);
   assert.match(install, /Install Hiring pipeline/);
   const upgrade = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'upgrade', target: hiring }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(upgrade, /v1\.0\.0 → v1\.1\.0/);

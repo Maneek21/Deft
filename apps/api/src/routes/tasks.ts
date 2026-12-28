@@ -25,6 +25,7 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
 import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
+import { agentForGuest } from '../lib/agent-diagnostics.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
@@ -60,7 +61,6 @@ import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } fr
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
-import { contentDispositionAttachment } from '../lib/impex-image.js';
 import { storedMessagePreview } from '../lib/preview-cut.js';
 import { emitVisibleNotification } from '../lib/notification-delivery.js';
 import {
@@ -69,7 +69,7 @@ import {
   parseTaskTableQuery,
 } from '../lib/task-table-query.js';
 import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, tableOrderKeys, type TableDays, type TableOrderKey } from '../lib/task-table-sql.js';
-import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
+import { csvFileResponse, exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, orderedBulkTaskUpdateSchema } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { changeOrderSchema, orderedThings, taskChangeOrder, withoutThings } from '../lib/task-change-order.js';
@@ -878,15 +878,7 @@ taskRoutes.get('/table/export', async (c) => {
     const refusal = parsed.data.personId === null ? null : await personListRefusal(user, parsed.data.personId);
     if (refusal) return c.json(refusal.body, refusal.status);
     const file = await exportTasksCsv(parsed.data, user, c.req.query('tz'), c.req.raw.signal);
-    return new Response(file.body, {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Length': String(file.size),
-        'Content-Disposition': contentDispositionAttachment(file.name, '.csv'),
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    return csvFileResponse(file);
   } catch (err) {
     if (err instanceof TaskExportError) {
       if (err.status === 503) c.header('Retry-After', String(TASK_EXPORT_RETRY_SECONDS));
@@ -1243,10 +1235,10 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
 
     return c.json({
       queued: true,
-      employee: {
+      employee: agentForGuest({
         ...employee,
         pending_action_count: pending.get(employee.id) ?? 0,
-      },
+      }, await peopleViewer(user.org_id, user.id)),
     });
   } catch (err) {
     console.error('Failed to queue task agent handoff:');

@@ -117,7 +117,7 @@ test('web_search is in no shared tool list, and only lookups may run by themselv
   // Neither a proposal nor a lookup: each of these writes, so it is refused after a web search. Decide for a new one.
   assert.deepEqual(everywhere.filter((name) => !ACTION_TOOLS.has(name) && !READS_AFTER_WEB_SEARCH.has(name)).sort(), [
     'app_action_batch_cancel', 'app_action_batch_propose', 'app_binding_invoke', 'app_runtime_action_request', 'create_plan',
-    'mention_attention_acknowledge', 'remember', 'wiki_suggest_update',
+    'remember', 'wiki_suggest_update',
   ]);
   for (const name of READS_AFTER_WEB_SEARCH) assert.ok(!ACTION_TOOLS.has(name), name);
 });

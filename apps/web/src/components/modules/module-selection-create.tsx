@@ -7,7 +7,7 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { ModuleRecordFormDialog } from './module-record-form';
 import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
-import { getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleApiError,
+import { getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleRequestError,
   type ModuleCollection, type ModuleInstallation, type ModuleRecord, type ModuleRelationGroup } from '@/lib/modules';
 
 /** Contextual create using declared multiple relations, with no domain-specific storage. */
@@ -69,7 +69,7 @@ export function ModuleSelectionCreate({ installedModule, collection, records, ha
         const response = await api.post(`/api/modules/${encodeURIComponent(installedModule.slug)}/records`, {
           collection_key: draft.collection.key, data, relations, expected_manifest_digest: draft.digest, idempotency_key: idempotencyKey,
         });
-        if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to create the linked record.'));
+        if (!response.ok) throw await moduleRequestError(response, 'Unable to create the linked record.', { collection: draft.collection, data });
         const result = await response.json();
         await refreshModuleCaches(installedModule.slug);
         setDraft(null);

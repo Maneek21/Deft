@@ -118,3 +118,14 @@ CodeQL run `49776650430` on `c9f7581479323d2b05c40f3716da140912575a4e` reported 
 | FP-030 | `apps/api/src/lib/module-service.ts:623` | The retry key combines the organization, actor kind, actor ID and caller-provided idempotency key. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
 | FP-007 | `apps/api/src/lib/oauth-mcp.ts:103` | Arbitrary guesses are input-only lookup values. Only server-issued OAuth codes and tokens with 256 random bits supply stored lookup hashes. The lookup still checks expiry, revocation and authorization. |
 | FP-031 | `apps/api/src/lib/verified-bearer-cache.ts:75` | Commit 7e0ca1a257b30956f3a67a9bd799da637a0c8143 replaced the earlier cache digest with HMAC-SHA256 under a private, process-local 32-byte random key. The reported paths now reach that keyed operation. The digest stays in memory and can skip a comparison only after a successful match and a fresh read of the same stored bcrypt hash. New employee keys carry 256 random bits. Historical and custom values need no entropy assumption for this cache key. |
+
+## Reminders of apps review, 2026-12-28
+
+CodeQL 2.27.7 on `f37228a26e` reported 31 findings: 29 matched their reviews and two known ones had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-005 | `apps/api/src/lib/document-send.ts:80` | Renewed. |
+| FP-006 | `apps/api/src/lib/document-send.ts:320` | Renewed. |
+
+Both have the same sink, message and sources. The same query on `908203ba18` gives both earlier fingerprints exactly. One of the four flows has one more step, the line `user_id: userId,` of `actionValues` in `executeActionDirectLocked`: the new branch for reminders of apps reads the same values. It hands on the id of the person; the hashed inputs are unchanged.

@@ -16,6 +16,7 @@ import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { issueScopedEmployeeMcpToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
@@ -99,6 +100,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
        VALUES ($1,$2,$3,'Equipment employee',$4,'custom','Test task write parity','standard',$5,$6)`,
       [employeeId, orgId, employeeUserId, employeeSlug, ownerId, [projectId]],
     );
+    await agentMayChangeRecords(orgId, employeeId);
     await client.query(
       `INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES
        ($1,$2,'Equipment work',$3,$4),($5,$2,'Other equipment work',$6,$4),($7,$8,'Other org work',$9,$10)`,

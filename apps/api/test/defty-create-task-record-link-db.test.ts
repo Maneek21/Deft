@@ -16,6 +16,7 @@ import {
   updateModuleInstallation,
 } from '../src/lib/module-service.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 // Defty in chat proposes its writes; it does not run again after the approval,
 // so it could never link a task it was creating (the task has no id until
@@ -179,6 +180,7 @@ test('an agent employee proposes a linked task as its own user; its access never
     await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'member',true)`, [randomUUID(), s.orgId, agentUserId]);
     await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,is_byoa)
       VALUES ($1,$2,$3,'Made-up agent',$4,'custom','Made-up agent for this test.','conservative',$5,true)`, [employeeId, s.orgId, agentUserId, `agent-${employeeId}`, s.ownerId]);
+    await agentMayChangeRecords(s.orgId, employeeId);
     const params = { title: 'Call Acme Hosting about the renewal', project_name: 'Operations', link_record: s.resourceId };
     // The MCP path: the employee's proposal carries its own (shadow) user.
     const proposed = await executeActionDirect('create_task', { ...params }, s.orgId, agentUserId, null, 'quick', { agentEmployeeId: employeeId, source: 'mcp_api', forceApproval: true });

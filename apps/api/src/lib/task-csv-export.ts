@@ -14,6 +14,7 @@ import { taskDescriptionText } from '@deft/shared/rich-text';
 import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { contentDispositionAttachment } from './impex-image.js';
 import { nameOrderSql } from './name-order.js';
 import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
@@ -86,18 +87,44 @@ export async function takeTurn(signal?: AbortSignal): Promise<() => void> {
   };
 }
 
-export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
-  if (exporting.has(user.id)) {
+/** Makes one export for a person: `write` fills the file and answers its name. Tasks, hours and the records of apps share it. */
+export async function makeCsvFile(userId: string, signal: AbortSignal | undefined, write: (out: FileHandle) => Promise<string>): Promise<TaskCsvFile> {
+  if (exporting.has(userId)) {
     throw new TaskExportError(409, 'EXPORT_RUNNING', 'You already have an export running. Wait for it to finish, then try again.');
   }
-  exporting.add(user.id);
+  exporting.add(userId);
   let file: TemporaryFile | null = null;
   let giveBack: (() => void) | undefined;
   try {
     giveBack = await takeTurn(signal);
-    const days = await tableDays(requestedTz, user);
     file = await openTemporaryFile();
-    const out = file.handle;
+    const name = await write(file.handle);
+    const { size } = await file.handle.stat();
+    return { name, size, body: readAndClose(file, size, () => exporting.delete(userId)) };
+  } catch (error) {
+    exporting.delete(userId);
+    await file?.close();
+    throw error;
+  } finally {
+    giveBack?.();
+  }
+}
+
+export function csvFileResponse(file: TaskCsvFile): Response {
+  return new Response(file.body, {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Length': String(file.size),
+      'Content-Disposition': contentDispositionAttachment(file.name, '.csv'),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
+  return makeCsvFile(user.id, signal, async (out) => {
+    const days = await tableDays(requestedTz, user);
     const { rows, projectName } = await db.transaction(async (tx) => {
       const projectName = query.projectId ? await projectNameFor(tx, query.projectId, user) : null;
       const ids = await exportOrder(tx, query, user, days);
@@ -125,19 +152,8 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       metadata: { rows, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
     }, db);
 
-    const { size } = await out.stat();
-    return {
-      name: `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`,
-      size,
-      body: readAndClose(file, size, () => exporting.delete(user.id)),
-    };
-  } catch (error) {
-    exporting.delete(user.id);
-    await file?.close();
-    throw error;
-  } finally {
-    giveBack?.();
-  }
+    return `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`;
+  });
 }
 
 export type TemporaryFile = { handle: FileHandle; close: () => Promise<void> };
@@ -353,8 +369,9 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
   }).join('');
 }
 
-export function csvLine(values: ReadonlyArray<string | null | undefined>): string {
-  return `${values.map((value) => escapeCsvField(neutralizeCsvCell(value ?? ''))).join(',')}\r\n`;
+/** A number is written as it is: a minus before digits is nothing a spreadsheet would run. */
+export function csvLine(values: ReadonlyArray<string | number | null | undefined>): string {
+  return `${values.map((value) => (typeof value === 'number' ? String(value) : escapeCsvField(neutralizeCsvCell(value ?? '')))).join(',')}\r\n`;
 }
 
 function namesByTask(rows: ReadonlyArray<{ task_id: string; name: string }>): Map<string, string[]> {
@@ -378,6 +395,10 @@ function dayInZone(tz: string): (value: Date | null) => string {
   };
 }
 
-export function fileNamePart(name: string): string {
-  return name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'project';
+/** `fallback` names what has no letters or digits in its name. */
+export function fileNamePart(name: string, fallback = 'project'): string {
+  // The invisible signs in and after an emoji go first: one of them counts as a mark and would stay in the name.
+  const part = name.replace(/[\u{FE0F}\u{200D}]/gu, '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  // A mark alone is not a name.
+  return /[\p{L}\p{N}]/u.test(part) ? part : fallback;
 }

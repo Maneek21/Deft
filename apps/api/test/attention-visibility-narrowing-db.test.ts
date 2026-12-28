@@ -55,7 +55,7 @@ import {
 import { actionReviewAssignmentSql } from '../src/lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from '../src/lib/module-action-visibility.js';
-import { leadsWorkspaceSql, nativeNotificationAccessSql, noticeForLeadersSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
+import { leadersAndAppSql, nativeNotificationAccessSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
 import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
 import {
   ATTENTION_SOURCE_TYPES,
@@ -643,7 +643,7 @@ function everyScopeShape(): Array<[string, AttentionSourceScope]> {
   ];
 }
 
-test('the notice rule other statements use is release 170\'s, the check of a sign-off and that of a notice for leaders, character for character', () => {
+test('the notice rule other statements use is release 170\'s, the check of a sign-off, that of a notice for leaders and that of one naming an app, character for character', () => {
   const dialect = new PgDialect();
   const shapes: Array<[string, (rule: typeof nativeNotificationAccessSql) => SQL]> = [
     ['a notification, the reader a value', (rule) => rule(people.member, sql`${notifications.metadata}`, sql`${notifications.org_id}`)],
@@ -651,9 +651,9 @@ test('the notice rule other statements use is release 170\'s, the check of a sig
     ['an attention item', (rule) => rule(people.member, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
       sql`${attentionItems.link}`, sql`${attentionItems.kind}`)],
   ];
-  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins a third; nothing else of the rule differs.
+  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins or that names records of an app a third; nothing else of the rule differs.
   const withSignOffs: typeof nativeNotificationAccessSql = (userId, metadata, org, ...rest) =>
-    sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND (NOT ${noticeForLeadersSql(metadata)} OR ${leadsWorkspaceSql(userId, org)}))`;
+    sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND ${leadersAndAppSql(userId, metadata, org)})`;
   for (const [name, build] of shapes) {
     assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(withSignOffs)), name);
   }
@@ -988,7 +988,8 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     .where(and(both, visibleAttentionCondition(people.member, scope))));
   assert.deepEqual(sorted(new Set(shown.map((row) => row.id))), sorted(new Set([capture, ...lookalikes.map((row) => row.id)])),
     'the capture and both look-alike items are shown');
-  // A change takes stored types as they are (writeAttentionWithSourceTypes): the whole gate.
+  // Stored types given as a list keep the whole gate. (A change passes no list but a scope, which keeps the whole
+  // approval rule too: writeAttentionWithSourceTypes.)
   assert.ok((await visibleIds(people.member, ['agent_action', 'agent_action:no-captures'], 'agent_action')).has(capture),
     'stored types passed as a list never narrow the gate');
 });
@@ -1359,7 +1360,7 @@ test('a change takes the item types under a row lock: no type change can commit 
   try {
     await other.query("SET lock_timeout = '300ms'");
     const changed = await writeAttentionWithSourceTypes(where, async (tx, types) => {
-      assert.deepEqual(types, ['task']);
+      assert.deepEqual(types.types, ['task']);
       await assert.rejects(other.query("UPDATE attention_items SET source_type='space' WHERE id=$1", [id]), /lock timeout/,
         'a concurrent type change waits for the lock');
       await other.query(`INSERT INTO attention_events(id,org_id,attention_item_id,user_id,event_type,source_event_id)
@@ -1385,7 +1386,7 @@ test('a gated change takes only the items it locked: items committed meanwhile s
     eq(attentionItems.lane, lane), eq(attentionItems.state, 'open_unseen'));
   const [space, task] = [randomUUID(), randomUUID()];
   const marked = await writeAttentionWithSourceTypes(unseen, async (tx, types, lockedIds) => {
-    assert.deepEqual(types, ['task']);
+    assert.deepEqual(types.types, ['task']);
     assert.deepEqual(lockedIds, [first]);
     // A readable space item and a task item arrive in one commit after the lock (as an upsert batch would).
     await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title)

@@ -15,6 +15,7 @@ import {
 import { linkModuleRecordToTask } from '../src/lib/module-task-links.js';
 import { executeHumanModuleTaskWrite } from '../src/lib/module-task-write-operation.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const databaseUrl = safeTestDatabaseUrl();
 after(closeDb);
@@ -98,6 +99,7 @@ test('reviewed task-link actions preserve retry identity and recover approved cl
        VALUES ($1,$2,$3,'Approval employee',$4,'custom','Test task-link approval retry','conservative',$5,$6)`,
       [employeeId, orgId, employeeUserId, `approval-employee-${suffix}`, ownerId, [projectId]],
     );
+    await agentMayChangeRecords(orgId, employeeId);
 
     const owner = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });
     const installation = await installModuleFromManifest(owner, {
