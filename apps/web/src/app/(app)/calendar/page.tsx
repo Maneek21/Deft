@@ -100,24 +100,33 @@ export default function CalendarPage() {
 
   // ── Data fetching ──
 
+  // Only the newest read fills the calendar, says that it failed, or ends the loading.
+  const calRead = useRef(0);
   const refetchCalData = useCallback(async () => {
+    const read = ++calRead.current;
     const { from, to } = getDateRangeForView(view, anchor);
     const began = taskChangeSent();
     try {
       const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       const data = await res.json() as CalendarData;
+      if (read !== calRead.current) return;
       setCalData(data);
       tasksRead(data.tasks.map((task) => task.id), began);
       setLoadFailed(false);
     } catch {
-      setLoadFailed(true);
+      if (read === calRead.current) setLoadFailed(true);
+    } finally {
+      if (read === calRead.current) setLoading(false);
     }
   }, [view, anchor]);
 
+  // For what is answered late, when another month may be open than the one it was asked in.
+  const refetchShown = useRef(refetchCalData);
   useEffect(() => {
+    refetchShown.current = refetchCalData;
     setLoading(true);
-    refetchCalData().finally(() => setLoading(false));
+    void refetchCalData();
   }, [refetchCalData]);
 
 
@@ -194,7 +203,7 @@ export default function CalendarPage() {
 
   const retry = useCallback(() => {
     setLoading(true);
-    void refetchCalData().finally(() => setLoading(false));
+    void refetchCalData();
   }, [refetchCalData]);
 
   // ── Computed ──
@@ -284,8 +293,8 @@ export default function CalendarPage() {
   const handleEventCreated = useCallback(async () => {
     setShowCreateModal(false);
     setToast('Event created');
-    await refetchCalData();
-  }, [refetchCalData]);
+    await refetchShown.current();
+  }, []);
 
   // ── Feature 6: Drag to reschedule tasks ──
 
@@ -303,14 +312,14 @@ export default function CalendarPage() {
       if (row) return setToast('Task rescheduled');
       if (!refusal?.current) {
         if (refusal) setToast('Couldn\'t reschedule the task');
-        else void refetchCalData();
+        else void refetchShown.current();
         return;
       }
       const date = (value: unknown) => (value ? formatDueDate(String(value)) : null);
       setToast(changedMeanwhileText('Due date', date(refusal.current.due_date), date(newDateKey)));
-      void refetchCalData();
+      void refetchShown.current();
     });
-  }, [calData, refetchCalData]);
+  }, [calData]);
 
   // ── Feature 7: Event click ──
 
@@ -363,14 +372,14 @@ export default function CalendarPage() {
   const handleEventDeleted = useCallback(async () => {
     setSelectedEvent(null);
     setToast('Event deleted');
-    await refetchCalData();
-  }, [refetchCalData]);
+    await refetchShown.current();
+  }, []);
 
   const handleEventUpdated = useCallback(async () => {
     setSelectedEvent(null);
     setToast('Event updated');
-    await refetchCalData();
-  }, [refetchCalData]);
+    await refetchShown.current();
+  }, []);
 
   // ── Render ──
 
@@ -482,7 +491,7 @@ export default function CalendarPage() {
           onClose={closeEvent}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}
-          onAnswered={() => { void refetchCalData(); }}
+          onAnswered={() => { void refetchShown.current(); }}
         />
       )}
 

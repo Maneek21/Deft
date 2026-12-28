@@ -272,3 +272,123 @@ test('an event moved on another device shows when the page is looked at again, a
   await page.getByRole('button', { name: /Ink call/ }).waitFor({ timeout: 8_000 });
   await done();
 });
+
+/** From now on each read of the calendar waits until `answer` lets it go, by its number (the first is 1). */
+async function holdReads(page: any) {
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__reads = [];
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/calendar'
+      ? new Promise((resolve) => { w.__reads.push({ full, resolve }); }) : before(method, bare, full));
+  });
+  return {
+    begun: (count: number) => page.waitForFunction((wanted: number) => (window as any).__reads.length === wanted, count),
+    from: (read: number) => page.evaluate((at: number) => new URL((window as any).__reads[at - 1].full, 'http://x').searchParams.get('from'), read),
+    /** Lets one read go, with these events or as a failure, and waits until the page has taken it. */
+    answer: (read: number, events: unknown[] | 'failure') => page.evaluate(async ([at, given]: [number, unknown[] | 'failure']) => {
+      (window as any).__reads[at - 1].resolve(given === 'failure' ? { status: 500, body: {} }
+        : { body: { tasks: [], events: given, notes: [], reminders: [], documents: [] } });
+      await new Promise((done) => setTimeout(done, 150));
+    }, [read, events]),
+  };
+}
+const APRIL = event('april', 'April fair', '2026-04-15T09:00:00.000Z', '2026-04-15T10:00:00.000Z');
+const MAY = event('may', 'May market', '2026-05-15T09:00:00.000Z', '2026-05-15T10:00:00.000Z');
+const next = (page: any) => page.getByRole('button', { name: 'Next calendar period' }).click();
+const shows = (page: any, name: string) => page.getByRole('button', { name: new RegExp(name) }).count();
+const loadingShown = (page: any) => page.getByRole('status', { name: 'Loading calendar' }).count();
+const errorShown = (page: any) => page.getByText(/Couldn't load the calendar/).count();
+
+test('two months on quickly: the answer for the month passed by, late, does not take the place of the one shown', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01');
+  const reads = await holdReads(page);
+  await next(page);
+  await reads.begun(1);
+  await next(page);
+  await reads.begun(2);
+  await reads.answer(2, [MAY]);
+  assert.equal(await shows(page, 'May market'), 1);
+  await reads.answer(1, [APRIL]);
+  assert.equal(await shows(page, 'May market'), 1);
+  await done();
+});
+
+test('a read that was overtaken and fails late shows no error', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01');
+  const reads = await holdReads(page);
+  await next(page);
+  await reads.begun(1);
+  await next(page);
+  await reads.begun(2);
+  await reads.answer(2, [MAY]);
+  await reads.answer(1, 'failure');
+  assert.equal(await errorShown(page), 0);
+  assert.equal(await shows(page, 'May market'), 1);
+  await done();
+});
+
+test('the calendar loads until the newest read has ended, not the one before it', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01');
+  const reads = await holdReads(page);
+  await next(page);
+  await reads.begun(1);
+  await next(page);
+  await reads.begun(2);
+  await reads.answer(1, [APRIL]);
+  assert.equal(await loadingShown(page), 1);
+  await reads.answer(2, 'failure');
+  assert.equal(await loadingShown(page), 0);
+  assert.equal(await errorShown(page), 1);
+  // "Try again" reads once more, and a read in the background that begins meanwhile ends the loading in its place.
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await reads.begun(3);
+  assert.equal(await loadingShown(page), 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await reads.begun(4);
+  await reads.answer(4, [MAY]);
+  assert.deepEqual([await loadingShown(page), await errorShown(page), await shows(page, 'May market')], [0, 0, 1]);
+  await reads.answer(3, []);
+  assert.equal(await shows(page, 'May market'), 1);
+  await done();
+});
+
+test('of two reads of one month the later one counts', async () => {
+  const { page, done } = await calendar('view=month&date=2026-04-01', { events: [APRIL] });
+  const reads = await holdReads(page);
+  for (const read of [1, 2]) {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await reads.begun(read);
+  }
+  await reads.answer(2, [{ ...APRIL, title: 'Spring fair' }]);
+  await reads.answer(1, [APRIL]);
+  assert.equal(await shows(page, 'Spring fair'), 1);
+  await done();
+});
+
+test('an event deleted in the month before: what is read after it is the month that is shown', async () => {
+  const { page, done } = await calendar('view=month&date=2026-04-01', { events: [APRIL] });
+  const reads = await holdReads(page);
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (method === 'DELETE'
+      ? new Promise((resolve) => { w.__deleted = () => resolve({ body: {} }); }) : before(method, bare, full));
+  });
+  await page.getByRole('button', { name: /April fair/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'April fair' });
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  const sure = page.getByRole('alertdialog').or(page.getByRole('dialog', { name: 'Delete this event?' }));
+  await sure.getByRole('button', { name: 'Delete' }).click();
+  await page.waitForFunction(() => Boolean((window as any).__deleted));
+  await sure.waitFor({ state: 'detached' });
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await next(page);
+  await reads.begun(1);
+  await page.evaluate(() => (window as any).__deleted());
+  await reads.begun(2);
+  assert.equal(await reads.from(2), await reads.from(1));
+  await reads.answer(2, [MAY]);
+  await reads.answer(1, [MAY]);
+  assert.equal(await shows(page, 'May market'), 1);
+  await done();
+});
