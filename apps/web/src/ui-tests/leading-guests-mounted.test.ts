@@ -160,11 +160,16 @@ test('a refusal is said and the guest stays in the list', async () => {
 test('no such guests: nothing to see; a member never asks', async () => {
   const quiet = await open('/people', { guests: [] });
   await quiet.tab.getByText('Mia Lind').first().waitFor();
-  assert.ok(quiet.server.calls.includes('GET /api/members/leading-guests'));
+  // The names can be on the page before this second request is on its way.
+  const asked = () => quiet.server.calls.includes('GET /api/members/leading-guests');
+  for (let tries = 0; tries < 80 && !asked(); tries += 1) await quiet.tab.waitForTimeout(100);
+  assert.ok(asked());
+  await quiet.tab.waitForTimeout(300);
   assert.equal(await quiet.tab.getByText(/leads? a project or team/).count(), 0);
   await quiet.tab.close();
   const member = await open('/people', { role: 'member' });
   await member.tab.getByText('Mia Lind').first().waitFor();
+  await member.tab.waitForTimeout(500);
   assert.ok(!member.server.calls.includes('GET /api/members/leading-guests'));
   await member.tab.close();
 });
