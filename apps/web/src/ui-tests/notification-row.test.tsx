@@ -188,7 +188,7 @@ test('a scheduled message that was not sent shows all its words, with its lines'
   const body = `First line\n${'word '.repeat(1_900)}\nif a < b then **stop** END`;
   const notice = item({ kind: 'system', lane: 'updates', source_type: 'notification', link: null, title: 'Your scheduled message was not sent', body });
   const unsent = row({ ...notice, metadata: { scheduled_message_id: 's1' } });
-  assert.ok(unsent.includes(body.replace('<', '&lt;')), 'every word, as it was written');
+  assert.ok(unsent.includes(body.replaceAll('<', '&lt;')), 'every word, as it was written');
   assert.match(unsent, /whitespace-pre-wrap/);
   assert.doesNotMatch(unsent, /line-clamp/);
   assert.match(row(notice), /line-clamp-2/, 'any other notice keeps its short preview');
