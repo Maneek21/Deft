@@ -366,7 +366,7 @@ test('a refusal after a change was drafted keeps the draft and says what to do a
 for (const status of [401, 200] as const) {
   test(`four proposals still ask for a narrower request after a ${status}, with key guidance only for a refusal`, skip, async () => {
     const { reply, metadata, drafted } = await proposeTasks(['Order badges', 'Print signs', 'Book a room', 'Set up chairs'], status);
-    assert.match(reply, /4 separate write actions\. Ask me for the top 3/);
+    assert.match(reply, /4 separate write actions\. Ask me for the top 3 first, then for the next ones\./);
     assert.match(reply, /narrower request/);
     assert.doesNotMatch(reply, /Drafted for approval/);
     assert.equal(reply.split(REFUSED_REPLY).length - 1, status === 401 ? 1 : 0);

@@ -847,7 +847,7 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
     const refused = runs.find(runRefusedForGood);
     return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
   }
-  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
+  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done before you go on with the rest.`);
 }
 
 /**

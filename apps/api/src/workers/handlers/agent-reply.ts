@@ -28,6 +28,7 @@ import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
+import { claimsDraft, withPlanNote } from '../../lib/agent-plan-in-words.js';
 import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
@@ -1286,10 +1287,6 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
   };
 }
 
-function hasApprovalQueuedClaim(text: string): boolean {
-  return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
-}
-
 const OTHER_WORK = /\b(?:channel|space|message|post|send|share|announcement|task update|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
 const PROJECT_REQUEST = /\b(?:(?:which|what)\s+(?:of\s+)?(?:(?:the|your|our)\s+)?|name\s+the\s+)projects?\b/i;
 
@@ -1365,7 +1362,7 @@ async function orNoProjectForTask(
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
-  const claimedQueued = hasApprovalQueuedClaim(replyText);
+  const claimedQueued = claimsDraft(stripMentionSyntax(content), replyText);
   if (hasExplicitStatusUpdateIntent(content)) {
     return [
       'I need one detail before I can create the approval card.',
@@ -2320,7 +2317,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       runnerPendingActions: result.pendingActions,
       runnerExecutedActions: result.executedActions,
     }) || (allowDeterministicFallbacks && !readOnlyRequest && !wantsDiscussionTask && (
-      Boolean(referentialStatusRequest) || runtimeResolvedWikiUpdate || hasApprovalQueuedClaim(result.text)
+      Boolean(referentialStatusRequest) || runtimeResolvedWikiUpdate || claimsDraft(stripMentionSyntax(promptContent), result.text)
     ));
     if (!providerUnavailable && shouldCompileActionDraft && !compiledActionDraft && !actionCompilerRecoveryAttempted) {
       try {
@@ -2458,7 +2455,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const inlineLimitExceeded = pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS;
     if (inlineLimitExceeded) {
       pendingActionTargetWarnings.push(
-        `That request produced ${pendingActions.length} separate write actions. Ask me for the top ${MAX_INLINE_APPROVAL_ACTIONS}, or ask for a plan first so we can review it safely.`,
+        `That request produced ${pendingActions.length} separate write actions. Ask me for the top ${MAX_INLINE_APPROVAL_ACTIONS} first, then for the next ones.`,
       );
       pendingActions = [];
     }
@@ -2508,7 +2505,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const proposesForGuest = otherWanted && askedByGuest;
     // The fixed questions ask for a task, a status or a channel: about a document, Defty's own words say more.
     if (askedByGuest && onlyDocumentWanted && !compiledActionDraft?.clarification) {
-      writeIntentClarificationMessage = hasApprovalQueuedClaim(result.text) ? buildWriteIntentClarification('', result.text) : '';
+      writeIntentClarificationMessage = claimsDraft(stripMentionSyntax(promptContent), result.text) ? buildWriteIntentClarification('', result.text) : '';
     }
     // Where none of them reads the conversation nobody could ever decide: no proposal is kept, and no question asked for one.
     const nobodyDecidesHere = proposesForGuest && !await ownerOrAdminReviewsFrom(orgId, spaceId);
@@ -2566,13 +2563,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (!cannotDoHere && compiledActions && compiledActionDraft?.summary
       ? approvalCopy(compiledActionDraft.summary)
       : approvalCopy(result.text));
-    const primaryReply = restCannotBeDone
+    const ownReply = restCannotBeDone
       ? pendingActions.length > 0 || documentChange || targetQuestion ? restReply() : nobodyApprovesCopy(ownWords)
       : targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
         ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    const primaryReply = restCannotBeDone || readOnlyRequest ? ownReply
+      : withPlanNote(stripMentionSyntax(promptContent), result.text, ownReply, pendingActions.length > 0);
     // Keep the refusal even when the approval limit turns all drafts into a clarification.
     const replyText = result.aiKeyRefused && !primaryReply.includes(result.text)
       ? [primaryReply, result.text].join('\n\n')
