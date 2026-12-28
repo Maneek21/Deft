@@ -91,7 +91,7 @@ for (const [what, press, left] of [['older words', 'a', /Book the venue/], ['wor
     const answered = page.waitForResponse('**/api/tasks/search?q=v');
     letGo();
     await (await answered).finished();
-    await page.waitForTimeout(200);
+    await page.evaluate(async () => { for (let i = 0; i < 2; i += 1) await new Promise((done) => requestAnimationFrame(done)); });
     assert.equal(await page.getByRole('button', { name: /Vacuum the hall/ }).count(), 0);
     if (!left) return;
     await keys.press('Enter');

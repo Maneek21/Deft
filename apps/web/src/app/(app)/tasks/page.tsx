@@ -822,9 +822,9 @@ export default function TasksPage() {
 
   // Fetch rolling velocity for selected project
   useEffect(() => {
+    setVelocity(null);
     if (!selectedProject) return;
     let overtaken = false;
-    setVelocity(null);
     api.get(`/api/projects/${selectedProject.id}/velocity`).then(async res => {
       if (!res.ok) return;
       const figure = await res.json();

@@ -100,8 +100,14 @@ export default function CalendarPage() {
 
   // ── Data fetching ──
 
-  // Only the newest read fills the calendar, says that it failed, or ends the loading.
+  // An answer counts when it is newer than what is shown, and for the days on the screen. Only the newest read says that
+  // it failed.
+  /** The number of the last read begun. */
   const calRead = useRef(0);
+  /** Reads up to this number no longer count. */
+  const calShown = useRef(0);
+  /** The first read that knows what was saved of the event that may be open still, until one has filled the calendar. */
+  const savedRead = useRef<number | null>(null);
   const refetchCalData = useCallback(async () => {
     const read = ++calRead.current;
     const { from, to } = getDateRangeForView(view, anchor);
@@ -110,14 +116,17 @@ export default function CalendarPage() {
       const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       const data = await res.json() as CalendarData;
-      if (read !== calRead.current) return data;
+      if (read <= calShown.current) return;
+      calShown.current = read;
       setCalData(data);
       tasksRead(data.tasks.map((task) => task.id), began);
       setLoadFailed(false);
-      return data;
+      setLoading(false);
+      if (savedRead.current === null || read < savedRead.current) return;
+      savedRead.current = null;
+      setSelectedEvent((open) => data.events.find((one) => one.id === open?.id && one.event_date === open?.event_date) ?? open);
     } catch {
       if (read === calRead.current) setLoadFailed(true);
-      return null;
     } finally {
       if (read === calRead.current) setLoading(false);
     }
@@ -127,6 +136,8 @@ export default function CalendarPage() {
   refetchRef.current = refetchCalData;
 
   useEffect(() => {
+    // Other days: no read of those before counts any more.
+    calShown.current = calRead.current;
     setLoading(true);
     void refetchCalData();
   }, [refetchCalData]);
@@ -134,20 +145,21 @@ export default function CalendarPage() {
 
   // ── Feature 3: Fetch briefs for visible events ──
 
+  /** The events on the screen. Each refresh asks again; an answer counts as long as it is about these. */
+  const briefIds = useRef('');
   useEffect(() => {
-    if (!calData?.events.length) { setBriefs(new Map()); return; }
-    let overtaken = false;
-    const eventIds = [...new Set(calData.events.map((e) => e.id))].join(',');
+    const eventIds = [...new Set(calData?.events.map((e) => e.id))].join(',');
+    briefIds.current = eventIds;
+    if (!eventIds) { setBriefs(new Map()); return; }
     api.get(`/api/calendar/briefs?event_ids=${eventIds}`).then(async (res) => {
       if (res.ok) {
         const data = await res.json();
-        if (overtaken) return;
+        if (briefIds.current !== eventIds) return;
         const map = new Map<string, CalBrief>();
         for (const b of data.briefs as CalBrief[]) map.set(b.event_id, b);
         setBriefs(map);
       }
     }).catch(() => {});
-    return () => { overtaken = true; };
   }, [calData]);
 
   // Socket listener for real-time briefs
@@ -383,9 +395,9 @@ export default function CalendarPage() {
   const handleEventUpdated = useCallback(async (left: boolean) => {
     if (!left) setSelectedEvent(null);
     setToast('Event updated');
-    const read = await refetchRef.current();
     // Its details may be open still: they show what was saved.
-    if (left && read) setSelectedEvent((open) => read.events.find((one) => one.id === open?.id && one.event_date === open?.event_date) ?? open);
+    if (left) savedRead.current = calRead.current + 1;
+    await refetchRef.current();
   }, []);
 
   // ── Render ──

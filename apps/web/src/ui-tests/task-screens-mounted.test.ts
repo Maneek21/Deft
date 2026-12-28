@@ -6744,7 +6744,7 @@ async function depSearch(t: any) {
       const words = new URL(full, 'http://x').searchParams.get('q');
       if (bare !== '/api/tasks/search' || !words || words.startsWith('FEST-')) return before(method, bare, full);
       return new Promise((resolve) => {
-        w.__searches[words] = () => resolve({ body: [{ id: `found-${words}`, number: 90, title: `Found by ${words}`, status: 'todo', priority: 'p2', project_prefix: 'FEST' }] });
+        w.__searches[words] = (fails: boolean) => resolve(fails ? { status: 500, body: {} } : { body: [{ id: `found-${words}`, number: 90, title: `Found by ${words}`, status: 'todo', priority: 'p2', project_prefix: 'FEST' }] });
       });
     };
   });
@@ -6753,7 +6753,7 @@ async function depSearch(t: any) {
   return {
     page, errors, field,
     type: async (words: string) => { await field.fill(words); await page.waitForFunction((one: string) => (window as any).__searches[one], words); },
-    answer: (words: string) => page.evaluate((one: string) => (window as any).__searches[one](), words),
+    answer: async (words: string, fails = false) => { await page.evaluate(([one, bad]: [string, boolean]) => (window as any).__searches[one](bad), [words, fails]); await drawn(page); },
     found: (words: string) => panelOf(page).getByRole('button', { name: new RegExp(`Found by ${words}`) }),
     searching: panelOf(page).getByRole('status', { name: 'Searching' }),
   };
@@ -6764,7 +6764,6 @@ test('the search for a dependency shows what the newest words found, and searche
   await type('press');
   await type('paper');
   await answer('press');
-  await page.waitForTimeout(200);
   assert.deepEqual([await found('press').count(), await searching.count()], [0, 1]);
   await answer('paper');
   await found('paper').waitFor();
@@ -6775,9 +6774,73 @@ test('the search for a dependency shows what the newest words found, and searche
   await answer('stock');
   await found('stock').waitFor();
   await answer('proof');
-  await page.waitForTimeout(200);
   assert.deepEqual([await found('stock').count(), await found('proof').count(), await searching.count()], [1, 0, 0]);
+  // An older one that fails does not end the newest either.
+  await type('ink');
+  await type('glue');
+  await searching.waitFor();
+  await answer('ink', true);
+  assert.equal(await searching.count(), 1);
+  await answer('glue');
+  await found('glue').waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('a dependency that was added leaves alone a search begun since, and another task opened since', async (t) => {
+  const { page, errors, field, type, answer, found } = await depSearch(t);
+  const panel = panelOf(page);
+  const reads = () => sent(page, 'GET', '/api/tasks/t4/dependencies');
+  await type('press');
+  await answer('press');
+  await hold(page, 'POST /api/tasks/t4/dependencies');
+  await found('press').click();
+  await type('paper');
+  const before = await reads();
+  await letGo(page);
+  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4/dependencies').length > n, before);
+  await drawn(page);
+  assert.equal(await field.inputValue(), 'paper');
+  await answer('paper');
+  await found('paper').waitFor();
+
+  await hold(page, 'POST /api/tasks/t4/dependencies');
+  await found('paper').click();
+  await panel.getByRole('button', { name: 'Print run on Press 2', exact: true }).click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await type('stock');
+  await answer('stock');
+  await found('stock').waitFor();
+  await letGo(page);
+  await drawn(page);
+  assert.deepEqual([await field.inputValue(), await found('stock').count()], ['stock', 1]);
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await panel.getByText('No dependencies', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a dependency removed in the task before does not set the open one to loading', async (t) => {
+  const { page, errors } = await depSearch(t);
+  const panel = panelOf(page);
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await hold(page, 'DELETE /api/tasks/t4/dependencies/d1');
+  await panel.getByRole('button', { name: 'Remove FEST-3' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'DELETE'));
+  await panel.getByRole('button', { name: 'Print run on Press 2', exact: true }).click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await panel.getByText('No dependencies', { exact: true }).waitFor();
+  await letGo(page);
+  await drawn(page);
+  assert.equal(await panel.getByText('No dependencies', { exact: true }).count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a search for a dependency that still waits is not sent once the task is closed', async (t) => {
+  const { page, field } = await depSearch(t);
+  await field.fill('press');
+  await closeTask(page);
+  // Longer than the 300 ms a search waits for more letters.
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((c: any) => c.path === '/api/tasks/search?q=press').length), 0);
 });
 
 for (const end of ['cleared', 'closed', 'left for another task'] as const) {
@@ -6797,7 +6860,6 @@ for (const end of ['cleared', 'closed', 'left for another task'] as const) {
     }
     await searching.waitFor({ state: 'detached' });
     await answer('press');
-    await page.waitForTimeout(200);
     assert.equal(await found('press').count(), 0);
     assert.equal(await field.inputValue(), '');
     assert.equal(await panel.getByText('No matching tasks found').count(), 0);
@@ -6827,8 +6889,26 @@ test('the tags of a task are never those of the task before', async (t) => {
   await heading(page, 'Print run on Press 2').waitFor();
   await has('printed').waitFor();
   await letGo(page);
-  await page.waitForTimeout(200);
+  await drawn(page);
   assert.deepEqual([await has('printed').count(), await has('stitched').count()], [1, 0]);
+  assert.deepEqual(errors, []);
+});
+
+test('a tag added to a task is not put on the one opened before its answer', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, answers: { 'GET /api/tags': [{ id: 'bound', name: 'bound', color: '#111111' }], 'GET /api/tags/entity/task/t3': [{ id: 'printed', name: 'printed', color: '#111111' }] } });
+  const panel = panelOf(page);
+  const has = (name: string) => panel.getByRole('button', { name: `Remove ${name}` });
+  await hold(page, 'POST /api/tags/bound/apply');
+  await panel.getByRole('button', { name: 'Tag', exact: true }).click();
+  await page.getByRole('button', { name: '#bound' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path === '/api/tags/bound/apply'));
+  await page.keyboard.press('Escape');
+  await card(page, 't3').click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await has('printed').waitFor();
+  await letGo(page);
+  await drawn(page);
+  assert.deepEqual([await has('bound').count(), await has('printed').count()], [0, 1]);
   assert.deepEqual(errors, []);
 });
 
@@ -6842,7 +6922,7 @@ test('the weekly figure beside a project is never that of the project before', a
   await project('Beacon');
   await weekly.getByText('~9 tasks/week').waitFor();
   await letGo(page);
-  await page.waitForTimeout(200);
+  await drawn(page);
   assert.equal(await weekly.innerText(), ', ~9 tasks/week');
   // While the figure of the next project is on its way there is none.
   await hold(page, 'GET /api/projects/p1/velocity');
@@ -6851,5 +6931,9 @@ test('the weekly figure beside a project is never that of the project before', a
   assert.equal(await weekly.count(), 0);
   await letGo(page);
   await weekly.getByText('~4 tasks/week').waitFor();
+  // A project that is not there has none.
+  await goTo(page, '/tasks?project=gone&view=board');
+  await project('Select project');
+  assert.equal(await weekly.count(), 0);
   assert.deepEqual(errors, []);
 });

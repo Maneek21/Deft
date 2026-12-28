@@ -1743,23 +1743,29 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       if (search === depSearch.current) setSearchingDeps(false);
     }, 300);
   };
-  // Another task: a search for the last one ends, and its words go with it.
-  useEffect(() => { handleDepSearch(''); }, [taskId]);
+  // Another task, or the panel closed: a search for the last one ends, and its words go with it.
+  useEffect(() => () => handleDepSearch(''), [taskId]);
 
   const handleAddDependency = async (targetTaskId: string) => {
+    const search = depSearch.current;
     const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/dependencies`, {
       target_task_id: targetTaskId,
       type: depType,
     }));
+    if (!isOpen(taskId)) return;
     if (answer.ok) {
-      setAddingDependency(false);
-      handleDepSearch('');
+      // A search begun since the press stays.
+      if (search === depSearch.current) {
+        setAddingDependency(false);
+        handleDepSearch('');
+      }
       loadDependencies();
     } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: 'dependency' });
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
+    if (!isOpen(taskId)) return;
     if (answer.ok) {
       loadDependencies();
     } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: 'dependency' });
@@ -2426,7 +2432,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   entityType="task"
                   entityId={taskId}
                   appliedTags={taskTags}
-                  onTagsChange={setTaskTags}
+                  onTagsChange={(tags) => { if (activeTaskId.current === taskId) setTaskTags(tags); }}
                 />
               </>
             )}

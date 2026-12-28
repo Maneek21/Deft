@@ -438,8 +438,10 @@ test('the usage page shows the filter chosen last, whichever answer comes last',
   const stopped = { ...employee('checked', 'Checked', false, 'admin'), unhealthy: true, unhealthy_reason: 'loop' };
   try {
     const open = async () => {
-      const tab = await mount(browser, heartbeats, 'admin', { id: 'checked' }, (p) => (p === '/api/agent-employees/checked' ? stopped : undefined));
-      // Every read of the checks waits until the test answers it.
+      const tab = await mount(browser, heartbeats, 'admin', { id: 'checked' }, (p) => (p === '/api/agent-employees/checked' ? stopped
+        : p === '/api/agent-employees/checked/heartbeats' ? { turns: [turn('no_op')], cost_summary_24h: null } : undefined));
+      await tab.getByRole('button', { name: /No action needed/ }).waitFor();
+      // From here on every read of the checks waits until the test answers it.
       const reads: Array<{ outcome: string | null; route: any }> = [];
       await tab.route('**/api/agent-employees/checked/heartbeats?**', (route: any) => { reads.push({ outcome: new URL(route.request().url()).searchParams.get('outcome'), route }); });
       const read = async (outcome: string | null) => {
@@ -454,18 +456,16 @@ test('the usage page shows the filter chosen last, whichever answer comes last',
         await route.fulfill(outcome === 'failure' ? { status: 500, json: { error: 'Too late' } } : { json: { turns: [turn(outcome)], cost_summary_24h: null } });
         await (await come).finished();
       };
-      // The page may have begun a read before the route above was there: this one it begins now.
-      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await answer(await read(null), 'no_op');
-      await tab.getByRole('button', { name: /No action needed/ }).waitFor();
+      /** Until the page has drawn what it was given. */
+      const drawn = () => tab.evaluate(async () => { for (let i = 0; i < 2; i += 1) await new Promise((done) => requestAnimationFrame(done)); });
       const choose = (outcome: string) => tab.getByRole('combobox', { name: 'Filter by outcome' }).selectOption(outcome);
       const queued = tab.getByRole('button', { name: /^Queued/ });
       const loading = tab.getByText('Loading usage…');
-      return { tab, read, answer, choose, queued, loading };
+      return { tab, reads, read, answer, drawn, choose, queued, loading };
     };
 
     for (const late of ['error', 'failure', 'cut off']) {
-      const { tab, read, answer, choose, queued, loading } = await open();
+      const { tab, read, answer, drawn, choose, queued, loading } = await open();
       await choose('error');
       const first = await read('error');
       await choose('queued');
@@ -474,10 +474,14 @@ test('the usage page shows the filter chosen last, whichever answer comes last',
       await queued.waitFor();
       if (late === 'cut off') {
         // A read that is cut off is sent twice more before it fails.
-        await first.abort();
-        for (const _ of [1, 2]) await (await read('error')).abort();
+        for (const route of [first, null, null]) {
+          const cut = route ?? await read('error');
+          const failed = tab.waitForEvent('requestfailed', (request: any) => request === cut.request());
+          await cut.abort();
+          await failed;
+        }
       } else await answer(first, late);
-      await tab.waitForTimeout(200);
+      await drawn();
       assert.equal(await queued.count(), 1, late);
       assert.equal(await tab.getByRole('alert').count(), 0, late);
       assert.equal(await loading.count(), 0, late);
@@ -491,12 +495,32 @@ test('the usage page shows the filter chosen last, whichever answer comes last',
     await early.choose('queued');
     const second = await early.read('queued');
     await early.answer(first, 'error');
-    await early.tab.waitForTimeout(200);
+    await early.drawn();
     assert.equal(await early.loading.count(), 1);
     await early.answer(second, 'queued');
     await early.queued.waitFor();
     await early.loading.waitFor({ state: 'detached' });
     await early.tab.close();
+
+    // The read of the agent itself comes late: the checks it was for are not read any more.
+    const held = await open();
+    let agent: any;
+    await held.tab.route('**/api/agent-employees/checked', (route: any) => {
+      if (agent) return route.fallback();
+      agent = route;
+    });
+    const asked = held.tab.waitForRequest('**/api/agent-employees/checked');
+    await held.choose('error');
+    await asked;
+    await held.choose('queued');
+    await held.answer(await held.read('queued'), 'queued');
+    await held.queued.waitFor();
+    const agentCame = held.tab.waitForResponse((response: any) => response.request() === agent.request());
+    await agent.fulfill({ json: stopped });
+    await (await agentCame).finished();
+    await held.drawn();
+    assert.deepEqual([held.reads.length, await held.queued.count(), await held.loading.count()], [0, 1, 0]);
+    await held.tab.close();
 
     // A restart answered after another filter was chosen reads that filter again, not the one it was pressed in.
     const restarted = await open();
