@@ -26,6 +26,7 @@ import {
 } from '@/lib/quick-actions';
 import { leaveScreen, useGo } from '@/lib/use-leave-question';
 import { isWindowOpen } from '@/lib/window-open';
+import { handleFocusTrap, openerChain, restoreFocus } from '@/components/overlay-primitives';
 import { createReminderFromArgs } from '@/lib/reminder-command';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { paletteFiles, type PaletteFile } from '@/lib/palette-files';
@@ -135,7 +136,8 @@ export function CommandPalette() {
   const [promptError, setPromptError] = useState<string | null>(null);
   const promptSubmission = useRef(0);
   const openRef = useRef(false);
-  useEffect(() => { openRef.current = open; }, [open]);
+  // In the same step as the window: a key pressed at once finds it open.
+  useLayoutEffect(() => { openRef.current = open; }, [open]);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const searchRequestRef = useRef(0);
@@ -162,6 +164,17 @@ export function CommandPalette() {
     setPromptError(null);
     promptSubmission.current += 1;
   }, []);
+  // What had the keyboard when it opened.
+  const openersRef = useRef<HTMLElement[]>([]);
+  const show = useCallback(() => {
+    if (!openRef.current) openersRef.current = openerChain(document.activeElement);
+    setOpen(true);
+  }, []);
+  /** Closes without going anywhere: the keyboard is back where it was, in a message with its cursor in its place. */
+  const closeAndReturn = useCallback(() => {
+    close();
+    requestAnimationFrame(() => restoreFocus(openersRef.current, null));
+  }, [close]);
 
   const mode = activePrompt ? 'prompt' : query.startsWith('/') ? 'commands' : 'search';
 
@@ -265,7 +278,7 @@ export function CommandPalette() {
         setPromptError(null);
         try {
           await saveStatus(async () => ((await toggleDnd(api, user?.status_text ?? null)).dndOn ? DO_NOT_DISTURB : NO_STATUS));
-          close();
+          closeAndReturn();
         } catch {
           // It stays open and says so, as for a document that could not be made.
           setPromptError('Do Not Disturb could not be changed. Try again.');
@@ -275,7 +288,7 @@ export function CommandPalette() {
     {
       label: 'Toggle dark mode',
       icon: Sun,
-      action: () => { toggleTheme(); close(); },
+      action: () => { toggleTheme(); closeAndReturn(); },
     },
     {
       label: 'Open appearance settings',
@@ -308,7 +321,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, go, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close, toast]);
+  ], [router, go, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close, closeAndReturn, toast]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {
@@ -317,24 +330,24 @@ export function CommandPalette() {
       if (isQuickFindShortcut(e)) {
         e.preventDefault();
         // Closing goes through close(): the prompt, its error and any answer still on its way are dropped too.
-        if (openRef.current) close();
+        if (openRef.current) closeAndReturn();
         // It would lie behind an open window, and take the keys from it.
-        else if (!isWindowOpen()) setOpen(true);
+        else if (!isWindowOpen()) show();
       }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [close]);
+  }, [closeAndReturn, show]);
 
   useEffect(() => {
     const openHandler = () => {
-      setOpen(true);
+      show();
       // Already open: back to the field.
       inputRef.current?.focus();
     };
     document.addEventListener(OPEN_COMMAND_PALETTE_EVENT, openHandler as EventListener);
     return () => document.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, openHandler as EventListener);
-  }, []);
+  }, [show]);
 
   // The keyboard is in the field before the palette is drawn, so no key pressed right after opening is lost.
   useLayoutEffect(() => {
@@ -455,13 +468,13 @@ export function CommandPalette() {
   // Escape from a prompt rolls back to the commands list, not all the
   // way out — gives the user a way to cancel without re-typing `>`.
   const escape = useCallback(() => {
-    if (!activePrompt) { close(); return; }
+    if (!activePrompt) { closeAndReturn(); return; }
     setActivePrompt(null);
     setPromptError(null);
     promptSubmission.current += 1;
     setQuery('/');
     inputRef.current?.focus();
-  }, [activePrompt, close]);
+  }, [activePrompt, closeAndReturn]);
 
   // Escape is heard wherever the keyboard is: a click on an empty part of the palette, or Tab, leaves the field.
   useLayoutEffect(() => {
@@ -509,7 +522,7 @@ export function CommandPalette() {
           setPromptError(null);
           const submission = ++promptSubmission.current;
           void Promise.resolve().then(() => activePrompt.submit(args)).then(
-            () => { if (submission === promptSubmission.current) close(); },
+            () => { if (submission === promptSubmission.current) closeAndReturn(); },
             (error: unknown) => { if (submission === promptSubmission.current) setPromptError(error instanceof Error ? error.message : 'That did not work'); },
           );
           return;
@@ -567,7 +580,7 @@ export function CommandPalette() {
         }
       }
     },
-    [flatItems, selectedIndex, go, close, activePrompt, query, openDmWith, loadMoreMessages, mode, filters, removeFilter, chooseFilter]
+    [flatItems, selectedIndex, go, close, closeAndReturn, activePrompt, query, openDmWith, loadMoreMessages, mode, filters, removeFilter, chooseFilter]
   );
 
   // Scroll selected item into view
@@ -592,11 +605,15 @@ export function CommandPalette() {
       className="fixed inset-0 z-[100] flex items-start justify-center pb-3 pt-[20vh]"
       style={{ background: 'rgba(0, 0, 0, 0.5)', backdropFilter: 'blur(12px)' }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (e.target === e.currentTarget) closeAndReturn();
       }}
     >
       {/* Never taller than the room below it: on a short screen the results give way, and scroll. */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search"
+        onKeyDown={(e) => handleFocusTrap(e, e.currentTarget)}
         className="flex max-h-full w-[calc(100vw-2rem)] max-w-[640px] flex-col overflow-hidden"
         style={{
           background: 'var(--glass-bg)',
@@ -644,7 +661,7 @@ export function CommandPalette() {
             }}
           />
           <button
-            onClick={close}
+            onClick={closeAndReturn}
             className="deft-control flex flex-shrink-0 items-center justify-center"
           >
             <kbd

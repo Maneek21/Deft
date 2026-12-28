@@ -65,7 +65,7 @@ function currentOpeners(panel: HTMLElement | null, atOpening: Element | null): H
   return openerChain(active && active !== document.body ? active : closingAnchor);
 }
 /** A control, then what opened the overlay it is in, and so on outwards. */
-function openerChain(from: Element | null): HTMLElement[] {
+export function openerChain(from: Element | null): HTMLElement[] {
   const chain: HTMLElement[] = [];
   let next = from;
   while (next instanceof HTMLElement && next !== document.body && !chain.includes(next)) {
@@ -93,7 +93,7 @@ function focusEditor(el: Element) {
  * page's title. While a dialog is still open below, the focus never goes behind it: to what opened this one if that is in
  * the dialog or in a popover of it, else to its first control. A focus that has already moved elsewhere stays there.
  */
-function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
+export function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
   const active = document.activeElement;
   if (active && active !== document.body && !panel?.contains(active)) {
     if (openers.some((el) => el === active)) focusEditor(active);
@@ -294,7 +294,7 @@ function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>
   }, [anchorRef, open]);
 }
 
-function handleFocusTrap(event: ReactKeyboardEvent, panel: HTMLElement | null) {
+export function handleFocusTrap(event: ReactKeyboardEvent, panel: HTMLElement | null) {
   if (event.key !== 'Tab') return;
   const focusable = getFocusable(panel);
   if (focusable.length === 0) return;

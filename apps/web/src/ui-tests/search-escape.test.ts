@@ -111,3 +111,79 @@ test('Escape leaves a command that asks for words first, then search, wherever t
   escape();
   await until('closed', () => !document.querySelector('input'));
 });
+
+test('search is a named window: Tab stays in it, and closing it gives the keyboard back', async (t) => {
+  const window = new Window({ url: 'http://127.0.0.1/tasks', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  t.after(() => window.happyDOM.close());
+  const document = window.document;
+  document.body.innerHTML = '<textarea id="message"></textarea><div id="root"></div><a id="after" href="/x">after</a>';
+  window.console.timeStamp = () => {};
+  window.eval(code);
+  const until = async (what: string, check: () => unknown) => {
+    for (const start = Date.now(); !check();) {
+      assert.ok(Date.now() - start < 5000, what);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const field = () => document.querySelector('input[placeholder="Search anything..."]');
+  const message = document.getElementById('message');
+  const press = (key: string, more: Record<string, unknown> = {}, target: any = document.activeElement ?? document.body) => {
+    const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const type = (words: string) => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field(), words);
+    field().dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  await until('the search button', () => document.querySelector('button[aria-label="Search tasks"]'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const open = async () => {
+    message.focus();
+    press('k', { ctrlKey: true });
+    await until('it opens', field);
+    assert.ok(document.activeElement === field(), 'the keyboard is in the field');
+  };
+
+  await open();
+  const panel = field().closest('[role="dialog"]');
+  assert.equal(panel?.getAttribute('aria-label'), 'Search');
+  assert.equal(panel.getAttribute('aria-modal'), 'true');
+  const stops = [...panel.querySelectorAll('input, button')];
+  assert.ok(stops.length > 1);
+  assert.ok(press('Tab', { shiftKey: true }).defaultPrevented, 'back from the first');
+  assert.ok(document.activeElement === stops.at(-1), 'to the last');
+  assert.ok(press('Tab').defaultPrevented, 'on from the last');
+  assert.ok(document.activeElement === field(), 'to the first');
+  assert.equal(press('Tab').defaultPrevented, false, 'in between the browser goes on by itself');
+
+  const ways: Array<[string, () => void]> = [
+    ['Escape', () => { press('Escape'); }],
+    ['the shortcut again', () => { press('k', { ctrlKey: true }); }],
+    ['the ESC button', () => { panelNow().querySelector('button').click(); }],
+    ['a click beside it', () => { field().blur(); panelNow().parentElement.click(); }],
+  ];
+  const panelNow = () => field().closest('[role="dialog"]');
+  for (const [name, way] of ways) {
+    if (!field()) await open();
+    way();
+    await until(`${name} closes it`, () => !field());
+    await until(`${name}: the keyboard is back in the message`, () => document.activeElement === message);
+  }
+
+  // A command that changes something here, and leads nowhere, does the same.
+  await open();
+  type('/toggle dark');
+  await until('the command is listed', () => document.body.textContent.includes('Toggle dark mode'));
+  press('Enter', {}, field());
+  await until('it closes', () => !field());
+  await until('the keyboard is back in the message', () => document.activeElement === message);
+
+  // A message that is gone meanwhile takes no keyboard.
+  await open();
+  message.remove();
+  press('Escape');
+  await until('it closes', () => !field());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(document.activeElement === document.body);
+});
