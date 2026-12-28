@@ -856,7 +856,7 @@ describe('repeat task assignment vs job retry', () => {
       'export async function handleWorkflowExecute',
     ].map((p) => sourceFor('workers/handlers/workflow-execute.ts', p)).join('\n');
     const employeeCode = [
-      'async function loadAccessibleTaskForEmployee',
+      'export async function loadAccessibleTaskForEmployee',
       'export async function executeTaskUpdate',
     ].map((p) => sourceFor('lib/mcp-tools/writes.ts', p)).join('\n')
       .replaceAll("await import('../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
@@ -2017,7 +2017,7 @@ describe('repeat task assignment vs job retry', () => {
     const humanUpdateSrc = humanTaskToolSource(sourceFor, 'humanTaskUpdate');
     const humanTransSrc = humanTaskToolSource(sourceFor, 'humanTaskTransition');
     const empUpdateSrc = [
-      'async function loadAccessibleTaskForEmployee',
+      'export async function loadAccessibleTaskForEmployee',
       'export async function executeTaskUpdate',
     ].map((p) => sourceFor('lib/mcp-tools/writes.ts', p)).join('\n')
       .replaceAll("await import('../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
