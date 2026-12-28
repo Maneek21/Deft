@@ -784,6 +784,8 @@ async function agentProjects(project_ids: string[] | null | undefined, { can = t
 test('agent access: an agent is kept to the projects ticked, and let into every project again', async () => {
   const page = await agentProjects(null);
   assert.equal((await page.box('Every project')).checked, true);
+  assert.match(page.part().textContent, /new ones too\. Agents start like this\./);
+  assert.match(page.part().textContent, /If all of them are archived or deleted, it gets no others instead\./);
   assert.equal(page.part().querySelectorAll('input[type="checkbox"]').length, 0, 'no list while it is every project');
   (await page.box('Only some projects')).click();
   await page.box('Borealis');
@@ -807,7 +809,7 @@ test('agent access: a project that is gone is said, and is off the list with the
   await page.click('Save projects');
   await page.until('it is saved', () => page.saved().length === 1);
   assert.deepEqual(page.saved(), [{ project_ids: ['p1'] }]);
-  await page.until('nothing is said any more', () => !/archived or deleted/.test(page.text()));
+  await page.until('nothing is said any more', () => !/was archived or deleted/.test(page.text()));
 });
 
 test('agent access: its projects can be saved only once something is different', async () => {
@@ -857,7 +859,7 @@ test('agent access: projects that could not be loaded can be asked for again', a
 test('agent access: when all its projects are gone it says so and asks for one', async () => {
   const page = await agentProjects(['gone', 'gone too']);
   await page.box('Atlas');
-  assert.match(page.part().textContent, /2 projects on its list were archived or deleted\./);
+  assert.match(page.part().textContent, /2 projects on its list were archived or deleted\. Until you choose others, this agent can add tasks nowhere\./);
   assert.doesNotMatch(page.part().textContent, /Saving takes/);
   assert.match(page.part().textContent, /Tick at least one project/);
   assert.equal(page.button('Save projects')!.disabled, true);
