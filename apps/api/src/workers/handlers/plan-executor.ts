@@ -15,7 +15,7 @@ export async function handlePlanExecutor(job: JobData): Promise<void> {
     await executePlan(planId, orgId, userId);
   } catch (error) {
     // Its job may have been given up already for taking too long. While it has one, this changes nothing.
-    await pauseGivenUpPlan(orgId, planId).catch(() => undefined);
+    await pauseGivenUpPlan(orgId, planId, userId).catch(() => undefined);
     throw error;
   }
 }

@@ -853,15 +853,16 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
 /**
  * The job of a plan failed for good: a plan that is not over is paused and says so, instead of looking as if it still ran.
  * Not one that somebody resumed meanwhile, which has a job of its own, and not one whose worker is only slow: it still holds
- * the plan (executePlan) and writes the outcome itself. A step that had begun waits again; what it did is known (earlierRun).
+ * the plan (executePlan) and writes the outcome itself. A step that had begun waits again; what it did is known (earlierRun). A run in
+ * the name of anybody but its maker was refused, and changes nothing here either.
  */
-export async function pauseGivenUpPlan(orgId: string, planId: string): Promise<void> {
+export async function pauseGivenUpPlan(orgId: string, planId: string, userId: string): Promise<void> {
   await db.transaction(async (tx) => {
     const { rows: [lock] } = await tx.execute<{ free: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${planLockKey(orgId, planId)}, 0)) AS free`);
     if (!lock?.free) return;
     await tx.update(agentPlans)
       .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
-      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing']),
+      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.user_id, userId), inArray(agentPlans.status, ['approved', 'executing']),
         sql`NOT EXISTS (SELECT 1 FROM job_queue WHERE queue = 'agent-jobs' AND name = 'plan-executor' AND status IN ('pending', 'running') AND data->>'planId' = ${planId})`));
   });
 }
