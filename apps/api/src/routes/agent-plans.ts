@@ -2,8 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { eq, and, desc, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { agentPlans } from '@deft/db/schema';
+import { agentPlans, tasks } from '@deft/db/schema';
 import { readableSpaceSql } from '../lib/space-visibility.js';
+import { visibleTaskSql } from '../lib/task-visibility.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import {
   assertPlanEmployeeBindable,
@@ -198,6 +199,14 @@ agentPlanRoutes.post('/', async (c) => {
       if ((readable.rows[0] as { ok?: boolean } | undefined)?.ok !== true) {
         return c.json({ error: 'Space not found', code: 'NOT_FOUND' }, 404);
       }
+    }
+
+    // A plan is bound only to a task its creator can open. Any other id gets the answer of an unknown one.
+    if (body.task_id != null) {
+      const [task] = typeof body.task_id !== 'string' ? [] : await db.select({ id: tasks.id }).from(tasks)
+        .where(and(eq(tasks.id, body.task_id), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
+        .limit(1);
+      if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
     const { plan_id } = await createPlanRow({
