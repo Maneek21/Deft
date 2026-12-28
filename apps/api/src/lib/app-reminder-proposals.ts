@@ -5,11 +5,12 @@
 // saved as theirs, under their rights at that moment. It carries the app's own
 // words and names of people only, nothing of the room it was asked in, so an
 // owner or admin reviews it without being in that room.
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { ModuleFieldKeySchema, ModuleIdSchema, ModuleKeySchema } from '@deft/shared/modules';
 import { asPseudoResult } from './agent-approval.js';
+import { agentOwnership } from './agent-personal-program.js';
 import { mayChangeRecords, NO_RECORD_CHANGES, WHERE_TO_ALLOW_CHANGES } from './agent-document-access.js';
 import { canBeTold, changing, checkAppDateReminder, hasSameReminder, insertAppDateReminder, reminderNames, reminderSentence, type AppDateReminderInput } from './app-date-reminders.js';
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
@@ -60,15 +61,29 @@ async function findPerson(orgId: string, named: string): Promise<string> {
   return person?.id ?? refuse(found.length > 1 ? `Several people are called ${named}. Give the person’s email address.` : `${named} is not somebody in this workspace who can be reminded.`);
 }
 
+export const OWNER_CANNOT_APPROVE = 'Only this agent’s owner decides what it proposes, and only an owner or admin of the workspace can approve a reminder, '
+  + 'so an owner or admin has to ask Defty for it or set it in Settings, Apps, Reminders.';
+
+/** An agent that works for its owner alone (Claude Code, Codex), who is no owner or admin of the workspace, or is gone. */
+async function ownerCannotApprove(tx: CoreDatabaseTransaction, orgId: string, employeeId: string): Promise<boolean> {
+  const { personal, liveOwner } = agentOwnership('agent_employees');
+  const [agent] = await tx.select({ personal, approver: orgMembers.user_id }).from(agentEmployees)
+    .leftJoin(orgMembers, and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, liveOwner), inArray(orgMembers.role, ['owner', 'admin'])))
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)));
+  return agent?.personal === true && agent.approver === null;
+}
+
 /**
  * The app of a proposal, held, for an agent that may change it. Asked again in
  * the transaction that stores the proposal: an app that is switched off comes
  * before it, and nothing is stored, or after it, and closes what waits. An
  * agent whose keys may not change records puts up no card: it could not be
- * approved. Not asked on a `replay`, which puts up none. Defty has no key.
+ * approved. Nor does one that no owner or admin could approve
+ * (`ownerCannotApprove`). Not asked on a `replay`, which puts up none. Defty has no key.
  */
 export async function holdReminderApp(tx: CoreDatabaseTransaction, moduleId: string, by: { orgId: string; userId: string; agentEmployeeId?: string | null; replay?: boolean }): Promise<ModuleInstallationView> {
   if (by.agentEmployeeId && !by.replay && !await mayChangeRecords(tx, by.orgId, by.agentEmployeeId)) throw new ModuleError(NO_RECORD_CHANGES, 'MODULE_SCOPE_REQUIRED', 403);
+  if (by.agentEmployeeId && !by.replay && await ownerCannotApprove(tx, by.orgId, by.agentEmployeeId)) throw new ModuleError(OWNER_CANNOT_APPROVE, 'MODULE_ACCESS_DENIED', 403);
   const actor = by.agentEmployeeId
     ? employeeModuleActor({ orgId: by.orgId, employeeId: by.agentEmployeeId, trustLevel: 'conservative', source: 'mcp' })
     : deftyModuleActor({ orgId: by.orgId, userId: by.userId, role: await roleOf(tx, by.orgId, by.userId) ?? 'guest' });
