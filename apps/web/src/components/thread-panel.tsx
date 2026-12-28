@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -392,7 +392,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id));
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -540,6 +540,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const events = reads.settle(ticket);
         if (cancelled || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
         const loaded: Message[] = data.replies || data.messages || [];
+        messagesRead(loaded);
         // Fetched rows are authoritative; live events received during the
         // read are replayed on top.
         setReplies((previous) => replayMessageEvents(mergeMessagesById(previous, loaded), events));
@@ -577,6 +578,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       const events = reads.settle(ticket);
       if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
+      messagesRead(loaded);
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
@@ -672,6 +674,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const events = reads.settle(ticket);
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
+        messagesRead(fetched);
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
         setCatchUps((count) => count + 1);
         // The opening read already marks the thread. Later reads tell the

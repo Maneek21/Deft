@@ -81,7 +81,7 @@ import { deletedProjectText } from '@/lib/deleted-project';
 import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
-import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
+import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
@@ -1257,8 +1257,8 @@ export default function TasksPage() {
         message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
           : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
         tone: 'error',
-        once: unsavedNotice(taskId, 'title'),
-        ...(code !== 'PROJECT_DELETED' && { action: {
+        once: noticeOfRefusal(taskId, 'title', code),
+        ...(!isRefusedForGood(code) && { action: {
           label: newer !== null ? 'Use mine' : 'Try again',
           run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : mayReplace); return null; }),
         } }),
@@ -1270,7 +1270,7 @@ export default function TasksPage() {
       : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error',
         // The same change made again and saved takes it away.
-        once: unsavedNotice(taskId, things[0] ?? '') });
+        once: noticeOfRefusal(taskId, things[0] ?? '', code) });
     if ((code === 'TASK_STALE' || code === 'FIELD_CHANGED') && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };

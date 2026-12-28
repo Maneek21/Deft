@@ -1249,6 +1249,7 @@ test('a task open on a project that somebody has just deleted says so, whatever 
   await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
   await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
   await said.first().waitFor();
+  await untilUnsaved(page, []);
 
   // A description, with its words kept.
   await typeAtEnd(page, ' Twice.');
@@ -4621,6 +4622,40 @@ const closeTask = async (page: any) => {
   await panelOf(page).getByRole('button', { name: 'Close task' }).click();
   await panelOf(page).waitFor({ state: 'detached' });
 };
+test('a change that failed is not asked about any more once its project is deleted, and is not offered again', async (t) => {
+  const sentence = "This project has been deleted. Its tasks can't be changed, and no new ones can be added.";
+  const gone = { status: 409, body: { error: sentence, code: 'PROJECT_DELETED' } };
+  const deleted = { 'PATCH /api/tasks/t4': gone, 'POST /api/tasks/t4/labels': gone };
+  const refusedForGood = async (page: any) => {
+    await messages(page).getByText(sentence).waitFor();
+    assert.equal(await messages(page).locator('[data-toast]').count(), 1);
+    assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
+    await untilUnsaved(page, []);
+  };
+  for (const { make, said } of Object.values(CHANGES)) {
+    const { page, errors } = await openLost(t);
+    await make(page);
+    if (said.startsWith('The title')) await closeTask(page);
+    await messages(page).getByText(said).waitFor();
+    await untilUnsaved(page, ['task t4']);
+    await refuse(page, deleted);
+    await messages(page).getByRole('button', { name: 'Try again' }).click();
+    await refusedForGood(page);
+    assert.deepEqual(errors, []);
+  }
+  const { page } = await openLost(t, { refused: deleted });
+  await CHANGES.label!.make(page);
+  await refusedForGood(page);
+
+  // The table, whose box keeps the words.
+  const table = await retitleInTable(t, { refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+  await messages(table.page).getByText('was not saved').waitFor();
+  await refuse(table.page, deleted);
+  await table.field.fill('Trim on Friday');
+  await table.field.press('Enter');
+  await refusedForGood(table.page);
+});
+
 const openT3 = async (page: any) => {
   await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
   await heading(page, 'Print run on Press 2').waitFor();
@@ -4790,6 +4825,19 @@ test('a comment counts as not sent while it is on its way, and after it failed a
   await letGo(page);
   await messages(page).getByText('Your comment on FEST-4 was not saved.').waitFor();
   await untilUnsaved(page, []);
+});
+
+test('a choice that was not saved counts as long as its message is there', async (t) => {
+  for (const how of ['Try again', 'Dismiss message']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await pick(page, 'Status', 'Done');
+    await messages(page).getByText('Status “Done” was not saved.').waitFor();
+    await untilUnsaved(page, ['task t4']);
+    await works(page);
+    await messages(page).getByRole('button', { name: how }).click();
+    await untilUnsaved(page, []);
+  }
 });
 
 test('a title that failed after its task closed counts as long as its message is there', async (t) => {
