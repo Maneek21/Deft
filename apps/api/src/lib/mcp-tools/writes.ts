@@ -1641,7 +1641,7 @@ async function findOrCreateDmSpace(
       AND s.type = 'dm'
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdB})
-      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     LIMIT 1
   `);
   if (existing.rows.length > 0) {

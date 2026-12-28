@@ -219,7 +219,7 @@ async function existingDmSpace(executor: any, orgId: string, userIdA: string, us
       AND s.is_archived = false
       AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdB})
-      AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = 2
+      AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     ORDER BY s.created_at ASC
     LIMIT 1
   `);
