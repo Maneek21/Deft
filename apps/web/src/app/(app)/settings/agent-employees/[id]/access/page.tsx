@@ -166,7 +166,7 @@ export default function EmployeeAccessPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  /** After Take over or Pause: the agent as it is now. Choices not saved yet stay. */
+  /** After Take over, Pause or a save: the agent as it is now. Choices not saved yet stay. */
   const refreshEmployee = async () => {
     const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
     if (!res?.ok) return load();
@@ -301,7 +301,8 @@ export default function EmployeeAccessPage() {
     if (answer.ok) {
       refreshOrgMembers?.();
       setSaved(true);
-      await load();
+      // Other parts of the page may have changes that are not saved yet.
+      await refreshEmployee();
     } else {
       setErr(answer.reason);
     }

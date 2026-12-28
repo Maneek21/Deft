@@ -847,6 +847,72 @@ test('agent access: a project archived while the page was open is said in plain 
   assert.equal((await page.box('Atlas')).checked, true);
 });
 
+test('agent access: the list is called up to date only when it was read again', async () => {
+  let lists = 0;
+  const page = await agentProjects(['p1'], {
+    put: { status: 400, body: { error: 'Every project_id must reference an active project in this organization', code: 'VALIDATION_ERROR' } },
+    list: () => (++lists === 2 ? { status: 500, body: {} } : { body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, ...(lists === 1 ? [{ id: 'p2', name: 'Borealis', prefix: 'BOR' }] : [])] }),
+  });
+  (await page.box('Borealis')).click();
+  await page.click('Save projects');
+  await page.until('it says so', () => page.part().textContent.includes('The projects could not be loaded.'));
+  await page.until('why it was not saved', () => page.part().textContent.includes('Not saved: a project you ticked was just archived or deleted.'));
+  assert.doesNotMatch(page.part().textContent, /up to date/);
+  assert.equal(page.button('Save projects')!.disabled, true, 'nothing to save without a list');
+  await page.click('Try again');
+  assert.equal((await page.box('Atlas')).checked, true);
+  assert.doesNotMatch(page.part().textContent, /Borealis/);
+  assert.equal(page.saved().length, 1);
+});
+
+test('agent access: when the agent is read again, projects somebody else chose are shown, unless there are ticks not saved', async () => {
+  for (const touched of [false, true]) {
+    let reads = 0;
+    const page = await agentProjects(['p1'], { facts: { owner_left: true, get project_ids() { return ++reads === 1 ? ['p1'] : ['p1', 'p2']; } } });
+    if (touched) (await page.box('Atlas')).click(); else await page.box('Atlas');
+    await page.click('Pause Scout now');
+    await page.until('the agent as it is now', () => reads > 1);
+    const ticks = async () => [(await page.box('Atlas')).checked, (await page.box('Borealis')).checked].join();
+    if (!touched) await page.until('the projects of now', () => [...page.part().querySelectorAll('input[type="checkbox"]')].every((one: any) => one.checked));
+    assert.equal(await ticks(), touched ? 'false,false' : 'true,true');
+    assert.equal(page.button('Save projects')!.disabled, true);
+  }
+});
+
+test('agent access: a long list can be searched, says how many are ticked, and starts with those', async () => {
+  const many = Array.from({ length: 12 }, (_, n) => ({ id: `n${n}`, name: `Client ${String.fromCharCode(65 + n)}`, prefix: `C${n}` }));
+  const page = await agentProjects(['n11'], { list: () => ({ body: many }) });
+  await page.box('Client L');
+  const shown = () => page.all('section[aria-label="Projects"] li').map((row: any) => row.textContent);
+  assert.equal(shown()[0], 'Client LC11');
+  assert.equal(shown().length, 12);
+  assert.match(page.part().textContent, /1 of 12 ticked/);
+  const field = page.part().querySelector('input[type="search"]');
+  const type = (value: string) => {
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  };
+  type('client b');
+  await page.until('only the one found', () => shown().length === 1);
+  (await page.box('Client B')).click();
+  await page.until('both count', () => page.part().textContent.includes('2 of 12 ticked'));
+  type('nobody');
+  await page.until('that there is none', () => page.part().textContent.includes('No project with this name.'));
+  await page.click('Save projects');
+  await page.until('the save', () => page.saved().length === 1);
+  // What is ticked and not on the screen is saved too.
+  assert.deepEqual(page.saved()[0].project_ids.sort(), ['n1', 'n11']);
+});
+
+test('agent access: saving what it can do keeps the ticks in Projects that are not saved yet', async () => {
+  const page = await agentProjects(['p1']);
+  (await page.box('Borealis')).click();
+  const before = page.calls.length;
+  await page.click('Save', page.document.querySelector('section[aria-label="What this agent can do"]'));
+  await page.until('the save and the agent as it is now', () => page.calls.slice(before).filter((call) => call.path === '/api/agent-employees/e1').length === 2);
+  assert.deepEqual([(await page.box('Atlas')).checked, (await page.box('Borealis')).checked], [true, true]);
+});
+
 test('agent access: projects that could not be loaded can be asked for again', async () => {
   let lists = 0;
   const page = await agentProjects(['p1'], { list: () => (++lists === 1 ? { status: 500, body: {} } : { body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }] }) });
@@ -859,6 +925,8 @@ test('agent access: projects that could not be loaded can be asked for again', a
 test('agent access: when all its projects are gone it says so and asks for one', async () => {
   const page = await agentProjects(['gone', 'gone too']);
   await page.box('Atlas');
+  const none = await agentProjects(['gone'], { list: () => ({ body: [] }) });
+  await none.until('that there is none to choose', () => none.part().textContent.includes('There are no active projects.'));
   assert.match(page.part().textContent, /2 projects on its list were archived or deleted\. Until you choose others, this agent can add tasks nowhere\./);
   assert.doesNotMatch(page.part().textContent, /Saving takes/);
   assert.match(page.part().textContent, /Tick at least one project/);
@@ -866,7 +934,7 @@ test('agent access: when all its projects are gone it says so and asks for one',
 });
 
 test('agent access: who may not change its projects reads how many it has, and nothing where they may not know', async () => {
-  assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /works in 2 projects only/);
+  assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /This agent works only in the projects chosen for it \(2\)\./);
   assert.match((await agentProjects(null, { role: 'member', can: false })).part().textContent, /works in every project/);
   assert.equal((await agentProjects(undefined, { role: 'member', can: false })).part(), null);
   // Somebody's own agent has fixed settings, also for an owner whose own it is.
