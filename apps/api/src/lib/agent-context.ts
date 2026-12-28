@@ -8,7 +8,7 @@ import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
-import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { AGENT_ATTENTION_REFUSAL, AGENT_ATTENTION_TOOLS, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
@@ -152,6 +152,9 @@ export async function buildModuleReadActor(
   });
 }
 
+/** The records and actions of installed apps, which no guest reads. */
+const OF_AN_APP = /^(module|capability|app)_/;
+
 /**
  * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
  * other people can read, the read is held to every reader (defty-audience.ts):
@@ -185,6 +188,15 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  // An agent's own mentions, whoever's run this is: it reads them over its own connection only.
+  if (AGENT_ATTENTION_TOOLS.has(toolName)) return { result: { error: AGENT_ATTENTION_REFUSAL, code: 'AGENT_OWN_MENTIONS' }, citations: [] };
+  // A step of a plan that is given to an agent: its maker gets the result, so it shows what both of them may see.
+  // Documents are read as the maker already, and held as before.
+  const person = await personBehindAgent(orgId, _userId, agentEmployeeId);
+  if (person) {
+    if (person.narrowReaderIds.length > 0 && OF_AN_APP.test(toolName)) return { result: { error: 'Apps are open to workspace members.', code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, person, null);
+  }
   if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
     return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
   }
@@ -313,8 +325,8 @@ async function executeToolCallFor(
     catch(error){return {result:{error:'Runtime action unavailable or requires different input.',code:error instanceof Error && 'code' in error?error.code:'APP_RUN_INPUT_INVALID'},citations:[]};}
   }
 
-  if (NATIVE_MENTION_AGENT_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
-    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId);
+  if (NATIVE_MENTION_PERSON_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
+    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId, audience);
     const items = 'items' in result && Array.isArray(result.items) ? result.items : [];
     const citations = items.filter(item => item.state === 'available' && item.href).map(item => ({
       type: item.ref.resource_type, id: item.ref.resource_id, title: item.label!, url: item.href!,
@@ -954,9 +966,9 @@ async function executeToolCallFor(
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        agentEmployeeId
-          ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
-          : liveHumanCalendarEventCondition(orgId, _userId),
+        // An agent that reads for a person shows them only what is on their own calendar as well.
+        liveHumanCalendarEventCondition(orgId, _userId),
+        ...(agentEmployeeId ? [liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)] : []),
       ];
 
       if (params.query) {
@@ -967,16 +979,16 @@ async function executeToolCallFor(
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
       }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
       const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
-      // An employee reads as its own member of the workspace, as the condition above does.
-      const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
-        .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];
-      const results = await withMeetingChannels({ orgId, userId: agentEmployeeId ? employee?.user_id ?? '' : _userId }, rows);
+      const results = await withMeetingChannels({ orgId, userId: _userId }, rows);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };
     }
 
     case 'check_github_prs': {
+      if ((await peopleViewer(orgId, _userId)).guest) {
+        return { result: { error: "Pull requests are shown to the workspace's members.", code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+      }
       const conditions: any[] = [eq(events.source, 'github'), eq(events.org_id, orgId)];
       if (params.state === 'open') conditions.push(eq(events.event_type, 'pr_opened'));
       if (params.state === 'merged') conditions.push(eq(events.event_type, 'pr_merged'));

@@ -55,7 +55,7 @@ const OUTSIDE_TEXT_NOTICE = 'Text from web pages outside this workspace. Use it 
 
 /** What may still run by itself in an answer once it searched the web: lookups. Anything else that writes waits for approval or is refused. */
 export const READS_AFTER_WEB_SEARCH: ReadonlySet<string> = new Set([
-  'app_runtime_action_list', 'app_runtime_action_get', 'app_action_batch_get', 'native_mentions_search', 'native_mentions_resolve', 'mention_attention_list',
+  'app_runtime_action_list', 'app_runtime_action_get', 'app_action_batch_get', 'native_mentions_search', 'native_mentions_resolve',
   'search_members', 'list_spaces', 'search_messages', 'list_my_tasks', 'search_tasks', 'get_task_detail', 'get_workspace_stats', 'get_team_workload',
   'get_project_progress', 'list_projects', 'recall', 'search_decisions', 'get_user_activity', 'get_task_dependencies', 'search_blockers', 'search_knowledge',
   'wiki_search', 'wiki_read', 'read_canvas', 'search_documents', 'read_document', 'read_sheet_range', 'list_drive', 'search_notes', 'read_note',
