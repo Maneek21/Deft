@@ -3,7 +3,7 @@
 // who looks at the card may read them, so an app that is closed to them, or a
 // record that is gone, is not named here.
 import { projectModuleRecordDisplayTitle, projectModuleRecordSearch, type ModuleActor, type ModuleRecord } from '@deft/shared/modules';
-import { logId } from './log-metadata.js';
+import { logId, logNumber } from './log-metadata.js';
 import { isModuleError } from './module-errors.js';
 import { getModuleInstallation, getModuleRecords, humanModuleActor, type ModuleInstallationView } from './module-service.js';
 
@@ -149,8 +149,8 @@ export async function recordActionFacts(
       ...(Object.keys(fields).length > 0 ? { fields } : {}),
     },
   }] as const)));
-  for (const id of failed) {
-    console.warn(`[approvals] an app file could not be read or a title could not be made for ${logId(id)}; not named on the card`);
+  if (failed.size > 0) {
+    console.warn(`[approvals] ${logNumber(failed.size)} app files or titles of records could not be read, the first for ${logId([...failed][0])}; not named on the card`);
   }
   return facts;
 }
