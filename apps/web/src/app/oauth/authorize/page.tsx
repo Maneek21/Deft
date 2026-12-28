@@ -353,7 +353,7 @@ function OAuthAuthorizeContent() {
 
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <h2 className="deft-section-title text-[var(--on-surface)]">
-                {hasWriteAccess ? 'What this app can do' : 'This app cannot'}
+                {hasWriteAccess ? 'What this app can and cannot do' : 'This app cannot'}
               </h2>
               <ul className="mt-3 space-y-2 text-[14px] text-[var(--on-surface)]">
                 {hasWriteAccess ? (
