@@ -142,3 +142,13 @@ CodeQL 2.27.7 on `f37228a26e` reported 31 findings: 29 matched their reviews and
 | FP-006 | `apps/api/src/lib/document-send.ts:320` | Renewed. |
 
 Both have the same sink, message and sources. The same query on `908203ba18` gives both earlier fingerprints exactly. One of the four flows has one more step, the line `user_id: userId,` of `actionValues` in `executeActionDirectLocked`: the new branch for reminders of apps reads the same values. It hands on the id of the person; the hashed inputs are unchanged.
+
+## Database lock review, 2026-12-28
+
+CodeQL run `52209647514` on `46123402b4` reported 30 findings: 29 matched their reviews and one known one had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-009 | `apps/api/src/lib/workspace-plan-import.ts:155` | Renewed. |
+
+It has the same sink, message and sources as in run `52199934551`, and three of its four flows are the same. The other flow no longer passes through `apps/api/src/lib/db.ts`, because `withDbAdvisoryLock` now runs its callback inside a nested helper. The hashed input is unchanged: the import and its preview.
