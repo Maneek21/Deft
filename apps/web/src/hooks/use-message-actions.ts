@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { copyOrShow } from '@/lib/copy-text';
@@ -48,9 +48,10 @@ export function useMessageActions(spaceId: string, threadId?: string) {
       ? await tryChatWrite(() => api.delete(`/api/bookmarks/${messageId}`), [404])
       : await tryChatWrite(() => api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId }), [409]);
     if (!done) {
-      toast({ message: isSaved ? "Couldn't remove the message from Saved. Try again." : "Couldn't save the message for later. Try again.", tone: 'error', once: 'bookmark' });
+      toast({ message: isSaved ? "Couldn't remove the message from Saved. Try again." : "Couldn't save the message for later. Try again.", tone: 'error', once: `bookmark:${messageId}` });
       return;
     }
+    withdrawToast(`bookmark:${messageId}`);
     setSavedMessageIds((prev) => {
       const next = new Set(prev);
       if (isSaved) next.delete(messageId); else next.add(messageId);

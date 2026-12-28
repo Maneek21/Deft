@@ -18,8 +18,12 @@ import { enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { loadVisibleReminderSource } from '../../lib/reminder-source.js';
+import { resolveViewerTimezone, whenText } from '../../lib/task-dates.js';
 
 export type ReminderFirePayload = { reminderId: string };
+
+/** A reminder that comes later than this says when it was due. The server was away then, for example. */
+const LATE_AFTER_MS = 10 * 60_000;
 
 export async function reminderFireHandler(job: JobData): Promise<void> {
   const { reminderId } = (job.data as ReminderFirePayload) ?? {};
@@ -68,6 +72,11 @@ export async function reminderFireHandler(job: JobData): Promise<void> {
       + (source.parentId ? `&thread=${encodeURIComponent(source.parentId)}` : '');
   }
 
+  const late = Date.now() - reminder.remind_at.getTime() > LATE_AFTER_MS;
+  const body = late
+    ? `Was due ${whenText(reminder.remind_at, await resolveViewerTimezone({ userId: reminder.user_id, orgId: reminder.org_id }))}`
+    : undefined;
+
   // The person asked for this one, so no notice setting drops it: the Calendar switch rules meeting notices, and Do Not
   // Disturb and quiet hours hold back only the pop-up and the browser alert (lib/do-not-disturb.ts, lib/web-push.ts).
   const notif = await createNotificationIfAllowed({
@@ -75,6 +84,7 @@ export async function reminderFireHandler(job: JobData): Promise<void> {
     user_id: reminder.user_id,
     type: 'reminder',
     title,
+    body,
     link,
     metadata: { reminder_id: reminder.id },
   }, { channel: 'calendar', bypassUserPreferences: true, onConflictDoNothing: true });

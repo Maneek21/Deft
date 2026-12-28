@@ -119,7 +119,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { messageDeleted, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { deleteMessage, messageDeleted, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -691,7 +691,7 @@ export function SpaceChat({
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   /** How a try ended: a message that it did not work goes once the same worked. */
   const ended = useCallback((worked: boolean, once: string, message: string) => { if (worked) withdrawToast(once); else sayFailed(message, once); }, [sayFailed]);
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
+  const { editingId, changedMeanwhile, startEdit, closeEdit, endEditOf, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
@@ -1652,15 +1652,14 @@ export function SpaceChat({
     const myMessages = messages.filter(m => m.user_id === user?.id && !m.is_deleted);
     const lastMsg = myMessages[myMessages.length - 1];
     if (lastMsg) {
-      setEditingId(lastMsg.id);
-      setEditContent(lastMsg.content);
+      startEdit(lastMsg.id, lastMsg.content);
       // Scroll the message into view so the edit box is visible
       setTimeout(() => {
         const el = document.querySelector(`[data-message-id="${lastMsg.id}"]`);
         if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }, 50);
     }
-  }, [messages, outbox, user?.id]);
+  }, [messages, outbox, startEdit, user?.id]);
 
   const handleEdit = async (id: string) => {
     const edited = messagesRef.current.find((message) => message.id === id);
@@ -1676,8 +1675,8 @@ export function SpaceChat({
     )));
     setMoreMenuId(null);
     // 404: the message is already gone.
-    const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); return; }
+    const { done } = await deleteMessage(id);
+    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); endEditOf(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));
@@ -1754,7 +1753,7 @@ export function SpaceChat({
   // for them (MessageRow).
   const rowActions = useSteadyActions<RowActions>({
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
-    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
     setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
@@ -2032,6 +2031,7 @@ export function SpaceChat({
                 editing={editingId === msg.id}
                 editContent={editingId === msg.id ? editContent : ''}
                 editError={editingId === msg.id ? editError : null}
+                editChanged={editingId === msg.id && changedMeanwhile(msg.content)}
                 continueShown={continuationGate.show}
                 continueDisabled={continuationGate.disabled}
                 knowledgeMark={knowledgeMark}
@@ -2179,6 +2179,7 @@ export function SpaceChat({
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
                 const response = await api.patch('/api/users/status', { emoji, text, expires_at: null });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
+                withdrawToast('own-status');
                 say(`Status set: ${emoji} ${text}`);
                 break;
               }
@@ -2194,6 +2195,7 @@ export function SpaceChat({
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to enable Do Not Disturb'));
                   say('Do Not Disturb enabled');
                 }
+                withdrawToast('own-status');
                 break;
               }
 
@@ -2401,8 +2403,7 @@ export function SpaceChat({
                   icon={<Pencil size={18} strokeWidth={1.7} />}
                   label="Edit"
                   onClick={() => {
-                    setEditingId(mobileActionMsg.id);
-                    setEditContent(mobileActionMsg.content);
+                    startEdit(mobileActionMsg.id, mobileActionMsg.content);
                     setMobileActionMsg(null);
                   }}
                 />
@@ -2458,7 +2459,8 @@ type RowActions = {
   setReminderMenuId: React.Dispatch<React.SetStateAction<string | null>>;
   setEmojiPickerMsgId: React.Dispatch<React.SetStateAction<string | null>>;
   setMobileActionMsg: React.Dispatch<React.SetStateAction<Message | null>>;
-  setEditingId: React.Dispatch<React.SetStateAction<string | null>>;
+  startEdit: (id: string, content: string) => void;
+  closeEdit: () => void;
   setEditContent: (content: string) => void;
   setDeleteConfirmId: React.Dispatch<React.SetStateAction<string | null>>;
   setForwardMsgId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -2522,6 +2524,7 @@ type MessageRowProps = {
   editing: boolean;
   editContent: string;
   editError: string | null;
+  editChanged: boolean;
   continueShown: boolean;
   continueDisabled: boolean;
   knowledgeMark: KnowledgeMark | undefined;
@@ -2560,12 +2563,12 @@ function sameRow(before: MessageRowProps, after: MessageRowProps): boolean {
 const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
-  editing, editContent, editError, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
+  editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
   orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
-    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
     setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
@@ -2757,7 +2760,7 @@ const MessageRow = memo(function MessageRow({
                   {msg.user_id === userId && (
                     <button type="button" role="menuitem"
                       className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                      onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
+                      onClick={() => { startEdit(msg.id, msg.content); setMoreMenuId(null); }}
                     >
                       <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
                     </button>
@@ -2857,7 +2860,7 @@ const MessageRow = memo(function MessageRow({
               {msg.is_deleted ? (
                 <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
               ) : editing ? (
-                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={closeEdit} error={editError} changed={editChanged} />
               ) : (
                 <>
                   {(() => {
@@ -3030,7 +3033,7 @@ const MessageRow = memo(function MessageRow({
               {msg.is_deleted ? (
                 <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
               ) : editing ? (
-                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={closeEdit} error={editError} changed={editChanged} />
               ) : (
                 <>
                   {(() => {

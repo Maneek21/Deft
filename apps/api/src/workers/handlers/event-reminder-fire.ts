@@ -1,16 +1,9 @@
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { syncNotificationToAttention } from '../../lib/attention.js';
-import { queueReminder, rescheduleWorkspaceZone, takeDueReminder, waitingEventReminders, type ReminderDate } from '../../lib/event-reminders.js';
-import { calendarDayInZone } from '../../lib/task-dates.js';
+import { queueReminder, rescheduleWorkspaceZone, takeDueReminder, waitingEventReminders } from '../../lib/event-reminders.js';
+import { calendarDayInZone, whenText } from '../../lib/task-dates.js';
 import { emitToUser } from '../../socket.js';
 import type { JobData } from '../types.js';
-
-/** "Mon, Mar 16, 10:00 AM", where the person is. */
-function whenText({ start, allDay, timezone }: ReminderDate): string {
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone, weekday: 'short', month: 'short', day: 'numeric', ...(allDay ? {} : { hour: 'numeric', minute: '2-digit' }),
-  }).format(start);
-}
 
 /** Sends one reminder on an event as any reminder arrives (reminder-fire.ts), also with calendar notices off, and queues the next. */
 export async function eventReminderFireHandler(job: JobData): Promise<void> {
@@ -21,7 +14,7 @@ export async function eventReminderFireHandler(job: JobData): Promise<void> {
     user_id: reminder.user_id,
     type: 'reminder',
     title: (date.event.title?.trim() || 'Calendar event').slice(0, 200),
-    body: whenText(date),
+    body: whenText(date.start, date.timezone, date.allDay),
     link: `/calendar?view=day&date=${calendarDayInZone(date.timezone, 0, date.start)}`,
     // notification_reminder_unique: one notice for each date and choice.
     metadata: { reminder_id: `${reminder.id}:${date.stored.toISOString()}:${reminder.minutes_before}` },

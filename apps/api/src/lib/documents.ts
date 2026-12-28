@@ -526,23 +526,27 @@ export async function lockDriveForImportInTx(tx: Tx, input: { orgId: string; use
  * `content` was built before them (initialContent), so that the drive is held
  * for the writes alone. The folder of each is one lockDriveForImportInTx
  * checked or the same transaction made; its parent page is one inserted here
- * before it, so there is no access to check and no share to copy.
+ * before it or with it, so there is no access to check and no share to copy.
+ * The documents of one call go in one statement.
  */
 export function documentInserterInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; existingFolderId: string | null }) {
   const { orgId, userId, driveId, existingFolderId } = input;
   const lastPosition = new Map<string, number>();
-  return async (doc: { id: string; folderId: string | null; parentDocumentId: string | null; title: string; content: ReturnType<typeof initialContent> }): Promise<void> => {
-    const { id, folderId, parentDocumentId } = doc;
-    const home = parentDocumentId ?? folderId ?? '';
-    // A folder or page made in this transaction starts empty.
-    const isNew = home !== '' && home !== existingFolderId;
-    const position = (lastPosition.get(home) ?? (isNew ? 0 : await nextDocumentPosition(tx, orgId, driveId, folderId, parentDocumentId) - 1)) + 1;
-    lastPosition.set(home, position);
-    await tx.insert(documents).values({
-      id, org_id: orgId, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId,
-      kind: 'document', title: doc.title, position, ...doc.content, is_template: false, use_in_knowledge: null,
-      created_by: userId, last_edited_by: userId, last_edited_at: new Date(),
-    });
+  return async (docs: ReadonlyArray<{ id: string; folderId: string | null; parentDocumentId: string | null; title: string; content: ReturnType<typeof initialContent> }>): Promise<void> => {
+    const rows: Array<typeof documents.$inferInsert> = [];
+    for (const { id, folderId, parentDocumentId, title, content } of docs) {
+      const home = parentDocumentId ?? folderId ?? '';
+      // A folder or page made in this transaction starts empty.
+      const isNew = home !== '' && home !== existingFolderId;
+      const position = (lastPosition.get(home) ?? (isNew ? 0 : await nextDocumentPosition(tx, orgId, driveId, folderId, parentDocumentId) - 1)) + 1;
+      lastPosition.set(home, position);
+      rows.push({
+        id, org_id: orgId, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId,
+        kind: 'document', title, position, ...content, is_template: false, use_in_knowledge: null,
+        created_by: userId, last_edited_by: userId, last_edited_at: new Date(),
+      });
+    }
+    if (rows.length > 0) await tx.insert(documents).values(rows);
   };
 }
 

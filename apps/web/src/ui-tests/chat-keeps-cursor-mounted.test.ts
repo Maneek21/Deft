@@ -75,6 +75,7 @@ for (const where of ['chat', 'thread'] as const) {
   test(`${where}: typing goes on in the box through sends, a refusal and a lost connection, and opens no other page`, async (t) => {
     const { page, box, posts, posted, answer } = await open(t);
     const input = where === 'chat' ? box(/^Message #general/) : box(/^Reply/);
+    const closingAsks = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
     await box(/^Message #general/).waitFor();
     if (where === 'thread') await page.getByRole('button', { name: /1 thread reply/ }).click();
     await input.click();
@@ -89,23 +90,26 @@ for (const where of ['chat', 'thread'] as const) {
     await answer();
     assert.equal((await input.innerText()).trim(), 'gt third');
     assert.equal(new URL(page.url()).pathname, '/chat');
+    assert.equal(await closingAsks(), false, 'a text that was not sent yet is no message');
 
     await page.keyboard.press('Enter');
     await posted(3);
     await page.keyboard.type('gr');
     await answer({ status: 403, body: { error: 'You cannot post here', code: 'FORBIDDEN' } });
     await page.getByRole('alert').filter({ hasText: 'You cannot post here' }).waitFor();
+    assert.equal(await closingAsks(), true, 'it failed and is in the box');
     await page.keyboard.type('!');
     assert.equal((await input.innerText()).trim().replace(/\n+/g, '|'), 'gt third|gr!');
 
     await page.keyboard.press('Enter');
     await posted(4);
     await answer('network-error');
-    await page.getByRole('alert').filter({ hasText: 'Failed to fetch' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'Deft could not be reached. Try again. Your draft' }).waitFor();
     assert.equal((await input.innerText()).trim().replace(/\n+/g, '|'), 'gt third|gr!');
     await page.keyboard.press('Enter');
     await posted(5);
     await answer();
+    assert.equal(await closingAsks(), false, 'everything was sent');
     assert.deepEqual((await posts()).map((post: any) => [post.room, post.parent, post.text]), ['first', 'gr', 'gt third', 'gt thirdgr!', 'gt thirdgr!']
       .map((text) => ['space-a', where === 'thread' ? 'root-1' : undefined, text]));
     assert.equal(new URL(page.url()).pathname, '/chat');
