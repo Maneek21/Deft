@@ -206,6 +206,10 @@ test('module_list gives the time zone of the workspace and the day it is there',
   assert.match(MODULE_OPERATION_DESCRIPTIONS.module_record_query, /Times are in UTC/);
 });
 
+/** All that is said of a proposal that ended: not what the person wrote, nor what stood in the way. */
+const REJECTED = /^A person rejected this change\. Nothing was changed\. Propose it again only when they ask for it, with a new idempotency_key\.$/;
+const EXPIRED = /^Nobody approved this change in time, or it no longer could be made\. Nothing was changed\. To propose it again, read the record first and use a new idempotency_key\.$/;
+
 test('the same call with the same key hears that its proposal was rejected or expired, and makes no second card', options, async () => {
   const cards = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM agent_actions WHERE org_id = ${ws.orgId}`)).rows[0]!.n);
   const archive = { record_id: ids.dan, expected_revision: 1, expected_manifest_digest: digest };
@@ -227,7 +231,8 @@ test('the same call with the same key hears that its proposal was rejected or ex
       const again = await write(tool, { ...args, idempotency_key: key }, { trust_level });
       assert.equal(again.isError, true, said(again));
       const answer = parsed(again);
-      assert.deepEqual([answer.code, answer.status, answer.approval_id, answer.reason], ['PROPOSAL_REJECTED', 'rejected', queued.approval_id, 'We keep it as it is'], tool);
+      assert.deepEqual([answer.code, answer.status, answer.approval_id, 'reason' in answer], ['PROPOSAL_REJECTED', 'rejected', queued.approval_id, false], tool);
+      assert.doesNotMatch(said(again), /We keep it/, 'what the person wrote stays where it was asked');
     }
     assert.equal(await cards(), count, `${tool}: no second card`);
     if (changed) {
@@ -236,21 +241,21 @@ test('the same call with the same key hears that its proposal was rejected or ex
       await rejectAction(other.approval_id, ownerId);
       const first = parsed(await write(tool, { ...args, idempotency_key: key }));
       assert.equal(first.approval_id, queued.approval_id, 'the first one is still known behind the second');
-      const without = parsed(await write(tool, { ...changed, idempotency_key: key }));
-      assert.deepEqual([without.code, 'reason' in without], ['PROPOSAL_REJECTED', false], 'no reason was given, so none is told');
+      assert.equal(parsed(await write(tool, { ...changed, idempotency_key: key })).approval_id, other.approval_id);
     }
     const fresh = parsed(await write(tool, { ...args, idempotency_key: randomUUID() }));
     assert.equal(fresh.status, 'queued_for_approval', 'a new key is a new proposal');
   }
   const batch = { module_id: MANIFEST.id, collection_key: 'candidates', rows: [{ data: { name: 'Gus' } }], expected_manifest_digest: digest, idempotency_key: randomUUID() };
   await rejectAction(parsed(await write('module_record_bulk_create', batch)).approval_id, ownerId, 'Too many');
-  assert.match(said(await write('module_record_bulk_create', batch)), /A person rejected this change: Too many/);
+  assert.match(said(await write('module_record_bulk_create', batch)), REJECTED);
   const key = randomUUID();
   const args = { ...archive, patch: { note: 'late' }, idempotency_key: key };
   const waiting = parsed(await write('module_record_update', args));
   await terminalizePendingModuleActions({ orgId: ws.orgId, reason: 'Nobody decided in time', attentionResolution: 'expired' });
   const ended = parsed(await write('module_record_update', args));
-  assert.deepEqual([ended.code, ended.approval_id, ended.reason], ['PROPOSAL_EXPIRED', waiting.approval_id, 'Nobody decided in time']);
+  assert.deepEqual([ended.code, ended.approval_id, 'reason' in ended], ['PROPOSAL_EXPIRED', waiting.approval_id, false]);
+  assert.match(ended.error, EXPIRED);
 });
 
 const batchOf = (...people: string[]) => ({
@@ -275,8 +280,8 @@ test('a batch under a used key: its own end is told, other content is new unless
   assert.match(said(await bulk(first)), conflict, 'now the other one waits');
   await rejectAction(two, ownerId, 'Not Ida');
   const count = await bulkCards();
-  assert.match(said(await bulk(first)), /A person rejected this change: Too many/, 'known behind the second');
-  assert.match(said(await bulk(other)), /A person rejected this change: Not Ida/);
+  assert.match(said(await bulk(first)), REJECTED, 'known behind the second');
+  assert.match(said(await bulk(other)), REJECTED);
   assert.equal(await bulkCards(), count, 'no new card');
 });
 
@@ -290,15 +295,15 @@ test('a partly failed batch whose retry was rejected answers rejected and makes 
   assert.notEqual(retry, parent);
   await rejectAction(retry, ownerId, 'Leave it');
   const count = await bulkCards();
-  assert.match(said(await bulk(batch)), /A person rejected this change: Leave it/);
+  assert.match(said(await bulk(batch)), REJECTED);
   assert.match(said(await bulk(other)), /Idempotency key was already used for a different batch/, 'the approved one still holds the key');
   assert.equal(await bulkCards(), count);
 });
 
 test('a batch that ended because its app was closed is known by its key, with the action it retries', options, async () => {
-  for (const [closed, open, why] of [
-    [{ agent_access: 'read' }, { agent_access: 'write' }, /Write access to this app was turned off/],
-    [{ enabled: false }, { enabled: true }, /The app was turned off/],
+  for (const [closed, open] of [
+    [{ agent_access: 'read' }, { agent_access: 'write' }],
+    [{ enabled: false }, { enabled: true }],
   ] as const) {
     const batch = batchOf('Max');
     const parent = queuedAs(await bulk(batch));
@@ -309,7 +314,7 @@ test('a batch that ended because its app was closed is known by its key, with th
     const count = await bulkCards();
     const again = await bulk(batch);
     assert.equal(again.isError, true, said(again));
-    assert.match(said(again), why);
+    assert.match(said(again), EXPIRED);
     assert.equal(await bulkCards(), count, 'no new card');
     const [row] = (await ws.run(sql`SELECT approval_status, params FROM agent_actions WHERE id = ${retry}`)).rows as Array<{ approval_status: string; params: Record<string, unknown> }>;
     assert.deepEqual([row!.approval_status, row!.params.__deft_bulk_retry_of_action_id, 'rows' in row!.params], ['expired', parent, false]);
@@ -317,19 +322,18 @@ test('a batch that ended because its app was closed is known by its key, with th
 });
 
 test('what the queue noted is never the reason why a batch ended', options, async () => {
-  const plain = /^A person rejected this change\. Nothing was changed\./;
   const batch = batchOf('Ned');
   const parent = queuedAs(await bulk(batch));
   await rejectAction(parent, ownerId);
-  assert.match(said(await bulk(batch)), plain, 'the note of a first proposal');
+  assert.match(said(await bulk(batch)), REJECTED, 'the note of a first proposal');
   for (const note of ['Bulk create already requires human approval', "Approval policy changed to 'full'; action queued for fresh review"]) {
     await ws.run(sql`UPDATE agent_actions SET error = ${note} WHERE id = ${parent}`);
-    assert.match(said(await bulk(batch)), plain, note);
+    assert.match(said(await bulk(batch)), REJECTED, note);
   }
   const partly = batchOf('Oda');
   await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${queuedAs(await bulk(partly))}`);
   await rejectAction(queuedAs(await bulk(partly)), ownerId);
-  assert.match(said(await bulk(partly)), plain, 'the note of a retry');
+  assert.match(said(await bulk(partly)), REJECTED, 'the note of a retry');
 });
 
 test('a rejected link to a task is not proposed again under its key', options, async () => {
@@ -341,7 +345,7 @@ test('a rejected link to a task is not proposed again under its key', options, a
   assert.equal((await rejectAction(parsed(queued).approval_id, ownerId, 'Not this one')).status, 'rejected');
   const again = await write('module_record_task_link', args, scopes);
   assert.equal(again.isError, true);
-  assert.match(said(again), /rejected this change: Not this one/);
+  assert.match(said(again), REJECTED);
   const links = await ws.run(sql`SELECT count(*)::int AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = 'module_record_task_link'`);
   assert.equal(links.rows[0]!.n, 1);
 });

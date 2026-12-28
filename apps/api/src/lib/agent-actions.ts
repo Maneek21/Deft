@@ -4281,7 +4281,7 @@ async function executeActionDirectLocked(
     };
   }
   if (reusedModuleTaskLinkAction && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')) {
-    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status, endedReason(actionRecord.error)).error };
+    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status).error };
   }
   if (
     reusedModuleBulkCreateAction
@@ -4292,7 +4292,7 @@ async function executeActionDirectLocked(
       success: false,
       result: actionRecord.result,
       error: options?.agentEmployeeId
-        ? endedProposal(actionRecord.id, actionRecord.approval_status, endedReason(actionRecord.error)).error
+        ? endedProposal(actionRecord.id, actionRecord.approval_status).error
         : endedReason(actionRecord.error) ?? `Bulk create was ${actionRecord.approval_status}`,
     };
   }
