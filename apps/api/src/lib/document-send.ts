@@ -5,7 +5,7 @@ import { extname } from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from './people-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
-import { requireSpaceMembership } from './space-membership.js';
+import { holdRoom, requireSpaceMembership } from './space-membership.js';
 import { z } from 'zod';
 import {
   agentActions,
@@ -219,7 +219,7 @@ async function existingDmSpace(executor: any, orgId: string, userIdA: string, us
       AND s.is_archived = false
       AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdB})
-      AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = 2
+      AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     ORDER BY s.created_at ASC
     LIMIT 1
   `);
@@ -468,6 +468,16 @@ export async function executeDocumentSend(params: {
       orgId: params.orgId,
       actorUserId: params.actorUserId,
     });
+    // The thread's message is held before the room, as an edit of it holds them.
+    const thread = prepared.parent_id ? await tx.execute(sql`
+      SELECT id FROM messages
+      WHERE id = ${prepared.parent_id}
+        AND org_id = ${params.orgId}
+        AND space_id = ${spaceId}
+        AND is_deleted = false
+      FOR SHARE
+    `) : null;
+    await holdRoom(tx, spaceId, params.actorUserId);
     if (!(await actorCanAccessSpace(tx, {
       orgId: params.orgId,
       actorUserId: params.actorUserId,
@@ -476,17 +486,7 @@ export async function executeDocumentSend(params: {
       // The direct chat Defty opens with the person it is sent to is not the sender's own.
     })) || !(prepared.target_user_id || await personPostsIn(spaceId))) throw new Error('Document target access was revoked before approval');
 
-    if (prepared.parent_id) {
-      const parent = await tx.execute(sql`
-        SELECT id FROM messages
-        WHERE id = ${prepared.parent_id}
-          AND org_id = ${params.orgId}
-          AND space_id = ${spaceId}
-          AND is_deleted = false
-        FOR SHARE
-      `);
-      if (parent.rows.length === 0) throw new Error('Target thread was deleted before approval');
-    }
+    if (thread?.rows.length === 0) throw new Error('Target thread was deleted before approval');
 
     const [existingMessage] = await tx.select({
       id: messages.id,

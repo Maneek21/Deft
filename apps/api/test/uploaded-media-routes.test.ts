@@ -49,11 +49,12 @@ function matching(table: string, condition: any): Row[] {
 const query = (table: string): any => {
   const chain: any = { innerJoin: () => chain, where: (condition: any) => {
     const found = () => matching(table, condition).map((row) => ({ ...row, user_id: row.created_by ?? row.user_id, user_name: 'Robin' }));
-    return Object.assign(Promise.resolve().then(found), { limit: async (n: number) => found().slice(0, n) });
+    return Object.assign(Promise.resolve().then(found), { limit: async (n: number) => found().slice(0, n), for: async () => found() });
   } };
   return chain;
 };
-mock.module(new URL('../src/lib/db.js', import.meta.url).href, { namedExports: { db: {
+const db: any = {
+  transaction: (run: (tx: any) => unknown) => run(db),
   execute: async () => ({ rows: [] }),
   select: () => ({ from: (table: any) => query(getTableName(table)) }),
   insert: (table: any) => ({ values: (value: Row) => ({ returning: async () => {
@@ -71,7 +72,8 @@ mock.module(new URL('../src/lib/db.js', import.meta.url).href, { namedExports: {
     const gone = matching(getTableName(table), condition);
     rows[getTableName(table)] = (rows[getTableName(table)] ?? []).filter((row) => !gone.includes(row));
   } }),
-} } });
+};
+mock.module(new URL('../src/lib/db.js', import.meta.url).href, { namedExports: { db } });
 
 const heard: Array<{ path: string; text: string }> = [];
 const fake = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(`../src/${path}`, import.meta.url).href, { namedExports });
@@ -106,6 +108,7 @@ const SECRET = 'GIF89a SECRET';
 beforeEach(async () => {
   for (const table of Object.keys(rows)) delete rows[table];
   rows.spaces = [{ id: 'space' }];
+  rows.space_members = [{ space_id: 'space', user_id: 'member' }];
   rows.users = [{ id: 'member', name: 'Robin' }];
   heard.length = 0;
   diskRefusesWith = null;

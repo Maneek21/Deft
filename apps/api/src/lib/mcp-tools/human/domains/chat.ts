@@ -7,7 +7,7 @@ import { announcingMessage, enqueueMessageAlerts } from '../../../message-alerts
 import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../../native-mentions.js';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { readableSpaceSql } from '../../../space-membership.js';
+import { holdSeat, readableSpaceSql } from '../../../space-membership.js';
 import { directReply } from '../../../thread-turns.js';
 import { threadRootId } from '../../../thread-root.js';
 import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
@@ -44,7 +44,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
       AND s.is_archived = false
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${ctx.user_id})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${otherUserId})
-      AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = ${otherUserId === ctx.user_id ? 1 : 2}
     LIMIT 1
   `);
   const existingId = ((existing as any).rows ?? [])[0]?.id;
@@ -75,16 +75,18 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
  * Saves a message this person's app posts, with the notices of it queued in the
  * same transaction (lib/message-alerts.ts), as the web route does for a typed
  * one. The web route takes no message in an archived room, so nobody is told
- * of one there. `write` inserts it with what goes with it.
+ * of one there. `write` inserts it with what goes with it. Without a seat in the
+ * room, held until the commit as on the web route: null, and nothing saved.
  */
 async function saveMessage<T>(
   ctx: HumanToolContext, spaceId: string, content: string, mentionedUserIds: string[],
   values: Pick<typeof messages.$inferInsert, 'parent_id' | 'metadata'>,
   write: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], message: typeof messages.$inferSelect) => Promise<T>,
-): Promise<{ row: typeof messages.$inferSelect; written: T; announced: () => void }> {
+): Promise<{ row: typeof messages.$inferSelect; written: T; announced: () => void } | null> {
   let announced = () => {};
   try {
     const saved = await db.transaction(async (tx) => {
+      if (!(await holdSeat(tx, spaceId, ctx.user_id))) return null;
       const [row] = await tx.insert(messages).values({ org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, ...values }).returning();
       if (!row) throw new Error('Message insert returned no row');
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id }, { kind: 'message', id: row.id }, content);
@@ -99,7 +101,7 @@ async function saveMessage<T>(
       }
       return { row, written: await write(tx, row) };
     });
-    return { ...saved, announced };
+    return saved && { ...saved, announced };
   } catch (error) {
     announced();
     throw error;
@@ -186,12 +188,14 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { row, written: receipt, announced } = await saveMessage(ctx, spaceId, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
+    const saved = await saveMessage(ctx, spaceId, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted.id, followedByAgent: agentTargets.followed });
       const receipt = textResult({ id: inserted.id });
       await saveReceipt(tx, receipt);
       return receipt;
     });
+    if (!saved) return errorResult('message_post: user is not a member of this space');
+    const { row, written: receipt, announced } = saved;
     try {
       await dispatchAgentEmployeeMessage({
         messageId: row.id,
@@ -301,7 +305,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { row, written: receipt, announced } = await saveMessage(ctx, spaceId!, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
+    const saved = await saveMessage(ctx, spaceId!, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted.id, followedByAgent: agentTargets.followed });
       const receipt = textResult({
         id: inserted.id,
@@ -315,6 +319,8 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       await saveReceipt(tx, receipt);
       return receipt;
     });
+    if (!saved) return errorResult('send_message: user is not a member of this space');
+    const { row, written: receipt, announced } = saved;
     try {
       await dispatchAgentEmployeeMessage({
         messageId: row.id,

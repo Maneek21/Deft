@@ -528,6 +528,42 @@ test('what an agent notes, proposes and reads about its work stays within its pr
   }
 });
 
+/** Asks for work `times` at once while `hold` keeps the trigger's row, which each call has looked at by then. */
+async function askWhileHeld(tool: string, times: number, hold: ReturnType<typeof sql>): Promise<string[]> {
+  const { answers } = await db.transaction(async (tx) => {
+    await tx.execute(hold);
+    const pid = (await tx.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+    const answers = Promise.all(Array.from({ length: times }, () => call(tool)));
+    for (const deadline = Date.now() + 5_000; ;) {
+      const { rows } = await db.execute(sql`WITH RECURSIVE held AS (
+          SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT a.pid FROM held h JOIN pg_stat_activity a ON h.pid = ANY(pg_blocking_pids(a.pid)))
+        SELECT pid FROM held`);
+      if (rows.length === times) return { answers };
+      assert.ok(Date.now() < deadline, `${tool}: ${rows.length} of ${times} calls wait`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
+  return (await answers).map((answer) => answer.text);
+}
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`a trigger is handed out by the call that marks it, and by no other (${tool})`, options, async () => {
+    const marked = async (id: string) => (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE id = ${id}`)).rows[0]!.runtime_request_key !== null;
+    await fresh();
+    const twice = await trigger({ task: record.visible.task });
+    const both = await askWhileHeld(tool, 2, sql`SELECT 1 FROM agent_actions WHERE id = ${twice} FOR UPDATE`);
+    assert.equal(both.filter((text) => text.includes(twice)).length, 1, 'one of two calls at once');
+    assert.equal(await marked(twice), true);
+    assert.ok((await call(tool)).text.includes(twice), 'it is in hand, so the next call shows it');
+    await fresh();
+    const closed = await trigger({ task: record.visible.task });
+    const [answer] = await askWhileHeld(tool, 1, sql`UPDATE agent_actions SET approval_status = 'approved', approved_at = now() WHERE id = ${closed}`);
+    assert.ok(!answer!.includes(closed), 'closed in between');
+    assert.equal(await marked(closed), false);
+  });
+}
+
 test('a message that a trigger passed on is held to its room, and to what its author may do', options, async () => {
   // Gail sees this project through her task only, so she may add none to it.
   const project = randomUUID(), theirs = randomUUID();

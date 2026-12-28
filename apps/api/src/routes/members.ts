@@ -105,8 +105,8 @@ const offboardingPayloadSchema = z.object({
  * Puts a person in every default space of the workspace, unless they are a
  * guest: a guest sees only the spaces someone adds them to. Returns the ones
  * they were not in yet. Called once the role is committed, never while its
- * transaction holds the person's row: posting a message locks the space first
- * and the person second, and the two would deadlock.
+ * transaction holds the person's row: whoever posts as them would wait for all
+ * of these spaces.
  */
 async function joinDefaultSpaces(orgId: string, userId: string): Promise<string[]> {
   return db.transaction(async (tx) => {

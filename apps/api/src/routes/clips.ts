@@ -4,6 +4,8 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
+import { holdSeat } from '../lib/space-membership.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -194,46 +196,59 @@ clipRoutes.post(
     const buffer = Buffer.from(await file.arrayBuffer());
     const fileKey = `${randomUUID()}.${clipFormatOfType(file.type)}`;
 
+    const threadId = parentId ? await threadRootId(parentId, user.org_id) : null;
+
     // The hosted storage limit applies (file-store.ts put).
     await clipFiles.put(fileKey, buffer);
 
-    // Create clip record
-    const [clip] = await db.insert(clips).values({
-      org_id: user.org_id,
-      space_id: targetSpaceId || null,
-      context_type: contextType as any,
-      context_id: contextId,
-      mode: 'async',
-      created_by: user.id,
-      duration_s: parseRecordedSeconds(durationStr),
-      file_key: fileKey,
-      file_size: file.size,
-      mime_type: file.type || 'audio/webm',
-      status: 'transcribing',
-      participants: [{ id: user.id, name: userName }],
-    }).returning();
-
-    // Post a placeholder message to the space/thread
-    const placeholderContent = `[[clip:${clip!.id}:uploading]]`;
-    const [msg] = await db.insert(messages).values({
-      org_id: user.org_id,
-      space_id: targetSpaceId || contextId,
-      user_id: user.id,
-      content: placeholderContent,
-      parent_id: parentId ? await threadRootId(parentId, user.org_id) : null,
-      metadata: { clip_id: clip!.id, clip_status: 'processing' },
-    }).returning();
-
-    // Link message to clip
-    await db.update(clips)
-      .set({ message_id: msg!.id })
-      .where(eq(clips.id, clip!.id));
+    // The clip, its placeholder message in the space/thread and their link are saved together, while the person's seat
+    // is held. When nothing is saved, the stored file goes. Once all is written only the commit is left, and the clip may
+    // be there although its answer was lost: then the file stays.
+    let written = false;
+    const saved = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      if (!(await holdSeat(tx, targetSpaceId, user.id))) return null;
+      const [clip] = await tx.insert(clips).values({
+        org_id: user.org_id,
+        space_id: targetSpaceId || null,
+        context_type: contextType as any,
+        context_id: contextId,
+        mode: 'async',
+        created_by: user.id,
+        duration_s: parseRecordedSeconds(durationStr),
+        file_key: fileKey,
+        file_size: file.size,
+        mime_type: file.type || 'audio/webm',
+        status: 'transcribing',
+        participants: [{ id: user.id, name: userName }],
+      }).returning();
+      const [msg] = await tx.insert(messages).values({
+        org_id: user.org_id,
+        space_id: targetSpaceId || contextId,
+        user_id: user.id,
+        content: `[[clip:${clip!.id}:uploading]]`,
+        parent_id: threadId,
+        metadata: { clip_id: clip!.id, clip_status: 'processing' },
+      }).returning();
+      await tx.update(clips)
+        .set({ message_id: msg!.id })
+        .where(eq(clips.id, clip!.id));
+      written = true;
+      return { clip, msg };
+    })).catch(async (error) => {
+      if (!written) await clipFiles.delete(fileKey);
+      throw error;
+    });
+    if (!saved) {
+      await clipFiles.delete(fileKey);
+      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    }
+    const { clip, msg } = saved;
 
     // Broadcast the message in real time
     const io = getIO();
     await emitCurrentMessageToSpaceViewers(io, targetSpaceId, 'message:new', {
       id: msg!.id,
-      content: placeholderContent,
+      content: msg!.content,
       user_id: user.id,
       user_name: userName,
       user_avatar: null,
