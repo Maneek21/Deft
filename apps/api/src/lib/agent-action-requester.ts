@@ -26,6 +26,7 @@ import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-i
 import { assigneeRoomSql } from './agent-action-review-gate.js';
 import { knownAgentAccessAllowsSql } from './agent-channel-authority.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
+import { PLAN_ONCE } from './plan-once.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
 
 /** The only action source whose params name the requester. */
@@ -271,7 +272,7 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
           WHEN handled.kind IN ('task.assigned', 'task.commented', 'task.status_changed') THEN handled.source_id
           ELSE request.task_id END)`)}
         ELSE asked.kind = 'document.commented' AND asked.source_kind = 'document_comment'
-          AND (SELECT ${visibleDocumentIdSql(sql`asked.actor_user_id`, sql`asked.org_id`, sql`thread.document_id`)}
+          AND (SELECT ${visibleDocumentIdSql(sql`asked.actor_user_id`, sql`asked.org_id`, sql`thread.document_id`, 'view', { planOnce: true })}
             FROM document_comments thread
             WHERE thread.id = asked.source_id AND thread.org_id = asked.org_id AND thread.is_deleted = false)
       END)
@@ -387,7 +388,7 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
         AND requester_m.org_id = ${c.org_id}
         AND requester_m.is_active = true AND requester_m.role IN ('owner', 'admin', 'member')
         AND requester_u.is_agent = false
-        AND requester_u.kind = 'human'
+        AND requester_u.kind = 'human'${PLAN_ONCE}
     ) THEN ${userId} = action_requester.id
     -- A document suggestion requires its own asker, including on reject.
     ELSE ${c.action} <> 'edit_document' AND EXISTS (
