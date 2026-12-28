@@ -26,6 +26,7 @@ import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
 import { SignOffMark } from '@/components/sign-off-mark';
 import type { SignOffMark as SignOffState } from '@/lib/task-sign-offs';
+import { chosenNow } from '@/lib/task-saves';
 import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
 type Task = {
@@ -826,7 +827,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         items={menuTask ? statusOptionsFor(menuTask.status).map((option) => ({
           label: option.label,
           icon: <StatusMark status={option.value} size={14} decorative />,
-          disabled: option.value === menuTask.status,
+          // One chosen a moment ago in the open task may still be on its way: taking it back has to be possible.
+          disabled: option.value === (chosenNow(menuTask.id, 'status')?.value ?? menuTask.status),
           onSelect: () => { void save(menuTask.id, 'status', { status: option.value }); },
         })) : []}
       />
