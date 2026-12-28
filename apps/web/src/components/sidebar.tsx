@@ -91,6 +91,7 @@ import { useToast } from './toast';
 import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { agentStatesByUser } from '@/lib/agent-state';
 import { useFadeChildrenOnChange } from '@/lib/motion';
+import { useGo } from '@/lib/use-leave-question';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
@@ -784,7 +785,7 @@ export function Sidebar({
   const { theme, toggleTheme } = useTheme();
   const { unreadCounts } = useChatContext();
   const pathname = usePathname();
-  const router = useRouter();
+  const go = useGo();
   const installedModules = useInstalledModules(Boolean(user && user.role !== 'guest'));
   const appNavigation = useAppNavigation(Boolean(user && user.role !== 'guest'));
   useModuleRealtime();
@@ -908,7 +909,7 @@ export function Sidebar({
     {
       label: 'Appearance',
       icon: <Palette size={14} strokeWidth={1.5} />,
-      onSelect: () => { handleNav(); router.push('/settings/appearance'); },
+      onSelect: () => { handleNav(); go('/settings/appearance'); },
     },
     ...(support?.report || support?.contact_email ? [{
       label: support.report ? 'Report a problem' : 'Get help',
@@ -918,7 +919,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => { handleNav(); router.push('/settings'); },
+      onSelect: () => { handleNav(); go('/settings'); },
     },
     {
       label: 'Log out',

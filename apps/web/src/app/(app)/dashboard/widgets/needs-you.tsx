@@ -160,6 +160,8 @@ function Decisions({ items, titled = true }: { items: DashboardAttention[]; titl
           <li key={item.wiki_page_id ?? item.href}>
             <Link href={item.href ?? '/knowledge'} title={item.title}
               className="block truncate py-1 text-[13px] leading-4 text-[var(--on-surface)] no-underline hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2 max-md:min-h-11 max-md:content-center pointer-coarse:min-h-11 pointer-coarse:content-center">
+              {/* In front: a long title is cut at its end. */}
+              {item.is_reversed && <span className="text-[var(--on-surface-variant)]">Reversed: </span>}
               {item.title}
             </Link>
           </li>

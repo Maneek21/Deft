@@ -7,9 +7,9 @@ import { getSocket } from '@/lib/socket';
 import { createCoalescedRefresh } from '@/lib/task-agent-progress';
 import { formatShortDate } from '@/lib/time';
 import { Bookmark, X, Hash, Paperclip } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { stripHtml } from '@/lib/strip-html';
 import { savedFilesLabel, type SavedFile } from '@/lib/saved-message-files';
+import { useGo } from '@/lib/use-leave-question';
 import { ChatLoadError } from './chat-load-error';
 import { EmptyState } from './empty-state';
 import { AppDialog } from './overlay-primitives';
@@ -33,7 +33,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [removeFailed, setRemoveFailed] = useState(false);
-  const router = useRouter();
+  const go = useGo();
 
   // In the background the shown list stays as it is until the answer is there, also when it fails.
   const load = useCallback(async (background = false) => {
@@ -67,7 +67,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
   };
 
   const handleJump = (item: SavedMessage) => {
-    router.push(`/chat?space=${item.space_id}&message=${item.message_id}${item.parent_id ? `&thread=${item.parent_id}` : ''}`);
+    go(`/chat?space=${item.space_id}&message=${item.message_id}${item.parent_id ? `&thread=${item.parent_id}` : ''}`);
     onClose();
   };
 

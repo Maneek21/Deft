@@ -18,6 +18,7 @@ test('what is not saved is said by kind, and a document by its title alone', () 
   assert.equal(unsavedText([{ kind: 'task', id: 't1' }, { kind: 'task', id: 't1' }, { kind: 'message' }]), 'A change to a task is not saved yet. A message is not sent yet.');
   assert.equal(unsavedText([{ kind: 'edit' }]), 'A change to a message is not saved yet.');
   assert.equal(unsavedText([{ kind: 'comment' }, { kind: 'message' }]), 'A comment on a task is not sent yet. A message is not sent yet.');
+  assert.equal(unsavedText([{ kind: 'event' }]), 'An event in the calendar is not saved yet.');
   assert.equal(unsavedText([{ kind: 'task', id: 't1' }, { kind: 'task', id: 't2' }, { kind: 'page' }]), 'Changes to 2 tasks are not saved yet. What you wrote in Knowledge is not saved yet.');
 });
 

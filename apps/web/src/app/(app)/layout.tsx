@@ -51,6 +51,8 @@ import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { leaveScreen, useGo } from '@/lib/use-leave-question';
+import { isWindowOpen } from '@/lib/window-open';
 import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
 import { printCurrentDocument } from '@/lib/document-export';
 import {
@@ -129,6 +131,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
+  const go = useGo();
   const pathname = usePathname();
   const notificationLevels = useMemo(() => new NotificationLevels(), [sessionCacheScope, user?.id]);
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -222,15 +225,15 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   }, []);
   const openNotificationToast = useCallback((card: NotificationToast) => {
     setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
-    router.push(card.href);
-  }, [router]);
+    go(card.href);
+  }, [go]);
   const dismissAllNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
   }, []);
   const openMoreNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
-    router.push('/inbox');
-  }, [router]);
+    go('/inbox');
+  }, [go]);
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
   // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
@@ -743,7 +746,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
 
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        router.push('/settings');
+        if (!isWindowOpen()) go('/settings');
         return;
       }
 
@@ -777,30 +780,32 @@ function AppFrame({ children }: { children: React.ReactNode }) {
         pendingChord.current = null;
         clearTimeout(chordTimer.current);
 
-        if (chord === 'g') {
+        if (chord === 'g' && !isWindowOpen()) {
           const secondKey = e.key.toLowerCase();
           if (['d', 'c', 't', 'a', 's', 'n', 'l', 'k', 'r'].includes(secondKey)) {
             e.preventDefault();
             e.stopImmediatePropagation();
             switch (secondKey) {
-              case 'd': router.push('/dashboard'); break;
-              case 'c': router.push('/chat'); break;
-              case 't': router.push('/tasks'); break;
-              case 'a': router.push('/inbox?tab=approvals'); break;
-              case 's': router.push('/settings'); break;
+              case 'd': go('/dashboard'); break;
+              case 'c': go('/chat'); break;
+              case 't': go('/tasks'); break;
+              case 'a': go('/inbox?tab=approvals'); break;
+              case 's': go('/settings'); break;
               case 'n':
-                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
+                leaveScreen(() => {
+                  void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
+                });
                 break;
-              case 'l': router.push('/calendar'); break;
-              case 'k': router.push('/knowledge'); break;
-              case 'r': router.push('/reminders'); break;
+              case 'l': go('/calendar'); break;
+              case 'k': go('/knowledge'); break;
+              case 'r': go('/reminders'); break;
             }
           }
         }
         return;
       }
 
-      if (e.key === 'g') {
+      if (e.key === 'g' && !isWindowOpen()) {
         pendingChord.current = 'g';
         chordTimer.current = setTimeout(() => { pendingChord.current = null; }, 1500);
         return;
@@ -808,7 +813,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [router, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
+  }, [router, go, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
 
   // Tracks the space id we just clicked. The URL update from router.replace
   // commits one render after our setState, so during that gap chat/page's
@@ -824,7 +829,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', onTraverse);
   }, []);
 
-  const handleSelectSpace = useCallback(
+  const showSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
       // An address that names this room already does not change, so there is nothing to wait for.
       pendingSpaceIdRef.current = isSpaceOpen(window.location.pathname, window.location.search, null, id) ? null : id;
@@ -843,12 +848,13 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     },
     [pathname, router],
   );
+  const handleSelectSpace = useCallback((id: string) => { leaveScreen(() => showSpace(id)); }, [showSpace]);
 
   const handleSidebarSelectSpace = useCallback(
     (id: string) => {
-      handleSelectSpace(id, { navigate: false });
+      showSpace(id, { navigate: false });
     },
-    [handleSelectSpace],
+    [showSpace],
   );
 
   const syncActiveSpaceIdFromUrl = useCallback((urlId: string) => {

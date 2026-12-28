@@ -929,9 +929,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
     if (res.ok) {
       refreshKnowledgeDots();
+      withdrawToast(`message-knowledge:${msg.id}`);
       toast({ message: knowledgeSavedNotice(hasFiles) });
     }
-    else toast({ message: 'Failed to save knowledge', tone: 'error' });
+    else toast({ message: 'Failed to save knowledge', tone: 'error', once: `message-knowledge:${msg.id}` });
   };
 
   const renderMessage = (msg: Message, isParent = false) => {

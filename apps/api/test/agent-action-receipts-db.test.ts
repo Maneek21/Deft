@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
+import { Hono } from 'hono';
 import { UNDO_OFFER_MS, undoIsOffered, withActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { db } from '../src/lib/db.js';
 import { generateReceipt } from '../src/lib/receipts.js';
@@ -202,6 +203,37 @@ test('a receipt hides what its reader may not see, as a pending action does', sk
   const draftForAdmin = (await settled(f.adminId)).find((row) => row.id === draft);
   assert.ok(draftForAdmin);
   assert.equal(/Pay review|Private/.test(JSON.stringify(draftForAdmin)), false);
+});
+
+test('Notifications, Activity: what was decided comes with its receipt, what waits without one', skip, async () => {
+  const { attentionRoutes } = await import('../src/routes/attention.js');
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user' as never, { id: f.requesterId, org_id: f.orgId, email: 'asha@example.test', role: 'member' } as never);
+    await next();
+  });
+  app.route('/api/attention', attentionRoutes);
+  const made = await f.insertAction({ action: 'create_task', params: { title: 'Print the posters' }, result: { task_id: randomUUID() }, messageId: message });
+  await f.client.query('UPDATE agent_actions SET approved_by_user_id=$2 WHERE id=$1', [made, f.adminId]);
+  const failed = await f.insertAction({ action: 'create_task', params: { title: 'Never made' }, messageId: message });
+  await f.client.query(`UPDATE agent_actions SET error='It did not complete' WHERE id=$1`, [failed]);
+  const waits = await f.insertAction({ action: 'create_task', params: { title: 'Not yet' }, status: 'pending', executed: false, messageId: message });
+  for (const [id, state] of [[made, 'resolved'], [failed, 'resolved'], [waits, 'open_unseen']]) {
+    await f.client.query(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,state,dedupe_key,source_type,source_id,title,last_event_at)
+      VALUES($1,$2,$3,'approval','needs_you',$4,$1,'agent_action',$5,'item',now())`, [randomUUID(), f.orgId, f.requesterId, state, id]);
+  }
+  const read = async (state: string) => {
+    const response = await app.request(`/api/attention?limit=50&state=${state}`);
+    assert.equal(response.status, 200, await response.clone().text());
+    const { items } = await response.json() as { items: Array<{ source_id: string; approval: { params: { title?: string }; receipt: Receipt | null } }> };
+    return new Map(items.map((item) => [item.source_id, item.approval]));
+  };
+  const closed = await read('resolved,expired,superseded');
+  assert.equal(closed.get(made)!.params.title, 'Print the posters');
+  assert.equal(closed.get(made)!.receipt!.approved_by_name, 'Nadia');
+  assert.ok(closed.get(made)!.receipt!.executed_at);
+  assert.equal(closed.get(failed)!.receipt, null, 'a failure is not said to be done');
+  assert.equal((await read('open_unseen')).get(waits)!.receipt, null);
 });
 
 test('approving answers with the receipt', skip, async () => {

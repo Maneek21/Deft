@@ -1,16 +1,16 @@
 'use client';
 
 import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { takePushOffNotice } from '@/lib/browser-push';
+import { useGo } from '@/lib/use-leave-question';
 import { useToast } from './toast';
 
 /** Says once after a sign-in that this browser has no notifications of the person, whose setting is on. */
 export function PushOffNotice() {
   const { user } = useAuth();
   const toast = useToast();
-  const router = useRouter();
+  const go = useGo();
   const wanted = user?.notification_preferences?.push?.enabled === true;
   useEffect(() => {
     if (!wanted) return;
@@ -24,11 +24,11 @@ export function PushOffNotice() {
           run: async () => {
             // On that page already: only the part of it changes.
             if (window.location.pathname === '/settings/profile') window.location.hash = 'notifications';
-            else router.push('/settings/profile#notifications');
+            else go('/settings/profile#notifications');
           },
         },
       });
     }).catch(() => {});
-  }, [wanted, toast, router]);
+  }, [wanted, toast, go]);
   return null;
 }

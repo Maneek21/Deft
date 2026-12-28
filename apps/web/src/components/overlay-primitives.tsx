@@ -414,7 +414,7 @@ export function AppDialog({
       <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
-        data-overlay=""
+        data-overlay="window"
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
@@ -532,7 +532,7 @@ export function AppBottomSheet({
       <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
-        data-overlay=""
+        data-overlay={raised ? 'window' : ''}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}

@@ -158,6 +158,9 @@ const DOCUMENT_NOT_FOUND = { code: 'DOCUMENT_NOT_FOUND', error: 'Document not fo
 /** What an agent reads instead, the same whether the document exists or not, so it can tell the person who asked what to do. */
 export const AGENT_NEEDS_SHARE_COPY = 'Document not found. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. If someone asked you about this document, tell them to share it with you, then to ask again.';
 
+/** The same for a search that finds nothing: always, so it says nothing about what there is. */
+export const AGENT_SEARCH_EMPTY_COPY = 'Nothing found. An agent finds only documents that are shared with the agent itself or with its rooms, or that are in its drives, even when everyone in the workspace can open them. If someone asked you about a document, tell them it may have to be shared with you first, or that not everyone in this conversation can open it.';
+
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
@@ -513,8 +516,14 @@ function employeeRead(tool: DocumentReadToolName) {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
     const answer = await readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
-    return answer.isError && answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
-      ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
+    if (answer.isError) {
+      return answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
+        ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
+    }
+    if (tool !== 'document_search') return answer;
+    const found: unknown = JSON.parse(answer.content[0]!.text);
+    return isRecord(found) && Array.isArray(found.documents) && found.documents.length === 0
+      ? textResult({ ...found, note: AGENT_SEARCH_EMPTY_COPY }) : answer;
   };
 }
 

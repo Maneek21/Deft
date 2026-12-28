@@ -110,21 +110,23 @@ export default function CalendarPage() {
       const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       const data = await res.json() as CalendarData;
-      if (read !== calRead.current) return;
+      if (read !== calRead.current) return data;
       setCalData(data);
       tasksRead(data.tasks.map((task) => task.id), began);
       setLoadFailed(false);
+      return data;
     } catch {
       if (read === calRead.current) setLoadFailed(true);
+      return null;
     } finally {
       if (read === calRead.current) setLoading(false);
     }
   }, [view, anchor]);
+  // For an answer that comes late: the days on the screen by then.
+  const refetchRef = useRef(refetchCalData);
+  refetchRef.current = refetchCalData;
 
-  // For what is answered late, when another month may be open than the one it was asked in.
-  const refetchShown = useRef(refetchCalData);
   useEffect(() => {
-    refetchShown.current = refetchCalData;
     setLoading(true);
     void refetchCalData();
   }, [refetchCalData]);
@@ -293,10 +295,10 @@ export default function CalendarPage() {
     setShowCreateModal(true);
   }, []);
 
-  const handleEventCreated = useCallback(async () => {
-    setShowCreateModal(false);
+  const handleEventCreated = useCallback(async (left: boolean) => {
+    if (!left) setShowCreateModal(false);
     setToast('Event created');
-    await refetchShown.current();
+    await refetchRef.current();
   }, []);
 
   // ── Feature 6: Drag to reschedule tasks ──
@@ -315,12 +317,12 @@ export default function CalendarPage() {
       if (row) return setToast('Task rescheduled');
       if (!refusal?.current) {
         if (refusal) setToast('Couldn\'t reschedule the task');
-        else void refetchShown.current();
+        else void refetchRef.current();
         return;
       }
       const date = (value: unknown) => (value ? formatDueDate(String(value)) : null);
       setToast(changedMeanwhileText('Due date', date(refusal.current.due_date), date(newDateKey)));
-      void refetchShown.current();
+      void refetchRef.current();
     });
   }, [calData]);
 
@@ -375,13 +377,15 @@ export default function CalendarPage() {
   const handleEventDeleted = useCallback(async () => {
     setSelectedEvent(null);
     setToast('Event deleted');
-    await refetchShown.current();
+    await refetchRef.current();
   }, []);
 
-  const handleEventUpdated = useCallback(async () => {
-    setSelectedEvent(null);
+  const handleEventUpdated = useCallback(async (left: boolean) => {
+    if (!left) setSelectedEvent(null);
     setToast('Event updated');
-    await refetchShown.current();
+    const read = await refetchRef.current();
+    // Its details may be open still: they show what was saved.
+    if (left && read) setSelectedEvent((open) => read.events.find((one) => one.id === open?.id && one.event_date === open?.event_date) ?? open);
   }, []);
 
   // ── Render ──
@@ -494,7 +498,7 @@ export default function CalendarPage() {
           onClose={closeEvent}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}
-          onAnswered={() => { void refetchShown.current(); }}
+          onAnswered={() => { void refetchRef.current(); }}
         />
       )}
 

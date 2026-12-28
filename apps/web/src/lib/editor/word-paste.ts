@@ -14,6 +14,9 @@ const NUMBERED = /^\(?(?:\d+(?:\.\d+)*|[a-z]{1,7})[.)]$/i;
 const style = (element: Element) => element.getAttribute('style') ?? '';
 const markerOf = (element: Element) => Array.from(element.querySelectorAll('span')).find((span) => MARKER.test(style(span))) ?? null;
 
+/** The page as text again, with the styles of its head: the editor reads bold and the like from them too. */
+const asHtml = (page: Document) => Array.from(page.head.querySelectorAll('style'), (one) => one.outerHTML).join('') + page.body.innerHTML;
+
 type Point = { list: string; level: number; ordered: boolean; start: number };
 
 function pointOf(element: Element): Point | null {
@@ -55,12 +58,58 @@ export function listsFromWord(html: string): string {
     item.append(paragraph);
     after = open[0]!.element;
   }
-  return after ? page.body.innerHTML : html;
+  return after ? asHtml(page) : html;
 }
 
 export const WordPaste = Extension.create({
   name: 'wordPaste',
   addProseMirrorPlugins() {
     return [new Plugin({ key: new PluginKey('wordPaste'), props: { transformPastedHTML: listsFromWord } })];
+  },
+});
+
+const BLOCKS = 'p, div, br';
+/** More than this in one cell, or a list, a picture or a table in it: the table only arranges a page, as in many emails. */
+const LONGEST_CELL = 200;
+
+/** The words of a cell in one line, with their formatting, also what is set on the cell itself (Excel, Google Sheets). */
+function lineOf(cell: Element, page: Document): Element {
+  const line = page.createElement(cell.localName === 'th' ? 'strong' : 'span');
+  for (const name of ['style', 'class']) if (cell.hasAttribute(name)) line.setAttribute(name, cell.getAttribute(name)!);
+  for (const block of Array.from(cell.querySelectorAll(BLOCKS))) block.replaceWith(' ', ...Array.from(block.childNodes), ' ');
+  line.append(...Array.from(cell.childNodes));
+  return line;
+}
+
+/**
+ * For an editor that has no tables (tasks, comments, chat, notes): each row of a pasted table becomes a line, its cells
+ * with a bar between them. Without this every cell would be a paragraph of its own, and nobody could tell the rows apart.
+ */
+export function linesFromTables(html: string): string {
+  if (!/<table/i.test(html) || typeof DOMParser === 'undefined') return html;
+  const page = new DOMParser().parseFromString(html, 'text/html');
+  let changed = false;
+  for (const table of Array.from(page.querySelectorAll('table'))) {
+    const rows = Array.from(table.querySelectorAll('tr')).map((row) => Array.from(row.querySelectorAll('th, td')));
+    if (table.querySelector('table, ul, ol, img, h1, h2, h3, h4, h5, h6, pre') || table.closest('td, th')) continue;
+    if (!rows.some((cells) => cells.length > 1) || rows.flat().some((cell) => (cell.textContent ?? '').trim().length > LONGEST_CELL)) continue;
+    const title = Array.from(table.querySelectorAll('caption')).filter((caption) => (caption.textContent ?? '').trim());
+    const lines = [...title.map((caption) => [caption]), ...rows.filter((cells) => cells.some((cell) => (cell.textContent ?? '').trim()))].map((cells) => {
+      const line = page.createElement('p');
+      cells.forEach((cell, index) => line.append(...(index ? [' | '] : []), lineOf(cell, page)));
+      return line;
+    });
+    table.replaceWith(...lines);
+    changed = true;
+  }
+  return changed ? asHtml(page) : html;
+}
+
+export const TablePaste = Extension.create({
+  name: 'tablePaste',
+  // After the lists from Word (100): a cell with a list in it has to be known as one.
+  priority: 99,
+  addProseMirrorPlugins() {
+    return [new Plugin({ key: new PluginKey('tablePaste'), props: { transformPastedHTML: linesFromTables } })];
   },
 });

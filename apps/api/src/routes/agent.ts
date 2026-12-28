@@ -8,7 +8,7 @@ import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActi
 import { readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { reconcileApprovalReplyText } from '../lib/agent-approval-copy.js';
+import { reconcileApprovalReplyText, sameAnswerAgain } from '../lib/agent-approval-copy.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -2116,10 +2116,6 @@ function approvedButFailedBody(error: string, actionName: string, result?: unkno
  * Answer for an approval whose execution failed in a way that can be retried:
  * the action is still pending, and approving it again runs it again.
  */
-/** A status change refused for the task as it is: running it again gives the same answer. */
-const sameAnswerAgain = (actionName: string, error: string) =>
-  ['update_task_status', 'close_task', 'reopen_task'].includes(actionName) && /^(?:Task not found|Invalid status\b)/.test(error);
-
 function approvalRetryableBody(error: string, actionName: string) {
   const noUse = sameAnswerAgain(actionName, error);
   return {

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText, withoutProposalClaims } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText, sameAnswerAgain, withoutProposalClaims } from '../src/lib/agent-approval-copy.js';
+
+test('a status refused for a task as it is, alone or among several, is not offered for another approval', () => {
+  assert.equal(sameAnswerAgain('update_task_status', 'Invalid status transition from cancelled to done. Allowed: todo'), true);
+  assert.equal(sameAnswerAgain('bulk_update_tasks', 'INVALID_STATUS_TRANSITION: Cannot move every selected task to done'), true);
+  assert.equal(sameAnswerAgain('bulk_update_tasks', 'Task not found: HALL-9'), true);
+  assert.equal(sameAnswerAgain('bulk_update_tasks', 'TASK_NOT_FOUND: One or more tasks were not found or are not accessible'), true);
+  assert.equal(sameAnswerAgain('bulk_update_tasks', 'The database is busy'), false);
+  assert.equal(sameAnswerAgain('create_task', 'Task not found'), false);
+});
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -186,4 +195,29 @@ test('a long run of blanks holds nothing up, and the sentence about the list is 
       assert.ok(copy.includes(APPROVAL_ALSO_LISTED_COPY), JSON.stringify([between, said]));
     }
   }
+});
+
+test('a decided proposal: a long text holds nothing up, and which sentences go is what the three patterns said before', () => {
+  for (const part of ['approval ', 'once ', 'approve ', 'card ', 'needs ', 'policy ', 'once\n']) for (const end of ['', 'x', 'approval']) {
+    const from = performance.now();
+    reconcileApprovalReplyText(`${part.repeat(Math.ceil(100_000 / part.length))}${end}`, 'Done.');
+    const took = performance.now() - from;
+    assert.ok(took < 1500, `${JSON.stringify([part, end])}: ${took} ms`);
+  }
+  const before = [
+    /\b(?:await(?:s|ing)?|pending|wait(?:s|ing)?|require(?:s|d)?|need(?:s|ed)?|queue(?:s|d)?)\b[^\n]*\bapproval\b|\bapproval\b[^\n]*\b(?:pending|required|needed)\b/iu,
+    /\b(?:before|after|once|when|until)\b[^\n]*\b(?:approval|approve)\b|\b(?:approval|approve)\b[^\n]*\b(?:before|to proceed)\b/iu,
+    /\b(?:approve|dismiss|confirm)\b[^\n]*\b(?:card|proposal|action)\b|\b(?:card|proposal|action)\b[^\n]*\b(?:approve|dismiss|confirm)\b/iu,
+  ];
+  const words = ['awaits', 'Pending', 'needs', 'queued', 'approval', 'Approval', 'approve', 'approved', 'required', 'before', 'once', 'to proceed', 'dismiss', 'confirm', 'card', 'proposal', 'action', 'actions', 'the', 'task', 'Ana', 'unapproval', 'card-approve', 'wait,', '“approval”', 'é'];
+  let state = 7;
+  const next = (below: number) => { state = (state * 48271) % 2147483647; return state % below; };
+  let gone = 0;
+  for (let i = 0; i < 4000; i += 1) {
+    const sentence = `T ${Array.from({ length: 1 + next(5) }, () => words[next(words.length)]).join(next(9) === 0 ? '\u00a0' : ' ')}`;
+    const goes = before.some((pattern) => pattern.test(sentence));
+    gone += Number(goes);
+    assert.equal(reconcileApprovalReplyText(sentence, 'Done.'), goes ? 'Done.' : `${sentence.trim()}\n\nDone.`, sentence);
+  }
+  assert.ok(gone > 500 && gone < 3500, `${gone} of 4000`);
 });
