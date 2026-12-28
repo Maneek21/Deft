@@ -7,6 +7,7 @@ import type { ContextType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { approvalLevel } from '@/lib/agent-action-presentation';
+import { approvalContent } from '@/lib/approval-content';
 import { AuthContext } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 
@@ -278,6 +279,54 @@ test('a cleared field of a record stands with its old value, and a long text wit
   assert.ok(read(small).includes('was Old words.') && !read(small).includes(was), 'the old text is cut too');
   assert.ok(!buttons(small).includes('Approve'), 'nobody approves a card that is cut');
   assert.ok(!read(markup(recordChange({ ...change, content_withheld: true }), 'review')).includes('Old words'), 'withheld with the rest');
+});
+
+test('a change to a record is told in the words of the app, with dates and choices as the record page shows them', () => {
+  const fields = { renews_on: { label: 'Renews on', type: 'date' }, state: { label: 'Where it stands', type: 'single_select', options: [{ value: 'on', label: 'Running' }, { value: 'paused', label: 'Paused' }] }, author: { label: 'Written by', type: 'member' } };
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { renews_on: '2027-02-15', state: 'paused', seats: 3 }, unset_fields: ['author'], expected_revision: 7 },
+    record_facts: { names: { [TOM]: 'Tom Berg' }, before: { renews_on: '2027-01-15', state: 'on', author: TOM, seats: 2 }, fields },
+  });
+  const day = (month: number) => new Date(2027, month, 15).toLocaleDateString();
+  for (const size of ['review', 'compact'] as const) {
+    const html = read(markup(change, size));
+    assert.ok(html.includes(`Renews on was ${day(0)} , now ${day(1)}`), html);
+    assert.match(html, /Where it stands was Running , now Paused/);
+    assert.match(html, /Written by was Tom Berg , now cleared/);
+    assert.match(html, /seats was 2 , now 3/, 'a field without words stays as it was');
+    assert.doesNotMatch(html, /xpected revision|renews on|2027-0/);
+  }
+  const created = read(markup(recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' },
+    params: { module_id: 'app', collection_key: 'pieces', data: { state: 'paused' } }, record_facts: { names: {}, fields },
+  }), 'review'));
+  assert.match(created, /Where it stands Paused/);
+});
+
+test('a field of an app keeps its label and its kind when its key is a word for text', () => {
+  const fields = { description: { label: 'About the piece', type: 'long_text' }, message: { label: 'Goes out on', type: 'date' }, body: { label: 'Format', type: 'single_select', options: [{ value: 'long', label: 'Long read' }, { value: 'short', label: 'Short note' }] },
+    text: { label: 'Length', type: 'number' }, content: { label: 'Checked', type: 'boolean' }, comment: { label: 'Reader', type: 'member' } };
+  const patch = { description: 'All about it.', message: '2027-02-15', body: 'long', text: 1200, content: true, comment: PRIYA };
+  const change = recordChange({
+    params: { record_id: PIECE, patch, expected_revision: 1 },
+    record_facts: { names: { [PRIYA]: 'Priya Nair' }, before: { description: 'Old words.', body: 'short' }, fields },
+  });
+  const created = recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' },
+    params: { module_id: 'app', collection_key: 'pieces', data: patch }, record_facts: { names: { [PRIYA]: 'Priya Nair' }, fields },
+  });
+  for (const [action, was] of [[change, true], [created, false]] as const) {
+    const html = read(markup(action, 'review'));
+    assert.match(html, was ? /About the piece was Old words\. , now All about it\./ : /About the piece All about it\./);
+    assert.ok(html.includes(`Goes out on ${new Date(2027, 1, 15).toLocaleDateString()}`), html);
+    assert.match(html, was ? /Format was Short note , now Long read/ : /Format Long read/);
+    assert.match(html, /Checked Yes/);
+    assert.match(html, /Reader Priya Nair/);
+    assert.match(html, /Length 1,?200/);
+    assert.doesNotMatch(html, new RegExp(`2027-02|${PRIYA}`));
+  }
+  const { blocks } = approvalContent(change);
+  assert.deepEqual(blocks.filter(({ kind }) => kind === 'text').map(({ name }) => name), ['description'], 'only a text is a block of text');
 });
 
 test('a field of an app that is called add or remove something is told when it is emptied', () => {

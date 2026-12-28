@@ -98,10 +98,11 @@ export function AppDateReminders({ slug }: { slug: string }) {
   if (!dated && reminders.length === 0) {
     return shell(<EmptyState icon={<Bell size={20} />} title="No dates in this app" description="Its records have no date field, so there is nothing to remind of." />);
   }
+  // Of an app that is off, reminders can only be deleted.
   const locked = busy || !module.enabled;
   return shell(
     <>
-      {!module.enabled && <p className="rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>This app is off, so nobody is reminded. Turn it on to change its reminders.</p>}
+      {!module.enabled && <p className="rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>This app is off, so nobody is reminded. You can delete its reminders. Turn it on to change them.</p>}
       {reminders.length === 0 && editing !== 'new' && <p className="text-[0.875rem]" style={muted}>No reminders yet.</p>}
       {reminders.length > 0 && (
         <ul className="space-y-3" aria-label="Reminders">
@@ -129,10 +130,10 @@ export function AppDateReminders({ slug }: { slug: string }) {
                       <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden /> <span className="min-w-0">{problem}</span>
                     </p>
                   ))}
-                  {reminder.missing.length === 0 && <p className="mt-2 text-[0.75rem] [overflow-wrap:anywhere]" style={muted}>{reminder.is_on ? namesNowText(reminder.names_now) : 'Off. Nobody is reminded.'}</p>}
+                  {reminder.missing.length === 0 && (module.enabled || !reminder.is_on) && <p className="mt-2 text-[0.75rem] [overflow-wrap:anywhere]" style={muted}>{reminder.is_on ? namesNowText(reminder.names_now) : 'Off. Nobody is reminded.'}</p>}
                   <div className="mt-3 flex flex-wrap gap-2">
                     {dated && <button type="button" id={`reminder-edit-${reminder.id}`} aria-describedby={`reminder-${reminder.id}`} disabled={locked || editing !== null} onClick={() => { setSaid(null); setEditing(reminder.id); }} className="deft-btn deft-btn-secondary"><Pencil size={14} aria-hidden /> Edit</button>}
-                    <button type="button" aria-describedby={`reminder-${reminder.id}`} disabled={locked || editing !== null} onClick={() => setDeleting(reminder)} className="deft-btn deft-btn-secondary"><Trash2 size={14} aria-hidden /> Delete</button>
+                    <button type="button" aria-describedby={`reminder-${reminder.id}`} disabled={busy || editing !== null} onClick={() => setDeleting(reminder)} className="deft-btn deft-btn-secondary"><Trash2 size={14} aria-hidden /> Delete</button>
                   </div>
                 </>}
               </li>

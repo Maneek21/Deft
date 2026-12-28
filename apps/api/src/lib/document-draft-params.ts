@@ -28,6 +28,7 @@
 // requester (lib/attention.ts, withReaderDraftItemBodies).
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions, attentionItems } from '@deft/db/schema';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import type { db as Db } from './db.js';
 import { createDocumentInputForStorage, editDocumentInputForStorage, omittedText, storableRef } from './document-audience.js';
 
@@ -164,9 +165,17 @@ export function documentTextHiddenFrom(row: { action: string; user_id?: string |
  *
  * Every place an agent was asked in is for the server alone: the stored list
  * (mcp-tools/request-space.ts `askedInValues`) is left out for everybody.
+ *
+ * `readBy` 'agent': the proposal of a reminder for an app comes without its
+ * sentence, which tells people of one name apart by email address. Agents get
+ * none (reminderNames in app-date-reminders.ts); the ids and keys stay.
  */
-export function documentTextParamsForViewer<T extends { action: string; params?: unknown; user_id?: string | null }>(stored: T, viewerId: string): T {
+export function documentTextParamsForViewer<T extends { action: string; params?: unknown; user_id?: string | null }>(stored: T, viewerId: string, readBy: 'person' | 'agent' = 'person'): T {
   const row = withoutAskedPlaces(stored);
+  if (readBy === 'agent' && row.action === APP_REMINDER_ACTION && isRecord(row.params)) {
+    const { summary: _sentence, ...params } = row.params;
+    return { ...row, params };
+  }
   // M7 consult O-F4: an edit's summary is the model's words and may quote the
   // document: its asker reads it; anyone else "Document edit" and its size.
   if (row.action === EDIT_DOCUMENT_ACTION) {

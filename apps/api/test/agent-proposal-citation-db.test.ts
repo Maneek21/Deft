@@ -20,6 +20,7 @@ import {
   setupDurabilityFixture,
   type DurabilityFixture,
 } from './fixtures/agent-action-durability-fixture.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const canRun = Boolean(durabilityDatabaseUrl);
 let f: DurabilityFixture;
@@ -182,6 +183,7 @@ before(async () => {
      VALUES ($1, $2, $3, 'R4b E', $4, 'project_manager', 'Fixture', 'conservative', true, true, $5)`,
     [employeeE, f.orgId, shadowE, SLUG, f.adminId],
   );
+  await agentMayChangeRecords(f.orgId, employeeE);
   await f.client.query('UPDATE users SET agent_employee_id = $2 WHERE id = $1', [shadowE, employeeE]);
   room = await addSpace('private', [bob, alice, inRoomAdmin, shadowE]);
   lonelyRoom = await addSpace('private', [alice]);

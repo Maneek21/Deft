@@ -179,6 +179,7 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
 import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { mayChangeRecords, NO_RECORD_CHANGES } from './agent-document-access.js';
 import { deliveryLine } from './agent-delivery-line.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
@@ -1087,6 +1088,9 @@ export async function approvalEmployeeContext(
     const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
     const manager = owner_only ? 'the workspace owner' : 'an owner or admin';
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask ${manager} to turn it on.`);
+  }
+  if (isModule && !await mayChangeRecords(db, row.org_id, emp.id)) {
+    return refuse('FORBIDDEN', NO_RECORD_CHANGES);
   }
   return ctx;
 }
