@@ -1038,7 +1038,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               This message was deleted
             </p>
           ) : editing ? (
-            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id, hasFiles).then((saved) => { if (saved) endEdit(msg.id); }); }}
+            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id, hasFiles).then((saved) => { if (saved) focusMenuButton(msg.id); }); }}
               onCancel={() => endEdit(msg.id)} error={editError} changed={changedMeanwhile(msg.content)} />
           ) : (
             <>

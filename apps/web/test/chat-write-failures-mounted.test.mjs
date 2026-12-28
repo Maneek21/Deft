@@ -172,7 +172,7 @@ for (const width of [1280, 390]) {
       await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
       await row(page, 't1').locator('[aria-label="Edit message"]').waitFor();
       await page.evaluate(() => window.__deftFail());
-      await page.getByText('Your edit to the earlier message was not saved.', { exact: true }).waitFor();
+      await page.getByText('Your edit to the earlier message is not saved. Edit that message again to go on with it.', { exact: true }).waitFor();
       assert.equal((await edit.innerText()).trim(), 'Launch is Friday');
       assert.equal(await row(page, 't1').getByRole('alert').count(), 0);
       assert.deepEqual(errors, []);

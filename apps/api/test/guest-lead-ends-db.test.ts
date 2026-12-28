@@ -406,6 +406,23 @@ test('the admin is told of every team that ends, however many others there are',
   assert.deepEqual(await told(), { names: ['Both', 'By name', 'By role'], count: 4 });
 });
 
+test('the admin is told of an archived team and of a project in the trash too, after the others', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const told = async () => {
+    const preview = await (await fx.request(fx.people.owner, 'GET', `/api/members/${lead}/offboarding-preview`)).json();
+    return [preview.stops_leading_projects, preview.stops_leading_teams];
+  };
+  assert.deepEqual(await told(), [{ names: [], count: 0 }, { names: [], count: 0 }]);
+  const [gone, live, binned] = [await project(lead, { deleted: true }), await project(lead), await project(lead, { deleted: true })];
+  for (const [id, name, ago] of [[gone, 'Gone', '8 days'], [live, 'Live', null], [binned, 'Binned', '1 day']] as const) {
+    await fx.client.query(`UPDATE projects SET name = $2, deleted_at = now() - $3::interval WHERE id = $1`, [id, name, ago]);
+  }
+  const old = await team(lead, [[lead, 'lead']], fx.orgId, 'An old one');
+  await team(lead, [[lead, 'lead']], fx.orgId, 'Press');
+  await fx.client.query('UPDATE teams SET is_archived = true WHERE id = $1', [old]);
+  assert.deepEqual(await told(), [{ names: ['Live', 'Binned (in the trash)'], count: 2 }, { names: ['Press', 'An old one (archived)'], count: 2 }]);
+});
+
 test('a team that is edited or archived after its lead has left does not take them back in', { skip }, async () => {
   const lead = await fx.addPerson(), next = await fx.addPerson();
   const edited = await team(lead, [[lead, 'lead'], [next, 'member']]), archived = await team(lead, [[lead, 'lead']]);
