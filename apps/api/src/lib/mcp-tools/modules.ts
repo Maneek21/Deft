@@ -363,7 +363,7 @@ async function priorEmployeeMutation(
     });
     return ended ? {
       kind: 'result',
-      result: errorResult(JSON.stringify(endedProposal(ended.id, ended.approval_status as 'rejected' | 'expired', ended.error))),
+      result: errorResult(JSON.stringify(endedProposal(ended.id, ended.approval_status as 'rejected' | 'expired'))),
     } : null;
   }
   const storedParams = existing.params && typeof existing.params === 'object'
