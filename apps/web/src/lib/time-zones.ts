@@ -56,6 +56,11 @@ export function browserZone(): string {
   return currentZoneName(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
 }
 
+/** Where a person's choice starts: at their stored zone, or at the browser's while that is still the `UTC` everybody gets at first, or no zone. */
+export function startZone(stored?: string | null): string {
+  return stored && stored !== 'UTC' && known(stored) ? currentZoneName(stored) : browserZone();
+}
+
 export const zoneLabel = (zone: string) => zone.replaceAll('_', ' ');
 
 /** A person's zone as others read it: the place, or the hours from UTC where the zone has none ("Etc/GMT+8" is eight hours behind). */

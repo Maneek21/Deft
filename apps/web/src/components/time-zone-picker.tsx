@@ -4,6 +4,8 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Check, ChevronDown } from 'lucide-react';
 import { findZones, timeZones, zoneLabel, zoneTime } from '@/lib/time-zones';
 
+const FLOATING = 'absolute inset-x-0 top-full z-20 mt-1.5 rounded-[10px] border border-[var(--outline-variant)] bg-[var(--surface-container)] shadow-[var(--shadow-card)]';
+
 /**
  * One time zone out of all of them, found by typing. A combobox over a
  * listbox: the arrow keys move, Enter picks, Escape closes and leaves the
@@ -30,6 +32,7 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
   const zones = useMemo(() => timeZones(value), [value]);
   const found = useMemo(() => (query === null ? [] : findZones(zones, query)), [zones, query]);
   const current = Math.min(active, found.length - 1);
+  const listed = open && found.length > 0;
 
   const show = () => {
     if (open || disabled) return;
@@ -66,44 +69,43 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="relative">
-        <input
-          ref={fieldRef}
-          id={id}
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          aria-activedescendant={open && found.length > 0 ? `${listId}-${current}` : undefined}
-          aria-describedby={describedBy}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled}
-          value={query ?? zoneLabel(value)}
-          placeholder={open ? 'Search for a city or region' : undefined}
-          onClick={show}
-          onChange={(event) => {
-            // The first letter typed over the closed field starts a search of its own.
-            search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
-          }}
-          onPaste={(event) => {
-            // So does pasting over it.
-            if (open) return;
-            event.preventDefault();
-            search(event.clipboardData.getData('text/plain').trim());
-          }}
-          onBlur={() => {
-            if (scrolling.current) requestAnimationFrame(() => fieldRef.current?.focus());
-            else close();
-          }}
-          onKeyDown={onKeyDown}
-          className="deft-input w-full pr-9"
-        />
-        <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--on-surface-variant)]" />
-      </div>
+    <div className="relative min-w-0">
+      <input
+        ref={fieldRef}
+        id={id}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={listed}
+        aria-controls={listed ? listId : undefined}
+        aria-activedescendant={listed ? `${listId}-${current}` : undefined}
+        aria-describedby={describedBy}
+        autoComplete="off"
+        spellCheck={false}
+        disabled={disabled}
+        value={query ?? zoneLabel(value)}
+        placeholder={open ? 'Search for a city or region' : undefined}
+        onClick={show}
+        onChange={(event) => {
+          // The first letter typed over the closed field starts a search of its own.
+          search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
+        }}
+        onPaste={(event) => {
+          // So does pasting over it.
+          if (open) return;
+          event.preventDefault();
+          search(event.clipboardData.getData('text/plain').trim());
+        }}
+        onBlur={() => {
+          if (scrolling.current) requestAnimationFrame(() => fieldRef.current?.focus());
+          else close();
+        }}
+        onKeyDown={onKeyDown}
+        className="deft-input w-full pr-9"
+      />
+      <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--on-surface-variant)]" />
+      {/* It floats over what follows: closing it must not move the button that is being pressed. */}
       {open && (found.length === 0 ? (
-        <p role="status" className="px-1 text-[13px] text-[var(--on-surface-variant)]">No time zone matches “{query}”.</p>
+        <p role="status" className={`${FLOATING} px-3 py-2 text-[13px] text-[var(--on-surface-variant)]`}>No time zone matches “{query}”.</p>
       ) : (
         <ul ref={listRef} id={listId} role="listbox" aria-label="Time zones"
           // The field keeps the keyboard, so pressing in the list does not close it. The scroll bar is the list itself: stopping that press would stop the drag.
@@ -115,7 +117,7 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
             scrolling.current = true;
             setTimeout(() => { scrolling.current = false; });
           }}
-          className="flex max-h-60 min-w-0 flex-col overflow-y-auto rounded-[10px] border border-[var(--outline-variant)] bg-[var(--surface-container)] p-1 text-[13px] text-[var(--on-surface)]">
+          className={`${FLOATING} flex max-h-60 flex-col overflow-y-auto p-1 text-[13px] text-[var(--on-surface)]`}>
           {found.map((zone, index) => (
             <li key={zone} id={`${listId}-${index}`} role="option" aria-selected={index === current} onClick={() => pick(zone)}
               className={`flex min-h-9 flex-shrink-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 pointer-coarse:min-h-11 ${index === current ? 'bg-[var(--surface-container-high)]' : 'hover:bg-[var(--surface-container-low)]'}`}>
