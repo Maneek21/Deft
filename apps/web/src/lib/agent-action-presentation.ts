@@ -2,7 +2,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
-import type { ApprovalReviewLevel, ApprovalTarget } from '@/lib/approval-action';
+import type { ApprovalReviewLevel, ApprovalTarget, RecordFacts } from '@/lib/approval-action';
 import { isRawId, shortTaskName, TASK_KEY } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 
@@ -14,8 +14,8 @@ export type AgentActionForPresentation = {
   employee_name?: string | null;
   /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
   asked?: boolean;
-  /** On a change to an app record: what its ids are called for this reader (null: not told), and the values it changes. */
-  record_facts?: { names: Record<string, string | null>; before?: Record<string, unknown> };
+  /** On a change to an app record. */
+  record_facts?: RecordFacts;
   /** The person who asked, when this reader may be told. */
   requested_by_name?: string | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;

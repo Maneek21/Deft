@@ -5,14 +5,16 @@
 // saved as theirs, under their rights at that moment. It carries the app's own
 // words and names of people only, nothing of the room it was asked in, so an
 // owner or admin reviews it without being in that room.
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { ModuleFieldKeySchema, ModuleIdSchema, ModuleKeySchema } from '@deft/shared/modules';
 import { asPseudoResult } from './agent-approval.js';
+import { mayChangeRecords, NO_RECORD_CHANGES, WHERE_TO_ALLOW_CHANGES } from './agent-document-access.js';
 import { canBeTold, changing, checkAppDateReminder, hasSameReminder, insertAppDateReminder, reminderNames, reminderSentence, type AppDateReminderInput } from './app-date-reminders.js';
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { db } from './db.js';
+import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { ModuleError } from './module-errors.js';
 import { deftyModuleActor, employeeModuleActor, humanModuleActor, requireModuleInstallationWriteAccessWithExecutor, type ModuleInstallationView } from './module-service.js';
@@ -61,9 +63,12 @@ async function findPerson(orgId: string, named: string): Promise<string> {
 /**
  * The app of a proposal, held, for an agent that may change it. Asked again in
  * the transaction that stores the proposal: an app that is switched off comes
- * before it, and nothing is stored, or after it, and closes what waits.
+ * before it, and nothing is stored, or after it, and closes what waits. An
+ * agent whose keys may not change records puts up no card: it could not be
+ * approved. Not asked on a `replay`, which puts up none. Defty has no key.
  */
-export async function holdReminderApp(tx: CoreDatabaseTransaction, moduleId: string, by: { orgId: string; userId: string; agentEmployeeId?: string | null }): Promise<ModuleInstallationView> {
+export async function holdReminderApp(tx: CoreDatabaseTransaction, moduleId: string, by: { orgId: string; userId: string; agentEmployeeId?: string | null; replay?: boolean }): Promise<ModuleInstallationView> {
+  if (by.agentEmployeeId && !by.replay && !await mayChangeRecords(tx, by.orgId, by.agentEmployeeId)) throw new ModuleError(NO_RECORD_CHANGES, 'MODULE_SCOPE_REQUIRED', 403);
   const actor = by.agentEmployeeId
     ? employeeModuleActor({ orgId: by.orgId, employeeId: by.agentEmployeeId, trustLevel: 'conservative', source: 'mcp' })
     : deftyModuleActor({ orgId: by.orgId, userId: by.userId, role: await roleOf(tx, by.orgId, by.userId) ?? 'guest' });
@@ -114,6 +119,19 @@ async function roleOf(reader: Pick<typeof db, 'select'>, orgId: string, userId: 
 
 const CHANGED = 'The app or a person’s name changed since this was proposed, so nothing was saved. Ask for the reminder again.';
 
+const AGENT_CHANGED = 'The agent that proposed this was stopped, is no longer active, or may no longer change records in apps, so nothing was saved. '
+  + `${WHERE_TO_ALLOW_CHANGES} Then ask for the reminder again.`;
+
+/** Whether the agent that made a proposal could make it now. Defty's and a person's own can always. */
+async function mayStillPropose(tx: CoreDatabaseTransaction, orgId: string, actionId: string): Promise<boolean> {
+  const [{ by } = { by: null }] = await tx.select({ by: agentActions.agent_employee_id }).from(agentActions)
+    .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
+  if (!by) return true;
+  const active = await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(eq(agentEmployees.id, by), eq(agentEmployees.org_id, orgId),
+    or(canonicalDeftyEmployeeCondition(), and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), eq(agentEmployees.unhealthy, false)))));
+  return active.length > 0 && mayChangeRecords(tx, orgId, by);
+}
+
 /**
  * Saves an approved proposal as the reminder of the owner or admin who
  * approved it, with the action's result in one transaction, so neither is
@@ -129,6 +147,7 @@ Promise<{ success: true; result: { reminder_id: string } } | { success: false; r
   const actor = humanModuleActor({ orgId, userId: approvedBy, role, source: 'rest' });
   const end = (error: string) => ({ success: false as const, result: TERMINAL_REFUSAL_RESULT, error });
   return changing(actor, { moduleId: proposal.module_id }, async (tx: CoreDatabaseTransaction, app) => {
+    if (!await mayStillPropose(tx, orgId, actionId)) return end(AGENT_CHANGED);
     try {
       await checkAppDateReminder(tx, orgId, input, app.manifest);
     } catch (error) {
@@ -150,7 +169,7 @@ Promise<{ success: true; result: { reminder_id: string } } | { success: false; r
 /** The employees' tool. The same proposal, still waiting, is not made twice. */
 export async function appReminderPropose(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   // As a change of the app's records (mcp-tools/modules.ts).
-  if (ctx.scopes !== undefined && !ctx.scopes.includes('write:modules')) return errorResult('Missing MCP scope: write:modules');
+  if (ctx.scopes !== undefined && !ctx.scopes.includes('write:modules')) return errorResult(NO_RECORD_CHANGES);
   try {
     const [employee] = await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees).where(and(eq(agentEmployees.id, ctx.employee_id),
       eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false))).limit(1);

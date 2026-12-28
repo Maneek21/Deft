@@ -447,7 +447,7 @@ test('asking Defty to write has a box and a line in plain words, and is sent lik
 });
 
 test('when the only permission an app asked for cannot be given, the page says why and offers only the way back', async () => {
-  const why = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI.';
+  const why = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI configuration.';
   const f = await openAccess({ scopes: ['offline_access'], available_scopes: ['offline_access'], mode: 'client-requested', cannot_give: why });
   try {
     await f.tab.getByText(why, { exact: true }).waitFor();

@@ -32,6 +32,7 @@ import {
   updateModuleRecord,
 } from '../module-service.js';
 import { isModuleError } from '../module-errors.js';
+import { NO_RECORD_CHANGES, WHERE_TO_ALLOW_CHANGES } from '../agent-document-access.js';
 import { asPseudoResult, endedProposal, getApprovalTier, shouldAutoExecute } from '../agent-approval.js';
 import { generateReceipt } from '../receipts.js';
 import { syncApprovalToAttention } from '../attention.js';
@@ -918,9 +919,6 @@ async function executeDirectModuleMutationLocked(
   return textResult(result);
 }
 
-const WHERE_TO_ALLOW_CHANGES = 'An owner or admin can switch on "Can change records in apps" for this agent in Deft: '
-  + 'Settings, Agent employees, the agent, Developer. The app must also be set to Read and write for agents.';
-
 async function employeeModuleOperation(
   operation: ModuleOperationName,
   args: Record<string, unknown>,
@@ -947,7 +945,7 @@ async function employeeModuleOperation(
       && ctx.scopes !== undefined
       && !ctx.scopes.includes('write:modules')
     ) {
-      return errorResult(`Missing MCP scope: write:modules. ${WHERE_TO_ALLOW_CHANGES}`);
+      return errorResult(NO_RECORD_CHANGES);
     }
     // A write may cite the chat message it answers; the citation is not part
     // of the operation input.

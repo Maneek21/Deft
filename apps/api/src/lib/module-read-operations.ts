@@ -1,5 +1,7 @@
 import type { DeftyAudience } from './defty-audience.js';
+import { mayChangeRecords } from './agent-document-access.js';
 import { remindersForAgent } from './app-date-reminders.js';
+import { db } from './db.js';
 import {
   MODULE_OPERATION_DEFINITIONS, MODULE_OPERATION_NAMES, MODULE_OPERATION_REQUEST_SCHEMAS as requests,
   MODULE_OPERATION_RESULT_SCHEMAS as results, projectModuleRecordSearch,
@@ -65,7 +67,11 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
       const request = requests.module_schema_get.parse(input);
       const schema = await getModuleSchema(actor, request.module_id);
       // An agent sees which reminders are set. People have them in the settings, which are for owners and admins.
-      const result = results.module_schema_get.parse(actor.kind === 'human' ? schema
+      // Only one that may propose a reminder needs them: in an app that agents may change, Defty, or an agent whose key may change records.
+      const proposes = (actor.kind === 'defty' || actor.kind === 'agent_employee')
+        && (await installationFor(request.module_id)).agent_access === 'write'
+        && (actor.kind === 'defty' || await mayChangeRecords(db, actor.org_id, actor.actor_id));
+      const result = results.module_schema_get.parse(!proposes ? schema
         : { ...schema, date_reminders: await remindersForAgent(actor.org_id, schema.installation_id, schema.manifest) });
       return { result, citations: [{ type: 'module', id: result.installation_id, title: result.manifest.name,
         url: `/modules/${encodeURIComponent(result.manifest.slug)}` }] };

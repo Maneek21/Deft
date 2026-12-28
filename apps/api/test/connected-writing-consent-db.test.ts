@@ -20,7 +20,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const skip = url ? false : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 const CALLBACK = 'https://letters.example/callback', VERIFIER = 'verifier-verifier-verifier';
-const OFF = /^Writing for connected apps is off in this workspace\. An owner or admin can turn it on in Settings > AI\.$/;
+const OFF = /^Writing for connected apps is off in this workspace\. An owner or admin can turn it on in Settings > AI configuration\.$/;
 const NOT_HERE = /^This is not available to you here\.$/;
 
 let app: any, house: Awaited<ReturnType<typeof createWritingWorkspace>>, provider: Awaited<ReturnType<typeof madeUpProvider>>;

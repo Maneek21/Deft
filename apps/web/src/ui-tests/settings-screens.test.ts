@@ -306,6 +306,62 @@ test('the agents page: each agent is Deft’s square with the word for its state
   assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create agent']]);
 });
 
+/** What the server tells a guest of an agent: who it is and whether it works, not how it is set up. */
+const agentToldToGuest = (id: string, name: string, extra: object = {}) => ({
+  id, user_id: `u-${id}`, name, slug: id, avatar_url: null, role: 'custom', runtime_kind: 'custom_mcp', is_active: true, created_at: '2026-12-01T00:00:00Z',
+  management: { can_manage: false }, viewer_can_use: true, unhealthy: false, certification_status: 'verified', channel_status: 'connected',
+  channel_has_error: false, last_mcp_call_at: new Date().toISOString(), pending_action_count: 0, ...extra,
+});
+
+test('the agents page says nothing in the place of what a guest is not told', async () => {
+  const page = await show('app/(app)/settings/agent-employees/page.tsx', {
+    role: 'guest', address: '/settings/agent-employees',
+    api: (_method, at) => at === '/api/agent-employees'
+      ? { body: [agentToldToGuest('a', 'Forge'), agentToldToGuest('b', 'Finch', { unhealthy: true })] } : undefined,
+  });
+  await page.until('the agents', () => page.text().includes('Finch'));
+  const row = (name: string) => page.all('a').find((element) => element.textContent.includes(name))!.textContent.replace(/\s+/g, ' ');
+  assert.match(row('Finch'), /an admin has to look at it/);
+  for (const name of ['Forge', 'Finch']) assert.doesNotMatch(row(name), /undefined|null|NaN| \/ |skill|[Tt]rust|actions/);
+});
+
+test('the workspace agent page lists an agent to a guest without a word on its triggers', async () => {
+  const open = (told: object) => show('app/(app)/settings/agent/page.tsx', {
+    role: 'guest', api: (_method, at) => at === '/api/agent-employees' ? { body: [told] } : undefined,
+  });
+  const guests = await open(agentToldToGuest('a', 'Forge'));
+  await guests.until('the agent', () => guests.text().includes('Forge'));
+  assert.doesNotMatch(guests.text(), /triggers|heartbeat|undefined/i);
+  await guests.click('Open drawer for Forge');
+  await guests.until('its panel', () => guests.text().includes('Recent turns'));
+  assert.doesNotMatch(guests.text(), /trust: |undefined/i);
+  const theirOwn = await open({ ...agentToldToGuest('a', 'Forge'), trigger_subscriptions: [] });
+  await theirOwn.until('the agent', () => theirOwn.text().includes('Forge'));
+  assert.match(theirOwn.text(), /No triggers/);
+});
+
+test('People: a guest reads which program an agent is, and that it is paused, but not how it is doing', async () => {
+  const card = async (is_active: boolean, told: object) => {
+    const forge = {
+      id: 'u-a', name: 'Forge', email: null, role: 'member', kind: 'agent', is_active: true, lifecycle_status: 'active', expertise_tags: [],
+      stats: { active_mcp_tokens: 0, active_oauth_grants: 0, assigned_tasks_open: 0, spaces: 1 },
+      agent: { id: 'a', name: 'Forge', role: 'custom', runtime_kind: 'hermes', is_active, ...told },
+    };
+    const page = await show('app/(app)/settings/members/page.tsx', {
+      role: 'guest',
+      api: (_method, at) => at === '/api/members/directory' ? { body: { members: [forge], invites: [], summary: {} } }
+        : at.startsWith('/api/members/u-a') ? { body: { member: forge, spaces: [], open_tasks: [], mcp_tokens: [], oauth_grants: [], pending_invites: [] } } : undefined,
+    });
+    await page.until('the card', () => page.text().includes('Agent employee'));
+    const title: any = page.all('div').find((element) => element.textContent.trim() === 'Agent employee');
+    return [...title.parentElement.querySelectorAll('p')].map((line: any) => line.textContent.trim());
+  };
+  assert.deepEqual(await card(true, {}), ['hermes']);
+  assert.deepEqual(await card(false, {}), ['hermes', 'Paused']);
+  const lines = await card(true, { trust_level: 'standard', certification_status: 'verified', unhealthy: false, last_mcp_call_at: null, last_heartbeat_at: null });
+  assert.deepEqual(lines.slice(0, 2), ['hermes - standard trust', 'Healthy - verified'], 'their own agent stays whole');
+});
+
 test('a provider is called by its name, not its code', async () => {
   const route = { provider: 'openai', model: 'gpt-test' };
   const cfg = {
