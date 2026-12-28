@@ -358,7 +358,7 @@ test('nothing under apps/api/src imports note-visibility', async () => {
 
 // ---------------------------------------------------------------------------
 // The new list forms over the access check plan within F3's budget
-// (document-access-planning-db.test.ts): under 24 MB private, 48 MB peak, in
+// (document-access-planning-db.test.ts): under 24 MB private, 35 MB at its peak, in
 // workspaces of 10, 50 and 200 documents. The search and retrieval forms are
 // F3's own ('search', 'retrieval').
 
@@ -430,6 +430,6 @@ test('the notes readers\' document list forms plan within budget', { skip }, asy
     .map(([name, size, growth]) => `${name} at ${size} documents ${mb(growth.anon)} / ${mb(growth.peak)}`).join('; ')}`);
   for (const [name, size, growth] of measured) {
     assert.ok(growth.anon < 24 * 1024, `${name} at ${size} documents, private memory: ${growth.anon} kB`);
-    assert.ok(growth.peak < 48 * 1024, `${name} at ${size} documents, peak: ${growth.peak} kB`);
+    assert.ok(growth.peak < 35 * 1024, `${name} at ${size} documents, peak: ${growth.peak} kB`);
   }
 });
