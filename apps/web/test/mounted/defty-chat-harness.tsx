@@ -4,6 +4,7 @@ import { useMemo, useState, type ContextType } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
 import { ChatContext } from '@/lib/chat-context';
+import { clearSessionLocalData } from '@/lib/session-local-data';
 import { SPACES } from './deft-chat-fixtures';
 
 type ChatContextValue = ContextType<typeof ChatContext>;
@@ -56,6 +57,10 @@ if (typeof window !== 'undefined') {
     root = createRoot(document.getElementById('root')!);
     root.render(<Harness />);
   }
-  // As going to another page of the app does.
-  (window as { __deftLeaveChat?: () => void }).__deftLeaveChat = () => root.unmount();
+  // As going to another page of the app does, and coming back.
+  Object.assign(window, {
+    __deftLeaveChat: () => root.unmount(),
+    __deftEndSession: () => clearSessionLocalData(),
+    __deftBackToChat: () => { root = createRoot(document.getElementById('root')!); root.render(<Harness />); },
+  });
 }

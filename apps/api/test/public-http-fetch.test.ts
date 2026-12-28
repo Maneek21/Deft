@@ -69,13 +69,18 @@ function route(req: IncomingMessage, res: ServerResponse): void {
       res.setHeader('x-path', path);
       return void res.end(ICS);
     case '/feed': return void res.end(ICS);
-    case '/gzip-then-more':
+    case '/gzip-then-more': {
+      // More after the end of the gzip data, but under the cap: past the cap the answer would depend on whether the
+      // decoder ends before the rest arrives. The body itself ends only after the fetch's own deadline.
+      bigClosedEarly = new Promise((resolve) => res.once('close', () => resolve(!res.writableFinished)));
+      res.writeHead(200, { 'content-encoding': 'gzip' });
+      res.write(gzipSync(Buffer.from(ICS)));
+      res.write(Buffer.alloc(BIG / 2));
+      const end = setTimeout(() => res.end(), 2 * opts.timeoutMs);
+      return void res.once('close', () => clearTimeout(end));
+    }
     case '/big': {
       bigClosedEarly = new Promise((resolve) => res.once('close', () => resolve(!res.writableFinished)));
-      if (path === '/gzip-then-more') {
-        res.writeHead(200, { 'content-encoding': 'gzip' });
-        res.write(gzipSync(Buffer.from(ICS)));
-      }
       const chunk = Buffer.alloc(64 * 1024);
       let sent = 0;
       const pump = (): void => {

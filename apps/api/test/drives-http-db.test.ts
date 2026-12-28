@@ -28,6 +28,7 @@ import { isDeepStrictEqual } from 'node:util';
 import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
+import { _forgetBadgeBackfillsForTest } from '../src/lib/attention.js';
 import { closeDb } from '../src/lib/db.js';
 import { driveRoleFor, documentRoleFor } from '../src/lib/document-access.js';
 import { emitDocumentUpdated, onDocumentAccessChanged, type DocumentAccessChange } from '../src/lib/document-access-events.js';
@@ -36,7 +37,7 @@ import { onDocumentEvent, type DocumentLifecycleEvent } from '../src/lib/documen
 import { ensurePersonalDrive, ensureSharedNotesDrive, ensureWorkspaceDrive, PrincipalCannotHoldAccessError } from '../src/lib/drives.js';
 import { humanAgentEmployeeUpdateState } from '../src/lib/mcp-tools/human.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
-import { dashboardRoutes } from '../src/routes/dashboard.js';
+import { attentionRoutes } from '../src/routes/attention.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { memberRoutes } from '../src/routes/members.js';
@@ -53,7 +54,7 @@ const ROUTES = [
   { path: '/api/members', app: memberRoutes },
   { path: '/api/notifications', app: notificationRoutes },
   { path: '/api/agent-employees', app: agentEmployeeRoutes },
-  { path: '/api/dashboard', app: dashboardRoutes },
+  { path: '/api/attention', app: attentionRoutes },
 ];
 let fx: DrivesFixture | undefined;
 
@@ -876,12 +877,16 @@ test('a notification naming a document follows the document (F9): shown while it
   assert.equal(after.unread, before.unread - 3, 'both document notices and the drive_member notice leave the count');
 });
 
-test('the dashboard unread count leaves out a drive notification once drive access ends', async (t) => {
+test('the Inbox badge\'s route no longer counts a drive notification once drive access ends', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member, member2 } = fx.people;
-  const drive = await createDrive(member, { name: 'Dashboard count', kind: 'private' });
+  const drive = await createDrive(member, { name: 'Badge count', kind: 'private' });
   await addMember(member, drive, { user: member2 }, 'view');
-  const unread = async () => (await call(member2, 'GET', '/api/dashboard', undefined, 200)).unread_notifications as number;
+  // The badge (apps/web use-inbox-count.ts) asks this route for Needs you; a drive shared with someone is told in Updates.
+  const unread = async () => {
+    _forgetBadgeBackfillsForTest();
+    return (await call(member2, 'GET', '/api/attention?lane=updates&limit=1&count_only=1', undefined, 200)).counts.updates.unseen as number;
+  };
   const before = await unread();
   await call(member, 'DELETE', `/api/drives/${drive}/members/${await memberRowId(drive, member2)}`, undefined, 200);
   assert.equal(await unread(), before - 1, 'the drive_member notice is no longer counted');

@@ -70,6 +70,9 @@ export type ExecutableMcpConnectionResult =
  * Resolve an MCP connection at execution time, not only at planning time.
  * This closes stale-plan and hallucinated-tool paths after a connection is
  * disabled or removed from an employee's explicit assignment list.
+ * A connection is used through the agents it is given to: without an agent it
+ * is answered like one that does not exist, also when an older action is
+ * approved. (An App's own connection goes by its id, below.)
  */
 export async function getExecutableMcpConnection(
   orgId: string,
@@ -86,7 +89,7 @@ export async function getExecutableMcpConnection(
       eq(mcpConnections.is_active, true),
     ))
     .limit(1);
-  if (!connection) {
+  if (!connection || !agentEmployeeId) {
     return {
       connection: null,
       error: `MCP connection '${connectionSlug}' is unavailable`,

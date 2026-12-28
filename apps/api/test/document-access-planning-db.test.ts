@@ -10,7 +10,7 @@
  * Each form is planned by a fresh backend (planningGrowth, JIT off as the
  * API's connections run) in workspaces of 10, 50 and 200 documents
  * (setupDrivesFixture's `documents`), after ANALYZE. Budget for each: under
- * 24 MB of private memory and under 48 MB of peak resident size. The measured
+ * 24 MB of private memory after planning and 30 MB at its peak. The measured
  * values are printed as diagnostics. Skipped where the test database does not
  * let a session read /proc/self/status (CI's does, and fails instead).
  */
@@ -64,7 +64,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const SIZES = [10, 50, 200] as const;
 const ANON_MB = 24;
-const PEAK_MB = 48;
+const PEAK_MB = 30;
 type Statement = { sql: string; params: unknown[] };
 const query = (statement: SQL): Statement => new PgDialect().sqlToQuery(statement);
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';

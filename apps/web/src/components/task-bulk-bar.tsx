@@ -8,6 +8,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
 import { statusLabel } from '@/lib/task-status-labels';
 import { askForAccess } from '@/lib/agent-access';
+import { countedTasks } from '@/lib/task-bulk-text';
 
 const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done'];
 const PRIORITIES = [
@@ -119,18 +120,18 @@ export function TaskBulkBar({ count, members, deftyUserId, labels, onStatus, onA
                 <AnchoredOverlay open={open} onClose={close} anchorRef={anchorRef} width={320} ariaLabel="More changes">
                   <FocusFirst className="space-y-3 px-3 py-1.5">
                     <BulkField label="Due date" value={due}
-                      onSet={() => change('Set due date', `Set due date to ${due}`, { due_date: due }, (changed) => `${changed} task due dates updated`)}
-                      onClear={() => change('Clear due date', 'Remove their due dates', { due_date: null }, (changed) => `${changed} task due dates cleared`)}>
+                      onSet={() => change('Set due date', `Set due date to ${due}`, { due_date: due }, (changed) => `Due date set on ${countedTasks(changed)}`)}
+                      onClear={() => change('Clear due date', 'Remove their due dates', { due_date: null }, (changed) => `Due date cleared on ${countedTasks(changed)}`)}>
                       <input type="date" aria-label="Due date" value={due} onChange={(event) => setDue(event.target.value)} className="deft-input flex-1 px-2 text-[13px]" />
                     </BulkField>
                     <BulkField label="Start date" value={start}
-                      onSet={() => change('Set start date', `Set start date to ${start}`, { start_date: start }, (changed) => `${changed} task start dates updated`)}
-                      onClear={() => change('Clear start date', 'Remove their start dates', { start_date: null }, (changed) => `${changed} task start dates cleared`)}>
+                      onSet={() => change('Set start date', `Set start date to ${start}`, { start_date: start }, (changed) => `Start date set on ${countedTasks(changed)}`)}
+                      onClear={() => change('Clear start date', 'Remove their start dates', { start_date: null }, (changed) => `Start date cleared on ${countedTasks(changed)}`)}>
                       <input type="date" aria-label="Start date" value={start} onChange={(event) => setStart(event.target.value)} className="deft-input flex-1 px-2 text-[13px]" />
                     </BulkField>
                     <BulkField label="Estimate" value={estimate}
-                      onSet={() => change('Set estimate', `Set estimate to ${estimate.trim()}`, { estimation: estimate.trim() }, (changed) => `${changed} task estimates updated`)}
-                      onClear={() => change('Clear estimate', 'Remove their estimates', { estimation: null }, (changed) => `${changed} task estimates cleared`)}>
+                      onSet={() => change('Set estimate', `Set estimate to ${estimate.trim()}`, { estimation: estimate.trim() }, (changed) => `Estimate set on ${countedTasks(changed)}`)}
+                      onClear={() => change('Clear estimate', 'Remove their estimates', { estimation: null }, (changed) => `Estimate cleared on ${countedTasks(changed)}`)}>
                       <input aria-label="Estimate" value={estimate} onChange={(event) => setEstimate(event.target.value)} placeholder="e.g. 2h" className="deft-input flex-1 px-2 text-[13px]" />
                     </BulkField>
                     {labels.length > 0 && (
@@ -142,9 +143,9 @@ export function TaskBulkBar({ count, members, deftyUserId, labels, onStatus, onA
                               <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} />
                               <span className="min-w-0 flex-1 truncate" title={label.name}>{label.name}</span>
                               <button type="button" aria-label={`Add ${label.name}`} className="deft-btn deft-btn-secondary deft-btn-sm"
-                                onClick={() => change('Add label', `Add ${label.name}`, { add_label_ids: [label.id] }, () => `${label.name} added to selected tasks`)}>Add</button>
+                                onClick={() => change('Add label', `Add ${label.name}`, { add_label_ids: [label.id] }, (changed) => `${label.name} added to ${countedTasks(changed)}`)}>Add</button>
                               <button type="button" aria-label={`Remove ${label.name}`} className="deft-btn deft-btn-ghost deft-btn-sm"
-                                onClick={() => change('Remove label', `Remove ${label.name}`, { remove_label_ids: [label.id] }, () => `${label.name} removed from selected tasks`)}>Remove</button>
+                                onClick={() => change('Remove label', `Remove ${label.name}`, { remove_label_ids: [label.id] }, (changed) => `${label.name} removed from ${countedTasks(changed)}`)}>Remove</button>
                             </div>
                           ))}
                         </div>

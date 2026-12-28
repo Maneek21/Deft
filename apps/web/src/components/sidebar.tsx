@@ -95,6 +95,7 @@ import { useToast } from './toast';
 import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { agentStatesByUser } from '@/lib/agent-state';
 import { useFadeChildrenOnChange } from '@/lib/motion';
+import { useGo } from '@/lib/use-leave-question';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
@@ -793,7 +794,7 @@ export function Sidebar({
   const { theme, toggleTheme } = useTheme();
   const { unreadCounts } = useChatContext();
   const pathname = usePathname();
-  const router = useRouter();
+  const go = useGo();
   const installedModules = useInstalledModules(Boolean(user && user.role !== 'guest'));
   const appNavigation = useAppNavigation(Boolean(user && user.role !== 'guest'));
   useModuleRealtime();
@@ -879,7 +880,7 @@ export function Sidebar({
       await saveStatus(() => accepted(next ? DO_NOT_DISTURB : NO_STATUS, api.patch('/api/users/dnd', { enabled: next })));
     } catch {
       setMobileOpen(false); // On a phone the open menu would lie over the message.
-      toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.` });
+      toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.`, once: 'own-status' });
     } finally {
       setAskedDnd(null);
     }
@@ -890,7 +891,7 @@ export function Sidebar({
       await saveStatus(() => accepted(NO_STATUS, api.delete('/api/users/status')));
     } catch {
       setMobileOpen(false);
-      toast({ tone: 'error', message: 'Your status could not be cleared. Try again.' });
+      toast({ tone: 'error', message: 'Your status could not be cleared. Try again.', once: 'own-status' });
     }
   };
 
@@ -923,7 +924,7 @@ export function Sidebar({
     {
       label: 'Appearance',
       icon: <Palette size={14} strokeWidth={1.5} />,
-      onSelect: () => { handleNav(); router.push('/settings/appearance'); },
+      onSelect: () => { handleNav(); go('/settings/appearance'); },
     },
     ...(support?.report || support?.contact_email ? [{
       label: support.report ? 'Report a problem' : 'Get help',
@@ -933,7 +934,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => { handleNav(); router.push('/settings'); },
+      onSelect: () => { handleNav(); go('/settings'); },
     },
     {
       label: 'Log out',

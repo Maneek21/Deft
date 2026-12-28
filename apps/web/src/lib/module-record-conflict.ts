@@ -1,5 +1,5 @@
 import { initialModuleRelationValues } from './module-form-relations';
-import { initialModuleRecordValues, moduleRecordPayload, type ModuleCollection, type ModuleRecord } from './modules';
+import { initialModuleRecordValues, moduleRecordPayload, type ModuleCollection, type ModuleField, type ModuleRecord } from './modules';
 
 /** A field two people changed. `choice` stays null until the person picks: nothing is overwritten for them. */
 export type ModuleRecordConflict = { key: string; mine: unknown; theirs: unknown; choice: 'mine' | 'theirs' | null };
@@ -7,6 +7,21 @@ export type ModuleRecordConflict = { key: string; mine: unknown; theirs: unknown
 /** What the edit form holds for a saved record. */
 export function moduleRecordFormValues(collection: ModuleCollection, record: ModuleRecord): Record<string, unknown> {
   return { ...initialModuleRecordValues(collection, record), ...initialModuleRelationValues(collection, record.relations) };
+}
+
+/** Chosen from a list: the order they were ticked in says nothing. The order of links is kept by the server. */
+const unordered = (field: ModuleField) => field.type === 'multi_select' || (field.type === 'member' && field.multiple);
+
+/** Whether the form holds something else than it was opened with. A choice taken back is no change. */
+export function moduleFormChanged(collection: ModuleCollection, opened: Record<string, unknown>, values: Record<string, unknown>): boolean {
+  const held = (field: ModuleField, value: unknown) => {
+    // A box that was never ticked looks like one that was unticked, and a time may still be half typed.
+    if (field.type === 'boolean') return Boolean(value);
+    if (field.type === 'datetime') return value;
+    const sent = field.type === 'relation' ? value : moduleRecordPayload({ ...collection, fields: [field] }, { [field.key]: value })[field.key];
+    return unordered(field) && Array.isArray(sent) ? [...sent].sort() : sent;
+  };
+  return collection.fields.some((field) => JSON.stringify(held(field, opened[field.key])) !== JSON.stringify(held(field, values[field.key])));
 }
 
 /**
@@ -26,14 +41,13 @@ export function mergeModuleRecordEdit(
   yours: ReadonlySet<string> = new Set(),
 ): { values: Record<string, unknown>; changed: Set<string>; conflicts: ModuleRecordConflict[]; updated: string[] } {
   const relations = new Set(collection.fields.filter((field) => field.type === 'relation').map((field) => field.key));
-  // Chosen from a list: the order they were ticked in says nothing.
-  const unordered = new Set(collection.fields.filter((field) => field.type === 'multi_select' || (field.type === 'member' && field.multiple)).map((field) => field.key));
+  const anyOrder = new Set(collection.fields.filter(unordered).map((field) => field.key));
   // As they would be sent, so that two ways to write one value are the same value.
   const comparable = (data: Record<string, unknown>, links = data) => {
     const sent = moduleRecordPayload(collection, data);
     return (key: string) => {
       const value = relations.has(key) ? links[key] ?? [] : sent[key];
-      return JSON.stringify(unordered.has(key) && Array.isArray(value) ? [...value].sort() : value);
+      return JSON.stringify(anyOrder.has(key) && Array.isArray(value) ? [...value].sort() : value);
     };
   };
   const [opened, newest] = [moduleRecordFormValues(collection, base), moduleRecordFormValues(collection, latest)];

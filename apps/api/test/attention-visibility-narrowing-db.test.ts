@@ -988,7 +988,8 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     .where(and(both, visibleAttentionCondition(people.member, scope))));
   assert.deepEqual(sorted(new Set(shown.map((row) => row.id))), sorted(new Set([capture, ...lookalikes.map((row) => row.id)])),
     'the capture and both look-alike items are shown');
-  // A change takes stored types as they are (writeAttentionWithSourceTypes): the whole gate.
+  // Stored types given as a list keep the whole gate. (A change passes no list but a scope, which keeps the whole
+  // approval rule too: writeAttentionWithSourceTypes.)
   assert.ok((await visibleIds(people.member, ['agent_action', 'agent_action:no-captures'], 'agent_action')).has(capture),
     'stored types passed as a list never narrow the gate');
 });
@@ -1101,7 +1102,7 @@ test('planning approval reads without channel events skips their ancestry and ex
   const growth = await statementPlanningGrowth(query);
   if (!growth) return t.skip('this test database does not let a session read /proc/self/status');
   t.diagnostic(`backend growth planning approval actions without events ${Math.round(growth.anon / 1024)} MB private, ${Math.round(growth.peak / 1024)} MB peak`);
-  assert.ok(growth.peak < 45 * 1024, `approvals without channel events, peak: ${growth.peak} kB`);
+  assert.ok(growth.peak < 29 * 1024, `approvals without channel events, peak: ${growth.peak} kB`);
 });
 
 test('planning an Inbox read separates approval checks from the other item rules', async (t) => {
@@ -1132,7 +1133,7 @@ test('planning an Inbox read separates approval checks from the other item rules
     if (!growth) return t.skip('this test database does not let a session read /proc/self/status');
     t.diagnostic(`backend growth planning ${name}: ${Math.round(growth.anon / 1024)} MB private, ${Math.round(growth.peak / 1024)} MB peak`);
     assert.ok(growth.anon < 32 * 1024, `${name}, private memory: ${growth.anon} kB`);
-    assert.ok(growth.peak < 56 * 1024, `${name}, peak: ${growth.peak} kB`);
+    assert.ok(growth.peak < 39 * 1024, `${name}, peak: ${growth.peak} kB`);
   }
 });
 
@@ -1145,12 +1146,13 @@ test('planning the rule for message items costs a backend a few MB, not the whol
   t.diagnostic(`backend growth planning the rule: message items ${mb(message.anon)} MB private, ${mb(message.peak)} MB peak; `
     + `whole rule ${mb(whole.anon)} MB private, ${mb(whole.peak)} MB peak`);
   assert.ok(message.anon < 16 * 1024, `message-only rule, private memory: ${message.anon} kB`);
-  assert.ok(message.peak < 48 * 1024, `message-only rule, peak: ${message.peak} kB`);
+  assert.ok(message.peak < 31 * 1024, `message-only rule, peak: ${message.peak} kB`);
 });
 
 test('planning an approval item\'s review gate costs a backend about a third of what it did', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  // Release 150 measured, on the CI image with JIT off, empty or full tables alike: approval items 79 MB
+  // Release 150 measured, on the CI image with JIT off, empty or full tables alike (these peaks count the
+  // shared pages too, 11 to 17 MB; the limits below do not): approval items 79 MB
   // private (106 MB peak), the whole rule 84 MB (113 MB), the Inbox's load of a page's approvals (the gate
   // as a filter) 38 MB, the approve and reject routes' gate as a value (viewerReviewAuthority) 38 MB.
   // Release 151: 30, 35, 23 and 22 MB.
@@ -1166,10 +1168,10 @@ test('planning an approval item\'s review gate costs a backend about a third of 
   }).from(agentActions).where(inArray(agentActions.id, actions)).toSQL()))!;
   const mb = (kb: number) => Math.round(kb / 1024);
   const measured: Array<[string, Growth, number, number]> = [
-    ['approval items', approval, 40, 64],
-    ['whole rule', whole, 48, 72],
-    ['a page\'s approvals (gate as a filter)', pageApprovals, 32, 56],
-    ['review authority (gate as a value)', reviewAuthority, 32, 56],
+    ['approval items', approval, 40, 47],
+    ['whole rule', whole, 48, 55],
+    ['a page\'s approvals (gate as a filter)', pageApprovals, 32, 40],
+    ['review authority (gate as a value)', reviewAuthority, 32, 40],
   ];
   t.diagnostic(`backend growth planning: ${measured.map(([name, growth]) => `${name} ${mb(growth.anon)} MB private, ${mb(growth.peak)} MB peak`).join('; ')}`);
   for (const [name, growth, anonMb, peakMb] of measured) {
@@ -1201,9 +1203,9 @@ test('planning a room\'s pending approvals, and an Inbox approval of a Defty act
   const deftyApproval = (await planningGrowth({ types: ['agent_action'], approvals: { employeeActions: false, captures: false } }))!;
   const mb = (kb: number) => Math.round(kb / 1024);
   const measured: Array<[string, Growth, number, number]> = [
-    ['a room with only Defty actions pending', deftyRoom, 12, 28],
-    ['a room with an outside agent\'s action pending', employeeRoom, 26, 50],
-    ['an Inbox approval of a Defty action', deftyApproval, 24, 50],
+    ['a room with only Defty actions pending', deftyRoom, 12, 17],
+    ['a room with an outside agent\'s action pending', employeeRoom, 26, 34],
+    ['an Inbox approval of a Defty action', deftyApproval, 24, 33],
   ];
   t.diagnostic(`backend growth planning: ${measured.map(([name, growth]) => `${name} ${mb(growth.anon)} MB private, ${mb(growth.peak)} MB peak`).join('; ')}`);
   for (const [name, growth, anonMb, peakMb] of measured) {
@@ -1359,7 +1361,7 @@ test('a change takes the item types under a row lock: no type change can commit 
   try {
     await other.query("SET lock_timeout = '300ms'");
     const changed = await writeAttentionWithSourceTypes(where, async (tx, types) => {
-      assert.deepEqual(types, ['task']);
+      assert.deepEqual(types.types, ['task']);
       await assert.rejects(other.query("UPDATE attention_items SET source_type='space' WHERE id=$1", [id]), /lock timeout/,
         'a concurrent type change waits for the lock');
       await other.query(`INSERT INTO attention_events(id,org_id,attention_item_id,user_id,event_type,source_event_id)
@@ -1385,7 +1387,7 @@ test('a gated change takes only the items it locked: items committed meanwhile s
     eq(attentionItems.lane, lane), eq(attentionItems.state, 'open_unseen'));
   const [space, task] = [randomUUID(), randomUUID()];
   const marked = await writeAttentionWithSourceTypes(unseen, async (tx, types, lockedIds) => {
-    assert.deepEqual(types, ['task']);
+    assert.deepEqual(types.types, ['task']);
     assert.deepEqual(lockedIds, [first]);
     // A readable space item and a task item arrive in one commit after the lock (as an upsert batch would).
     await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title)

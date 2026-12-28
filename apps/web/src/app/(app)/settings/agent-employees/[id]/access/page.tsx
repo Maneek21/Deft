@@ -61,6 +61,9 @@ type Employee = {
   access_profile?: AgentAccessProfile;
 };
 
+/** Somebody who left and a team that was archived are in no list here: they could not be unticked, and nothing would save. */
+const stillThere = (chosen: ReadonlySet<string>, list: { id: string }[]) => new Set(list.map(({ id }) => id).filter((id) => chosen.has(id)));
+
 export default function EmployeeAccessPage() {
   const params = useParams();
   const router = useRouter();
@@ -138,11 +141,13 @@ export default function EmployeeAccessPage() {
         const audienceErrors: string[] = [];
         if (teamsResult.status === 'fulfilled') {
           setTeams(teamsResult.value);
+          setSelectedTeamIds((chosen) => stillThere(chosen, teamsResult.value));
         } else {
           audienceErrors.push('Could not load teams.');
         }
         if (membersResult.status === 'fulfilled') {
           setMembers(membersResult.value);
+          setSelectedUserIds((chosen) => stillThere(chosen, membersResult.value));
         } else {
           audienceErrors.push('Could not load workspace people.');
         }

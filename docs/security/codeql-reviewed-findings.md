@@ -131,3 +131,24 @@ CodeQL run `52003850748` on `d736005b8b378fc8da007828697bd9a6ffd9e672` reported 
 | FP-032 | `apps/api/src/lib/connected-writing.ts:63` | New. A keyed mark (HMAC-SHA256, its own derived key) of the place that a workspace sends its questions to, made of a constant word, the organization id, the provider's name and its address. An address with a user name, a password or a query is refused before, and the provider's API key is left out. |
 
 The three renewed findings have the same sink, message, sources and flows as in the passing run `52002914241` on `dca3fa74cdfe13aa6b8a6333ec46e4938ffd6501`. The object that `humanContext` returns has one more line, `signal: c.req.raw.signal`. With that line taken out of the source and of the reported regions, all three earlier fingerprints come back exactly.
+
+## Reminders of apps review, 2026-12-28
+
+CodeQL 2.27.7 on `f37228a26e` reported 31 findings: 29 matched their reviews and two known ones had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-005 | `apps/api/src/lib/document-send.ts:80` | Renewed. |
+| FP-006 | `apps/api/src/lib/document-send.ts:320` | Renewed. |
+
+Both have the same sink, message and sources. The same query on `908203ba18` gives both earlier fingerprints exactly. One of the four flows has one more step, the line `user_id: userId,` of `actionValues` in `executeActionDirectLocked`: the new branch for reminders of apps reads the same values. It hands on the id of the person; the hashed inputs are unchanged.
+
+## Database lock review, 2026-12-28
+
+CodeQL run `52209647514` on `46123402b4` reported 30 findings: 29 matched their reviews and one known one had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-009 | `apps/api/src/lib/workspace-plan-import.ts:155` | Renewed. |
+
+It has the same sink, message and sources as in run `52199934551`, and three of its four flows are the same. The other flow no longer passes through `apps/api/src/lib/db.ts`, because `withDbAdvisoryLock` now runs its callback inside a nested helper. The hashed input is unchanged: the import and its preview.

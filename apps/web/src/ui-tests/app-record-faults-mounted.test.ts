@@ -441,6 +441,7 @@ for (const [what, on, role, said, after] of [
     await reload(page);
     await dialog.getByText(said).waitFor();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Leave' }).click();
     await page.getByText(after).first().waitFor();
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.getByRole('heading', { name: 'Camera for Ola' }).count(), 0);
@@ -463,6 +464,7 @@ for (const [what, on, role, said, after] of [
     await dialog.getByRole('alert').getByText(said, { exact: true }).waitFor();
     assert.equal(await dialog.locator('#module-field-title').inputValue(), 'Lens for Mia');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Leave' }).click();
     await page.getByText(after).first().waitFor();
     assert.deepEqual(errors, []);
   });

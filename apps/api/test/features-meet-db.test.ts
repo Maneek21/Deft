@@ -181,7 +181,7 @@ test('an owner\'s ordinary Codex has their schedules beside their own one, also 
     assert.equal((await web(owner, 'GET', `/agents/${agentId}/developer`)).body.employee.can_have_schedules, can);
   }
   const run = async () => {
-    await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+    await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() - interval '10 seconds' WHERE id = ${id}`);
     await runDueSchedules();
     return rows(sql`SELECT user_id FROM messages WHERE space_id = ${room}`);
   };
@@ -391,7 +391,7 @@ test('Usage counts what an agent does for a schedule or a webhook, not the work 
   const counts = async (who = owner) => ((await web(who, 'GET', '/usage')).body.agents as any[]).find((row) => row.id === agent.id)!;
   assert.equal((await counts()).last_7_days.actions, 0);
   const id = await scheduled(owner, agent, room);
-  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() - interval '10 seconds' WHERE id = ${id}`);
   await runDueSchedules();
   assert.ok((await rows(sql`SELECT 1 FROM messages WHERE space_id = ${room}`)).length > 0, 'the schedule asked');
   await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, source, params, approval_tier, approval_status)
@@ -526,7 +526,7 @@ for (const what of ['its person is removed', 'its person becomes a guest', 'its 
     const person = await ws.person('Kai', 'admin'), agent = await ws.agent('Runner', owner);
     const room = await ws.room('private', [person, owner, agent.userId]);
     const id = await scheduled(person, agent, room);
-    await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+    await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() - interval '10 seconds' WHERE id = ${id}`);
     const run: Work = async () => {
       const said = console.error;
       let failed = false;

@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { isSectionNameTooLong, MAX_SECTION_NAME, MAX_SPACE_SECTIONS, partSpaces, SPACE_SECTIONS_PATH as PATH, withChannelIn, withSectionMoved, type SpaceSection } from '@/lib/space-sections';
 import ConfirmDialog from './confirm-dialog';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 
 type Channel = { id: string; name: string };
 /** What is new in a channel, and whether it stays visible under a closed section. */
@@ -131,31 +131,38 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
   });
 
   const parted = partSpaces(spaces, sections ?? []);
-  const save = (next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
-    void change(next, send).catch((cause: unknown) => {
+  /** `what` names the change, so that the message that it was not saved goes once it is, and not with another one. */
+  const save = (what: string, next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>, failed = 'Your sections could not be saved. Try again.') => {
+    const once = `sections:${what}`;
+    void change(next, send).then(() => {
+      withdrawToast(once);
+      // Whatever was not saved of a section goes with it.
+      if (what.startsWith('delete:')) withdrawToast(`sections:open:${what.slice('delete:'.length)}`);
+    }, (cause: unknown) => {
       setSaid('');
       onFailed?.();
-      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.' });
+      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : failed, once });
     });
   };
   const move = (channel: Channel, sectionId: string | null) => {
     const from = sections?.find((section) => section.space_ids.includes(channel.id))?.id ?? null;
     if (from === sectionId) return;
     setSaid(`${channel.name} moved to ${sections?.find((section) => section.id === sectionId)?.name ?? 'Spaces'}`);
-    save((now) => withChannelIn(now, channel.id, sectionId), () => api.put(`${PATH}/channels/${encodeURIComponent(channel.id)}`, { section_id: sectionId }));
+    save(`of:${channel.id}`, (now) => withChannelIn(now, channel.id, sectionId), () => api.put(`${PATH}/channels/${encodeURIComponent(channel.id)}`, { section_id: sectionId }));
   };
-  const update = (sectionId: string, fields: { is_open: boolean }) => save(
-    (now) => now.map((section) => (section.id === sectionId ? { ...section, ...fields } : section)), () => api.patch(`${PATH}/${sectionId}`, fields));
+  const update = (sectionId: string, fields: { is_open: boolean }) => save(`open:${sectionId}`,
+    (now) => now.map((section) => (section.id === sectionId ? { ...section, ...fields } : section)), () => api.patch(`${PATH}/${sectionId}`, fields),
+    `The section “${sections?.find((section) => section.id === sectionId)?.name ?? ''}” could not be ${fields.is_open ? 'opened' : 'closed'}. Try again.`);
   const moveSection = (section: SpaceSection, by: -1 | 1) => {
     const ids = withSectionMoved(sections ?? [], section.id, by).map((one) => one.id);
     setSaid(`${section.name} moved ${by < 0 ? 'up' : 'down'}`);
-    save((now) => withSectionMoved(now, section.id, by), () => api.put(`${PATH}/order`, { ids }));
+    save('order', (now) => withSectionMoved(now, section.id, by), () => api.put(`${PATH}/order`, { ids }));
   };
   const remove = (section: SpaceSection) => {
     setDeleting(null);
     focusNext.current = ['new'];
     setSaid(`${section.name} deleted`);
-    save((now) => now.filter((one) => one.id !== section.id), () => api.delete(`${PATH}/${section.id}`));
+    save(`delete:${section.id}`, (now) => now.filter((one) => one.id !== section.id), () => api.delete(`${PATH}/${section.id}`));
   };
   const saveName = async (name: string) => {
     if (nameDialog?.rename) {

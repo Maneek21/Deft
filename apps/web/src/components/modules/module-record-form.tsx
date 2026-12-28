@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
-import { AppDialog } from '@/components/overlay-primitives';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { AppDialog, getFocusable } from '@/components/overlay-primitives';
 import { useModuleMembers } from '@/hooks/use-modules';
 import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
 import { ModuleRelationInput } from './module-relation-input';
 import { initialModuleRelationValues, moduleFormRelationPatch } from '@/lib/module-form-relations';
-import { mergeModuleRecordEdit, type ModuleRecordConflict } from '@/lib/module-record-conflict';
+import { mergeModuleRecordEdit, moduleFormChanged, moduleRecordFormValues, type ModuleRecordConflict } from '@/lib/module-record-conflict';
+import { useLeaveQuestion } from '@/lib/use-leave-question';
 import {
   diffModuleRecordUpdate,
   formatModuleFieldValue,
@@ -56,6 +58,8 @@ export function ModuleRecordFormDialog({
     [collection, record, initialRelations, initialData],
   );
   const [values, setValues] = useState<Record<string, unknown>>(initialValues);
+  /** What the form holds when nothing is changed: as it was opened, or as somebody else saved it since. */
+  const [unchanged, setUnchanged] = useState(initialValues);
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -71,15 +75,31 @@ export function ModuleRecordFormDialog({
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
   const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
   const heldReason = useModulePageHold(open);
+  const formRef = useRef<HTMLFormElement>(null);
+  // A number or a date that is only half typed ("-", a day without its month) has no value yet, but is not nothing.
+  const [halfTyped, setHalfTyped] = useState(false);
+  const lookForHalfTyped = () => setHalfTyped([...(formRef.current?.querySelectorAll('input') ?? [])].some((input) => input.validity.badInput));
+  // Also when the form closes, or takes over a value from somebody else.
+  useEffect(lookForHalfTyped, [open, values]);
+  // Yours, or not chosen yet: still to be saved, also where the form shows the same text for both.
+  const asks = open && (halfTyped || moduleFormChanged(collection, unchanged, values) || conflicts.some((conflict) => conflict.choice !== 'theirs'));
+  // What happens after the form is closed: nothing more, or the way out that was taken (a link, Back).
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const letLeave = useLeaveQuestion(asks, useCallback((next: () => void) => setLeaving(() => next), []), 'record');
+  const handleClose = () => { if (asks) setLeaving(() => () => undefined); else onClose(); };
+  const lastField = useRef<HTMLElement>(null);
+  // How often the form was left: the answer to a save from before is not about what is open now.
+  const timesLeft = useRef(0);
   // What is in the form at this moment, for an answer that comes back while the person types on.
-  const typedRef = useRef({ values, changedFields, conflicts });
-  typedRef.current = { values, changedFields, conflicts };
+  const typedRef = useRef({ values, changedFields, conflicts, questioned: false });
+  typedRef.current = { values, changedFields, conflicts, questioned: asks && leaving !== null };
   const wasOpenRef = useRef(false);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setValues(initialValues);
+      setUnchanged(initialValues);
       setErrors({});
       setSubmitError(null);
       setSettled([]);
@@ -94,9 +114,13 @@ export function ModuleRecordFormDialog({
     wasOpenRef.current = open;
   }, [initialValues, open]);
 
+  // Saved while the question was open, by this person or with the same values by somebody else: nothing is left to ask.
+  useEffect(() => { if (!asks) setLeaving(null); }, [asks]);
+
   useEffect(() => {
     if (!submitError && !mergeNotice) return;
-    submitErrorRef.current?.focus();
+    // Not from behind the question.
+    if (!typedRef.current.questioned) submitErrorRef.current?.focus();
     submitErrorRef.current?.scrollIntoView({ block: 'nearest' });
   }, [submitError, mergeNotice]);
 
@@ -150,14 +174,16 @@ export function ModuleRecordFormDialog({
   };
 
   /** Somebody else saved first: bring the form up to their version, without losing or overwriting anything. */
-  const takeNewest = async (from: ModuleRecord, reload: () => Promise<ModuleRecord>) => {
+  const takeNewest = async (from: ModuleRecord, reload: () => Promise<ModuleRecord>, left: () => boolean) => {
     let latest: ModuleRecord;
     try {
       latest = await reload();
     } catch (error) {
+      if (left()) return;
       setSubmitError(`Someone else changed this record, and the newest version could not be loaded. What you typed is still here. ${error instanceof Error ? error.message : ''}`.trim());
       return;
     }
+    if (left()) return;
     const typed = typedRef.current;
     const yours = new Set(typed.conflicts.filter((conflict) => conflict.choice === 'mine').map((conflict) => conflict.key));
     const merged = mergeModuleRecordEdit(collection, from, latest, typed.values, typed.changedFields, yours);
@@ -165,6 +191,7 @@ export function ModuleRecordFormDialog({
     const labels = (keys: string[]) => fields.filter((field) => keys.includes(field.key)).map((field) => field.label).join(', ');
     const updated = labels(merged.updated);
     setValues(merged.values);
+    setUnchanged(moduleRecordFormValues(collection, latest));
     setChangedFields(merged.changed);
     setConflicts(merged.conflicts);
     setNewest(latest);
@@ -205,12 +232,15 @@ export function ModuleRecordFormDialog({
     setSubmitError(null);
     setSettled([]);
     setMergeNotice(null);
+    const before = timesLeft.current;
+    const left = () => timesLeft.current !== before;
     try {
       await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations, base ?? undefined);
-      onClose();
+      if (!left()) onClose();
     } catch (error) {
+      if (left()) return;
       if (base && onReload && error instanceof ModuleRequestError && error.code === 'MODULE_REVISION_CONFLICT') {
-        await takeNewest(base, onReload);
+        await takeNewest(base, onReload, left);
         return;
       }
       if (error instanceof ModuleRequestError) {
@@ -219,7 +249,7 @@ export function ModuleRecordFormDialog({
       }
       setSubmitError(error instanceof Error ? error.message : 'Unable to save this record.');
     } finally {
-      setBusy(false);
+      if (!left()) setBusy(false);
     }
   };
 
@@ -280,10 +310,10 @@ export function ModuleRecordFormDialog({
 
   const shownError = submitError?.split('\n').filter((line) => !settled.includes(line)).join('\n');
   const title = record ? `Edit ${collection.singularName}` : `New ${collection.singularName}`;
-  return (
+  return (<>
     <AppDialog
       open={open}
-      onClose={busy ? () => {} : onClose}
+      onClose={busy ? () => {} : handleClose}
       title={title}
       description={record ? `Update this ${collection.singularName.toLowerCase()}.` : `Create a new record in ${collection.name}.`}
       width={620}
@@ -291,7 +321,7 @@ export function ModuleRecordFormDialog({
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             disabled={busy}
             className="deft-btn deft-btn-secondary"
           >
@@ -309,7 +339,9 @@ export function ModuleRecordFormDialog({
         </div>
       }
     >
-      <form id="module-record-form" className="space-y-4" onSubmit={handleSubmit}>
+      <form ref={formRef} id="module-record-form" className="space-y-4" onSubmit={handleSubmit} onFocus={(event) => { lastField.current = event.target; }}
+        // A half typed date sends no input event, so the keys and leaving the field count too.
+        onInput={lookForHalfTyped} onKeyUp={lookForHalfTyped} onBlur={lookForHalfTyped}>
         {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
         {(shownError || mergeNotice) && (
           <div
@@ -344,7 +376,25 @@ export function ModuleRecordFormDialog({
         )}
       </form>
     </AppDialog>
-  );
+    {open && leaving && (
+      <ConfirmDialog
+        title="Leave without saving?"
+        message={busy ? `This ${collection.singularName.toLowerCase()} is still being saved. If that fails after you leave, what you filled in is lost.`
+          : record ? `Your changes to this ${collection.singularName.toLowerCase()} will be lost.` : `What you filled in for this ${collection.singularName.toLowerCase()} will be lost.`}
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        danger
+        onConfirm={() => { timesLeft.current += 1; setBusy(false); letLeave(); onClose(); leaving(); }}
+        // Back to the field, also after a press beside the window, which takes the cursor out of it.
+        // Is that field gone (a link that was removed) or not to be used now, then to the first one that can be.
+        onCancel={() => {
+          setLeaving(null);
+          lastField.current?.focus();
+          if (document.activeElement !== lastField.current) getFocusable(formRef.current).find((control) => !control.matches(':disabled'))?.focus();
+        }}
+      />
+    )}
+  </>);
 }
 
 function createIntentKey(): string {
