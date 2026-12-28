@@ -20,7 +20,8 @@ async function fixture(staged = false, taskParent = false) {
   const org = randomUUID(), owner = randomUUID(), reader = randomUUID(), space = randomUUID(), message = randomUUID(), file = randomUUID();
   await db.insert(s.orgs).values({ id: org, slug: org, name: 'Native File metadata fixture' });
   await db.insert(s.users).values([owner, reader].map(id => ({ id, name: 'Synthetic human', email: `${id}@example.test` })));
-  await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: 'guest' }]);
+  // Watching a task never admits a guest, so the watcher is a member: the watch alone opens the restricted task.
+  await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: taskParent ? 'member' : 'guest' }]);
   await db.insert(s.spaces).values({ id: space, org_id: org, name: 'Private File parent', type: 'private', created_by: owner });
   await db.insert(s.spaceMembers).values([owner, reader].map(user_id => ({ space_id: space, user_id })));
   await db.insert(s.messages).values({ id: message, org_id: org, space_id: space, user_id: owner, content: 'Synthetic parent' });
@@ -56,7 +57,7 @@ async function heldParentResult(run: () => Promise<Response>, change: () => Prom
     const result = await (original as Function).apply(pool, args);
     const query = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text ?? '';
     const parentQuery = task ? query.includes('from "tasks"') && query.includes('inner join "projects"')
-      : query.includes('from "messages"') && query.includes('inner join "space_members"');
+      : query.includes('from "messages"') && query.includes('left join "space_members"');
     if (!held && query.startsWith('select ') && parentQuery) {
       held = true; entered(); await released;
     }
@@ -83,6 +84,7 @@ test('Native File metadata denies a supported parent withdrawal while the actual
 
 test('Native File metadata honors Task watcher withdrawal after the actual visibility result waits', { skip: !safe }, async () => {
   const h = await fixture(false, true);
+  assert.equal((await (await h.get()).json() as { state: string }).state, 'available');
   const response = await heldParentResult(h.get, async () => {
     const removed = await h.app.request(`/api/tasks/${h.task}/watch`, { method: 'DELETE', headers: { Authorization: `Bearer ${h.readerWeb.accessToken}` } });
     assert.equal(removed.status, 200);

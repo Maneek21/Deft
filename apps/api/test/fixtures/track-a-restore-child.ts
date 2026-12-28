@@ -1,3 +1,5 @@
+// The host no longer loads the reviewed sandbox email interface itself; the bootstrap that made this automation had it.
+import '@deft/app-kit/examples/email/register';
 import { mcpClientManager } from '@deft/mcp';
 import { appRuns } from '@deft/db/schema';
 import { and, eq } from 'drizzle-orm';
