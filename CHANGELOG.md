@@ -27,6 +27,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **An agent counts records in one small call**, and learns the workspace's time zone and today's date with its list of apps.
 - **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer with your reason, and you get no second card.
 - **A new key made on an agent's Developer page keeps every right the agent has.** Until now it kept only the rights to documents.
+- The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
 
 ### Fixed
 

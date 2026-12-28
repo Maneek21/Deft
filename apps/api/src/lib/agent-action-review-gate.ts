@@ -156,10 +156,13 @@ function reviewGateSql(
 ): SQL {
   const reader = sql.raw('gate_reader.user_id');
   const bound = knownRequester ?? boundRequester('gate_requester');
+  // A reviewer is an active owner, admin or member of the workspace, so the
+  // checks beside that one do not look up the reader's role again. Each check
+  // answers for the reader alone as before once the first one holds.
   const reviews = and(
     actionReviewerSql(reader, undefined, bound.id, bound.personalOwner),
-    scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, bound, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
+    scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }, { planOnce: true, activeNonGuest: true }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, bound, noChannelEvents: scope.noChannelEvents, purpose, reviewer: true }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [
