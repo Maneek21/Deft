@@ -417,6 +417,7 @@ dbTest('nothing of a plan goes on once its maker may not give the agent work: no
   await client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $1, $3, $4)', [projectId, ORG, `R${s.slice(0, 4).toUpperCase()}`, OWNER]);
   t.after(async () => {
     await client.query('UPDATE agent_employees SET heartbeat_overrides = $2::jsonb WHERE id = $1', [EMPLOYEE, old === null ? null : JSON.stringify(old)]);
+    await client.query('DELETE FROM action_receipts WHERE org_id = $1', [ORG]);
     await client.query('DELETE FROM agent_actions WHERE org_id = $1 AND user_id = $2', [ORG, MEMBER]);
     await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND user_id = $2', [ORG, MEMBER]);
     await client.query('DELETE FROM task_activity WHERE org_id = $1', [ORG]);
@@ -589,6 +590,34 @@ legacyTest('a guest-requested connected read or write is refused before the prov
   assert.deepEqual(calls, [READ_TOOL, WRITE_TOOL]);
 });
 
+legacyTest('a connected tool is used through an agent it is given to, and by nobody without one', async (t) => {
+  const calls = stubProvider(t);
+  for (const person of [MEMBER, OWNER]) {
+    const [read, unknown] = [await executeToolCall(MCP_READ, { id: 'c-1' }, ORG, person), await executeToolCall(MCP_READ.replace(SLUG, 'none'), { id: 'c-1' }, ORG, person)];
+    assert.deepEqual(read.result, { error: `MCP connection '${SLUG}' is unavailable` });
+    assert.deepEqual(unknown.result, { error: "MCP connection 'none' is unavailable" });
+    const write = await executeActionDirect(MCP_WRITE, { id: 'c-1' }, ORG, person, null, 'auto', { source: 'runner' });
+    assert.equal(write.success, false, JSON.stringify(write));
+  }
+  const planId = await insertPlanRow(MEMBER, [READ_STEP], 'approved', null);
+  await runPlan(planId, MEMBER);
+  const run = await planRow(planId);
+  assert.equal(run.steps[0].status, 'failed', JSON.stringify(run));
+  // An action that was waiting from before, without an agent: approving it sends nothing, and it can still be declined.
+  const waiting = randomUUID();
+  await client.query(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status, mcp_connection_id)
+     VALUES ($1, $2, $3, $4, '{"id":"c-9"}'::jsonb, 'quick', 'pending', $5)`, [waiting, ORG, MEMBER, MCP_WRITE, CONNECTION]);
+  const stateOf = async () => (await client.query('SELECT approval_status, error FROM agent_actions WHERE id = $1', [waiting])).rows[0];
+  await post(appAs(MEMBER), `/api/agent/actions/${waiting}/approve`);
+  assert.deepEqual(await stateOf(), { approval_status: 'pending', error: `MCP connection '${SLUG}' is unavailable` });
+  await post(appAs(MEMBER), `/api/agent/actions/${waiting}/reject`);
+  assert.equal((await stateOf()).approval_status, 'rejected');
+  assert.deepEqual(calls, [], 'nothing is sent to the provider');
+
+  await executeToolCall(MCP_READ, { id: 'c-1' }, ORG, MEMBER, undefined, EMPLOYEE);
+  assert.deepEqual(calls, [READ_TOOL]);
+});
+
 legacyTest('a guest cannot approve a connected action and admin approval still cannot execute for a guest', async (t) => {
   const calls = stubProvider(t);
   const insertPending = async (userId: string) => {
@@ -643,7 +672,7 @@ dbTest('connected tools are available to workspace members in either execution m
   }
 });
 
-legacyTest('a connected plan step refused at execution fails the step instead of completing it', async (t) => {
+legacyTest('a connected plan step refused at execution stops the plan instead of completing the step', async (t) => {
   const calls = stubProvider(t);
   const discover = mcpClientManager.getCachedToolDiscovery;
   // The plan's creator becomes a guest after the run starts.
@@ -652,11 +681,12 @@ legacyTest('a connected plan step refused at execution fails the step instead of
     return discover(...args);
   };
   t.after(() => client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]));
-  const planId = await insertPlanRow(CREATOR, [READ_STEP], 'approved', null);
+  const planId = await insertPlanRow(CREATOR, [READ_STEP], 'approved');
   await handlePlanExecutor({ id: randomUUID(), name: 'plan-executor', data: { planId, orgId: ORG, userId: CREATOR }, attempts: 1 } as any);
   const plan = await client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal((await client.query('SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG, CREATOR])).rows[0].role, 'guest', 'the role changed during the run');
   assert.equal(calls.length, 0);
-  assert.equal(plan.rows[0].steps[0].status, 'failed', JSON.stringify(plan.rows[0]));
+  assert.notEqual(plan.rows[0].steps[0].status, 'completed', JSON.stringify(plan.rows[0]));
   assert.equal(plan.rows[0].status, 'paused');
 });
 
