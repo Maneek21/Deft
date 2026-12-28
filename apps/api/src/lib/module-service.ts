@@ -580,9 +580,10 @@ export async function requireModuleInstallationWriteAccessWithExecutor(
   executor: ModuleDbExecutor,
   actorValue: ModuleActor,
   identifier: { slug?: string; moduleId?: string; installationId?: string },
+  options?: { allowDisabledForAdmin?: boolean },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
-  const row = await findInstallation(executor, actor, identifier, 'write', { lock: true });
+  const row = await findInstallation(executor, actor, identifier, 'write', { ...options, lock: true });
   const owners = await owningAppsByModuleInstallation(executor, actor.org_id, [row.installation.id]);
   return toInstallationView(
     row,

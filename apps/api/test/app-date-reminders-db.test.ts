@@ -278,6 +278,26 @@ test('an app that is off says nothing, and what it said before is no longer show
   }
 });
 
+test('the reminders of an app that is off are listed and can be deleted, without a name of a record', opts, async () => {
+  await record('Acme', { renews_on: new Date().toISOString().slice(0, 10), owner: fx.people.member });
+  const { id } = await remind();
+  const base = '/api/modules/vendors/date-reminders';
+  const read = async (person: string) => { const answer = await fx.request(person, 'GET', base); return { status: answer.status, text: await answer.text() }; };
+  assert.match((await read(fx.people.admin)).text, /Acme/);
+  await updateModuleInstallation(actor(), 'vendors', { enabled: false });
+  for (const person of [fx.people.owner, fx.people.admin]) {
+    const { status, text } = await read(person);
+    assert.deepEqual([status, text.includes(id), text.includes('Acme')], [200, true, false]);
+  }
+  const preview = await (await fx.request(fx.people.admin, 'POST', `${base}/preview`, input())).json();
+  assert.deepEqual(preview, { names_now: { count: 0, told: 0, names: [] } });
+  assert.ok((await fx.request(fx.people.member, 'DELETE', `${base}/${id}`)).status >= 400);
+  assert.ok((await fx.request(fx.people.admin, 'PATCH', `${base}/${id}`, { is_on: false })).status >= 400, 'nothing else changes while it is off');
+  const gone = await fx.request(fx.people.admin, 'DELETE', `${base}/${id}`);
+  assert.ok(gone.status < 300, await gone.text());
+  assert.equal((await q('SELECT 1 FROM app_date_reminders WHERE id = $1', [id])).length, 0);
+});
+
 test('the log of an app tells owners and admins of its reminders and of files made of its lists, and members the rest', opts, async () => {
   await record('Acme', { renews_on: march(17) });
   const { id } = await remind();
