@@ -16,10 +16,10 @@ async function agentRow(orgId: string, agentEmployeeId: string) {
   return employee;
 }
 
-/** Whether this person may give the agent work (Settings, Agents, Access). Defty works for everyone. */
+/** Whether this person may give the agent work (Settings, Agents, Access). Defty works for everyone, and an agent may plan its own work. */
 export async function personMayGiveAgentWork(orgId: string, personId: string, agentEmployeeId: string): Promise<boolean> {
   const employee = await agentRow(orgId, agentEmployeeId);
-  return Boolean(employee && (employee.defty || await canActorInvokeEmployee(orgId, employee, personId)));
+  return Boolean(employee && (employee.defty || employee.user_id === personId || await canActorInvokeEmployee(orgId, employee, personId)));
 }
 
 /**
