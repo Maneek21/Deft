@@ -1211,6 +1211,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Only the newest search fills the list or ends the searching.
+  const depSearch = useRef(0);
   const loadTaskRef = useRef<(background?: boolean) => Promise<boolean>>(async () => false);
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
@@ -1397,6 +1399,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setReferences([]);
     setModuleReferenceCount(null);
     setActivity([]);
+    setTaskTags([]);
   }, [taskId]);
 
   // In the background a part that is shown stays as it is until the answer is there, also when it fails. A read that a
@@ -1500,15 +1503,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [taskId]);
 
   // Load tags for this task
-  const loadTaskTags = useCallback(async () => {
+  const loadTaskTags = useCallback(async (isActive: () => boolean) => {
     const res = await api.get(`/api/tags/entity/task/${taskId}`);
     if (res.ok) {
-      setTaskTags(await res.json());
+      const tags = await res.json();
+      if (isActive()) setTaskTags(tags);
     }
   }, [taskId]);
 
   useEffect(() => {
-    loadTaskTags();
+    let active = true;
+    loadTaskTags(() => active);
+    return () => { active = false; };
   }, [loadTaskTags]);
 
   // Load attachments
@@ -1711,10 +1717,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   // Dependency handlers
   const handleDepSearch = (query: string) => {
+    const search = ++depSearch.current;
     setDepSearchQuery(query);
     clearTimeout(depSearchDebounce.current);
     if (query.trim().length < 2) {
       setDepSearchResults([]);
+      setSearchingDeps(false);
       return;
     }
     depSearchDebounce.current = setTimeout(async () => {
@@ -1722,6 +1730,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(query.trim())}`);
       if (res.ok) {
         const results: SearchResult[] = await res.json();
+        if (search !== depSearch.current) return;
         // Filter out current task and already-linked tasks
         const existingIds = new Set([
           ...dependencies.blocks.map((d) => d.task_id),
@@ -1731,9 +1740,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         ]);
         setDepSearchResults(results.filter((r) => !existingIds.has(r.id)));
       }
-      setSearchingDeps(false);
+      if (search === depSearch.current) setSearchingDeps(false);
     }, 300);
   };
+  // Another task: a search for the last one ends, and its words go with it.
+  useEffect(() => { handleDepSearch(''); }, [taskId]);
 
   const handleAddDependency = async (targetTaskId: string) => {
     const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/dependencies`, {
@@ -1742,8 +1753,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     }));
     if (answer.ok) {
       setAddingDependency(false);
-      setDepSearchQuery('');
-      setDepSearchResults([]);
+      handleDepSearch('');
       loadDependencies();
     } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: 'dependency' });
   };
@@ -2938,8 +2948,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       if (e.key === 'Escape') {
                         e.stopPropagation();
                         setAddingDependency(false);
-                        setDepSearchQuery('');
-                        setDepSearchResults([]);
+                        handleDepSearch('');
                       }
                     }}
                     aria-label="Search tasks by title or ID"
@@ -2974,7 +2983,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 )}
 
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={() => { setAddingDependency(false); setDepSearchQuery(''); setDepSearchResults([]); }} className="deft-btn deft-btn-ghost deft-btn-sm">
+                  <button type="button" onClick={() => { setAddingDependency(false); handleDepSearch(''); }} className="deft-btn deft-btn-ghost deft-btn-sm">
                     Cancel
                   </button>
                 </div>

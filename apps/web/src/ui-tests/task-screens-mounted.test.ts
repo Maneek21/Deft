@@ -6640,3 +6640,126 @@ test('a table cell that is given the value it has already says nothing of a fail
   assert.equal(await page.getByLabel('Priority for Saddle stitch and trim').first().inputValue(), 'p0');
   assert.equal(await page.locator('[data-toast]').count(), 0);
 });
+
+/** Opens the search for a dependency on the first task; every search waits until `answer` lets it go, by its words. */
+async function depSearch(t: any) {
+  const { page, errors } = await open(t, { at: `${AT_T4}#dependencies`, answers: {
+    'GET /api/tasks/t4/dependencies': { blocks: [], relates_to: [], blocked_by: [{ relationship_id: 'd1', task_id: 't3', number: 3, title: 'Print run on Press 2', status: 'todo', priority: 'p1', assignee_name: null, project_prefix: 'FEST' }] },
+  } });
+  await panelOf(page).getByRole('button', { name: 'Remove FEST-3' }).waitFor({ state: 'attached' });
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__searches = {};
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      const words = new URL(full, 'http://x').searchParams.get('q');
+      if (bare !== '/api/tasks/search' || !words || words.startsWith('FEST-')) return before(method, bare, full);
+      return new Promise((resolve) => {
+        w.__searches[words] = () => resolve({ body: [{ id: `found-${words}`, number: 90, title: `Found by ${words}`, status: 'todo', priority: 'p2', project_prefix: 'FEST' }] });
+      });
+    };
+  });
+  await panelOf(page).getByRole('button', { name: 'Add', exact: true }).click();
+  const field = panelOf(page).getByRole('textbox', { name: 'Search tasks by title or ID' });
+  return {
+    page, errors, field,
+    type: async (words: string) => { await field.fill(words); await page.waitForFunction((one: string) => (window as any).__searches[one], words); },
+    answer: (words: string) => page.evaluate((one: string) => (window as any).__searches[one](), words),
+    found: (words: string) => panelOf(page).getByRole('button', { name: new RegExp(`Found by ${words}`) }),
+    searching: panelOf(page).getByRole('status', { name: 'Searching' }),
+  };
+}
+
+test('the search for a dependency shows what the newest words found, and searches until then', async (t) => {
+  const { page, errors, type, answer, found, searching } = await depSearch(t);
+  await type('press');
+  await type('paper');
+  await answer('press');
+  await page.waitForTimeout(200);
+  assert.deepEqual([await found('press').count(), await searching.count()], [0, 1]);
+  await answer('paper');
+  await found('paper').waitFor();
+  await searching.waitFor({ state: 'detached' });
+  // The other way round: the newest is there first.
+  await type('proof');
+  await type('stock');
+  await answer('stock');
+  await found('stock').waitFor();
+  await answer('proof');
+  await page.waitForTimeout(200);
+  assert.deepEqual([await found('stock').count(), await found('proof').count(), await searching.count()], [1, 0, 0]);
+  assert.deepEqual(errors, []);
+});
+
+for (const end of ['cleared', 'closed', 'left for another task'] as const) {
+  test(`a search for a dependency that was ${end} finds nothing any more`, async (t) => {
+    const { page, errors, field, type, answer, found, searching } = await depSearch(t);
+    const panel = panelOf(page);
+    await type('press');
+    await searching.waitFor();
+    if (end === 'cleared') await field.fill('');
+    else if (end === 'closed') {
+      await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    } else {
+      await panel.getByRole('button', { name: 'Print run on Press 2', exact: true }).click();
+      await heading(page, 'Print run on Press 2').waitFor();
+      await field.waitFor();
+    }
+    await searching.waitFor({ state: 'detached' });
+    await answer('press');
+    await page.waitForTimeout(200);
+    assert.equal(await found('press').count(), 0);
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await panel.getByText('No matching tasks found').count(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('the tags of a task are never those of the task before', async (t) => {
+  const tag = (name: string) => [{ id: name, name, color: '#111111' }];
+  const { page, errors } = await open(t, { at: AT_T4, answers: { 'GET /api/tags/entity/task/t4': tag('stitched'), 'GET /api/tags/entity/task/t3': tag('printed') } });
+  const panel = panelOf(page);
+  const has = (name: string) => panel.getByRole('button', { name: `Remove ${name}` });
+  await has('stitched').waitFor();
+  // Those of the next task are on their way: the ones before are gone.
+  await hold(page, 'GET /api/tags/entity/task/t3');
+  await card(page, 't3').click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await panel.getByRole('button', { name: 'Tag', exact: true }).waitFor();
+  assert.equal(await has('stitched').count(), 0);
+  await letGo(page);
+  await has('printed').waitFor();
+  // Those of the first task, read again, arrive after the second is open again.
+  await hold(page, 'GET /api/tags/entity/task/t4');
+  await card(page, 't4').click();
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await card(page, 't3').click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await has('printed').waitFor();
+  await letGo(page);
+  await page.waitForTimeout(200);
+  assert.deepEqual([await has('printed').count(), await has('stitched').count()], [1, 0]);
+  assert.deepEqual(errors, []);
+});
+
+test('the weekly figure beside a project is never that of the project before', async (t) => {
+  const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
+  const { page, errors } = await open(t, { projects: [PROJECT, beacon], held: 'GET /api/projects/p1/velocity', answers: { 'GET /api/projects/p1/velocity': { average: 4 }, 'GET /api/projects/p2/velocity': { average: 9 } } });
+  const weekly = page.getByTitle('Finished in a usual week');
+  const project = (name: string) => page.getByRole('heading', { level: 1 }).getByText(name).waitFor();
+  await project(PROJECT.name);
+  await goTo(page, '/tasks?project=p2&view=board');
+  await project('Beacon');
+  await weekly.getByText('~9 tasks/week').waitFor();
+  await letGo(page);
+  await page.waitForTimeout(200);
+  assert.equal(await weekly.innerText(), ', ~9 tasks/week');
+  // While the figure of the next project is on its way there is none.
+  await hold(page, 'GET /api/projects/p1/velocity');
+  await goTo(page, '/tasks?project=p1&view=board');
+  await project(PROJECT.name);
+  assert.equal(await weekly.count(), 0);
+  await letGo(page);
+  await weekly.getByText('~4 tasks/week').waitFor();
+  assert.deepEqual(errors, []);
+});

@@ -392,3 +392,39 @@ test('an event deleted in the month before: what is read after it is the month t
   assert.equal(await shows(page, 'May market'), 1);
   await done();
 });
+
+test('the briefs of the month before, late, do not take the place of those shown', async () => {
+  const { page, done } = await calendar('view=month&date=2026-04-01', { events: [APRIL] });
+  const reads = await holdReads(page);
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__briefs = {};
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/calendar/briefs'
+      ? new Promise((resolve) => {
+        const id = new URL(full, 'http://x').searchParams.get('event_ids')!;
+        w.__briefs[id] = () => resolve({ body: { briefs: [{ id, event_id: id, brief_text: `Read for ${id}`, created_at: '2026-03-20T12:00:00Z' }] } });
+      }) : before(method, bare, full));
+  });
+  const asked = (id: string) => page.waitForFunction((one: string) => (window as any).__briefs[one], id);
+  const answer = (id: string) => page.evaluate((one: string) => (window as any).__briefs[one](), id);
+  // The month is read again, and its briefs with it; those are still on their way when the next month opens.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await reads.begun(1);
+  await reads.answer(1, [APRIL]);
+  await asked('april');
+  await next(page);
+  await reads.begun(2);
+  await reads.answer(2, [MAY]);
+  await asked('may');
+  await answer('may');
+  await page.getByRole('button', { name: /May market/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'May market' });
+  await dialog.getByText('Read for may').waitFor();
+  await answer('april');
+  await page.waitForTimeout(200);
+  assert.equal(await dialog.getByText('Read for may').count(), 1);
+  // One that arrives live takes its place at once, as before.
+  await page.evaluate(() => (window as any).__deftDeliver('meeting-brief:new', { event_id: 'may', brief_text: 'Told live' }));
+  await dialog.getByText('Told live').waitFor();
+  await done();
+});

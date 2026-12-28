@@ -71,3 +71,30 @@ test('a task taken from the # list keeps the # that makes it a link', async (t) 
   await keys.press('Enter');
   assert.equal(await html(), '<p>see #B2B-11 </p>');
 });
+
+for (const [what, press, left] of [['older words', 'a', /Book the venue/], ['words that were cleared', 'Backspace', null]] as const) {
+  test(`a late answer for ${what} does not fill the # list`, async (t) => {
+    const { page, keys, html } = await composer.open(t);
+    const row = (number: number, title: string) => ({ id: `t${number}`, number, title, status: 'todo', priority: 'p2', project_prefix: 'B2B' });
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => { letGo = resolve; });
+    await page.route('**/api/tasks/search**', async (route) => {
+      const older = new URL(route.request().url()).searchParams.get('q') === 'v';
+      if (older) await held;
+      await route.fulfill({ json: [older ? row(7, 'Vacuum the hall') : row(11, 'Book the venue')] });
+    });
+    const asked = page.waitForRequest('**/api/tasks/search?q=v');
+    await keys.type('#v');
+    await asked;
+    await keys.press(press);
+    if (left) await page.getByRole('button', { name: left }).waitFor();
+    const answered = page.waitForResponse('**/api/tasks/search?q=v');
+    letGo();
+    await (await answered).finished();
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole('button', { name: /Vacuum the hall/ }).count(), 0);
+    if (!left) return;
+    await keys.press('Enter');
+    assert.equal(await html(), '<p>#B2B-11 </p>');
+  });
+}

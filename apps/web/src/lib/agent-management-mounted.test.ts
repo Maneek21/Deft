@@ -427,3 +427,95 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await browser.close();
   }
 });
+
+test('the usage page shows the filter chosen last, whichever answer comes last', async () => {
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const turn = (outcome: string) => ({
+    id: outcome, fired_at: '2026-12-01T09:00:00Z', cadence_minutes: 30, prompt_sha: 'abc', action_count: 0, tokens_in: null, tokens_out: null,
+    outcome, outcome_reason: null, summary: null,
+  });
+  const stopped = { ...employee('checked', 'Checked', false, 'admin'), unhealthy: true, unhealthy_reason: 'loop' };
+  try {
+    const open = async () => {
+      const tab = await mount(browser, heartbeats, 'admin', { id: 'checked' }, (p) => (p === '/api/agent-employees/checked' ? stopped : undefined));
+      // Every read of the checks waits until the test answers it.
+      const reads: Array<{ outcome: string | null; route: any }> = [];
+      await tab.route('**/api/agent-employees/checked/heartbeats?**', (route: any) => { reads.push({ outcome: new URL(route.request().url()).searchParams.get('outcome'), route }); });
+      const read = async (outcome: string | null) => {
+        for (const end = Date.now() + 8000; Date.now() < end; await tab.waitForTimeout(20)) {
+          const at = reads.findIndex((one) => one.outcome === outcome);
+          if (at >= 0) return reads.splice(at, 1)[0]!.route;
+        }
+        throw new Error(`no read of ${outcome}`);
+      };
+      const answer = async (route: any, outcome: string) => {
+        const come = tab.waitForResponse((response: any) => response.request() === route.request());
+        await route.fulfill(outcome === 'failure' ? { status: 500, json: { error: 'Too late' } } : { json: { turns: [turn(outcome)], cost_summary_24h: null } });
+        await (await come).finished();
+      };
+      // The page may have begun a read before the route above was there: this one it begins now.
+      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await answer(await read(null), 'no_op');
+      await tab.getByRole('button', { name: /No action needed/ }).waitFor();
+      const choose = (outcome: string) => tab.getByRole('combobox', { name: 'Filter by outcome' }).selectOption(outcome);
+      const queued = tab.getByRole('button', { name: /^Queued/ });
+      const loading = tab.getByText('Loading usage…');
+      return { tab, read, answer, choose, queued, loading };
+    };
+
+    for (const late of ['error', 'failure', 'cut off']) {
+      const { tab, read, answer, choose, queued, loading } = await open();
+      await choose('error');
+      const first = await read('error');
+      await choose('queued');
+      const second = await read('queued');
+      await answer(second, 'queued');
+      await queued.waitFor();
+      if (late === 'cut off') {
+        // A read that is cut off is sent twice more before it fails.
+        await first.abort();
+        for (const _ of [1, 2]) await (await read('error')).abort();
+      } else await answer(first, late);
+      await tab.waitForTimeout(200);
+      assert.equal(await queued.count(), 1, late);
+      assert.equal(await tab.getByRole('alert').count(), 0, late);
+      assert.equal(await loading.count(), 0, late);
+      await tab.close();
+    }
+
+    // The older answer first: the page loads until the newer one is there.
+    const early = await open();
+    await early.choose('error');
+    const first = await early.read('error');
+    await early.choose('queued');
+    const second = await early.read('queued');
+    await early.answer(first, 'error');
+    await early.tab.waitForTimeout(200);
+    assert.equal(await early.loading.count(), 1);
+    await early.answer(second, 'queued');
+    await early.queued.waitFor();
+    await early.loading.waitFor({ state: 'detached' });
+    await early.tab.close();
+
+    // A restart answered after another filter was chosen reads that filter again, not the one it was pressed in.
+    const restarted = await open();
+    let patch: any;
+    await restarted.tab.route('**/api/agent-employees/checked', (route: any) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      patch = route;
+    });
+    const sent = restarted.tab.waitForRequest((request: any) => request.method() === 'PATCH');
+    await restarted.tab.getByRole('button', { name: 'Restart', exact: true }).click();
+    await sent;
+    await restarted.choose('queued');
+    await restarted.answer(await restarted.read('queued'), 'queued');
+    await restarted.queued.waitFor();
+    const again = restarted.tab.waitForRequest((request: any) => request.url().includes('/heartbeats?'));
+    await patch.fulfill({ json: stopped });
+    assert.equal(new URL((await again).url()).searchParams.get('outcome'), 'queued');
+    await restarted.tab.close();
+  } finally {
+    await browser.close();
+  }
+});

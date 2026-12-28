@@ -134,15 +134,18 @@ export default function CalendarPage() {
 
   useEffect(() => {
     if (!calData?.events.length) { setBriefs(new Map()); return; }
+    let overtaken = false;
     const eventIds = [...new Set(calData.events.map((e) => e.id))].join(',');
     api.get(`/api/calendar/briefs?event_ids=${eventIds}`).then(async (res) => {
       if (res.ok) {
         const data = await res.json();
+        if (overtaken) return;
         const map = new Map<string, CalBrief>();
         for (const b of data.briefs as CalBrief[]) map.set(b.event_id, b);
         setBriefs(map);
       }
     }).catch(() => {});
+    return () => { overtaken = true; };
   }, [calData]);
 
   // Socket listener for real-time briefs
