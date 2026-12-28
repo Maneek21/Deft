@@ -116,43 +116,34 @@ const payload = (status, text) => status === 200
   ? {id:'m2'} : {error:text,code:'MESSAGE_TOO_LONG'};
 
 for (const width of [1280,390]) {
-  for (const order of [[0,1],[1,0]]) {
-    for (const first of [200,400]) for (const second of [200,403]) {
-      test('r3 two saves '+first+'/'+second+' response order '+order.join(',')+' ('+width+')', async () => {
-        const {page,errors} = await open(width);
-        try {
-          await begin(page);
-          await replace(page,'Cedar first submitted version');
-          await save(page); await waitRequests(page,1);
-          await replace(page,'Cedar corrected second version');
-          await save(page); await waitRequests(page,2);
-          assert.deepEqual(await page.evaluate(() => window.__r2Bodies
-            .filter(c => c.method === 'PATCH').map(c => c.body.content)),
-            ['<p>Cedar first submitted version</p>','<p>Cedar corrected second version</p>']);
-          for (const index of order) {
-            const status = index === 0 ? first : second;
-            await answer(page,index,status,payload(status,index === 0 ? TOO_LONG : 'Cedar edit permission denied.'));
-            // T1 is stale immediately when T2 is sent, even if T1 answers first.
-            if (index === 0 && order[0] === 0) {
-              await expectOpen(page,'Cedar corrected second version');
-            } else if (index === 0 && second === 200) {
-              await expectOpen(page,'Cedar third unsaved draft');
-            } else if (second === 200) {
-              await boxFor(page).waitFor({state:'detached'});
-              assert.equal(await page.getByRole('alert').count(),0);
-              // A subsequent open edit must survive the remaining late T1 answer.
-              if (order[0] === 1) {
-                await begin(page);
-                await replace(page,'Cedar third unsaved draft');
-              }
-            } else {
-              await expectOpen(page,'Cedar corrected second version','Cedar edit permission denied.');
-            }
-          }
-          assert.deepEqual(errors,[]);
-        } finally {await page.close();}
-      });
-    }
+  for (const first of [200,400]) for (const second of [200,403]) {
+    test('r3 two saves '+first+'/'+second+', the second is sent after the first is answered ('+width+')', async () => {
+      const {page,errors} = await open(width);
+      const sent = () => page.evaluate(() => window.__r2Bodies.filter(c => c.method === 'PATCH').map(c => c.body.content));
+      try {
+        await begin(page);
+        await replace(page,'Cedar first submitted version');
+        await save(page); await waitRequests(page,1);
+        await replace(page,'Cedar corrected second version');
+        await save(page);
+        await page.waitForTimeout(100);
+        // The server could store the older words last if both were on their way.
+        assert.deepEqual(await sent(),['<p>Cedar first submitted version</p>']);
+        await answer(page,0,first,payload(first,TOO_LONG));
+        await waitRequests(page,2);
+        assert.deepEqual(await sent(),['<p>Cedar first submitted version</p>','<p>Cedar corrected second version</p>']);
+        // The answer to the first says nothing about the words that are in the box now.
+        await expectOpen(page,'Cedar corrected second version');
+        await answer(page,1,second,payload(second,'Cedar edit permission denied.'));
+        if (second === 200) {
+          await boxFor(page).waitFor({state:'detached'});
+          assert.equal(await page.getByRole('alert').count(),0);
+        } else {
+          await expectOpen(page,'Cedar corrected second version','Cedar edit permission denied.');
+        }
+        assert.deepEqual(errors,[]);
+      } finally {await page.close();}
+    });
   }
 
   for (const target of ['closed','m2','t1']) for (const status of [200,400,500]) {
