@@ -185,6 +185,7 @@ import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
   MODULE_OPERATION_NAMES,
@@ -1088,6 +1089,10 @@ export async function approvalEmployeeContext(
     const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
     const manager = owner_only ? 'the workspace owner' : 'an owner or admin';
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask ${manager} to turn it on.`);
+  }
+  // A step of a plan is work its maker gave to this agent.
+  if (row.plan_id && !await personMayGiveAgentWork(row.org_id, row.user_id, row.agent_employee_id)) {
+    return refuse('FORBIDDEN', `${emp.name} no longer takes work from the person who made this plan.`);
   }
   if (isModule && !await mayChangeRecords(db, row.org_id, emp.id)) {
     return refuse('FORBIDDEN', NO_RECORD_CHANGES);

@@ -122,27 +122,27 @@ test('native wiki owner uses current human/employee authority for pages, links a
       assert.deepEqual(afterLinkAccessLoss.result.linked_pages, []);
       await db.update(wikiPages).set({ user_id: ownerId }).where(eq(wikiPages.id, ownerPageId));
 
-      // Employee authority is the live shadow identity, not the triggering human owner.
+      // The agent reads as itself. For a person it reads what both of them may see.
       const employeeOwnerRead = await executeToolCall('wiki_read', { slug: ownerSlug },
         orgId, ownerId, undefined, employeeId);
       assert.match(employeeOwnerRead.result.error, /not found/);
-      const employeeOwnRead = await executeToolCall('wiki_read', { slug: employeeSlug },
-        orgId, ownerId, undefined, employeeId);
-      assert.equal(employeeOwnRead.result.content, employeeTerm);
-      const autonomousEmployeeRead = await executeToolCall('wiki_read', { slug: employeeSlug },
-        orgId, '', undefined, employeeId);
-      assert.equal(autonomousEmployeeRead.result.content, employeeTerm);
-      const employeeOwnSearch = await executeToolCall('wiki_search', { query: employeeTerm },
-        orgId, ownerId, undefined, employeeId);
-      assert.ok(employeeOwnSearch.result.pages.some((page: { id: string }) => page.id === employeePageId));
-      const sharedEmployee = await executeToolCall('wiki_read', { slug: sharedSlug },
-        orgId, ownerId, undefined, employeeId);
-      assert.deepEqual(sharedEmployee.result.linked_pages.map((page: { slug: string }) => page.slug), [employeeSlug]);
-      assert.deepEqual(sharedEmployee.result.citations, []);
+      for (const [reader, shown] of [[shadowId, true], [ownerId, false], ['', false]] as const) {
+        const ownPage = await executeToolCall('wiki_read', { slug: employeeSlug }, orgId, reader, undefined, employeeId);
+        if (shown) assert.equal(ownPage.result.content, employeeTerm);
+        else assert.match(ownPage.result.error, /not found/);
+        const ownSearch = await executeToolCall('wiki_search', { query: employeeTerm }, orgId, reader, undefined, employeeId);
+        assert.equal((ownSearch.result.pages ?? []).some((page: { id: string }) => page.id === employeePageId), shown);
+      }
+      for (const [reader, linked] of [[shadowId, [employeeSlug]], [ownerId, []]] as const) {
+        const sharedEmployee = await executeToolCall('wiki_read', { slug: sharedSlug }, orgId, reader, undefined, employeeId);
+        assert.equal(sharedEmployee.result.content, 'Shared body');
+        assert.deepEqual(sharedEmployee.result.linked_pages.map((page: { slug: string }) => page.slug), linked);
+        assert.deepEqual(sharedEmployee.result.citations, []);
+      }
       await db.update(orgMembers).set({ is_active: false })
         .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, shadowId)));
       const removedShadow = await executeToolCall('wiki_read', { slug: employeeSlug },
-        orgId, ownerId, undefined, employeeId);
+        orgId, shadowId, undefined, employeeId);
       assert.ok(removedShadow.result.error);
       await db.update(orgMembers).set({ is_active: true })
         .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, shadowId)));
@@ -157,7 +157,7 @@ test('native wiki owner uses current human/employee authority for pages, links a
         .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, ownerId)));
       await db.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, employeeId));
       const inactiveEmployee = await executeToolCall('wiki_read', { slug: employeeSlug },
-        orgId, ownerId, undefined, employeeId);
+        orgId, shadowId, undefined, employeeId);
       assert.ok(inactiveEmployee.result.error);
 
       // Personal MCP is a separate scoped human path; verify parity rather than claiming it uses this owner.
