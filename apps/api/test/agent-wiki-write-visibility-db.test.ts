@@ -65,7 +65,7 @@ const notFound = (slug: string) => ({ result: { error: `Wiki page "${slug}" not 
 const outsiders: Array<{ name: string; userId: string; employeeId?: string }> = [
   { name: 'member B', userId: B },
   { name: 'custom agent', userId: B, employeeId: EMPLOYEE },
-  { name: 'autonomous agent', userId: '', employeeId: EMPLOYEE },
+  { name: 'agent at its own work', userId: SHADOW, employeeId: EMPLOYEE },
 ];
 
 async function tool(name: string, params: Record<string, unknown>, userId: string, employeeId?: string) {
@@ -270,9 +270,9 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
 
     const suggestion = await tool('wiki_suggest_update', { slug: PRIVATE.slug, suggested_content: 'more', reason: 'new facts' }, A);
     assert.equal((suggestion.result as any).success, true, JSON.stringify(suggestion));
-    const orgSuggestion = await tool('wiki_suggest_update', { slug: ORG_PAGE.slug, suggested_content: 'more', reason: 'new facts' }, '', EMPLOYEE);
+    const orgSuggestion = await tool('wiki_suggest_update', { slug: ORG_PAGE.slug, suggested_content: 'more', reason: 'new facts' }, SHADOW, EMPLOYEE);
     assert.equal((orgSuggestion.result as any).success, true, JSON.stringify(orgSuggestion));
-    const autonomousWrite = await tool('wiki_write', { slug: ORG_PAGE.slug, content: 'org, updated by autonomous agent' }, '', EMPLOYEE);
+    const autonomousWrite = await tool('wiki_write', { slug: ORG_PAGE.slug, content: 'org, updated by the agent' }, SHADOW, EMPLOYEE);
     assert.deepEqual(autonomousWrite.result, { success: true, slug: ORG_PAGE.slug, action: 'updated' });
 
     for (const slug of [PERSONAL.slug, PRIVATE.slug, LEFT.slug, DELETED.slug, MISSING]) {

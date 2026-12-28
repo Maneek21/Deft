@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql, and, eq } from 'drizzle-orm';
-import { appExperienceConsentGrants, agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, agentActions, appVersions, appGrantSnapshots, appRuntimeAgentPolicies } from '@deft/db/schema';
+import { appExperienceConsentGrants, agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, agentActions, appVersions, appGrantSnapshots, appRuntimeAgentPolicies, orgMembers } from '@deft/db/schema';
 import { RuntimeObjectSchema, parseRuntimeObjectInput } from '@deft/app-kit/core';
 import { AppRunError } from './app-run-errors.js';
 import { getAppRunRuntime, type AppRunRuntime } from './app-run-runtime.js';
@@ -29,6 +29,8 @@ export class AppActionBatchService {
   let owner=caller.user_id;
   if(employeeId) { const [employee]=await tx.select().from(agentEmployees).where(and(eq(agentEmployees.org_id,caller.org_id),eq(agentEmployees.id,employeeId))).limit(1).for('share');
    if(!employee || !employee.is_active || employee.is_deleted || employee.unhealthy)throw deny(); owner=employee.user_id; }
+  else { const [member]=await tx.select({role:orgMembers.role}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,owner),eq(orgMembers.is_active,true))).limit(1);
+   if(!member || member.role==='guest')throw deny(); }
   let tokenVersion:number|null=null;
   if(caller.source!=='defty') {
    if(!caller.token_id || !caller.token_kind)throw deny();
