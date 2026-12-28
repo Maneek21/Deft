@@ -1,5 +1,5 @@
 import { logNumber } from './log-metadata.js';
-import { NATIVE_MENTION_AGENT_GUIDANCE } from './native-mention-agent-contract.js';
+import { NATIVE_MENTION_PERSON_GUIDANCE } from './native-mention-agent-contract.js';
 import { nativeMentionsEnabled } from './native-mentions.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
@@ -542,7 +542,7 @@ export async function runAgentQuery(params: {
   if (noTools) {
     systemPrompt += '\nNo tools are available in this run, including any named above. Answer from the supplied evidence and do not request a tool call.';
   } else {
-    if (nativeMentionsEnabled()) systemPrompt += '\n\n' + NATIVE_MENTION_AGENT_GUIDANCE;
+    if (nativeMentionsEnabled()) systemPrompt += '\n\n' + NATIVE_MENTION_PERSON_GUIDANCE;
     systemPrompt += '\nTool responses include result and sources. Use the exact local URLs in sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent. Inspect the module schema, use module_record_incoming for incoming relations and module_record_latest_related for declared latest summaries. Use the read-only module_record_task_links tool for linked task states.';
   }
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';

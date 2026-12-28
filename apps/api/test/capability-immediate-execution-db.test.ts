@@ -15,6 +15,7 @@ import {
 } from '@deft/mcp';
 import { closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { capabilityService } from '../src/lib/capability-service.js';
 import { executeAction, executeActionDirect } from '../src/lib/agent-actions.js';
 import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from '../src/lib/env.js';
@@ -504,7 +505,7 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
 
   await client.query('UPDATE mcp_connections SET is_active = false WHERE id = $1', [CONNECTION_ID]);
   assert.deepEqual(
-    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID),
+    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     { result: { error: `MCP connection '${CONNECTION_SLUG}' is unavailable` }, citations: [] },
   );
 
@@ -513,7 +514,7 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
     [CONNECTION_ID],
   );
   assert.deepEqual(
-    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID),
+    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     {
       result: { error: `MCP tool '${OPERATION_NAME}' is not enabled on connection '${CONNECTION_SLUG}'` },
       citations: [],
@@ -531,17 +532,19 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
     [`capability-immediate-override-${suffix}`, ORG_ID, CONNECTION_ID, OPERATION_NAME],
   );
   assert.deepEqual(
-    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID),
+    await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     {
       result: { error: `MCP tool '${OPERATION_NAME}' is disabled on connection '${CONNECTION_SLUG}'` },
       citations: [],
     },
   );
 
-  assert.deepEqual(
-    await executeToolCall(PREFIXED_NAME, {}, OTHER_ORG_ID, USER_ID),
-    { result: { error: `MCP connection '${CONNECTION_SLUG}' is unavailable` }, citations: [] },
-  );
+  const elsewhere = await capabilityService.preflight({
+    org_id: OTHER_ORG_ID, actor: { user_id: USER_ID, agent_employee_id: EMPLOYEE_ID }, input: {},
+    provider: { provider_kind: 'mcp', connection_slug: CONNECTION_SLUG, operation_name: OPERATION_NAME },
+  });
+  assert.ok(elsewhere.status !== 'resolved');
+  assert.deepEqual(elsewhere.legacy_output, { error: `MCP connection '${CONNECTION_SLUG}' is unavailable` });
   assert.equal(calls.length, 0);
 });
 
@@ -565,7 +568,7 @@ legacyTest('malformed names and invalid targets still throw before provider exec
     [CONNECTION_ID, [OPERATION_NAME]],
   );
   await assert.rejects(
-    executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID),
+    executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     /Invalid MCP connection target:/,
   );
   assert.equal(calls.length, 0);

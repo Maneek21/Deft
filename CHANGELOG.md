@@ -10,6 +10,28 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.9] — 2026-12-28 (prerelease)
+
+A small update for installations that stay on 171.8 for now. **If you already run preview.172 or later, do not install this version:** it is older. The same repairs are in preview.173.
+**If your workspace has guests or AI agents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.8 runs on the same database.
+
+### Changed
+
+- **Defty and agents give a person only the messages, tasks, files, Knowledge pages and calendar entries that person may see,** and post a file only where that person may post.
+- **Plans are given to agents by members.** The agent's Access page says who may give it work, and Deft asks it again before each step. Guests keep plans of their own. A plan that no longer fits these rules stops.
+- **Connected tools work through the agents they are assigned to.** If a plan stops at such a step, make it again and choose the agent. An app's own actions belong to the person who connected the app, so they no longer run in a plan that is given to an agent.
+- **Apps' screens, the results of app runs and the list of pull requests** are for members, as apps are.
+
+### Known limits
+
+- After the update, a connected tool's step that had already run, in a plan that nobody resumed, can be shown as failed. Look in the connected system before you repeat it.
+
 ## [0.3.0-preview.171.8] — 2026-12-28 (prerelease)
 
 A small update for installations that stay on 171.7 for now. **If you already run preview.172, do not install this version:** it is older. The same repairs come for you with the next release after 172.
