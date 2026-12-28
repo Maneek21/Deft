@@ -5,14 +5,16 @@
 // saved as theirs, under their rights at that moment. It carries the app's own
 // words and names of people only, nothing of the room it was asked in, so an
 // owner or admin reviews it without being in that room.
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { ModuleFieldKeySchema, ModuleIdSchema, ModuleKeySchema } from '@deft/shared/modules';
 import { asPseudoResult } from './agent-approval.js';
+import { mayChangeRecords, WHERE_TO_ALLOW_CHANGES } from './agent-document-access.js';
 import { canBeTold, changing, checkAppDateReminder, hasSameReminder, insertAppDateReminder, reminderNames, reminderSentence, type AppDateReminderInput } from './app-date-reminders.js';
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { db } from './db.js';
+import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { ModuleError } from './module-errors.js';
 import { deftyModuleActor, employeeModuleActor, humanModuleActor, requireModuleInstallationWriteAccessWithExecutor, type ModuleInstallationView } from './module-service.js';
@@ -114,6 +116,19 @@ async function roleOf(reader: Pick<typeof db, 'select'>, orgId: string, userId: 
 
 const CHANGED = 'The app or a person’s name changed since this was proposed, so nothing was saved. Ask for the reminder again.';
 
+const AGENT_CHANGED = 'The agent that proposed this is no longer active, or may no longer change records in apps, so nothing was saved. '
+  + `${WHERE_TO_ALLOW_CHANGES} Then ask for the reminder again.`;
+
+/** Whether the agent that made a proposal could make it now. Defty's and a person's own can always. */
+async function mayStillPropose(tx: CoreDatabaseTransaction, orgId: string, actionId: string): Promise<boolean> {
+  const [{ by } = { by: null }] = await tx.select({ by: agentActions.agent_employee_id }).from(agentActions)
+    .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
+  if (!by) return true;
+  const active = await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(eq(agentEmployees.id, by), eq(agentEmployees.org_id, orgId),
+    or(canonicalDeftyEmployeeCondition(), and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)))));
+  return active.length > 0 && mayChangeRecords(tx, orgId, by);
+}
+
 /**
  * Saves an approved proposal as the reminder of the owner or admin who
  * approved it, with the action's result in one transaction, so neither is
@@ -129,6 +144,7 @@ Promise<{ success: true; result: { reminder_id: string } } | { success: false; r
   const actor = humanModuleActor({ orgId, userId: approvedBy, role, source: 'rest' });
   const end = (error: string) => ({ success: false as const, result: TERMINAL_REFUSAL_RESULT, error });
   return changing(actor, { moduleId: proposal.module_id }, async (tx: CoreDatabaseTransaction, app) => {
+    if (!await mayStillPropose(tx, orgId, actionId)) return end(AGENT_CHANGED);
     try {
       await checkAppDateReminder(tx, orgId, input, app.manifest);
     } catch (error) {

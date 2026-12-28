@@ -24,7 +24,7 @@ import { checkUpkeep } from '../src/workers/upkeep-check.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
-import { appReminderPropose } from '../src/lib/app-reminder-proposals.js';
+import { appReminderPropose, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
 import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
@@ -970,6 +970,31 @@ test('approving saves the reminder and the result together, and only what the ca
     assert.equal((await (await approve(fx.people.owner, relabelled)).json() as { status: string }).status, 'failed');
     assert.equal((await saved()).length, 2);
   } finally { app = await upgradeModuleInstallationToManifest(actor(), 'vendors', manifest('1.0.2'), { source: 'sideloaded', expected_active_manifest_digest: next.manifest_digest }); }
+});
+
+test('a proposal of an agent is saved only while the agent is active and may change records; Defty is not asked', opts, async () => {
+  const { params, employeeId, ctx, rows, saved, approve, ask } = await proposals();
+  const card = async (days_before: number) => { await appReminderPropose({ ...params, days_before }, ctx); return (await rows()).at(-1)!.id as string; };
+  const scopes = (now: string[]) => q('UPDATE mcp_tokens SET scopes = $2 WHERE agent_employee_id = $1', [employeeId, now]);
+  const taken = await card(1);
+  await scopes(['read:modules']);
+  const answer = await (await approve(fx.people.owner, taken)).json() as { status: string; error: string };
+  assert.equal(answer.status, 'failed');
+  assert.match(answer.error, /may no longer change records in apps, so nothing was saved\. .*"Can change records in apps"/);
+  assert.deepEqual((await rows())[0]!.result, { terminal_refusal: true }, 'it has ended, and does not wait again');
+  assert.equal((await saved()).length, 0);
+  await scopes(['read:modules', 'write:modules']);
+  // Paused between the reviewer's press and the saving.
+  const paused = await card(2);
+  await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [employeeId]);
+  await q(`UPDATE agent_actions SET approval_status = 'approved' WHERE id = $1`, [paused]);
+  const late = await saveApprovedAppReminder(paused, (await rows()).at(-1)!.params, fx.orgId, fx.people.owner);
+  assert.deepEqual([late.success, (await saved()).length], [false, 0]);
+  await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employeeId]);
+  assert.equal((await approve(fx.people.owner, await card(3))).status, 200);
+  await ask(fx.people.owner, { days_before: 4 });
+  assert.equal((await approve(fx.people.owner, (await rows()).at(-1)!.id)).status, 200);
+  assert.equal((await saved()).length, 2);
 });
 
 test('people who share a name are shown with their email address, and asked for by it', opts, async () => {
