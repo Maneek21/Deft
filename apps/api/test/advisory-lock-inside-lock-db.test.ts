@@ -1,6 +1,6 @@
 /**
  * An advisory lock taken inside another one shares the outer lock's connection
- * (lib/db.ts, advisoryConnection). These tests hold what that must not change:
+ * (lib/db.ts, advisorySession). These tests hold what that must not change:
  * who is kept out, when each lock is let go, and how a lost connection shows.
  *
  * Run only against a disposable DB:
@@ -35,9 +35,14 @@ after(async () => {
 
 const key = (name: string) => `inside-${name}-${randomUUID()}`;
 const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** A gate nobody opens fails whoever waits for it, so a failure ends the test instead of hanging it. */
 const gate = () => {
   let open!: () => void;
-  const opened = new Promise<void>((resolve) => { open = resolve; });
+  const opened = new Promise<void>((resolve, reject) => {
+    const limit = setTimeout(() => reject(new Error('the gate was not opened within 10 seconds')), 10_000);
+    open = () => { clearTimeout(limit); resolve(); };
+  });
+  opened.catch(() => undefined);
   return { open, opened };
 };
 /** The database sessions that hold (or, with granted false, wait for) the lock. */
