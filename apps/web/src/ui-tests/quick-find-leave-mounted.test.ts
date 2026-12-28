@@ -24,7 +24,7 @@ const HARNESS = `
 import { createElement, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandPalette } from '@/components/command-palette';
-import { AppDialog } from '@/components/overlay-primitives';
+import { AppBottomSheet, AppDialog } from '@/components/overlay-primitives';
 import { useLeaveQuestion } from '@/lib/use-leave-question';
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 window.__setChanged = {};
@@ -40,9 +40,10 @@ function Screen({ name }) {
       createElement('button', { onClick: () => setLeaving(null) }, 'Stay')));
 }
 function Window() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(null);
   useEffect(() => { window.__openWindow = setOpen; }, []);
-  return open && createElement(AppDialog, { title: 'A window', onClose: () => setOpen(false) }, createElement('input', { 'aria-label': 'Its field' }));
+  const props = { open: open !== null, title: 'A window', onClose: () => setOpen(null) };
+  return open && createElement(open === 'window' ? AppDialog : AppBottomSheet, { ...props, mobileOnly: open === 'sheet for phones' }, createElement('input', { 'aria-label': 'Its field' }));
 }
 createRoot(document.getElementById('root')).render(createElement('div', null, createElement(Screen, { name: 'Page' }), createElement(Screen, { name: 'Event' }), createElement(Window), createElement(CommandPalette)));`;
 
@@ -186,20 +187,23 @@ test('Quick Find asks nothing when it goes to where the person is already', asyn
   });
 });
 
-test('Ctrl+K does not open Quick Find behind a window', async () => {
+test('Ctrl+K opens Quick Find over a sheet, but not behind a window', async () => {
   await onKnowledge(async ({ page, input }) => {
-    await page.evaluate(() => (window as any).__openWindow(true));
+    await page.evaluate(() => (window as any).__openWindow('window'));
     const field = page.getByLabel('Its field');
     await field.focus();
     await page.keyboard.press('Control+k');
     await page.keyboard.type('press');
     assert.equal(await field.inputValue(), 'press');
     assert.equal(await input.count(), 0);
-    await page.evaluate(() => (window as any).__openWindow(false));
-    await field.waitFor({ state: 'detached' });
-    await page.keyboard.press('Control+k');
-    await input.waitFor();
-    await page.keyboard.press('Control+k');
-    await input.waitFor({ state: 'detached' });
+    // A sheet lies below Quick Find, and one for phones is not seen here at all.
+    for (const other of [null, 'sheet', 'sheet for phones']) {
+      await page.evaluate((next: string | null) => (window as any).__openWindow(next), other);
+      if (other === 'sheet') await field.waitFor(); else await field.waitFor({ state: 'hidden' });
+      await page.keyboard.press('Control+k');
+      await input.fill('press');
+      await page.keyboard.press('Control+k');
+      await input.waitFor({ state: 'detached' });
+    }
   });
 });

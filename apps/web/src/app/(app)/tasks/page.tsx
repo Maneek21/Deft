@@ -870,7 +870,7 @@ export default function TasksPage() {
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const session = api.getAccessToken();
       const order = changeOrder();
-      const once = `tasks-change:${pendingBulkAction.danger ? 'delete' : things.join()}:${ids.join()}`;
+      const once = `tasks-change:${pendingBulkAction.danger ? 'delete' : [...things].sort()}:${[...ids].sort()}`;
       let res: Response | null = null;
       try {
         await Promise.all(made.map((change) => change.turn));

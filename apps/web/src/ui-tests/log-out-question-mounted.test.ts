@@ -146,8 +146,34 @@ test('the shortcuts to another place ask first while a Knowledge page is not sav
   assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'POST' && call.path === '/api/documents').length), 0);
   assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'Coated, 170 g.');
   for (const key of ['g', 't']) await page.keyboard.press(key);
+  await question.waitFor();
+  // While it asks, the shortcuts do nothing: the answer is about the place that was asked for.
+  for (const key of ['g', 'c', 'Control+,']) await page.keyboard.press(key);
   await question.getByRole('button', { name: 'Discard' }).click();
   await page.waitForFunction(() => location.pathname === '/tasks');
+});
+
+test('the account menu and a card about a message ask first while a Knowledge page is not saved', async (t) => {
+  const { at, make } = WAITS['a Knowledge page']!;
+  const page = await open(t, at);
+  await make(page);
+  const question = dialog(page, 'Discard what you wrote?');
+  for (const choose of [
+    ...['Settings', 'Appearance'].map((name) => async () => {
+      await page.locator('aside').getByRole('button', { name: 'More options', exact: true }).click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    }),
+    async () => {
+      await page.evaluate(() => (window as any).__deftDeliver('notification:new', { id: 'n1', user_id: 'u-priya', type: 'mention', title: 'Mei Lin mentioned you', body: 'Which paper?', link: '/chat?space=space-a' }));
+      await page.getByRole('button', { name: /Mei Lin mentioned you/ }).first().click();
+    },
+  ]) {
+    await choose();
+    await question.getByRole('button', { name: 'Keep writing' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => location.pathname), '/knowledge');
+  }
+  assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'Coated, 170 g.');
 });
 
 test('the password form asks first while something waits, and changes nothing until the person says so', async (t) => {

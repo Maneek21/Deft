@@ -1,30 +1,38 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { onUnsavedAsked } from './unsaved-changes';
 
+/** Asks with what is to be done after a yes. False when its screen has nothing to lose by then. */
+type Asker = (leave: () => void) => boolean;
 /** The screens with something that is not saved, the one opened last at the end. */
-const askers: ((leave: () => void) => boolean)[] = [];
+const askers: Asker[] = [];
 /**
- * For a way out that is neither a link nor Back (Quick Find, the shortcuts): `leave` is done at once, or once the person
- * has agreed to lose what is not saved, on each screen that has something. True when they are asked.
+ * For a way out that is neither a link nor Back (Quick Find, the shortcuts, a notice): `leave` is done at once, or once
+ * the person has agreed to lose what is not saved, on each screen that has something. True when they are asked.
  */
-export function leaveScreen(leave: () => void): boolean {
-  if ([...askers].reverse().some((asks) => asks(() => { leaveScreen(leave); }))) return true;
+export function leaveScreen(leave: () => void, screens = [...askers].reverse()): boolean {
+  const [first, ...others] = screens;
+  if (first) return first(() => { leaveScreen(leave, others); }) || leaveScreen(leave, others);
   leave();
   return false;
 }
 /** A place on this same page leaves nothing. */
 const isHere = (to: URL) => to.origin === window.location.origin && to.pathname === window.location.pathname && to.search === window.location.search;
-/** `leaveScreen` for an address in the app. */
-export function leaveFor(to: string, go: () => void): boolean {
-  if (!isHere(new URL(to, window.location.href))) return leaveScreen(go);
-  go();
-  return false;
+/** Goes to an address in the app, unless something on the screen is not saved: then the person is asked first. */
+export function useGo(): (to: string) => void {
+  const router = useRouter();
+  return useCallback((to) => {
+    if (isHere(new URL(to, window.location.href))) router.push(to);
+    else leaveScreen(() => router.push(to));
+  }, [router]);
 }
 
 /**
  * While `changed`, nothing leaves the screen without a question: a link anywhere in the app and the browser's Back or
  * Forward give `ask` what they would do, and closing or reloading the browser tab gets the browser's own question.
- * Log out names it too, by its `kind` (lib/unsaved-changes.ts). What the screen itself does to leave asks by itself. The function returned lets the next step pass: the person agreed.
+ * Log out names it too, by its `kind` (lib/unsaved-changes.ts).
+ * What the screen itself does to leave asks by itself. The function returned lets the next step pass: the person agreed.
+ * From then on this screen does not ask until it is saved or closed, so a yes closes what it is about.
  */
 export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => void, kind: 'page' | 'event' = 'page'): () => void {
   const asks = useRef(false);

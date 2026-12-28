@@ -4173,10 +4173,10 @@ test('the message about a refused change of several tasks goes with the same cha
   const { page } = await open(t, { at: '/tasks?project=p1&view=table', refused: { 'PATCH /api/tasks/bulk': { status: 500, body: { error: 'Unavailable' } } } });
   await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
   const bar = page.getByRole('region', { name: 'Selected tasks' });
-  const change = async (field: string, value: string) => {
+  const change = async (field: string, value: string, names = ['Saddle stitch and trim', 'Print run on Press 2']) => {
     if (await bar.count() === 0) {
       await page.getByRole('button', { name: 'Select', exact: true }).click();
-      for (const name of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${name}` }).locator('xpath=..').click();
+      for (const name of names) await page.getByRole('checkbox', { name: `Select ${name}` }).locator('xpath=..').click();
     }
     await bar.getByRole('button', { name: field }).click();
     await page.getByRole('menuitem', { name: value }).click();
@@ -4190,7 +4190,7 @@ test('the message about a refused change of several tasks goes with the same cha
   await change('Priority', 'High');
   await bar.waitFor({ state: 'detached' });
   assert.equal(await refusal.count(), 1);
-  await change('Status', 'In Review');
+  await change('Status', 'In Review', ['Print run on Press 2', 'Saddle stitch and trim']);
   await refusal.waitFor({ state: 'detached', timeout: 3_000 });
 });
 

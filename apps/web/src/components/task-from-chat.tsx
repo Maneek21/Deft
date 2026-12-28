@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { lastProject, rememberProject } from '@/lib/last-project';
+import { useGo } from '@/lib/use-leave-question';
 import { TaskQuickCreate, type TaskQuickCreateProject } from './task-quick-create';
 import { useToast } from './toast';
 
@@ -19,7 +19,7 @@ export function TaskFromChat({ spaceId, title, description, messageId, onClose }
   messageId: string;
   onClose: () => void;
 }) {
-  const router = useRouter();
+  const go = useGo();
   const toast = useToast();
   const { user, org } = useAuth();
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -65,7 +65,7 @@ export function TaskFromChat({ spaceId, title, description, messageId, onClose }
         const key = `${result?.task?.project_prefix ?? project?.prefix}-${result?.task?.number}`;
         toast({
           message: result?.agentDispatchNotice?.message || (project && result?.task ? `${key} is in ${project.name}` : 'Task created'),
-          ...(project && result?.task ? { action: { label: 'Open task', run: async () => router.push(`/tasks?project=${encodeURIComponent(project.id)}&task=${encodeURIComponent(key)}`) } } : {}),
+          ...(project && result?.task ? { action: { label: 'Open task', run: async () => go(`/tasks?project=${encodeURIComponent(project.id)}&task=${encodeURIComponent(key)}`) } } : {}),
         });
       }}
     />

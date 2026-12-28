@@ -50,7 +50,8 @@ import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
-import { leaveFor, leaveScreen } from '@/lib/use-leave-question';
+import { leaveScreen, useGo } from '@/lib/use-leave-question';
+import { isWindowOpen } from '@/lib/window-open';
 import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
 import { printCurrentDocument } from '@/lib/document-export';
 import {
@@ -129,6 +130,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
+  const go = useGo();
   const pathname = usePathname();
   const notificationLevels = useMemo(() => new NotificationLevels(), [sessionCacheScope, user?.id]);
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -222,15 +224,15 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   }, []);
   const openNotificationToast = useCallback((card: NotificationToast) => {
     setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
-    router.push(card.href);
-  }, [router]);
+    go(card.href);
+  }, [go]);
   const dismissAllNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
   }, []);
   const openMoreNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
-    router.push('/inbox');
-  }, [router]);
+    go('/inbox');
+  }, [go]);
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
   // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
@@ -739,12 +741,9 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
       if (isEditableEventTarget(e.target)) return;
 
-      // These leave the screen like a link does: with something on it that is not saved, the person is asked first.
-      const go = (to: string) => { leaveFor(to, () => router.push(to)); };
-
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        go('/settings');
+        if (!isWindowOpen()) go('/settings');
         return;
       }
 
@@ -783,6 +782,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
           if (['d', 'c', 't', 'a', 's', 'n', 'l', 'k', 'r'].includes(secondKey)) {
             e.preventDefault();
             e.stopImmediatePropagation();
+            if (isWindowOpen()) return;
             switch (secondKey) {
               case 'd': go('/dashboard'); break;
               case 'c': go('/chat'); break;
@@ -811,7 +811,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [router, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
+  }, [router, go, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
 
   // Tracks the space id we just clicked. The URL update from router.replace
   // commits one render after our setState, so during that gap chat/page's
