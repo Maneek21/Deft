@@ -33,8 +33,8 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   const holds = async (page, name, note) => await field(page, 'name').inputValue() === name && await field(page, 'notes').inputValue() === note;
   const list = async (page) => { await page.goto('/modules/suppliers/suppliers?view=all'); await seen(page, 'Marlow Catering'); };
   const record = async (page) => { await page.goto(`/modules/suppliers/suppliers/${ids['Brightwell Print']}`); await page.getByRole('heading', { name: 'Brightwell Print', exact: true }).waitFor(); await seen(page, OLD); };
-  // A form that opens again shows for a moment what was thrown away before, and then moves the focus to its first field.
-  // The story types only after both: a text filled in before is put back to the saved one, or lands in the first field.
+  // A form that opens shows what is saved from the start, and a moment later moves the focus to its first field.
+  // The story types only after that: a text filled in before could land in the first field.
   const ready = (page, note) => until(async () => await field(page, 'notes').inputValue() === note && await field(page, 'name').evaluate((node) => node === document.activeElement), 'the form shows what is saved, with the focus in its first field');
   const start = async (page, button) => {
     await page.getByRole('button', { name: button, exact: true }).click();
