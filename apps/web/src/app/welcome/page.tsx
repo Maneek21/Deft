@@ -9,7 +9,7 @@ import { Logo } from '@/components/brand/logo';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { PersonAvatar } from '@/components/person-avatar';
 import { TimeZonePicker } from '@/components/time-zone-picker';
-import { browserZone } from '@/lib/time-zones';
+import { startZone } from '@/lib/time-zones';
 import { MessageSquare, ListChecks, Users, ArrowRight, Check } from 'lucide-react';
 
 type StepKey = 'welcome' | 'profile' | 'tour' | 'agent' | 'first_message';
@@ -21,7 +21,8 @@ export default function WelcomePage() {
   const router = useRouter();
   const [stepIdx, setStepIdx] = useState(0);
   const [name, setName] = useState(user?.name ?? '');
-  const [timezone, setTimezone] = useState((user as { timezone?: string | null } | null)?.timezone ?? '');
+  const [chosenZone, setChosenZone] = useState<string | null>(null);
+  const timezone = chosenZone ?? startZone(user?.timezone);
   const [savingProfile, setSavingProfile] = useState(false);
   const [firstMessage, setFirstMessage] = useState('Hi team — happy to be here!');
   const [posting, setPosting] = useState(false);
@@ -62,7 +63,7 @@ export default function WelcomePage() {
 
   const saveProfile = async () => {
     setSavingProfile(true);
-    await api.patch('/api/auth/me', { name, timezone: timezone || browserZone() }).catch(() => {});
+    await api.patch('/api/auth/me', { name, timezone }).catch(() => {});
     await api.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
     await refreshUser().catch(() => {});
     setSavingProfile(false);
@@ -168,7 +169,7 @@ export default function WelcomePage() {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="welcome-timezone" className="deft-label">Time zone</label>
-              <TimeZonePicker id="welcome-timezone" value={timezone || browserZone()} onChange={setTimezone}
+              <TimeZonePicker id="welcome-timezone" value={timezone} onChange={setChosenZone}
                 disabled={savingProfile} describedBy="welcome-timezone-note" />
               <p id="welcome-timezone-note" className="text-[12px] text-[var(--on-surface-variant)]">
                 We auto-detect this from your browser. Leave it as-is unless it's wrong.

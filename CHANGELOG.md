@@ -22,14 +22,14 @@ This is a core release with no Hermes compatibility claim.
 
 ### Changed
 
-- **With an OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
-- **New people pick their time zone from a list.** They can search it by city or region.
+- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
+- **New people pick their time zone from a list.** It starts with the time zone of their browser, and they can search it by city or region.
 
 ### Fixed
 
 - **With an OpenRouter key and no model of your own choice,** the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
 - **Guests** no longer get answers about the sources of connected apps, and take over an agent's work only when they hold it themselves.
-- A new task keeps its link to a message only if the person can open that message.
+- A new task keeps its link to a message only if the person can open that message, or if it is the message that asked for the task.
 
 ## [0.3.0-preview.171.9] — 2026-12-28 (prerelease)
 
