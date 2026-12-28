@@ -717,11 +717,14 @@ async function executeReviewedPlanDependency(params: {
     throw new PlanApprovalBoundaryError(`Plan step '${params.step.id}' has multiple approval actions`);
   }
   const [prior] = priorActions;
+  // The project of an agent's task was settled with its action, and stays what it was when others were added since.
+  const settled = params.agentEmployeeId && params.step.tool === 'create_task'
+    ? (prior?.params as Record<string, unknown> | undefined)?.resolved_project_id : undefined;
   let canonicalParams: Record<string, any>;
   try {
     canonicalParams = await preflightPlanActionInput(
       params.step.tool,
-      params.resolvedParams,
+      typeof settled === 'string' ? { resolved_project_id: settled, ...params.resolvedParams } : params.resolvedParams,
       params.orgId,
       params.userId,
       params.agentEmployeeId ?? undefined,

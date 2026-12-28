@@ -51,6 +51,7 @@ test(`${explicitUpdate ? 'update-prefixed capture' : 'capture matching an existi
     },
     './agent-approval-resolver.js': { approveAction: async () => assert.fail('capture must remain a proposal') },
     './resolve-assignee.js': {},
+    './resolve-project-target.js': {},
     './mcp-tools/wiki-create.js': {
       wikiUpdateProposalTarget: async () => ({ page, values: { before_state: {} } }),
       wikiCreateProposalTarget: async () => ({ values: { before_state: {} } }),

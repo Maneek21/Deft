@@ -9,7 +9,7 @@ import { db } from './db.js';
 import { RetryLaterJobError } from './queues.js';
 import { getOrgAIConfig } from './org-ai-config.js';
 import { REST_BY_NOBODY_COPY } from './agent-approval-copy.js';
-import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
+import { asksWhichProject, isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -926,17 +926,20 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   const scopedAudience = sharedAudience(params.audience);
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
-      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
+      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
       .limit(1)
       .catch(() => []);
     return Boolean(row);
   };
   const requestedHint = params.projectNameHint?.trim() ?? '';
-  const projectHint = requestedHint && scopedAudience
-    && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
+  // Nor is a name that no project has, which was only said, a hint in any conversation.
+  const projectHint = requestedHint
+    && !(await projectInScope(sql`lower(${projects.name}) = lower(${requestedHint})`))
     ? null
     : params.projectNameHint;
-  const roomProject = !projectHint
+  // The project of the room is only for a task that names none, in the request or in the draft it is about.
+  const named = requestedHint || pendingDraftActions(params).some((action) => stringValue(action.params.project_name));
+  const roomProject = !named
     ? await resolveProjectTarget(params.orgId, { sourceSpaceId: params.sourceSpaceId, requesterId: params.requesterId }).catch(() => null)
     : null;
   const defaultProject = roomProject?.status === 'resolved' && scopedAudience
@@ -1027,7 +1030,14 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   }
   const grounded = validateCompilerGrounding(rawNormalized.actions, groundedReadFacts, params.promptContent);
   const initiallyNormalized = { ...rawNormalized, actions: grounded.actions, warnings: [...(rawNormalized.warnings ?? []), ...groundedReadFacts.limitations, ...grounded.warnings] };
-  const intentOutcome = resolveCompiledIntentOutcome(params.promptContent, initiallyNormalized.actions, params, answeredProjectQuestion ? undefined : targetedQuestion);
+  // The full name of a project that was said in part before the question about it, when everybody there can open it.
+  const inPart = pendingDraftActions(params).map((action) => stringValue(action.params.project_name)?.trim() ?? '')
+    .filter((name) => name && params.promptContent.toLowerCase().includes(name.toLowerCase())).map(draftValueWords).filter((words) => words.length > 0);
+  const inFull = initiallyNormalized.actions.map((action) => action.action === 'create_task' && stringValue(action.params.project_name)?.trim() || '')
+    .find((name) => inPart.some((words) => words.every((word) => draftValueWords(name).includes(word))));
+  const intentOutcome = resolveCompiledIntentOutcome(params.promptContent, initiallyNormalized.actions,
+    inFull && !params.projectNameHint && await projectInScope(sql`lower(${projects.name}) = lower(${inFull})`) ? { ...params, projectNameHint: inFull } : params,
+    answeredProjectQuestion ? undefined : targetedQuestion);
   const normalized = { ...initiallyNormalized, actions: intentOutcome.actions, summary: intentOutcome.blocked || (intentOutcome.substitutionRejected && intentOutcome.actions.length === 0) ? undefined : initiallyNormalized.summary };
   if (intentOutcome.substitutionRejected) normalized.warnings = [...normalized.warnings, 'Task substitution was not prepared: this request targets a CRM record or wiki page, not a new task.'];
   let clarification = intentOutcome.clarification;
@@ -1287,7 +1297,7 @@ function continueDraftCall(call: { name?: string; input?: unknown }, params: Com
       key === 'assignee_name' ? replacement || /\b(?:assign|owner|give)\b/i.test(answer) || /\b(?:who|assignee|owner)\b/i.test(question)
         : key === 'due_date' ? replacement || DATE_EXPRESSION.test(answer) || /\b(?:when|due|date|deadline)\b/i.test(question)
         : key === 'project_name' ? replacement || (typeof nextValue === 'string' && typeof previous.params[key] === 'string'
-          && mentionsDistinctValue(answer, nextValue, previous.params[key])) || /\b(?:which|what)\b.*\bproject\b/i.test(question)
+          && mentionsDistinctValue(answer, nextValue, previous.params[key])) || asksWhichProject(question) || /\b(?:which|what)\b.*\bproject\b/i.test(question)
         : key === 'title' ? replacement || /\b(?:title|called|name|rename)\b/i.test(answer) || /\b(?:title|accomplish)\b/i.test(question) : false);
     if (!explicitlyRevised) input[key] = previous.params[key];
   }

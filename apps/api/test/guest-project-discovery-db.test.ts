@@ -596,10 +596,12 @@ test('a guest adds tasks only in a project shared with one of their rooms or one
     assert.deepEqual(await added(), []);
     assert.equal(await counter(), before, 'no task number was taken');
 
-    // Naming no project picks one they may add to, never the one they only see.
-    const picked = await humanTaskCreate({ title } as never, mcp(guest, true));
-    assert.notEqual(picked.isError, true, text(picked));
-    assert.ok((await added()).every((row) => row.project_id !== P.tasked.id));
+    // Naming no project lists those they may add to, never the one they only see.
+    const asked = await humanTaskCreate({ title } as never, mcp(guest, true));
+    assert.equal(asked.isError, true, text(asked));
+    for (const project of [P.linked, P.led]) assert.ok(text(asked).includes(project.id), text(asked));
+    assert.ok(!text(asked).includes(P.tasked.id) && !text(asked).includes(P.secret.id), text(asked));
+    assert.deepEqual(await added(), []);
     for (const project of [P.linked.id, P.led.id]) {
       for (const [way, run] of ways(project)) assert.equal((await run()).status, 201, `${way} where the guest may`);
       assert.notEqual((await humanTaskCreate({ title, project_id: project } as never, mcp(guest, true))).isError, true);

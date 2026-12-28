@@ -36,6 +36,7 @@ import {
 } from '@deft/db/schema';
 import { sanitizeSkillChecklistItems } from './skill-sanitizer.js';
 import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
+import { projectOfAgentSql } from './mcp-tools/employee-project-access.js';
 
 export type HeartbeatContext = {
   employee_id: string;
@@ -224,6 +225,7 @@ export async function buildHeartbeatPrompt(
         eq(tasks.org_id, employee.org_id),
         eq(tasks.is_deleted, false),
         eq(tasks.assignee_id, employee.user_id),
+        projectOfAgentSql(employee.id, tasks.project_id),
         personalWorkAllowedSql({ kind: 'assignment', orgId: employee.org_id, employeeId, task: tasks.id }),
         or(
           eq(tasks.status, 'backlog'),
@@ -249,6 +251,7 @@ export async function buildHeartbeatPrompt(
         eq(tasks.org_id, employee.org_id),
         eq(tasks.is_deleted, false),
         eq(tasks.created_by, employee.user_id),
+        projectOfAgentSql(employee.id, tasks.project_id),
         sql`${tasks.created_at} > NOW() - INTERVAL '24 hours'`,
       ),
     )

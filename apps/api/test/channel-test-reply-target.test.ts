@@ -338,6 +338,7 @@ mock.module('../src/lib/mcp-tools/writes.js', {
     verifyParentMessageMatches: async () => true,
     executeTaskCreate: async () => ({ isError: false, content: [] }),
     projectForNewTask: async () => null,
+    loadAccessibleTaskForEmployee: async () => null,
     taskReplyCommentRefusal: async () => null,
     taskCreate: async () => ({ isError: false, content: [] }),
     taskUpdate: async () => ({ isError: false, content: [] }),

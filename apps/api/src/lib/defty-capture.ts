@@ -12,6 +12,7 @@ import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
+import { projectForTask } from './resolve-project-target.js';
 import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
@@ -84,51 +85,16 @@ async function resolveProjectForCapture(
   sourceUserId: string,
 ): Promise<ResolvedProject | null> {
   // The capture card names the project to its source user: a guest is offered
-  // only projects they may add a task to (project-visibility.ts).
-  const visible = canAddTasksToProjectSql(sourceUserId);
-  const normalizedProjectName = projectName?.trim();
-  if (normalizedProjectName) {
-    const [proj] = await db
-      .select({ id: projects.id, name: projects.name })
-      .from(projects)
-      .where(and(
-        eq(projects.org_id, orgId),
-        eq(projects.name, normalizedProjectName),
-        eq(projects.is_archived, false),
-        eq(projects.is_deleted, false),
-        visible,
-      ))
-      .limit(1);
-    if (proj) return proj;
+  // only projects they may add a task to (project-visibility.ts). Nothing is
+  // guessed: the one that is named, or the only one of the room, or the only
+  // one there is. Without one no card is made.
+  const may = canAddTasksToProjectSql(sourceUserId);
+  if (!projectName?.trim()) {
+    const ofRoom = sql`EXISTS (SELECT 1 FROM ${projectSpaces} WHERE ${projectSpaces.project_id} = ${projects.id} AND ${projectSpaces.space_id} = ${spaceId})`;
+    const { project, possible } = await projectForTask(orgId, { may: and(may, ofRoom) });
+    if (project || possible.length > 1) return project ?? null;
   }
-
-  const [linked] = await db
-    .select({ id: projectSpaces.project_id, name: projects.name })
-    .from(projectSpaces)
-    .innerJoin(projects, and(
-      eq(projectSpaces.project_id, projects.id),
-      eq(projects.org_id, orgId),
-    ))
-    .where(and(
-      eq(projectSpaces.space_id, spaceId),
-      eq(projects.is_archived, false),
-      eq(projects.is_deleted, false),
-      visible,
-    ))
-    .limit(1);
-  if (linked) return linked;
-
-  const [anyProj] = await db
-    .select({ id: projects.id, name: projects.name })
-    .from(projects)
-    .where(and(
-      eq(projects.org_id, orgId),
-      eq(projects.is_archived, false),
-      eq(projects.is_deleted, false),
-      visible,
-    ))
-    .limit(1);
-  return anyProj ?? null;
+  return (await projectForTask(orgId, { name: projectName, may })).project ?? null;
 }
 
 function buildFallbackTitle(content: string): string {

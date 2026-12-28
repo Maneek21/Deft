@@ -2406,6 +2406,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
+        if (row && data.project_ids !== undefined) await endWaitingCheckIns(tx, user.org_id, id);
         if (row && data.name !== undefined) await syncAgentAccountName(tx, row, agent.ownerLeft);
         if (row && data.job_title !== undefined) {
           await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
@@ -2461,6 +2462,12 @@ const patchSchema = z.object({
   max_daily_actions: z.number().int().min(1).max(1000).optional(),
   heartbeat_enabled: z.boolean().optional(),
 });
+
+/** A check-in that waits lists tasks of the projects of before. The next one is made with those of now. */
+async function endWaitingCheckIns(tx: Pick<typeof db, 'update'>, orgId: string, employeeId: string) {
+  await tx.update(agentActions).set({ approval_status: 'expired', updated_at: new Date() }).where(and(eq(agentActions.org_id, orgId),
+    eq(agentActions.agent_employee_id, employeeId), eq(agentActions.action, 'heartbeat_tick'), eq(agentActions.approval_status, 'pending')));
+}
 
 async function getOrgRole(userId: string, orgId: string): Promise<string | null> {
   const [m] = await db
@@ -4787,6 +4794,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           .set(updates)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
+        if (data.project_ids !== undefined) await endWaitingCheckIns(tx, user.org_id, id);
         const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, employeeId: id });
 
         return {
@@ -4958,8 +4966,9 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           org_id: live.org_id,
           user_id: cloneUser!.id,
           // A "Post messages only" clone keeps the listed channels this admin
-          // may list; every clone keeps the source's switched-off tools.
+          // may list; every clone keeps the source's switched-off tools and projects.
           space_ids: listed ?? (rooms.length > 0 ? rooms : null),
+          project_ids: live.project_ids,
           disabled_tools: live.disabled_tools,
           name: newName,
           slug: candidate,
