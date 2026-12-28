@@ -1223,6 +1223,17 @@ export async function executeImportWorkerTask(req: WorkerImportRequest): Promise
   return runSingleFileImport(req, format, outDir, staging);
 }
 
+/** The kind of an error nobody expected and the line it came from. Not its message: that can hold words of the file. */
+export function whereItFailed(err: unknown): string {
+  if (!(err instanceof Error)) return typeof err;
+  const { code } = err as { code?: unknown };
+  // The message can have lines of its own, also some that look like this.
+  const own = `${err.name}: ${err.message}`;
+  const frames = err.stack?.startsWith(own) ? err.stack.slice(own.length) : '';
+  const frame = /^\s+at (.+)$/m.exec(frames)?.[1];
+  return [err.name, typeof code === 'string' ? code : '', frame ? `at ${frame}` : ''].filter(Boolean).join(' ');
+}
+
 // Entrypoint when spawned via `new Worker(new URL('./document-import-worker.ts', import.meta.url), ...)`
 if (parentPort && workerData) {
   const req = workerData as WorkerImportRequest;
@@ -1250,6 +1261,7 @@ if (parentPort && workerData) {
         } satisfies WorkerResponse);
         return;
       }
+      console.error(`[document-import] a file could not be read: ${whereItFailed(err)}`);
       parentPort!.postMessage({
         ok: false,
         status: 400,
