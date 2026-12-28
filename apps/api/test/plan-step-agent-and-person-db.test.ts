@@ -29,6 +29,7 @@ test('an agent working on a plan reads apps for the person who made it, and for 
     }
     await client.query("INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by) VALUES ($1,$2,$3,'Keeper',$4,'custom','Keep the kit','conservative',$5)",
       [employeeId, orgId, agentUser, `keeper-${slug}`, ownerId]);
+    const before = await client.query<{ runtime_kind: string; is_byoa: boolean }>('SELECT runtime_kind, is_byoa FROM agent_employees WHERE id=$1', [employeeId]);
     await client.query('INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES ($1,$2,$1,$3,$4)', [projectId, orgId, `KT${slug.slice(4, 9).toUpperCase()}`, ownerId]);
     const owner = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });
     const installation = await installModuleFromManifest(owner, {
@@ -58,6 +59,15 @@ test('an agent working on a plan reads apps for the person who made it, and for 
     assert.deepEqual(forMember.ids, new Set([openTask, sharedTask]), 'the agent on a plan of a member');
     assert.ok(!forMember.text.includes(agentsTask));
     assert.equal((await call('module_record_get', { record_id: record.id }, memberId)).result.record.id, record.id, 'records have no rule per person');
+
+    // Somebody who left the workspace, and Defty's own row as the agent of a plan.
+    for (const tool of ['module_list', 'module_record_get', 'module_record_task_links']) {
+      assert.equal((await call(tool, { record_id: record.id, resource_id: record.resource_id }, randomUUID())).result.code, 'NOT_AVAILABLE_TO_GUESTS', tool);
+    }
+    await client.query("UPDATE agent_employees SET slug='defty-system', runtime_kind='defty_system', is_byoa=false WHERE id=$1", [employeeId]);
+    assert.deepEqual((await linked(memberId)).ids, new Set([openTask, sharedTask]), 'Defty shows what the person may open, not what names Defty');
+    assert.deepEqual((await linked(ownerId)).ids, new Set([openTask, agentsTask, sharedTask]));
+    await client.query("UPDATE agent_employees SET slug=$2, runtime_kind=$3, is_byoa=$4 WHERE id=$1", [employeeId, `keeper-${slug}`, before.rows[0]!.runtime_kind, before.rows[0]!.is_byoa]);
 
     for (const [tool, input] of [
       ['app_runtime_action_list', {}], ['app_runtime_action_get', { runtime_binding_id: randomUUID() }],
