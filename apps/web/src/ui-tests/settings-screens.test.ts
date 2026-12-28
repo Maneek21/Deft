@@ -28,7 +28,7 @@ const SETTINGS_FILES = [
     .map((file) => file.replaceAll('\\', '/'))
     .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
     .map((file) => `app/(app)/settings/${file}`),
-  ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
+  ...['agent-employee-access-form', 'agent-projects-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
     'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control', 'web-search-setting'].map((name) => `components/${name}.tsx`),
 ];
 const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
@@ -763,6 +763,66 @@ for (const [status, says] of [[500, 'Could not load this agent.'], [403, 'You do
     assert.doesNotMatch(page.text(), /Loading|HTTP/);
   });
 }
+
+/** The Access page of an agent that works in `project_ids`; the workspace has two projects. */
+async function agentProjects(project_ids: string[] | null | undefined, { can = true, tools = [] as string[], role = 'owner' as 'owner' | 'member', put = { body: {} } as Reply } = {}) {
+  const page = await show('app/(app)/settings/agent-employees/[id]/access/page.tsx', {
+    params: { id: 'e1' }, role,
+    api: (method, at) => at === '/api/projects' ? { body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, { id: 'p2', name: 'Borealis', prefix: 'BOR' }] }
+      : at === '/api/spaces/browse' ? { body: { spaces: [] } }
+        : at === '/api/agent-employees/e1' ? (method === 'PUT' ? put
+          : { body: { id: 'e1', name: 'Scout', is_active: true, disabled_tools: tools, space_ids: null, project_ids, management: { owner_only: false, can_manage: can } } }) : undefined,
+  });
+  await page.until('the page', () => page.text().includes('What this agent can do'));
+  const part = () => page.document.querySelector('section[aria-label="Projects"]');
+  const saved = () => JSON.parse(JSON.stringify(page.calls.filter((call) => call.method === 'PUT').map((call) => call.body)));
+  const box = (name: string): any => page.until(`the box of ${name}`, () => [...part().querySelectorAll('label')].find((label: any) => label.textContent.includes(name))?.querySelector('input'));
+  return { ...page, part, saved, box };
+}
+
+test('agent access: an agent is kept to the projects ticked, and let into every project again', async () => {
+  const page = await agentProjects(null);
+  assert.equal((await page.box('Every project')).checked, true);
+  assert.equal(page.part().querySelectorAll('input[type="checkbox"]').length, 0, 'no list while it is every project');
+  (await page.box('Only some projects')).click();
+  await page.box('Borealis');
+  // An empty list would mean every project to the server.
+  assert.equal(page.button('Save projects')!.disabled, true);
+  assert.match(page.text(), /Tick at least one project/);
+  (await page.box('Borealis')).click();
+  await page.until('it can be saved', () => !page.button('Save projects')!.disabled);
+  await page.click('Save projects');
+  await page.until('it says so', () => page.part().textContent.includes('Saved.'));
+  (await page.box('Every project')).click();
+  await page.click('Save projects');
+  await page.until('the second save', () => page.saved().length === 2);
+  assert.deepEqual(page.saved(), [{ project_ids: ['p2'] }, { project_ids: [] }]);
+});
+
+test('agent access: a project that is gone is said, and is off the list with the next save', async () => {
+  const page = await agentProjects(['p1', 'gone']);
+  assert.equal((await page.box('Atlas')).checked, true);
+  assert.match(page.text(), /1 project on its list was archived or deleted/);
+  await page.click('Save projects');
+  await page.until('it is saved', () => page.saved().length === 1);
+  assert.deepEqual(page.saved(), [{ project_ids: ['p1'] }]);
+  await page.until('nothing is said any more', () => !/archived or deleted/.test(page.text()));
+});
+
+test('agent access: a refused save of its projects says why and keeps the ticks', async () => {
+  const page = await agentProjects(['p1'], { put: { status: 400, body: { error: 'Every project_id must reference an active project in this organization' } } });
+  (await page.box('Borealis')).click();
+  await page.click('Save projects');
+  await page.until('the reason', () => page.part().querySelector('[role="alert"]'));
+  assert.equal((await page.box('Borealis')).checked, true);
+});
+
+test('agent access: who may not change its projects reads how many it has, and nothing where they may not know', async () => {
+  assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /works in 2 projects only/);
+  assert.match((await agentProjects(null, { role: 'member', can: false })).part().textContent, /works in every project/);
+  assert.equal((await agentProjects(undefined, { role: 'member', can: false })).part(), null);
+  assert.equal((await agentProjects(null, { tools: ['deft:post-messages-only'] })).part(), null, 'one that only posts has no tasks');
+});
 
 /** A 403 on a list or a panel is “no access”, never “could not load” and never “none”. */
 for (const [what, file, failing, says, never] of [
