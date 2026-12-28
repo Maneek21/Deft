@@ -51,6 +51,9 @@ async function free(lock: string): Promise<boolean> {
   if (rows[0].got) await other.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lock]);
   return rows[0].got;
 }
+/** Asking for the lock fails at once, and its work never runs. */
+const refused = (lock: string) => assert.rejects(
+  withDbAdvisoryLock(lock, async () => { assert.fail('must not run'); }), /asks for an advisory lock it already holds/);
 const endSession = (pid: number) => other.query('SELECT pg_terminate_backend($1)', [pid]);
 
 /** Nothing is left behind: no lock held by the pool's sessions, and every connection of the pool can be had at once. */
@@ -95,13 +98,31 @@ test('an inner lock waits for another session that holds its key', async () => {
   assert.equal(ran, true);
 });
 
-test('the same key inside itself does not block, and is let go only with the outermost work', async () => {
-  const same = key('same');
-  await withDbAdvisoryLock(same, async () => {
-    await withDbAdvisoryLock(same, () => withDbAdvisoryLock(same, async () => undefined));
-    assert.equal(await free(same), false);
+test('a key the work already holds is refused, and the outer work goes on and gives everything back', async () => {
+  const outer = key('outer'), inner = key('inner'), leased = key('lease');
+  const letGo = gate();
+  let leftover!: Promise<string>;
+  await withDbAdvisoryLock(outer, async () => {
+    await refused(outer);
+    await withDbAdvisoryLock(inner, async () => {
+      await refused(inner);
+      await refused(outer);
+    });
+    assert.deepEqual([await free(outer), await free(inner)], [false, true]);
+    leftover = letGo.opened.then(() => withDbAdvisoryLock(outer, async () => 'ran'));
   });
-  assert.equal(await free(same), true);
+  assert.equal(await free(outer), true);
+  letGo.open();
+  assert.equal(await leftover, 'ran', 'the key is no longer held, so work left over may ask for it');
+
+  const lease = await withDbAdvisoryLease(leased, { wait: false }, async () => {
+    await refused(leased);
+    await withDbAdvisoryLock(inner, () => refused(leased));
+    assert.deepEqual([await free(leased), await free(inner)], [false, true]);
+    return 'went on';
+  });
+  assert.deepEqual(lease, { acquired: true, value: 'went on' });
+  assert.equal(await free(leased), true);
 });
 
 test('inner work that fails gives back its own lock only, and the outer work goes on', async () => {
