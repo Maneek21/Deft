@@ -4,6 +4,8 @@
  *   change shown before it is saved.
  * - "What this agent can do": everything its trust level allows, or
  *   "Post messages only" into the channels ticked here.
+ * - "Projects": every project, or only the ones ticked. Not for an agent that
+ *   only posts messages: it has no tasks.
  * Owners and admins change these settings; everyone else sees them read-only.
  * The API checks every save again.
  */
@@ -28,6 +30,7 @@ import {
   type TeamChoice,
 } from '@/components/agent-access-preset-section';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { AgentProjectsForm } from '@/components/agent-projects-form';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { AgentRemoved } from '@/components/agent-removed';
 import { LoadFailed } from '@/components/load-failed';
@@ -378,6 +381,17 @@ export default function EmployeeAccessPage() {
               onToggleChannel={toggle}
               onSave={save}
             />
+
+            {/* Whoever may not know its projects gets no list of them, and no wrong line either. */}
+            {employee.project_ids !== undefined && accessModeOf(employee.disabled_tools) === 'everything' && (
+              <AgentProjectsForm
+                key={employee.id}
+                agentId={employee.id}
+                projectIds={employee.project_ids}
+                canEdit={canManage}
+                onSaved={(project_ids) => setEmployee((current) => current && { ...current, project_ids })}
+              />
+            )}
           </div>
         )}
       </div>
