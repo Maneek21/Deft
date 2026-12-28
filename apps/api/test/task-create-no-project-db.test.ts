@@ -296,7 +296,7 @@ test('the check at approval time stays: a project removed while the task waited 
   const tasksBefore = await count('tasks');
   const result = await executeTaskCreate({ caller_employee_slug: `helper-${s}`, title: 'Order the new badges' }, ctx(openEmployeeId, 'conservative'));
   assert.equal(result.isError, true);
-  assert.match(textOf(result), /no project available in org/);
+  assert.match(textOf(result), /There is no project to put this task in yet/);
   assert.equal(await count('tasks'), tasksBefore);
 });
 
