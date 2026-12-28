@@ -29,7 +29,9 @@ async function fixture(parent: 'message' | 'task' | 'staged' = 'message', grant:
   const org = randomUUID(), owner = randomUUID(), reader = randomUUID(), space = randomUUID(), message = randomUUID();
   await db.insert(s.orgs).values({ id: org, name: 'File download proof', slug: `file-${org}` });
   await db.insert(s.users).values([owner, reader].map(id => ({ id, name: 'File proof human', email: `${id}@example.test` })));
-  await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: 'guest' }]);
+  // Watching a task never admits a guest, so the watcher is a member: the watch alone opens the restricted task.
+  const readerRole = parent === 'task' && grant === 'watcher' ? 'member' : 'guest';
+  await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: readerRole }]);
   await db.insert(s.spaces).values({ id: space, org_id: org, name: 'Private parent', type: 'private', created_by: owner });
   await db.insert(s.spaceMembers).values([owner, reader].map(user_id => ({ space_id: space, user_id })));
   await db.insert(s.messages).values({ id: message, org_id: org, space_id: space, user_id: owner, content: 'Parent' });
