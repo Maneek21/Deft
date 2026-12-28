@@ -247,6 +247,38 @@ dbTest('a plan run executes only for its own creator', async () => {
   assert.equal((await client.query('SELECT status FROM agent_plans WHERE id = $1', [planId])).rows[0].status, 'approved');
 });
 
+dbTest('a plan is bound only to a task its creator can open', async (t) => {
+  const [projectId, open, restricted, deleted] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  t.after(async () => {
+    await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND title = $2', [ORG, 'On a task']);
+    await client.query('DELETE FROM tasks WHERE project_id = $1', [projectId]);
+    await client.query('DELETE FROM projects WHERE id = $1', [projectId]);
+  });
+  await client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $1, $3, $4)', [projectId, ORG, `T${s.slice(0, 4).toUpperCase()}`, OWNER]);
+  for (const [index, [id, metadata, isDeleted]] of ([[open, {}, false], [restricted, { visibility: 'restricted' }, false], [deleted, {}, true]] as const).entries()) {
+    await client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, metadata, is_deleted)
+       VALUES ($1, $2, $3, $4, $1, 'todo', $5, $6::jsonb, $7)`, [id, ORG, projectId, index + 1, OWNER, JSON.stringify(metadata), isDeleted]);
+  }
+  const make = (userId: string, taskId: unknown) => post(appAs(userId), '/api/agent-plans', { title: 'On a task', steps: [NATIVE_STEP], task_id: taskId });
+
+  const unknown = await make(MEMBER, randomUUID());
+  assert.equal(unknown.status, 404);
+  const answer = await unknown.text();
+  for (const [person, taskId] of [[GUEST, open], [GUEST, restricted], [MEMBER, restricted], [MEMBER, deleted], [MEMBER, 7]] as const) {
+    const refused = await make(person, taskId);
+    assert.equal(refused.status, 404, `${person} ${taskId}`);
+    assert.equal(await refused.text(), answer);
+  }
+  assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1 AND title = $2', [ORG, 'On a task'])).rows[0].n, 0);
+
+  for (const [person, taskId] of [[MEMBER, open], [OWNER, restricted]] as const) {
+    const made = await make(person, taskId);
+    assert.equal(made.status, 201, `${person}: ${await made.clone().text()}`);
+    const { id } = await made.json();
+    assert.equal((await client.query("SELECT context->>'task_id' AS task_id FROM agent_plans WHERE id = $1", [id])).rows[0].task_id, taskId);
+  }
+});
+
 // ─── Guests and agents ───────────────────────────────────────────────────────
 
 const runPlan = (planId: string, userId: string) =>
