@@ -6,6 +6,7 @@ export const hosted = false;
 const LONG = 3000;
 const NAME = 'Tidewater Signs';
 const NOTE = 'Ask Rosa for a price first.';
+const SECOND_NOTE = 'Call the workshop on Monday.';
 const OLD = 'Prints our posters.';
 const NEW_LOST = 'What you filled in for this supplier will be lost.';
 const EDIT_LOST = 'Your changes to this supplier will be lost.';
@@ -32,7 +33,14 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   const holds = async (page, name, note) => await field(page, 'name').inputValue() === name && await field(page, 'notes').inputValue() === note;
   const list = async (page) => { await page.goto('/modules/suppliers/suppliers?view=all'); await seen(page, 'Marlow Catering'); };
   const record = async (page) => { await page.goto(`/modules/suppliers/suppliers/${ids['Brightwell Print']}`); await page.getByRole('heading', { name: 'Brightwell Print', exact: true }).waitFor(); await seen(page, OLD); };
-  const start = async (page, button) => { await page.getByRole('button', { name: button, exact: true }).click(); await form(page).waitFor(); };
+  // A form that opens again shows for a moment what was thrown away before, and then moves the focus to its first field.
+  // The story types only after both: a text filled in before is put back to the saved one, or lands in the first field.
+  const ready = (page, note) => until(async () => await field(page, 'notes').inputValue() === note && await field(page, 'name').evaluate((node) => node === document.activeElement), 'the form shows what is saved, with the focus in its first field');
+  const start = async (page, button) => {
+    await page.getByRole('button', { name: button, exact: true }).click();
+    await form(page).waitFor();
+    await ready(page, button === 'Edit' ? OLD : '');
+  };
   const more = async (page) => { const details = form(page).locator('summary', { hasText: 'More details' }); if (await details.count()) await details.click(); };
   const type = async (page, key, text, delay = 40) => { await field(page, key).fill(''); await field(page, key).pressSequentially(text, { delay }); };
   // The open form lies over the side menu, so the mouse does not reach it. A screen reader does, and presses like this.
@@ -139,7 +147,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
 
     // 3. The ways out in the side menu. On a phone the menu is closed while a form is open.
     await start(page, 'Edit');
-    await field(page, 'notes').fill(NOTE);
+    await field(page, 'notes').fill(SECOND_NOTE);
     await press(page.getByRole('button', { name: 'More options', exact: true }).last());
     await press(page.getByText('Log out', { exact: true }).last());
     const out = page.getByRole('dialog', { name: 'Log out without saving?' });
@@ -147,7 +155,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
     await photo(page, 'Log out names the record that is not saved');
     await out.getByRole('button', { name: 'Stay' }).click();
     await out.waitFor({ state: 'detached' });
-    await check('Stay: the note is still there', () => holds(page, 'Brightwell Print', NOTE));
+    await check('Stay: the note is still there', () => holds(page, 'Brightwell Print', SECOND_NOTE));
     await press(page.getByRole('link', { name: 'Tasks', exact: true }).first());
     await check('A link asks first', () => asked(page, EDIT_LOST));
     await photo(page, 'A link in the side menu asks first');
