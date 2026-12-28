@@ -1550,8 +1550,10 @@ export async function approvedMessageChat(
   const target = params.target && typeof params.target === 'object' ? params.target as Record<string, unknown> : {};
   const personId = nonEmptyTargetId(target.user_id) ?? nonEmptyTargetId(params.user_id);
   if (!personId) return { spaceId: keptSpaceId };
-  const postingOnlyRefusal = await postingOnlyTargetRefusal('send_message', params, ctx);
-  if (postingOnlyRefusal) return { refusal: postingOnlyRefusal };
+  // The text too, before a chat is made for it: whom it names may have left since.
+  const refusal = await postingOnlyTargetRefusal('send_message', params, ctx)
+    ?? await employeeMentionWriteError('send_message', { content: params.content }, ctx);
+  if (refusal) return { refusal };
   return directChatWith(personId, ctx);
 }
 

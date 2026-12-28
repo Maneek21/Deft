@@ -136,6 +136,25 @@ test('a message that waited is not sent when the person it names has left', { sk
   }
 });
 
+test('a message that waited makes no chat when its text names somebody who has left', { skip, timeout: 60_000 }, async () => {
+  const { owner, guest } = fx.people;
+  const mentions = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  try {
+    const named = await fx.addPerson();
+    const text = `Ask [[deft:person:${named}]] ${randomUUID()}`;
+    // The agent has no chat with the guest. Asking for approval makes one, so this card names it only afterwards.
+    const id = await waiting({ user_id: owner, content: text }, chats.get(pair(fx.people.agentUser, owner))!);
+    await fx.client.query("UPDATE agent_actions SET params = jsonb_set(params, '{user_id}', to_jsonb($2::text)) WHERE id = $1", [id, guest]);
+    await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, named]);
+    const before = await directChats();
+    assert.match(JSON.stringify(await approveAction(id, owner)), /references are unavailable/i);
+    assert.deepEqual([await roomOf(text), await directChats()], [[], before]);
+  } finally {
+    if (mentions === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentions;
+  }
+});
+
 test('a document goes to the chat the two have, and is refused for its sender', { skip, timeout: 60_000 }, async () => {
   const { agentUser, member2, member } = fx.people;
   const source = randomUUID();
