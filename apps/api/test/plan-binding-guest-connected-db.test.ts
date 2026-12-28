@@ -10,10 +10,14 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before, type TestContext } from 'node:test';
 import pg from 'pg';
 import { Hono } from 'hono';
+import { eq } from 'drizzle-orm';
+import { agentActions } from '@deft/db/schema';
 import { mcpClientManager, type MCPToolDiscovery } from '@deft/mcp';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { recoverInterruptedApproval } from '../src/lib/agent-action-execution-lease.js';
 import { createPlanRow } from '../src/lib/agent-plans.js';
 import { CapabilityService } from '../src/lib/capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from '../src/lib/env.js';
@@ -405,6 +409,64 @@ legacyTest('a plan that is given to an agent stops at its next step once its cre
   assert.equal(run.status, 'paused', JSON.stringify(run));
   assert.equal(run.steps[1].result, undefined);
   assert.equal((await appAs(CREATOR).request(`/api/agent-plans/${planId}`)).status, 404);
+});
+
+dbTest('nothing of a plan goes on once its maker may not give the agent work: no condition is looked at, no interrupted step taken up again', async (t) => {
+  const old = (await client.query('SELECT heartbeat_overrides FROM agent_employees WHERE id = $1', [EMPLOYEE])).rows[0].heartbeat_overrides;
+  const projectId = randomUUID();
+  await client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $1, $3, $4)', [projectId, ORG, `R${s.slice(0, 4).toUpperCase()}`, OWNER]);
+  t.after(async () => {
+    await client.query('UPDATE agent_employees SET heartbeat_overrides = $2::jsonb WHERE id = $1', [EMPLOYEE, old === null ? null : JSON.stringify(old)]);
+    await client.query('DELETE FROM agent_actions WHERE org_id = $1 AND user_id = $2', [ORG, MEMBER]);
+    await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND user_id = $2', [ORG, MEMBER]);
+    await client.query('DELETE FROM task_activity WHERE org_id = $1', [ORG]);
+    await client.query('DELETE FROM tasks WHERE project_id = $1', [projectId]);
+    await client.query('DELETE FROM projects WHERE id = $1', [projectId]);
+  });
+  const notNow = { ...NATIVE_STEP, condition: { field: '$step.none.result.count', operator: 'eq', value: 1 } };
+  const interrupted = async () => {
+    const planId = await insertPlanRow(MEMBER, [NATIVE_STEP], 'paused');
+    const id = randomUUID();
+    await client.query(
+      `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, plan_id, plan_step_id, action, params, approval_tier, approval_status,
+         approved_by_user_id, approved_at, result)
+       VALUES ($1, $2, $3, $4, 'plan', $5, 'list', 'create_task', $6::jsonb, 'quick', 'approved', $3, now() - interval '10 minutes', '{"lifecycle_state":"executing"}'::jsonb)`,
+      [id, ORG, MEMBER, EMPLOYEE, planId, JSON.stringify({ title: `Interrupted ${id}`, resolved_project_id: projectId, priority: 'p2' })]);
+    const [row] = await db.select().from(agentActions).where(eq(agentActions.id, id));
+    return row!;
+  };
+  const tasksOf = async (id: string) => (await client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1 AND title = $2', [ORG, `Interrupted ${id}`])).rows[0].n;
+
+  const [skipped, stopped] = [await insertPlanRow(MEMBER, [notNow], 'approved'), await insertPlanRow(MEMBER, [notNow], 'approved')];
+  const [taken, left] = [await interrupted(), await interrupted()];
+  await runPlan(skipped, MEMBER);
+  assert.equal((await planRow(skipped)).status, 'completed');
+  assert.equal((await recoverInterruptedApproval(taken, {})).kind, 'reexecuted');
+  assert.equal(await tasksOf(taken.id), 1);
+
+  await client.query('UPDATE agent_employees SET heartbeat_overrides = $2::jsonb WHERE id = $1', [EMPLOYEE, JSON.stringify({ access_policy: { preset: 'private' } })]);
+  await runPlan(stopped, MEMBER);
+  assert.equal((await planRow(stopped)).status, 'paused');
+  assert.equal((await recoverInterruptedApproval(left, {})).kind, 'settled_failed');
+  assert.equal(await tasksOf(left.id), 0);
+});
+
+dbTest('a plan that names the row of Defty reads as the person who made it', async (t) => {
+  const { employeeId } = await ensureDeftyEmployee(ORG);
+  const { user_id: deftyUser } = (await client.query('SELECT user_id FROM agent_employees WHERE id = $1', [employeeId])).rows[0];
+  t.after(async () => {
+    await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND user_id = $2', [ORG, MEMBER]);
+    await client.query('DELETE FROM events WHERE org_id = $1', [ORG]);
+  });
+  for (const [person, title] of [[MEMBER, 'CANARY-own-meeting'], [deftyUser, 'CANARY-meeting-of-defty']]) {
+    await client.query(`INSERT INTO events (id, org_id, source, event_type, title, timestamp, metadata, user_id)
+       VALUES ($1, $2, 'ics', 'calendar_event', $3, '2037-06-15T10:00:00Z', '{}'::jsonb, $4)`, [randomUUID(), ORG, title, person]);
+  }
+  const planId = await insertPlanRow(MEMBER, [{ id: 'day', description: 'Look at the day', tool: 'check_calendar', params: { date: '2037-06-15' } }], 'approved', employeeId);
+  await runPlan(planId, MEMBER);
+  const run = await planRow(planId);
+  assert.equal(run.status, 'completed', JSON.stringify(run));
+  assert.deepEqual(run.steps[0].result.map((event: { title: string }) => event.title), ['CANARY-own-meeting']);
 });
 
 dbTest('a plan is given to an agent only by people who may give that agent work', async (t) => {
