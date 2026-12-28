@@ -12,7 +12,7 @@ import { validateNativeAgentMentionWrite } from '../src/lib/native-mention-agent
 import { executeSendMessage } from '../src/lib/mcp-tools/writes.js';
 import { setOrgModelRoute, setOrgOllamaUrl } from '../src/lib/org-ai-config.js';
 import { IMMUTABLE_DEFT_PLATFORM_POLICY } from '../src/lib/agent-system-prompt.js';
-import { NATIVE_MENTION_AGENT_GUIDANCE } from '../src/lib/native-mention-agent-contract.js';
+import { NATIVE_MENTION_PERSON_GUIDANCE } from '../src/lib/native-mention-agent-contract.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { nativeMentionBacklinks, reconcileNativeMentions, publishNativeMentions, nativeContentHash, deliverNativeMention, saveAgentMentions } from '../src/lib/native-mentions.js';
@@ -407,10 +407,11 @@ test('scripted provider fixture exercises the real Defty and employee runner loo
         const body = JSON.parse(String(init?.body));
         requests.push(body);
         const system = body.messages.find((message: any) => message.role === 'system')?.content;
-        assert(system.includes(NATIVE_MENTION_AGENT_GUIDANCE));
+        assert(system.includes(NATIVE_MENTION_PERSON_GUIDANCE));
         assert(system.includes(IMMUTABLE_DEFT_PLATFORM_POLICY));
         const names = body.tools.map((tool: any) => tool.function.name);
-        for (const name of ['native_mentions_search', 'native_mentions_resolve', 'mention_attention_list', 'mention_attention_acknowledge']) assert(names.includes(name));
+        for (const name of ['native_mentions_search', 'native_mentions_resolve']) assert(names.includes(name));
+        for (const name of ['mention_attention_list', 'mention_attention_acknowledge']) assert(!names.includes(name) && !system.includes(name));
         const previousTool = body.messages.filter((message: any) => message.role === 'tool').at(-1);
         const tool = (name: string, args: Record<string, unknown>) => ({ role: 'assistant', content: '', tool_calls: [{ function: { name, arguments: args } }] });
         let message;
@@ -448,16 +449,15 @@ test('scripted provider fixture exercises the real Defty and employee runner loo
   assert.equal((await db.select().from(messages).where(eq(messages.org_id, f.orgId))).length, beforeMessages, 'unapproved chat proposal must not send');
 });
 
-test('canonical hidden Defty can consume passive attention through the native runner adapter', { skip: !enabled }, async () => {
+test("Defty resolves references for a person and does not hand out its own mentions", { skip: !enabled }, async () => {
   await db.update(agentEmployees).set({ slug: 'defty-system', runtime_kind: 'defty_system', is_byoa: false, is_deleted: true, project_ids: ['not-granted'] }).where(eq(agentEmployees.id, f.employee2Id));
   try {
-    const own = await executeToolCall('mention_attention_list', {}, f.orgId, f.ownerId, undefined, f.employee2Id);
-    assert.equal(own.result.mention_attention.length, 3);
-    assert(own.result.mention_attention.every((item: any) => item.user_id === f.agent2Id));
-    const defaultDefty = await executeToolCall('mention_attention_list', {}, f.orgId, f.ownerId);
-    assert.equal(defaultDefty.result.mention_attention.length, 3);
-    const ack = await executeToolCall('mention_attention_acknowledge', { attention_id: own.result.mention_attention[0].id }, f.orgId, f.ownerId, undefined, f.employee2Id);
-    assert.equal(ack.result.acknowledged, true);
+    for (const employeeId of [undefined, f.employee2Id]) {
+      const own = await executeToolCall('mention_attention_list', {}, f.orgId, f.ownerId, undefined, employeeId);
+      assert.equal(own.result.code, 'AGENT_OWN_MENTIONS');
+      const ack = await executeToolCall('mention_attention_acknowledge', { attention_id: 'any' }, f.orgId, f.ownerId, undefined, employeeId);
+      assert.equal(ack.result.code, 'AGENT_OWN_MENTIONS');
+    }
     const reads = await executeToolCall('native_mentions_resolve', { refs: [ref('task', f.taskId)] }, f.orgId, f.ownerId, undefined, f.employee2Id);
     assert.equal(reads.result.items[0].state, 'available');
   } finally { await db.update(agentEmployees).set({ slug: 'avery-' + f.employee2Id, runtime_kind: 'custom_mcp', is_byoa: true, is_deleted: false, project_ids: [] }).where(eq(agentEmployees.id, f.employee2Id)); }

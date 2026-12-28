@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from './people-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { requireSpaceMembership } from './space-membership.js';
 import { z } from 'zod';
 import {
   agentActions,
@@ -230,8 +231,12 @@ export async function prepareDocumentSend(params: {
   orgId: string;
   actorUserId: string;
   employeeId?: string;
+  /** The person Defty sends it for: it goes only where they may post themselves, as a message from Defty does. */
+  forUserId?: string;
 }): Promise<PreparedDocumentSend> {
   const draft = normalizeDraft(params.input);
+  const personPostsIn = async (spaceId: string) => !params.forUserId
+    || Boolean(await requireSpaceMembership(spaceId, params.forUserId, params.orgId));
   const [source] = await db.select({
     id: messages.id,
     space_id: messages.space_id,
@@ -242,7 +247,7 @@ export async function prepareDocumentSend(params: {
     eq(messages.org_id, params.orgId),
     eq(messages.is_deleted, false),
   )).limit(1);
-  if (!source) throw new Error('Source message is unavailable');
+  if (!source || !(await personPostsIn(source.space_id))) throw new Error('Source message is unavailable');
   if (!(await actorCanAccessSpace(db, {
     orgId: params.orgId,
     actorUserId: params.actorUserId,
@@ -261,7 +266,7 @@ export async function prepareDocumentSend(params: {
       actorUserId: params.actorUserId,
       ...(params.employeeId ? { employeeId: params.employeeId } : {}),
       spaceId: draft.target.space_id,
-    }))) throw new Error('Target space is not accessible to this agent');
+    })) || !(await personPostsIn(draft.target.space_id))) throw new Error('Target space is not accessible to this agent');
     resolvedSpaceId = draft.target.space_id;
     parentId = null;
     targetShape = { space_id: draft.target.space_id };
@@ -278,7 +283,7 @@ export async function prepareDocumentSend(params: {
       actorUserId: params.actorUserId,
       ...(params.employeeId ? { employeeId: params.employeeId } : {}),
       spaceId: thread.space_id,
-    }))) throw new Error('Target thread is not accessible to this agent');
+    })) || !(await personPostsIn(thread.space_id))) throw new Error('Target thread is not accessible to this agent');
     resolvedSpaceId = thread.space_id;
     parentId = thread.id;
     targetShape = { thread_id: thread.id };
@@ -287,6 +292,7 @@ export async function prepareDocumentSend(params: {
     // An agent an owner made a guest may send only to people who share a
     // space with it; anyone else is answered like an unknown id.
     const sender = await peopleViewer(params.orgId, params.actorUserId);
+    const person = params.forUserId ? await peopleViewer(params.orgId, params.forUserId) : null;
     const target = await db.execute(sql`
       SELECT u.id
       FROM users u
@@ -295,6 +301,7 @@ export async function prepareDocumentSend(params: {
         AND om.org_id = ${params.orgId}
         AND om.is_active = true
         AND ${personVisibleSql(sender, sql`u.id`)}
+        ${person ? sql`AND ${personVisibleSql(person, sql`u.id`)}` : sql``}
       LIMIT 1
     `);
     if (target.rows.length === 0) throw new Error('Target user is not an active workspace member');
@@ -411,12 +418,14 @@ export async function executeDocumentSend(params: {
   orgId: string;
   actorUserId: string;
   employeeId?: string;
+  forUserId?: string;
 }) {
   const prepared = await prepareDocumentSend({
     input: params.actionParams,
     orgId: params.orgId,
     actorUserId: params.actorUserId,
     ...(params.employeeId ? { employeeId: params.employeeId } : {}),
+    ...(params.forUserId ? { forUserId: params.forUserId } : {}),
   });
   const bytes = Buffer.from(prepared.content, 'utf8');
   const processing = processAttachment({
@@ -435,6 +444,8 @@ export async function executeDocumentSend(params: {
 
   const commit = async () => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-send:${params.orgId}:${params.actionId}`}, 0))`);
+    const personPostsIn = async (spaceId: string) => !params.forUserId
+      || Boolean(await requireSpaceMembership(spaceId, params.forUserId, params.orgId, tx));
 
     const source = await tx.execute(sql`
       SELECT id FROM messages
@@ -449,7 +460,7 @@ export async function executeDocumentSend(params: {
       actorUserId: params.actorUserId,
       ...(params.employeeId ? { employeeId: params.employeeId } : {}),
       spaceId: prepared.source_space_id,
-    }))) throw new Error('Source message access was revoked before approval');
+    })) || !(await personPostsIn(prepared.source_space_id))) throw new Error('Source message access was revoked before approval');
 
     const spaceId = await resolveExecutionSpace(tx, {
       prepared,
@@ -462,7 +473,8 @@ export async function executeDocumentSend(params: {
       actorUserId: params.actorUserId,
       ...(params.employeeId ? { employeeId: params.employeeId } : {}),
       spaceId,
-    }))) throw new Error('Document target access was revoked before approval');
+      // The direct chat Defty opens with the person it is sent to is not the sender's own.
+    })) || !(prepared.target_user_id || await personPostsIn(spaceId))) throw new Error('Document target access was revoked before approval');
 
     if (prepared.parent_id) {
       const parent = await tx.execute(sql`

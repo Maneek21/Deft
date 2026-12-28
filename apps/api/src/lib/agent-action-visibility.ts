@@ -8,14 +8,16 @@ import {visibleTaskCondition} from './task-visibility.js';
 import {resolveVisibleWikiSlugs, writableWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
 import {documentRoleFor} from './document-access.js';
+import {planOnceEnd} from './plan-once.js';
+import type {SpaceReaderOptions} from './space-visibility.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
 import {getActiveOrgMembership} from './org-membership.js';
-export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }) {
+export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }, options?: SpaceReaderOptions) {
   return sql`(
     ${agentActions.source} IS DISTINCT FROM 'defty_capture'
     OR (
       ${captureEvidenceAvailableSql(sql`${agentActions.params}->'metadata'`, user.org_id,
-        sql`coalesce(${agentActions.params}->>'source_space_id', ${agentActions.params}->>'space_id')`, user.id)}
+        sql`coalesce(${agentActions.params}->>'source_space_id', ${agentActions.params}->>'space_id')`, user.id, options)}
       AND
       (
         COALESCE(
@@ -35,7 +37,7 @@ export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string
             )
             AND agent_capture_sm.user_id = ${user.id}
             AND agent_capture_s.org_id = ${user.org_id}
-            AND agent_capture_s.is_archived = false
+            AND agent_capture_s.is_archived = false${planOnceEnd(options)}
         )
       )
       AND (
@@ -64,7 +66,7 @@ export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string
                 ${agentActions.params}->>'origin_space_id',
                 ${agentActions.params}->>'space_id'
               )
-            )
+            )${planOnceEnd(options)}
         )
       )
     )
