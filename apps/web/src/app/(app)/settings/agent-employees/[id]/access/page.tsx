@@ -55,6 +55,7 @@ type Employee = {
   is_active: boolean;
   owner_left?: boolean;
   runtime_kind?: string | null;
+  personal_agent?: string | null;
   is_deleted?: boolean;
   disabled_tools: string[] | null;
   space_ids: string[] | null;
@@ -388,7 +389,7 @@ export default function EmployeeAccessPage() {
                 key={employee.id}
                 agentId={employee.id}
                 projectIds={employee.project_ids}
-                canEdit={canManage}
+                canEdit={canManage && !employee.personal_agent}
                 onSaved={(project_ids) => setEmployee((current) => current && { ...current, project_ids })}
               />
             )}

@@ -30,18 +30,29 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     setLoadFailed(false);
     const answer = await read<Project[]>(api.get('/api/projects'));
     if (answer.ok) setOffered(answer.data); else setLoadFailed(true);
+    return answer.ok ? answer.data : null;
   }, []);
   useEffect(() => { if (canEdit) void load(); }, [canEdit, load]);
 
   const chosen = offered?.filter(({ id }) => ticked.has(id)).map(({ id }) => id) ?? [];
   const notShown = offered ? ticked.size - chosen.length : 0;
+  const next = only ? chosen : [];
+  const kept = projectIds ?? [];
+  const canSave = !saving && !(only && chosen.length === 0) && (next.length !== kept.length || next.some((id) => !kept.includes(id)));
 
   const save = async () => {
-    const next = only ? chosen : [];
+    if (!canSave) return;
     setSaving(true);
     setResult(null);
     const answer = await send(api.put(`/api/agent-employees/${agentId}`, { project_ids: next }));
     setSaving(false);
+    if (!answer.ok && answer.code === 'VALIDATION_ERROR') {
+      // A project was archived or deleted while the page was open: the list is read again, and its tick goes with it.
+      setResult({ ok: false, text: 'Not saved: a project you ticked was just archived or deleted. The list is up to date again.' });
+      const now = await load();
+      if (now) setTicked((ids) => new Set([...ids].filter((id) => kept.includes(id) || now.some((project) => project.id === id))));
+      return;
+    }
     setResult(answer.ok ? { ok: true, text: 'Saved.' } : { ok: false, text: answer.reason });
     if (!answer.ok) return;
     setTicked(new Set(next));
@@ -65,7 +76,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
         <p>{projectIds?.length ? `This agent works in ${projects(projectIds.length)} only.` : 'This agent works in every project.'}</p>
       ) : (
         <>
-          <fieldset className="space-y-3">
+          <fieldset className="space-y-3" disabled={saving}>
             <legend className="sr-only">Projects this agent works in</legend>
             {choice(false, 'Every project', 'It can work with the tasks of every project, new ones too.')}
             {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else.')}
@@ -81,32 +92,35 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
               ) : offered.length === 0 ? (
                 <p className="text-xs" style={MUTED}>There are no projects yet.</p>
               ) : (
-                <ul className="max-h-64 space-y-1 overflow-y-auto">
-                  {offered.map(({ id, name, prefix }) => (
-                    <li key={id}>
-                      <label className="deft-control deft-control-sm flex cursor-pointer items-center gap-2">
-                        <input type="checkbox" checked={ticked.has(id)} onChange={() => {
-                          setResult(null);
-                          setTicked((now) => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next; });
-                        }} />
-                        <span className="min-w-0 truncate" title={name}>{name}</span>
-                        <span className="deft-num shrink-0 text-xs" style={MUTED}>{prefix}</span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
+                <fieldset disabled={saving}>
+                  <legend className="sr-only">Its projects</legend>
+                  <ul className="max-h-64 space-y-1 overflow-y-auto">
+                    {offered.map(({ id, name, prefix }) => (
+                      <li key={id}>
+                        <label className="deft-control deft-control-sm flex cursor-pointer items-center gap-2">
+                          <input type="checkbox" checked={ticked.has(id)} onChange={() => {
+                            setResult(null);
+                            setTicked((now) => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next; });
+                          }} />
+                          <span className="min-w-0 truncate" title={name}>{name}</span>
+                          <span className="deft-num shrink-0 text-xs" style={MUTED}>{prefix}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </fieldset>
               )}
               {offered && offered.length > 0 && chosen.length === 0 && <p className="mt-2 text-xs" style={MUTED}>Tick at least one project.</p>}
               {notShown > 0 && (
                 <p className="mt-2 text-xs" style={MUTED}>
-                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted. Saving takes {notShown === 1 ? 'it' : 'them'} off.
+                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted.{chosen.length > 0 && ` Saving takes ${notShown === 1 ? 'it' : 'them'} off.`}
                 </p>
               )}
             </div>
           )}
           <p className="mt-3 text-xs" style={MUTED}>This is about tasks. Channels, documents and Knowledge have their own access.</p>
           {result && <p role={result.ok ? 'status' : 'alert'} ref={bringIntoView} className="mt-3 text-xs">{result.text}</p>}
-          <button type="button" onClick={() => void save()} disabled={saving || (only && chosen.length === 0)} className="deft-btn deft-btn-primary mt-4">
+          <button type="button" onClick={() => void save()} disabled={!canSave} className="deft-btn deft-btn-primary mt-4">
             {saving ? 'Saving…' : 'Save projects'}
           </button>
         </>
