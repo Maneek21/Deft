@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
+import bcrypt from 'bcryptjs';
 import { and, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
 import pg from 'pg';
 import { notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -24,6 +26,11 @@ import { checkUpkeep } from '../src/workers/upkeep-check.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { auditRoutes } from '../src/routes/audit.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
+import { mcpServerRoutes } from '../src/routes/mcp-server.js';
+import { executeToolCall } from '../src/lib/agent-context.js';
+import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
+import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
 import { appReminderPropose, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
@@ -91,7 +98,7 @@ const wake = () => q(`UPDATE module_installations SET is_enabled = true, disable
 
 before(async () => {
   if (!url) return;
-  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/audit', app: auditRoutes }] });
+  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/audit', app: auditRoutes }, { path: '/api/inbox', app: inboxRoutes }] });
   app = await installModuleFromManifest(actor(), manifest(), { source: 'sideloaded' });
   await q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'owner') ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'owner'`, [randomUUID(), fx.otherOrgId, fx.people.outsider]);
   other = await installModuleFromManifest(humanModuleActor({ orgId: fx.otherOrgId, userId: fx.people.outsider, role: 'owner', source: 'rest' }), manifest(), { source: 'sideloaded' });
@@ -1050,6 +1057,47 @@ test('people who share a name are shown with their email address, and asked for 
     assert.match((await rows())[0]!.params.summary, new RegExp(`remind Priya Shah \\(${email.replaceAll('.', '\\.')}\\)\\.`));
     assert.equal((await rows())[0]!.params.person, twin);
   } finally { await q(`UPDATE users SET name = id WHERE id = ANY($1::text[])`, [[twin, other]]); }
+});
+
+test('an agent reads its waiting proposal without the sentence that holds an email address; the card keeps it', opts, async () => {
+  const { params, employeeId, ctx, rows, approve } = await proposals();
+  const [{ user_id: agentUser }] = await q('SELECT user_id FROM agent_employees WHERE id = $1', [employeeId]) as [{ user_id: string }];
+  const twins = [await fx.addPerson(), await fx.addPerson()];
+  await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [twins]);
+  const key = `${randomUUID()}${randomUUID()}`;
+  await q(`INSERT INTO api_keys (id, org_id, created_by, name, key_hash, key_prefix, permissions, agent_employee_id) VALUES ($1, $2, $3, 'Old key', $4, $5, '{read}', $6)`,
+    [randomUUID(), fx.orgId, agentUser, await bcrypt.hash(key, 4), key.slice(0, 12), employeeId]);
+  const old = (path: string, init: RequestInit = {}) => new Hono().route('/api/mcp', mcpServerRoutes).request(`/api/mcp${path}`, { ...init, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' } });
+  try {
+    assert.notEqual((await appReminderPropose({ ...params, person: twins[0] }, ctx)).isError, true);
+    const [card] = await rows();
+    const stored = card!.params;
+    assert.match(stored.summary, /remind Priya Shah \(.+@.+\)\./);
+    const status = await old(`/actions/${card!.id}/status`);
+    assert.equal(status.status, 200);
+    assert.doesNotMatch(await status.text(), /@/);
+    const activity = async (employee?: string) => JSON.stringify((await executeToolCall('get_agent_activity', {}, fx.orgId, employee ? agentUser : fx.people.owner, undefined, employee)).result);
+    const reads: Array<[string, string]> = [
+      ['get_agent_activity', await activity(employeeId)], ['get_agent_activity of Defty', await activity()],
+      ['fetch_unread', said(await fetchUnread({}, ctx))],
+    ];
+    reads.push(['poll_pending_work', said(await pollPendingWork({}, ctx))]);
+    for (const [way, text] of reads) {
+      assert.ok(text.includes(card!.id), `${way}: the proposal is there`);
+      for (const word of ['Vendors app', twins[0]!, 'renews_on']) assert.ok(text.includes(word), `${way}: ${word}`);
+      assert.doesNotMatch(text, /@|"summary"/, way);
+    }
+    // People who review it, and what is stored, keep the sentence, so it can still be approved.
+    const inbox = await fx.request(fx.people.owner, 'GET', '/api/inbox?kind=pending_approval&limit=100');
+    assert.equal(inbox.status, 200);
+    const { items } = await inbox.json() as { items: Array<{ approval?: { action_id: string; params: Record<string, unknown> } }> };
+    assert.equal(items.find(({ approval }) => approval?.action_id === card!.id)?.approval?.params.summary, stored.summary);
+    assert.deepEqual((await rows())[0]!.params, stored);
+    assert.equal((await approve(fx.people.owner, card!.id)).status, 200);
+  } finally {
+    await q('DELETE FROM api_keys WHERE org_id = $1', [fx.orgId]);
+    await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]);
+  }
 });
 
 test('a proposal keeps what names its request, and asking twice makes one card', opts, async () => {

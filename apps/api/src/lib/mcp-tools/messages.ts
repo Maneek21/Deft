@@ -395,7 +395,7 @@ export async function fetchUnread(
         channel_event_id: channelEventId,
         message_id: _messageId,
         ...shown
-      } = documentTextParamsForViewer(row, shadowUserId);
+      } = documentTextParamsForViewer(row, shadowUserId, 'agent');
       return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
         ? { ...shown, channel_event_id: channelEventId }
         : shown;
