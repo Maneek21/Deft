@@ -1,5 +1,5 @@
 import { initialModuleRelationValues } from './module-form-relations';
-import { initialModuleRecordValues, moduleRecordPayload, type ModuleCollection, type ModuleRecord } from './modules';
+import { initialModuleRecordValues, moduleRecordPayload, type ModuleCollection, type ModuleField, type ModuleRecord } from './modules';
 
 /** A field two people changed. `choice` stays null until the person picks: nothing is overwritten for them. */
 export type ModuleRecordConflict = { key: string; mine: unknown; theirs: unknown; choice: 'mine' | 'theirs' | null };
@@ -7,6 +7,18 @@ export type ModuleRecordConflict = { key: string; mine: unknown; theirs: unknown
 /** What the edit form holds for a saved record. */
 export function moduleRecordFormValues(collection: ModuleCollection, record: ModuleRecord): Record<string, unknown> {
   return { ...initialModuleRecordValues(collection, record), ...initialModuleRelationValues(collection, record.relations) };
+}
+
+/** Whether the form holds something else than it was opened with. A choice taken back is no change, in whatever order. */
+export function moduleFormChanged(collection: ModuleCollection, opened: Record<string, unknown>, values: Record<string, unknown>): boolean {
+  const held = (field: ModuleField, value: unknown) => {
+    // A box that was never ticked looks like one that was unticked, and a time may still be half typed.
+    if (field.type === 'boolean') return Boolean(value);
+    if (field.type === 'datetime') return value;
+    const sent = field.type === 'relation' ? value : moduleRecordPayload({ ...collection, fields: [field] }, { [field.key]: value })[field.key];
+    return Array.isArray(sent) && field.type !== 'tags' ? [...sent].sort() : sent;
+  };
+  return collection.fields.some((field) => JSON.stringify(held(field, opened[field.key])) !== JSON.stringify(held(field, values[field.key])));
 }
 
 /**
