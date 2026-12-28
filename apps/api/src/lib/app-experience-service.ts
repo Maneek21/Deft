@@ -56,10 +56,10 @@ function runtimeTargetScope(caller: ExperienceCaller, session: typeof appExperie
 }
 
 export async function assertExperienceMember(tx: Executor, caller: ExperienceCaller) {
-  const [member] = await tx.select({ is_active: orgMembers.is_active }).from(orgMembers)
+  const [member] = await tx.select({ is_active: orgMembers.is_active, role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, caller.org_id), eq(orgMembers.user_id, caller.user_id))).limit(1).for('share');
   const [user] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, caller.user_id)).limit(1);
-  if (user?.kind !== 'human' || !member?.is_active) throw denied();
+  if (user?.kind !== 'human' || !member?.is_active || member.role === 'guest') throw denied();
 }
 export async function assertExperienceWeb(tx: Executor, caller: ExperienceCaller) {
   const [web] = await tx.select().from(webSessions).where(and(
@@ -69,10 +69,10 @@ export async function assertExperienceWeb(tx: Executor, caller: ExperienceCaller
   if (!web || web.revoked_at) throw denied();
   const [user] = await tx.select({ kind: users.kind }).from(users)
     .where(eq(users.id, caller.user_id)).limit(1);
-  const [member] = await tx.select({ is_active: orgMembers.is_active }).from(orgMembers)
+  const [member] = await tx.select({ is_active: orgMembers.is_active, role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, caller.org_id),
       eq(orgMembers.user_id, caller.user_id))).limit(1);
-  if (user?.kind !== 'human' || !member?.is_active || web.expires_at <= new Date()
+  if (user?.kind !== 'human' || !member?.is_active || member.role === 'guest' || web.expires_at <= new Date()
     || (caller.access_expires_at !== undefined && caller.access_expires_at <= Date.now())) throw denied();
   return web;
 }

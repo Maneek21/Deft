@@ -440,8 +440,8 @@ attentionRoutes.post('/mark-all-seen', async (c) => {
     eq(attentionItems.state, 'open_unseen'),
     lane ? eq(attentionItems.lane, lane) : sql`true`,
   );
-  // The unseen items are locked first, so none changes source type before the
-  // update reads it (lib/attention.ts, writeAttentionWithSourceTypes).
+  // The unseen items are locked first, so none changes its source type or what
+  // it names before the update reads them (lib/attention.ts, writeAttentionWithSourceTypes).
   // Only the locked items change: one that arrives or reopens meanwhile stays
   // unseen, whole, as if it had arrived a moment later. Their events commit
   // with the change, in batches (a statement may have at most 65,535
