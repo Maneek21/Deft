@@ -932,9 +932,9 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         assert.deepEqual(answer, expected, `${name}, room ${rooms.indexOf(room)}, since ${since}`);
         found += answer.length;
         for (const id of answer) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) special[kind] += 1;
-        // Named messages, some of them in other rooms: the same lines, of those messages only. Three readers name the lonely one, whatever the seed: it has both kinds. A guest never does.
-        const surely = [people.owner, people.member, people.member2].includes(person) ? [lonely.message] : [];
-        const named = [...new Set([...surely, ...some(person === people.guest ? roots.map(({ id }) => id) : everyMessage, 0.4), 'missing'])].slice(0, 150);
+        // Named messages, some of them in other rooms: the same lines, of those messages only. Four readers, the guest too, name the lonely one whatever the seed: it has both kinds. The others, the admin too, name it by chance.
+        const surely = [people.owner, people.member, people.member2, people.guest].includes(person) ? [lonely.message] : [];
+        const named = [...new Set([...surely, ...some(everyMessage, 0.4), 'missing'])].slice(0, 150);
         const whole = await settledAt(person, room, undefined, since), atNamed = await settledAt(person, room, named, since);
         assert.deepEqual(atNamed, whole.filter((row) => named.includes(row.message_id)), `${name}, room ${rooms.indexOf(room)}, named messages`);
         narrowed += atNamed.length;
