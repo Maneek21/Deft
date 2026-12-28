@@ -178,6 +178,37 @@ test('the outer lock is kept until an inner one nobody waits for is let go', asy
   }
 });
 
+test('once the outer work is over, a lock queued before still gets its turn on the session, and late work takes a connection of its own', async () => {
+  const outer = key('outer'), inner = key('inner'), next = key('next'), late = key('late');
+  const started = gate(), over = gate(), finish = gate();
+  let pid: number | undefined;
+  let running!: Promise<void>, queued!: Promise<number[]>, leftover!: Promise<number[]>;
+  const work = withDbAdvisoryLock(outer, async () => {
+    [pid] = await sessions(outer);
+    running = withDbAdvisoryLock(inner, async () => {
+      started.open();
+      await finish.opened;
+      await refused(outer);
+    });
+    queued = withDbAdvisoryLock(next, () => sessions(next));
+    leftover = over.opened.then(() => withDbAdvisoryLock(late, () => sessions(late)));
+    await started.opened;
+  });
+  await started.opened;
+  await pause(100);
+  over.open();
+  // Late work that waited for the outer lock would wait here until the gate's limit.
+  const latePids = await leftover;
+  assert.equal(latePids.length, 1);
+  assert.notEqual(latePids[0], pid);
+  assert.deepEqual([await free(outer), await free(late)], [false, true]);
+  finish.open();
+  await running;
+  assert.deepEqual(await queued, [pid]);
+  await work;
+  assert.deepEqual([await free(outer), await free(inner), await free(next)], [true, true, true]);
+});
+
 test('work left over from a lock already let go takes a connection of its own', async () => {
   const outer = key('outer'), late = key('late'), next = key('next');
   const letGo = gate();

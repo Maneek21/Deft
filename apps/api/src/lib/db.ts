@@ -146,7 +146,7 @@ type HeldAdvisoryLock = {
   /** The locks this work stands under, its own and every one around it; `held` until that one is let go. */
   locks: Array<{ key: string; held: boolean }>;
   session: AdvisorySession;
-  /** False once the lock is about to be let go: the connection is no longer this work's to use. */
+  /** False once the work is over: the connection is no longer its to use. */
   open: boolean;
   /** Settles when every lock taken directly inside this one so far was let go. */
   inner: Promise<void>;
@@ -160,6 +160,7 @@ const heldAdvisoryLock = new AsyncLocalStorage<HeldAdvisoryLock>();
  * connection while keeping the first let two plans at once wait for each
  * other for ever. Locks taken side by side inside the same lock take turns,
  * since one session never keeps itself out and runs one statement at a time.
+ * So work under one lock must never wait for the work of a lock beside it.
  * For the same reason a key the work already holds is refused: PostgreSQL
  * would grant it again at once, also to work running beside the holder.
  * `release` gives it back once; an error discards it instead of reusing it.
@@ -169,7 +170,7 @@ async function advisorySession(key: string): Promise<{ session: AdvisorySession;
   if (outer?.locks.some((lock) => lock.held && lock.key === key)) {
     throw new Error('This work asks for an advisory lock it already holds');
   }
-  // Work left over from a lock already let go, or whose connection was lost, holds no connection: it asks the pool.
+  // Work left over from a lock whose own work is over, or whose connection was lost, holds no connection: it asks the pool.
   if (!outer?.open || connectionFailure(outer.session.client)) {
     const session: AdvisorySession = { client: await advisoryPool.connect() };
     return { session, release: (error) => session.client.release(error ?? session.spoiled) };
@@ -190,12 +191,9 @@ async function runHoldingAdvisoryLock<T>(key: string, session: AdvisorySession, 
   try {
     return await heldAdvisoryLock.run(held, run);
   } finally {
-    // Work not waited for may take one more lock while this waits for the last.
-    for (let last; last !== held.inner;) {
-      last = held.inner;
-      await last;
-    }
+    // First, so work not waited for adds no more locks to the ones waited for here.
     held.open = false;
+    await held.inner;
     own.held = false;
   }
 }
