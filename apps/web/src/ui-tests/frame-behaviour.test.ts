@@ -274,6 +274,7 @@ for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-e
 
   app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🌙', status_text: 'Do Not Disturb' });
   await app.until('on from another tab', () => app.moons() === 1);
+  assert.ok(!app.document.body.textContent.includes('could not be turned on'), 'and says no longer that it could not be');
   await app.userMenu();
   app.click(app.menuItem('Disable Do Not Disturb'));
   await app.until('it says so', () => app.document.body.textContent.includes('Do Not Disturb could not be turned off. Try again.'));

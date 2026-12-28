@@ -100,12 +100,12 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
     if (!trimmed) return;
     const created = await sendTaskChange(() => api.post('/api/tasks/labels', { name: trimmed, color: colorFor(trimmed) }));
     if (!created.ok) {
-      toast({ message: `The label “${trimmed}” was not created. ${created.reason}`, tone: 'error', once: 'label-create' });
+      toast({ message: `The label “${trimmed}” was not created. ${created.reason}`, tone: 'error', once: `label-create:${trimmed}` });
       // It may be there all the same, when only the answer was lost: then the list offers it.
       setLoadCount((count) => count + 1);
       return;
     }
-    withdrawToast('label-create');
+    withdrawToast(`label-create:${trimmed}`);
     const label: Label = { id: created.data.id, name: created.data.name, color: created.data.color };
     setAllLabels(prev => [...prev, label]);
     setQuery('');

@@ -1742,12 +1742,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       type: depType,
     }));
     if (answer.ok) {
-      withdrawToast(`dependency:${targetTaskId}`);
+      withdrawToast(`dependency:${taskId}:${targetTaskId}`);
       setAddingDependency(false);
       setDepSearchQuery('');
       setDepSearchResults([]);
       loadDependencies();
-    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: `dependency:${targetTaskId}` });
+    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: `dependency:${taskId}:${targetTaskId}` });
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {

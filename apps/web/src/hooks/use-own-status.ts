@@ -39,6 +39,8 @@ export function useOwnStatus() {
     // After the page has gone, this still holds the last person it showed.
     if (getActiveSessionCacheScope() !== session.current) return;
     heard += 1;
+    // Saved here, in chat, in the settings or in another tab: that an earlier one was not saved is past.
+    withdrawToast('own-status');
     const current = latest.current;
     if (!current || same(current, status)) return;
     const next = { ...current, status_emoji: status.status_emoji, status_text: status.status_text, status_expires_at: status.status_expires_at ?? null };
@@ -48,13 +50,10 @@ export function useOwnStatus() {
 
   /**
    * Saves a status with `write`, which answers what is now saved, or throws when the server refuses or cannot be
-   * reached: then this throws too, and nothing has changed here. A message named `own-status` that an earlier one was
-   * not saved goes.
-   */
+   * reached: then this throws too, and nothing has changed here.   */
   const saveStatus = useCallback(async (write: () => Promise<OwnStatus>) => {
     const [before, scope] = [heard, getActiveSessionCacheScope()];
     const status = await write();
-    withdrawToast('own-status');
     if (heard === before && getActiveSessionCacheScope() === scope) confirmStatus(status);
   }, [confirmStatus]);
 

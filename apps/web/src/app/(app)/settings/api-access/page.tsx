@@ -71,6 +71,7 @@ export default function ApiAccessPage() {
     closeQuestion();
     if (!deleted.ok) return failed(`key-delete:${id}`, 'Could not delete the key.', deleted.reason);
     withdrawToast(`key-delete:${id}`);
+    withdrawToast(`key-active:${id}`);
     setKeys(prev => prev.filter(k => k.id !== id));
   };
 

@@ -190,11 +190,12 @@ export default function TaskRulesPage() {
       ...(address !== (editing?.web_address?.url ?? null) ? { web_address: address } : {}),
     };
     setSaving(true);
+    const once = `rule-save:${editing?.id ?? 'new'}`;
     const saved = await read<{ web_address_secret?: string }>(editing ? api.patch(`/api/workflows/${editing.id}`, body) : api.post('/api/workflows', { ...body, is_active: true }));
     setSaving(false);
-    if (!saved.ok) toast({ message: `Could not ${editing ? 'save' : 'create'} the task rule. ${saved.reason}`, tone: 'error', once: 'rule-save' });
+    if (!saved.ok) toast({ message: `Could not ${editing ? 'save' : 'create'} the task rule. ${saved.reason}`, tone: 'error', once });
     else {
-      withdrawToast('rule-save');
+      withdrawToast(once);
       const secret = saved.data.web_address_secret;
       setNewSecret(secret ? { ruleName: body.name, secret } : null);
       closeForm();
@@ -216,6 +217,7 @@ export default function TaskRulesPage() {
     const once = `rule-delete:${rule.id}`;
     if (!deleted.ok) return toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error', once });
     withdrawToast(once);
+    withdrawToast(`rule-active:${rule.id}`);
     setRules((prev) => prev.filter((r) => r.id !== rule.id));
   };
 

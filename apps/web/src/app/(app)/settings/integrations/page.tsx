@@ -197,7 +197,7 @@ export default function IntegrationsPage() {
     const deleted = await send(api.delete(`/api/mcp-connections/${id}`));
     setConfirmDelete(null);
     if (!deleted.ok) return failed(`connection-delete:${id}`, 'Could not delete the connection.', deleted.reason);
-    withdrawToast(`connection-delete:${id}`);
+    for (const what of ['delete', 'test', 'tools']) withdrawToast(`connection-${what}:${id}`);
     setMcpConnections(prev => prev.filter(c => c.id !== id));
     if (expandedMcp === id) setExpandedMcp(null);
   };

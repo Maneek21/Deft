@@ -256,6 +256,25 @@ test('after a refused change the sections of the server show: an order, a delete
   await app.shows([['Later', []], ['Third', []], ['Fourth', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
 });
 
+test('that a move was not saved is said until that move is saved, whatever else is', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  const move = async (to: string) => {
+    await app.options('launch').click({ force: true });
+    await app.page.getByRole('menuitemradio', { name: to }).click();
+  };
+  await app.page.evaluate(() => { (window as any).__refuse = { status: 500, body: {} }; });
+  await move('Work');
+  const said = app.page.getByText('Your sections could not be saved. Try again.');
+  await said.waitFor();
+  const before = (await app.asked()).length;
+  await app.menu.getByRole('button', { name: 'Later', exact: true }).click();
+  for (let i = 0; i < 100 && (await app.asked()).length === before; i += 1) await app.page.waitForTimeout(20);
+  await app.page.waitForTimeout(200);
+  assert.equal(await said.count(), 1, 'folding another section saves something else');
+  await move('Work');
+  await said.waitFor({ state: 'detached' });
+});
+
 test('a saved move stays where it is when the next one is refused', async (t) => {
   const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
   await app.page.evaluate(() => {

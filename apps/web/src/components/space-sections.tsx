@@ -131,31 +131,33 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
   });
 
   const parted = partSpaces(spaces, sections ?? []);
-  const save = (next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
-    void change(next, send).then(() => { withdrawToast('sections'); }, (cause: unknown) => {
+  /** `what` names the change, so that the message that it was not saved goes once it is, and not with another one. */
+  const save = (what: string, next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
+    const once = `sections:${what}`;
+    void change(next, send).then(() => { withdrawToast(once); }, (cause: unknown) => {
       setSaid('');
       onFailed?.();
-      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.', once: 'sections' });
+      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.', once });
     });
   };
   const move = (channel: Channel, sectionId: string | null) => {
     const from = sections?.find((section) => section.space_ids.includes(channel.id))?.id ?? null;
     if (from === sectionId) return;
     setSaid(`${channel.name} moved to ${sections?.find((section) => section.id === sectionId)?.name ?? 'Spaces'}`);
-    save((now) => withChannelIn(now, channel.id, sectionId), () => api.put(`${PATH}/channels/${encodeURIComponent(channel.id)}`, { section_id: sectionId }));
+    save(`of:${channel.id}`, (now) => withChannelIn(now, channel.id, sectionId), () => api.put(`${PATH}/channels/${encodeURIComponent(channel.id)}`, { section_id: sectionId }));
   };
-  const update = (sectionId: string, fields: { is_open: boolean }) => save(
+  const update = (sectionId: string, fields: { is_open: boolean }) => save(`open:${sectionId}`,
     (now) => now.map((section) => (section.id === sectionId ? { ...section, ...fields } : section)), () => api.patch(`${PATH}/${sectionId}`, fields));
   const moveSection = (section: SpaceSection, by: -1 | 1) => {
     const ids = withSectionMoved(sections ?? [], section.id, by).map((one) => one.id);
     setSaid(`${section.name} moved ${by < 0 ? 'up' : 'down'}`);
-    save((now) => withSectionMoved(now, section.id, by), () => api.put(`${PATH}/order`, { ids }));
+    save('order', (now) => withSectionMoved(now, section.id, by), () => api.put(`${PATH}/order`, { ids }));
   };
   const remove = (section: SpaceSection) => {
     setDeleting(null);
     focusNext.current = ['new'];
     setSaid(`${section.name} deleted`);
-    save((now) => now.filter((one) => one.id !== section.id), () => api.delete(`${PATH}/${section.id}`));
+    save(`delete:${section.id}`, (now) => now.filter((one) => one.id !== section.id), () => api.delete(`${PATH}/${section.id}`));
   };
   const saveName = async (name: string) => {
     if (nameDialog?.rename) {
