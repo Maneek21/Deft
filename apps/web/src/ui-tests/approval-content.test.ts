@@ -237,8 +237,8 @@ const SAMPLES: Record<string, Sample> = {
   module_record_task_unlink: { params: { resource_id: 'module_record:marker', task_identifier: 'WEB-101' } },
   module_record_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', data: { name: M('name'), score: 41, vip: true }, relations: { owner: ['marker-owner'] } }, elsewhere: ['com.marker'] },
   module_record_bulk_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', source_file_name: M('file'), rows: [{ data: { name: M('first'), score: 41 } }, { data: { name: M('second') }, relations: { owner: ['marker-owner'] } }] }, elsewhere: ['com.marker'] },
-  module_record_update: { params: { record_id: 'marker-record', patch: { role: M('role'), old: null }, unset_fields: ['marker_unset'], relations: { owner: ['marker-owner'] }, expected_revision: 4 } },
-  module_record_archive: { params: { record_id: 'marker-record', expected_revision: 4 } },
+  module_record_update: { params: { record_id: 'marker-record', patch: { role: M('role'), old: null }, unset_fields: ['marker_unset'], relations: { owner: ['marker-owner'] }, expected_revision: 4 }, elsewhere: ['4'] },
+  module_record_archive: { params: { record_id: 'marker-record', expected_revision: 4 }, elsewhere: ['4'] },
   mcp__books__send_invoice: { params: { org_id: 'marker-org', user_id: 'marker-user', confidence: 0.41, source_content: M('source'), idempotency_key: 'marker-key', to: [M('to')], lines: [{ item: M('item'), price: 12 }], options: { currency: 'MRK' }, note: null, send_at: 'not a date', dry: false } },
 };
 /** They only read, or keep the agent's own log: none is ever an approval. */

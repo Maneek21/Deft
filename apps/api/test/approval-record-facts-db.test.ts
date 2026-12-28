@@ -26,6 +26,8 @@ const MANIFEST = {
       { key: 'title', label: 'Title', type: 'text', required: true },
       { key: 'author', label: 'Author', type: 'member', required: false },
       { key: 'brief', label: 'Brief', type: 'long_text', required: false },
+      { key: 'renews_on', label: 'Renews on', type: 'date', required: false },
+      { key: 'state', label: 'Where it stands', type: 'single_select', required: false, options: [{ value: 'on', label: 'Running' }, { value: 'paused', label: 'Paused' }, { value: 'ended', label: 'Ended' }] },
       { key: 'campaign', label: 'Campaign', type: 'relation', target_collection: 'campaigns', required: false },
     ],
     search: { title_field: 'title', subtitle_fields: [], fields: ['title'] },
@@ -40,6 +42,7 @@ let owner: ReturnType<typeof humanModuleActor>;
 let ownerId = '', priya = '', tom = '', guest = '', digest = '', piece = '', spring = '', summer = '';
 let agent: { id: string; userId: string; name: string };
 
+const FIELDS = { title: { label: 'Title', type: 'text' }, author: { label: 'Author', type: 'member' }, brief: { label: 'Brief', type: 'long_text' }, campaign: { label: 'Campaign', type: 'relation' } };
 const factsOf = async (id: string, viewer = ownerId, role = 'owner') => (await approvalReviewFacts({ id: viewer, org_id: ws.orgId, role }, [id])).get(id)!;
 async function propose(tool: string, args: Record<string, unknown>): Promise<string> {
   const answer = await MODULE_MCP_WRITE_TOOLS[tool]!({ expected_manifest_digest: digest, idempotency_key: randomUUID(), ...args }, {
@@ -83,7 +86,20 @@ test('a change names the app, the record, the people and the links, with the val
   assert.deepEqual(facts.record_facts, {
     names: { [priya]: 'Priya Nair', [tom]: 'Tom Berg', [spring]: 'Spring sale', [summer]: 'Meet the studio' },
     before: { author: tom, campaign: [spring] },
+    fields: { author: FIELDS.author, campaign: FIELDS.campaign },
   });
+});
+
+test('the fields of a change and the choices it holds are given as the app calls them, to a reader of the app', options, async () => {
+  const contract = await record('pieces', { title: 'Hosting', renews_on: '2027-01-15', state: 'on' });
+  const params = { record_id: contract, patch: { renews_on: '2027-02-15', state: 'paused' }, expected_revision: 1 };
+  assert.deepEqual((await factsOf(await propose('module_record_update', params))).record_facts, {
+    names: {}, before: { renews_on: '2027-01-15', state: 'on' },
+    fields: { renews_on: { label: 'Renews on', type: 'date' }, state: { label: 'Where it stands', type: 'single_select', options: [{ value: 'on', label: 'Running' }, { value: 'paused', label: 'Paused' }] } },
+  });
+  const row = { id: 'a', action: 'module_record_update', approval_status: 'pending', params };
+  const seen = async (role: string) => (await recordActionFacts({ id: guest, org_id: ws.orgId, role }, [row], async () => new Map())).get('a')!.record_facts.fields;
+  assert.equal(await seen('guest'), undefined);
 });
 
 test('archive names its record, and a new record names its people and links', options, async () => {
@@ -93,12 +109,13 @@ test('archive names its record, and a new record names its people and links', op
     module_id: MANIFEST.id, collection_key: 'pieces', data: { title: 'New', author: priya }, relations: { campaign: [summer] },
   }));
   assert.equal(created.target?.name, 'Content calendar');
-  assert.deepEqual(created.record_facts, { names: { [priya]: 'Priya Nair', [summer]: 'Meet the studio' } });
+  assert.deepEqual(created.record_facts, { names: { [priya]: 'Priya Nair', [summer]: 'Meet the studio' }, fields: { title: FIELDS.title, author: FIELDS.author, campaign: FIELDS.campaign } });
 });
 
 test('a cleared field gives the value it loses, and its person by name', options, async () => {
   const facts = await factsOf(await propose('module_record_update', { record_id: piece, patch: { title: 'New title' }, unset_fields: ['author', 'brief'], expected_revision: 1 }));
-  assert.deepEqual(facts.record_facts, { names: { [tom]: 'Tom Berg' }, before: { title: 'How we plan a calmer checkout', author: tom } }, 'the brief was empty');
+  assert.deepEqual(facts.record_facts, { names: { [tom]: 'Tom Berg' }, before: { title: 'How we plan a calmer checkout', author: tom },
+    fields: { title: FIELDS.title, author: FIELDS.author, brief: FIELDS.brief } }, 'the brief was empty');
 });
 
 test('nobody is said to have asked unless the server recorded a request', options, async () => {
@@ -152,7 +169,7 @@ async function newRecordBeforeAndAfterOff() {
 
 test('without the app file what looks like an id is not looked up as a person', options, async () => {
   const { on, off } = await newRecordBeforeAndAfterOff();
-  assert.deepEqual(on.record_facts, { names: { [priya]: 'Priya Nair' } });
+  assert.deepEqual(on.record_facts, { names: { [priya]: 'Priya Nair' }, fields: { title: FIELDS.title, author: FIELDS.author } });
   // Priya is somebody this reader may see: it is the field that is not known.
   assert.deepEqual(off.record_facts, { names: { [priya]: null } });
 });
