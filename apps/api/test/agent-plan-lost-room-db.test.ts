@@ -176,6 +176,12 @@ test('a plan from a room its creator lost leaves their views and cannot be edite
   assert.deepEqual(JSON.parse(aborted.text), { id: plans.lostDraft, status: 'failed' });
 });
 
+test('the list of plans refuses a status that does not exist', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const asked = async (status: string) => (await call(ids.mia, 'GET', `/api/agent-plans?status=${status}`)).status;
+  assert.deepEqual([await asked('paused'), await asked('nonsense'), await asked('')], [200, 400, 200]);
+});
+
 test('a run approved before the loss stops before its next step', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { executePlan, PLAN_ROOM_LOST_ERROR } = await import('../src/lib/agent-plans.js');

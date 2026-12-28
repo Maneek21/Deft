@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { agentPolicyCteAllowsSql, agentPolicyCteSql } from './agent-channel-authority.js';
+import type { PeopleViewer } from './people-visibility.js';
 
 // Seeing an agent in a room does not grant access to its activity. Check
 // the same policy used for requests, in the query that reads the employee.
@@ -24,3 +25,36 @@ export function agentForViewer<T extends { canUse: boolean }>({ canUse, ...emplo
   }
   return employee;
 }
+
+/** Who an agent is, whether it works and when it was last in touch, as a guest is told of a person. The tools switched off say that it only posts. */
+const TOLD_TO_GUESTS = [
+  'id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'role', 'job_title', 'runtime_kind', 'is_active', 'is_deleted', 'created_at', 'url',
+  'personal_agent', 'management', 'access_profile', 'program_status', 'program_access', 'viewer_can_use', 'disabled_tools',
+  'unhealthy', 'certification_status', 'channel_status', 'channel_has_error', 'last_mcp_call_at', 'pending_action_count',
+];
+const CONTACTS = ['last_mcp_call_at', 'last_heartbeat_at', 'channel_last_seen_at'];
+/** Of who may use it: which kind of sharing, and its owner's name where the guest may see that person. */
+const PROFILE_TOLD_TO_GUESTS = ['preset', 'owner_name'];
+
+/**
+ * An agent as a guest gets it: they share a room with it, and it may work with one customer of several. How it is set up, how
+ * much it does and what was written about it is for the workspace. It names what is sent, so a new column stays private until
+ * someone adds it above. Their own stays whole.
+ */
+export function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
+  const all = row as Record<string, unknown>;
+  const profile = all.access_profile as { owner_user_id?: string | null } | undefined;
+  if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
+  const told = Object.fromEntries(TOLD_TO_GUESTS.filter((field) => field in all).map((field) => [field, all[field]]));
+  if (profile) told.access_profile = Object.fromEntries(Object.entries(profile).filter(([field]) => PROFILE_TOLD_TO_GUESTS.includes(field)));
+  // One time for all contact: which one it was says what it did.
+  if ('last_mcp_call_at' in told) {
+    const times = CONTACTS.flatMap((field) => (all[field] ? [new Date(all[field] as string | Date).getTime()] : []));
+    told.last_mcp_call_at = times.length ? new Date(Math.max(...times)).toISOString() : null;
+  }
+  return told as T;
+}
+
+/** The same where people are listed or a team is read. How the agent is doing stands in the agent list, for whoever may use it. */
+export const agentBesidePeople = <T extends object>(agent: T, viewer: PeopleViewer | null): T =>
+  (viewer?.guest ? agentForGuest(agentForViewer({ ...agent, canUse: false }) as unknown as T, viewer) : agent);
