@@ -453,11 +453,14 @@ test('a project named only nearly is asked about, and the project of the room is
         decides = false;
         assert.deepEqual(cards, [acme], reply);
       }
-      question = 'Which project do you mean?';
-      const which1 = await ask(f.deftyDmId, 'in project "AcmeSearch"');
-      decides = true;
-      assert.deepEqual((await ask(f.deftyDmId, 'in the Design project', which1.messageId)).cards, ['Design']);
-      decides = false;
+      // The answer to a question about the project is, however the question is put.
+      for (question of ['I could not find that active project. Choose an existing project and I will draft it again.', 'Which project do you mean?']) {
+        const which1 = await ask(f.deftyDmId, 'in project "AcmeSearch"');
+        assert.deepEqual([which1.cards, which1.reply], [[], question]);
+        decides = true;
+        assert.deepEqual((await ask(f.deftyDmId, 'in the Design project', which1.messageId)).cards, ['Design'], question);
+        decides = false;
+      }
       await f.client.query('UPDATE projects SET is_deleted = true WHERE id = $1', [design]);
       const same = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
       assert.deepEqual((await ask(f.sharedRoomId, 'in this same project', same.messageId)).cards, [birch]);
@@ -488,6 +491,19 @@ test('a project named only nearly is asked about, and the project of the room is
       assert.deepEqual((await ask(f.deftyDmId, 'in project "The Garden"')).cards, ['The Garden']);
       // Two that begin with it change nothing for a room that can open neither.
       await f.addProject('Acme shop', 'ACS');
+      // Asked which of several, the answer names the one that is meant, in full or in short.
+      for (const [said, name] of [['in the Acme shop project', 'Acme shop'], ['in the acme search project', acme], ['in this project', birch], ['the shop one', 'Acme shop']] as const) {
+        decides = true;
+        drafted = { project_name: 'Acme' };
+        const several = await ask(f.deftyDmId, 'in project "Acme"');
+        assert.deepEqual(several.cards, []);
+        assert.match(several.reply, /I found several possible projects: Acme search, Acme shop\. Which one should I use\?$/);
+        // In full it is the hint the model follows; in short the model reads it from the answer.
+        drafted = said === 'the shop one' ? { project_name: name } : {};
+        const { cards, reply } = await ask(f.deftyDmId, said, several.messageId);
+        assert.deepEqual(cards, [name], `${said}: ${reply}`);
+        decides = false;
+      }
       // A short answer is enough where both can be opened.
       drafted = { project_name: 'Acme' };
       const which = await ask(f.deftyDmId, 'for Acme');

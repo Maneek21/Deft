@@ -34,7 +34,7 @@ import { authorizeNativeActionTarget } from '../../lib/agent-action-visibility.j
 import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { asksWhichProject, isNoProjectAnswer, noProjectForTask, resolveProjectTarget, severalProjects } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   pendingEditLinkCondition,
@@ -1428,8 +1428,6 @@ async function resolveProjectNameForMentionFallback(
   return resolution.project.name;
 }
 
-const ASKS_WHICH_PROJECT = /\b(?:which|what|target|name the)(?: of (?:these|those|the))?(?: \p{L}+){0,2} projects?\b/iu;
-
 function extractExplicitProjectName(content: string): string | null {
   return content.match(/\bproject\s+"([^"]+)"/i)?.[1]?.trim()
     ?? content.match(/\bproject\s+'([^']+)'/i)?.[1]?.trim()
@@ -2056,7 +2054,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         // The answer to "Which project?" names the one that is meant, even when nobody there can open it; "in this project" is
         // the project of the room. The answer to another question only mentions one, so the request says which.
         const find = (text: string) => resolveProjectNameForMentionFallback(orgId, spaceId, text, userId, audience);
-        const said = ASKS_WHICH_PROJECT.test(pendingDraft.question) ? extractExplicitProjectName(pendingDraft.answer) : null;
+        const said = asksWhichProject(pendingDraft.question) ? extractExplicitProjectName(pendingDraft.answer) : null;
         const projectNameHint = said ? await find(pendingDraft.answer)
             ?? (/^(?:this|our|current)(?: (?:same|current))?$/i.test(said) ? await find('') : said)
           : extractExplicitProjectName(pendingDraft.request_text) ? await find(pendingDraft.request_text) : null;
@@ -2822,7 +2820,7 @@ async function ambiguousProjectWarningForAudience(
     return 'Which project should this task belong to?';
   }
   if (projectName && visibleMatches.length > 1) {
-    return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
+    return severalProjects(visibleMatches);
   }
   return `Which project should this task belong to: ${visibleMatches.map((project) => project.name).join(', ')}?`;
 }

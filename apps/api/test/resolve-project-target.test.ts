@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  asksWhichProject,
   resolveProjectTargetFromRows,
   type ProjectTargetRow,
 } from '../src/lib/resolve-project-target.js';
@@ -197,4 +198,15 @@ test('archived and deleted projects cannot be resolved', () => {
   const deleted = { ...pilot, is_deleted: true };
   assert.equal(resolveProjectTargetFromRows([archived], { projectName: route.name }).status, 'missing');
   assert.equal(resolveProjectTargetFromRows([deleted], { projectName: pilot.name }).status, 'missing');
+});
+
+test('its own questions about the project are known as such, and questions about something else are not', () => {
+  const rows = [project('search', 'Acme search', 'ACM'), project('shop', 'Acme shop', 'ACS')];
+  const own = [{ projectName: 'Acme' }, { projectName: 'Cedar' }, { projectId: 'gone' }].map((args) => resolveProjectTargetFromRows(rows, args));
+  for (const resolution of own) {
+    assert.notEqual(resolution.status, 'resolved');
+    if (resolution.status !== 'resolved') assert.equal(asksWhichProject(resolution.message), true, resolution.message);
+  }
+  for (const question of ['Which project do you mean?', 'Which of these projects is it for?', 'What is the target project?']) assert.equal(asksWhichProject(question), true, question);
+  for (const question of ['Which Maya do you mean?', 'When is it due?', 'What should this task accomplish?', 'Which project member should own it?']) assert.equal(asksWhichProject(question), false, question);
 });

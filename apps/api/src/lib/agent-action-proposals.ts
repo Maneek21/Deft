@@ -9,7 +9,7 @@ import { db } from './db.js';
 import { RetryLaterJobError } from './queues.js';
 import { getOrgAIConfig } from './org-ai-config.js';
 import { REST_BY_NOBODY_COPY } from './agent-approval-copy.js';
-import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
+import { asksWhichProject, isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -1297,7 +1297,7 @@ function continueDraftCall(call: { name?: string; input?: unknown }, params: Com
       key === 'assignee_name' ? replacement || /\b(?:assign|owner|give)\b/i.test(answer) || /\b(?:who|assignee|owner)\b/i.test(question)
         : key === 'due_date' ? replacement || DATE_EXPRESSION.test(answer) || /\b(?:when|due|date|deadline)\b/i.test(question)
         : key === 'project_name' ? replacement || (typeof nextValue === 'string' && typeof previous.params[key] === 'string'
-          && mentionsDistinctValue(answer, nextValue, previous.params[key])) || /\b(?:which|what)\b.*\bproject\b/i.test(question)
+          && mentionsDistinctValue(answer, nextValue, previous.params[key])) || asksWhichProject(question) || /\b(?:which|what)\b.*\bproject\b/i.test(question)
         : key === 'title' ? replacement || /\b(?:title|called|name|rename)\b/i.test(answer) || /\b(?:title|accomplish)\b/i.test(question) : false);
     if (!explicitlyRevised) input[key] = previous.params[key];
   }

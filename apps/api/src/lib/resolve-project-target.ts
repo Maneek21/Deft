@@ -233,6 +233,19 @@ export function nameTheProject(possible: TaskProject[]): string {
 export const NAME_OF_ANOTHER_TOO = 'No task was made: more than one project has this name, and the one that is meant may be one you cannot work in. '
   + 'Do not take yours: ask which one is meant. If it is yours, send its project_id. If it is not, say that you cannot add tasks there.';
 
+const SEVERAL_PROJECTS = 'I found several possible projects: ';
+const PROJECT_GONE = 'I could not find that active project. Choose an existing project and I will draft it again.';
+
+export function severalProjects(matches: ReadonlyArray<{ name: string }>): string {
+  return `${SEVERAL_PROJECTS}${matches.map((project) => project.name).join(', ')}. Which one should I use?`;
+}
+
+/** Whether a question of Defty asks which project is meant: one of these here, or one its model wrote. */
+export function asksWhichProject(question: string): boolean {
+  return question.includes(SEVERAL_PROJECTS) || question.includes(PROJECT_GONE)
+    || /\b(?:which|what|target|name the)(?: of (?:these|those|the))?(?: \p{L}+){0,2} projects?\b(?! (?:members?|leads?|managers?|owners?)\b)/iu.test(question);
+}
+
 const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
 
 export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
@@ -252,7 +265,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     }
     return {
       status: 'missing',
-      message: 'I could not find that active project. Choose an existing project and I will draft it again.',
+      message: PROJECT_GONE,
       candidates: [],
     };
   }
@@ -305,7 +318,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     return {
       status: 'ambiguous',
       message: matches.length === 1 ? `Which project should this task belong to: ${matches[0]!.name}?`
-        : `I found several possible projects: ${matches.map((project) => project.name).join(', ')}. Which one should I use?`,
+        : severalProjects(matches),
       matches,
       candidates: matches,
     };
@@ -337,7 +350,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     const matches = candidates.filter((candidate) => top.confidence - candidate.confidence < 0.1).slice(0, 5);
     return {
       status: 'ambiguous',
-      message: `I found several possible projects: ${matches.map((project) => project.name).join(', ')}. Which one should I use?`,
+      message: severalProjects(matches),
       matches,
       candidates: candidates.slice(0, 5),
     };
