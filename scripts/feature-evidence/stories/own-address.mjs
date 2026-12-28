@@ -341,7 +341,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   const card = (page) => page.getByRole('switch', { name: 'Defty can write for connected apps' });
   const writing = async (page) => { await page.goto('/settings/ai'); await page.getByRole('tab', { name: 'Web search' }).or(page.getByRole('button', { name: 'Web search' })).first().click(); await card(page).waitFor(); };
   const isOn = async () => (await api('owner', 'GET', '/api/connected-writing')).enabled;
-  const OFF = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI.';
+  const OFF = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI configuration.';
   const connect = async (page) => { await page.goto(`${EMAIL}/connect`); await page.getByRole('heading', { name: 'Connect Deft to Email?' }).waitFor(); };
   const allow = (page) => page.getByRole('button', { name: 'Allow access', exact: true });
   const cardAndPage = async (on) => {
