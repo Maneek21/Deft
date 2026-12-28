@@ -526,6 +526,88 @@ test('Defty sends a document for a person only where that person may post', asyn
   assert.ok(![chat.direct, chat.shared, sourceSpaceId].includes(direct.space_id));
 });
 
+test('a document waits for a change of a seat in its room that is not committed yet, and follows it', { timeout: 60_000 }, async () => {
+  await withClient(async (other) => withClient(async (client) => {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    const { rows: [room] } = await client.query<{ id: string }>(
+      `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (gen_random_uuid()::text, $1, $2, 'private', $3) RETURNING id`,
+      [orgId, `document-seats-${suffix}`, humanUserId],
+    );
+    const seat = (userId: string) => client.query(
+      `INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2) ON CONFLICT DO NOTHING`, [room!.id, userId]);
+    await seat(humanUserId);
+    await seat(agentUserId);
+    for (const [who, userId] of [['person', humanUserId], ['agent', agentUserId]] as const) {
+      for (const keeps of [true, false]) {
+        const name = `seat-${who}-${keeps ? 'kept' : 'given-up'}`;
+        const params = {
+          source_message_id: sourceMessageId, space_id: room!.id, filename: `${name}.txt`, mime_type: 'text/plain',
+          content: `Text of ${name}`, caption: `Caption of ${name}`, idempotency_key: `${name}-${suffix}`,
+        };
+        const actionId = (await client.query<{ id: string }>(
+          `INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
+           VALUES (gen_random_uuid()::text, $1, $2, 'native', 'document_send', $3::jsonb, 'full', 'approved') RETURNING id`,
+          [orgId, humanUserId, JSON.stringify(params)],
+        )).rows[0]!.id;
+        await other.query('BEGIN');
+        await other.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [room!.id, userId]);
+        const sent = executeDocumentSend({ actionId, actionParams: params, orgId, actorUserId: agentUserId, forUserId: humanUserId })
+          .then((result) => { storageKeys.add(`${result.file_id}-${name}.txt`); return 'sent'; }, (error: Error) => error.message);
+        try {
+          for (const deadline = Date.now() + 5_000; ;) {
+            if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+            assert.ok(Date.now() < deadline, 'the document never waited');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        } finally { await other.query(keeps ? 'ROLLBACK' : 'COMMIT'); }
+        assert.equal(await sent, keeps ? 'sent' : 'Document target access was revoked before approval', name);
+        const { rows: [stored] } = await client.query(`SELECT (SELECT count(*)::int FROM messages WHERE org_id = $1 AND content = $2) AS messages,
+          (SELECT count(*)::int FROM files WHERE org_id = $1 AND filename = $3) AS files`, [orgId, `Caption of ${name}`, `${name}.txt`]);
+        assert.deepEqual(stored, { messages: keeps ? 1 : 0, files: keeps ? 1 : 0 }, name);
+        await seat(userId);
+      }
+    }
+  }));
+});
+
+test('a document sent into a thread waits for an edit of its first message, and both are saved', { timeout: 60_000 }, async () => {
+  await withClient(async (other) => withClient(async (client) => {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    const { rows: [first] } = await client.query<{ id: string }>(
+      `INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, 'First.') RETURNING id`,
+      [orgId, sourceSpaceId, humanUserId],
+    );
+    const name = 'edited-thread';
+    const params = {
+      source_message_id: sourceMessageId, target: { thread_id: first!.id }, filename: `${name}.txt`, mime_type: 'text/plain',
+      content: `Text of ${name}`, caption: `Caption of ${name}`, idempotency_key: `${name}-${suffix}`,
+    };
+    const actionId = (await client.query<{ id: string }>(
+      `INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
+       VALUES (gen_random_uuid()::text, $1, $2, 'native', 'document_send', $3::jsonb, 'full', 'approved') RETURNING id`,
+      [orgId, humanUserId, JSON.stringify(params)],
+    )).rows[0]!.id;
+    // An edit holds the message and then its room.
+    await other.query('BEGIN');
+    await other.query('SELECT 1 FROM messages WHERE id = $1 FOR NO KEY UPDATE', [first!.id]);
+    const sent = executeDocumentSend({ actionId, actionParams: params, orgId, actorUserId: agentUserId, forUserId: humanUserId })
+      .then((result) => { storageKeys.add(`${result.file_id}-${name}.txt`); return 'sent'; }, (error: Error) => error.message);
+    try {
+      for (const deadline = Date.now() + 5_000; ;) {
+        if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+        assert.ok(Date.now() < deadline, 'the document never waited');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await other.query("UPDATE messages SET content = 'Second.', edited_at = now() WHERE id = $1", [first!.id]);
+      await other.query('COMMIT');
+    } finally { await other.query('ROLLBACK'); await sent; }
+    assert.equal(await sent, 'sent');
+    const { rows: [stored] } = await client.query(`SELECT (SELECT content FROM messages WHERE id = $1) AS first,
+      (SELECT count(*)::int FROM messages WHERE parent_id = $1 AND content = $2) AS replies`, [first!.id, params.caption]);
+    assert.deepEqual(stored, { first: 'Second.', replies: 1 });
+  }));
+});
+
 test('rejecting a document scrubs draft content, creates no file, and posts one confirmation message', async () => {
   const before = await withClient(async (client) => (await client.query<{ files: number; messages: number }>(
     `SELECT

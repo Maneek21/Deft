@@ -147,12 +147,11 @@ async function handOutTriggers(orgId: string, employeeId: string, ids: string[],
   const rows = await db.select({ id: agentActions.id, placed: triggerHasPlaceSql, inHand: triggerInHandSql }).from(agentActions).where(and(own, inArray(agentActions.id, ids)));
   const waiting = ids.filter(id => rows.some(row => row.id === id && row.placed && !row.inHand));
   const taken = samePlace ? waiting : busy || rows.some(row => row.inHand) ? [] : waiting.slice(0, 1);
-  if (taken.length > 0) {
-    await db.update(agentActions).set({
-      runtime_request_key: TRIGGER_IN_HAND, before_state: sql`jsonb_build_object('handed_out_at', now())`, updated_at: new Date(),
-    }).where(and(own, inArray(agentActions.id, taken), isNull(agentActions.runtime_request_key)));
-  }
-  const given = new Set([...rows.flatMap(row => row.placed && !row.inHand ? [] : [row.id]), ...taken]);
+  // Only what this call marked is handed out: one closed or taken in between waits, and one in hand comes with the next call.
+  const marked = taken.length === 0 ? [] : await db.update(agentActions).set({
+    runtime_request_key: TRIGGER_IN_HAND, before_state: sql`jsonb_build_object('handed_out_at', now())`, updated_at: new Date(),
+  }).where(and(own, inArray(agentActions.id, taken), isNull(agentActions.runtime_request_key))).returning({ id: agentActions.id });
+  const given = new Set([...rows.flatMap(row => row.placed && !row.inHand ? [] : [row.id]), ...marked.map(row => row.id)]);
   return new Set(ids.filter(id => !given.has(id)));
 }
 

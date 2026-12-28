@@ -20,7 +20,8 @@ import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.j
  * Phase 7 will wrap the write handlers with receipt generation — the hook
  * point is the end of each execute* function.
  */
-import { sql, eq, and, inArray } from 'drizzle-orm';
+import { sql, eq, and, inArray, type SQL } from 'drizzle-orm';
+import { holdRoom } from '../space-membership.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
 import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
@@ -1175,6 +1176,12 @@ async function announceEmployeeMessage(row: typeof messages.$inferSelect, author
   }
 }
 
+/** Runs the insert of an employee's message, which asks for their authority itself, while its room is held. */
+const insertInHeldRoom = (spaceId: string, authorId: string, insert: SQL) => db.transaction(async (tx) => {
+  await holdRoom(tx, spaceId, authorId);
+  return tx.execute(insert);
+});
+
 /** Inner executor for message_post. No trust-gating. */
 export async function executeMessagePost(
   args: MessagePostArgs,
@@ -1218,7 +1225,7 @@ export async function executeMessagePost(
     // A "Post messages only" employee's channel rule is checked again inside
     // the insert, on the live rows (lib/agent-posting-only.ts).
     const messageId = crypto.randomUUID();
-    const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
+    const inserted = await insertInHeldRoom(args.space_id, shadowUserId, sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
       where ${currentEmployeeSpaceAuthoritySql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
         and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
@@ -1548,7 +1555,7 @@ export async function executeSendMessage(opts: {
     }
 
     const messageId = opts.messageId ?? crypto.randomUUID();
-    const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
+    const inserted = await insertInHeldRoom(spaceId, shadowUserId, sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${orgId}, ${spaceId}, ${shadowUserId}, ${content}, ${parentId}
       where (${currentEmployeeSpaceAuthoritySql(sql`${orgId}`, sql`${ctx.employee_id}`, sql`${spaceId}`)}
         or exists (select 1 from agent_employees internal_employee join spaces internal_space
@@ -1624,7 +1631,7 @@ async function findOrCreateDmSpace(
       AND s.type = 'dm'
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdB})
-      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     LIMIT 1
   `);
   if (existing.rows.length > 0) {

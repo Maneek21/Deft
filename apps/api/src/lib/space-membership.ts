@@ -63,12 +63,20 @@ export async function requireSpaceMembership(
 }
 
 /**
- * Whether the person has a seat in the space, which then stays until `tx` ends: a change of a seat takes the space's
- * row (trigger on space_members), so one under way ends first and a later one waits. Asked right before a message is
- * inserted for them, which takes the same row (trigger on messages).
+ * Holds the author's account and then the space's row until `tx` ends. A change of a seat takes the space too (trigger
+ * on space_members), so one under way ends first and a later one waits; who has a seat is read after this. Asked right
+ * before a message is inserted, which takes both (trigger on messages, reference to users). The account goes first, as
+ * in every change of a person's place in the workspace (lib/membership-guard.ts): whoever waits for it leaves the room
+ * free for the others.
  */
-export async function holdSeat(tx: CoreDatabaseTransaction, spaceId: string, userId: string): Promise<boolean> {
+export async function holdRoom(tx: CoreDatabaseTransaction, spaceId: string, authorId: string): Promise<void> {
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, authorId)).for('key share');
   await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for('update');
+}
+
+/** Whether the person has a seat in the space, which then stays until `tx` ends (holdRoom). */
+export async function holdSeat(tx: CoreDatabaseTransaction, spaceId: string, userId: string): Promise<boolean> {
+  await holdRoom(tx, spaceId, userId);
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId))).limit(1);
   return !!seat;

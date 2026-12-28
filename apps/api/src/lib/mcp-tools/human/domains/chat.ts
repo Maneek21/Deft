@@ -44,7 +44,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
       AND s.is_archived = false
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${ctx.user_id})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${otherUserId})
-      AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = ${otherUserId === ctx.user_id ? 1 : 2}
     LIMIT 1
   `);
   const existingId = ((existing as any).rows ?? [])[0]?.id;
