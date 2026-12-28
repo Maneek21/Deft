@@ -118,3 +118,13 @@ CodeQL run `49776650430` on `c9f7581479323d2b05c40f3716da140912575a4e` reported 
 | FP-030 | `apps/api/src/lib/module-service.ts:623` | The retry key combines the organization, actor kind, actor ID and caller-provided idempotency key. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
 | FP-007 | `apps/api/src/lib/oauth-mcp.ts:103` | Arbitrary guesses are input-only lookup values. Only server-issued OAuth codes and tokens with 256 random bits supply stored lookup hashes. The lookup still checks expiry, revocation and authorization. |
 | FP-031 | `apps/api/src/lib/verified-bearer-cache.ts:75` | Commit 7e0ca1a257b30956f3a67a9bd799da637a0c8143 replaced the earlier cache digest with HMAC-SHA256 under a private, process-local 32-byte random key. The reported paths now reach that keyed operation. The digest stays in memory and can skip a comparison only after a successful match and a fresh read of the same stored bcrypt hash. New employee keys carry 256 random bits. Historical and custom values need no entropy assumption for this cache key. |
+
+## Database lock review, 2026-12-28
+
+CodeQL run `52209647514` on `46123402b4` reported 30 findings: 29 matched their reviews and one known one had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-009 | `apps/api/src/lib/workspace-plan-import.ts:155` | Renewed. |
+
+It has the same sink, message and sources as in run `52199934551`, and three of its four flows are the same. The other flow no longer passes through `apps/api/src/lib/db.ts`, because `withDbAdvisoryLock` now runs its callback inside a nested helper. The hashed input is unchanged: the import and its preview.
