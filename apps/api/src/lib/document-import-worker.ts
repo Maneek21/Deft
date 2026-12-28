@@ -43,6 +43,7 @@ import {
   type JSONContent,
 } from './document-import-sanitize.js';
 import { inspectRasterImage, type RasterMimeType } from './impex-image.js';
+import { logRouteFailure } from './log-metadata.js';
 import {
   checkArchiveMagic,
   DOCX_ZIP_BUDGET,
@@ -1250,6 +1251,8 @@ if (parentPort && workerData) {
         } satisfies WorkerResponse);
         return;
       }
+      // The kind of the error, never its message: that can hold words of the file.
+      console.error(`[document-import] a file could not be read: ${logRouteFailure('POST', '/api/documents/import', err)}`);
       parentPort!.postMessage({
         ok: false,
         status: 400,

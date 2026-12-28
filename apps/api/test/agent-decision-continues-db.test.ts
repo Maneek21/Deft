@@ -278,6 +278,27 @@ test('after a rejection the agent knows, with the reason, and answers in the sam
   assert.deepEqual(await posted(room), [{ content: 'Then I will call it Order apples.', parent_id: question }]);
 });
 
+test('the agent hears a decision also when the database stopped the telling once', options, async () => {
+  const room = await ws.room('private', [maya, agent.userId]);
+  const event = await eventOf(await ask(room, '@claude make a task Order fruit'));
+  await settle(event);
+  const name = `stop_once_${randomUUID().replaceAll('-', '')}`;
+  await ws.run(sql.raw(`CREATE SEQUENCE ${name}`));
+  // A sequence keeps its count when the step is taken back.
+  await ws.run(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF nextval('${name}') % 2 = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$`));
+  await ws.run(sql.raw(`CREATE TRIGGER ${name} BEFORE INSERT ON agent_channel_events FOR EACH ROW
+    WHEN (NEW.org_id = '${ws.orgId}' AND NEW.kind = 'approval.resolved') EXECUTE FUNCTION ${name}()`));
+  try {
+    for (const decision of ['approve', 'reject'] as const) await decide(await proposal(event), decision);
+  } finally {
+    await ws.run(sql.raw(`DROP TRIGGER ${name} ON agent_channel_events`));
+    await ws.run(sql.raw(`DROP FUNCTION ${name}()`));
+    await ws.run(sql.raw(`DROP SEQUENCE ${name}`));
+  }
+  assert.equal((await decisions()).length, 2);
+});
+
 test('the answer to a direct message goes to the direct message, and in a thread to that thread', options, async () => {
   const direct = await ws.room('dm', [maya, agent.userId]);
   const desk = openWindow(async () => 'Next step.');

@@ -203,6 +203,7 @@ import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, type Sou
 import { canonicalDeftyActionSql, isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { terminalModuleActionParams as sharedTerminalModuleActionParams } from './module-action-terminalization.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
+import { againAfterDeadlock } from './deadlock.js';
 import {
   wikiProposalRefusal,
   wikiProposalRefusalCode,
@@ -277,6 +278,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       ))
       .limit(1);
     if (!employee || employee.runtime_kind === 'defty_system') return;
+    const employeeId = row.agent_employee_id;
 
     const params = recordValue(row.params);
     const taskId = typeof params.task_id === 'string' && params.task_id.trim()
@@ -318,9 +320,10 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       threadId = sourceMessage?.id ?? null;
     }
 
-    await publishAgentChannelEvent({
+    // The decision stands already. When the database stops this step for another one, the agent must still hear of it.
+    await againAfterDeadlock(() => publishAgentChannelEvent({
       orgId: row.org_id,
-      employeeId: row.agent_employee_id,
+      employeeId,
       kind: 'approval.resolved',
       sourceKind,
       sourceId,
@@ -341,7 +344,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
             : 'pending',
         reason: row.error ?? null,
       },
-    });
+    }));
   } catch (error) {
     console.error(`[agent-approval-resolver] failed to publish resolution for ${logId(actionId)}:`);
   }

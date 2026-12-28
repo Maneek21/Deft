@@ -3,6 +3,13 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.33.1",
+  "pnpm": {
+    "overrides": {
+      "domutils": "4.1.2",
+      "ip-address": "10.7.8",
+      "nodemailer": "10.1.4"
+    }
+  },
   "dependencies": {
     "@deft/app-kit": "link:../../../packages/app-kit",
     "esbuild": "0.28.2",

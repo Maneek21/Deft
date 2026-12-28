@@ -10,7 +10,7 @@ import type { PriorityVocab, ResolvedStatus, CanonicalPriority } from '@/hooks/u
 import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
 import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
 import ConfirmDialog from '@/components/confirm-dialog';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import { send } from '@/lib/settings-request';
 import { Checkbox } from '@/components/controls/checkbox';
 import { DateField } from '@/components/controls/date-field';
@@ -326,12 +326,13 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     deleting.current.add(id);
     const deleted = await send(api.delete(`/api/tasks/saved-views/${id}`));
     if (deleted.ok) {
+      withdrawToast(`view-delete:${id}`);
       setSavedViews(prev => prev.filter(v => v.id !== id));
       if (activeSavedViewId === id) setActiveSavedViewId(null);
       setViewError(null);
     } else {
       deleting.current.delete(id);
-      toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error' });
+      toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error', once: `view-delete:${id}` });
     }
   };
 

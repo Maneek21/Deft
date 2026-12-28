@@ -150,6 +150,18 @@ for (const role of ['member', 'guest'] as const) {
   });
 }
 
+check('dashboard: only a reversed decision is marked, in the list and under Needs you', async (f) => {
+  const [holds, reversed] = [await page(f), await page(f)];
+  await f.c.query("UPDATE wiki_pages SET tags=ARRAY['pricing'] WHERE id=$1", [holds.id]);
+  await f.c.query("UPDATE wiki_pages SET tags=ARRAY['pricing','reversed'] WHERE id=$1", [reversed.id]);
+  const body = await dashboard(f) as unknown as Record<'recent_decisions' | 'attention', Array<Record<string, unknown>>>;
+  for (const [rows, key] of [[body.recent_decisions, 'id'], [body.attention, 'wiki_page_id']] as const) {
+    const row = (id: string) => rows.find((one) => one[key] === id)!;
+    assert.equal(row(reversed.id).is_reversed, true);
+    for (const added of ['is_reversed', 'tags', 'type']) assert.equal(added in row(holds.id), false, added);
+  }
+});
+
 for (const via of routed) check(`dashboard ${via}: retained author loses access on removal and archive`, async (f) => {
   const allowed = await page(f);
   const p = await page(f, { scope: 'space', space: f.open, user: f.viewer, via });

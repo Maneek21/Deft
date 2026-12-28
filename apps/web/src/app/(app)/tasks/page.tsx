@@ -60,7 +60,7 @@ import { AnchoredOverlay, AppDialog, AppMenu } from '@/components/overlay-primit
 const TaskTimeline = lazy(() => import('./timeline'));
 import { EmptyState } from '@/components/empty-state';
 import { FocusFirst } from '@/components/focus-first';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
 import { TaskImportDialog } from '@/components/task-import-dialog';
 import { ProjectSettingsModal } from '@/components/project-settings-modal';
@@ -78,6 +78,7 @@ import {
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
+import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
 import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
@@ -128,7 +129,6 @@ type Task = {
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 const NO_MEMBERS: Member[] = [];
-const countedTasks = (count: number) => `${count} task${count === 1 ? '' : 's'}`;
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
@@ -870,6 +870,7 @@ export default function TasksPage() {
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const session = api.getAccessToken();
       const order = changeOrder();
+      const once = `tasks-change:${pendingBulkAction.danger ? 'delete' : [...things].sort()}:${[...ids].sort()}`;
       let res: Response | null = null;
       try {
         await Promise.all(made.map((change) => change.turn));
@@ -883,8 +884,10 @@ export default function TasksPage() {
         for (const change of made) change.failed(!res || res.status >= 500);
       }
       if (res?.ok) {
+        withdrawToast(once);
         const bulkData = await res.json().catch(() => null) as {
           updated?: number;
+          deleted?: number;
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
         } | null;
         setSelectedTaskIds(new Set());
@@ -900,11 +903,12 @@ export default function TasksPage() {
             tone: 'error',
           });
         } else {
-          toast({ message: pendingBulkAction.success(bulkData?.updated ?? ids.length) });
+          toast({ message: pendingBulkAction.danger ? pendingBulkAction.success(bulkData?.deleted ?? ids.length)
+            : bulkChangeText(pendingBulkAction.success, bulkData?.updated ?? ids.length, ids.length) });
         }
       } else {
         const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
-        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error' });
+        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error', once });
       }
     } finally {
       bulkRunning.current = false;
@@ -917,8 +921,9 @@ export default function TasksPage() {
   };
 
   const handleBulkAssigneeChange = (assigneeId: string | null) => {
-    const name = assigneeId ? orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner' : 'Unassigned';
-    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
+    const name = orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner';
+    if (assigneeId) queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
+    else queueBulkUpdate('Change task owner', 'Unassign them', { assignee_id: null }, (changed) => `${countedTasks(changed)} unassigned`);
   };
 
   const handleBulkPriorityChange = (priority: string) => {
@@ -939,7 +944,7 @@ export default function TasksPage() {
       ].join(' '),
       confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
-      success: () => `${countedTasks(count)} deleted`,
+      success: (deleted) => `${countedTasks(deleted)} deleted`,
     });
   };
 
@@ -1165,8 +1170,9 @@ export default function TasksPage() {
     const arrived = marks.changing(taskId);
     const { label_ids: labelIds, ...values } = fields;
     const before = previousTask.labels.map((label) => label.id);
-    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], {
-      change: values, again: (replaces) => void handleTaskPatchRef.current(taskId, values, false, replaces),
+    const things = [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])];
+    const made = startTaskChange(taskId, things, {
+      change: values, shown: own.row, replaces, again: (replaces) => void handleTaskPatchRef.current(taskId, values, false, replaces),
     });
     const show = () => {
       const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
@@ -1188,8 +1194,11 @@ export default function TasksPage() {
     let sent = 0;
     const answer = await made.send(async () => {
       if (move) sent = ++moves.current.sent;
+      // By the values the person saw, so that another field somebody else changed meanwhile is no reason to refuse it.
+      // A place and a set of labels are no such values: those go by the version of the whole task.
+      const expected = labelIds ? undefined : made.expected();
       const res = isSignedInStill(session)
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: replaces }), order: made.order }, { keepalive: true }).catch(() => null)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(expected ? { expected } : { expected_updated_at: own.row.updated_at }), order: made.order }, { keepalive: true }).catch(() => null)
         : null;
       const body = await res?.json().catch(() => null) as any;
       // The task has these values already.
@@ -1242,6 +1251,8 @@ export default function TasksPage() {
       // The box keeps the words, so nothing was put back; the message goes once a title was saved.
       const now = code === 'FIELD_CHANGED' ? body?.current?.title : code === 'TASK_STALE' ? body?.current_task?.title : undefined;
       const newer = typeof now === 'string' && (code === 'FIELD_CHANGED' || now !== previousTask.title) ? now : null;
+      // What it may replace is settled now: a title that somebody else gives it before "Try again" is asked about then.
+      const mayReplace = replaces ?? made.expected(true);
       const say = () => toast({
         message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
           : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
@@ -1249,7 +1260,7 @@ export default function TasksPage() {
         once: noticeOfRefusal(taskId, 'title', code),
         ...(!isRefusedForGood(code) && { action: {
           label: newer !== null ? 'Use mine' : 'Try again',
-          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : replaces); return null; }),
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : mayReplace); return null; }),
         } }),
       });
       // Once the message that asked has gone.
@@ -1257,7 +1268,9 @@ export default function TasksPage() {
     } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
-        : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
+        : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error',
+        // The same change made again and saved takes it away.
+        once: noticeOfRefusal(taskId, things[0] ?? '', code) });
     if ((code === 'TASK_STALE' || code === 'FIELD_CHANGED') && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
@@ -1400,12 +1413,13 @@ export default function TasksPage() {
   const handleDuplicate = async (taskId: string) => {
     const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/duplicate`));
     if (answer.ok) {
+      withdrawToast(`task-copy:${taskId}`);
       const copy = answer.data as Record<string, unknown> | null;
       await loadTask(copy?.id);
       showAgentDispatchNotice(copy);
       return;
     }
-    toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
+    toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error', once: `task-copy:${taskId}` });
   };
 
   /** Tasks whose question before deleting is on its way. */
@@ -1432,9 +1446,10 @@ export default function TasksPage() {
     if (!res?.ok) {
       deleting.current.delete(taskId);
       const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
-      toast({ message: `The task was not deleted. ${reason}`, tone: 'error' });
+      toast({ message: `The task was not deleted. ${reason}`, tone: 'error', once: `task-delete:${taskId}` });
       return;
     }
+    withdrawToast(`task-delete:${taskId}`);
     marks.deleted([taskId]);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
@@ -1567,13 +1582,14 @@ export default function TasksPage() {
   };
   const applyTemplate = async (template: { id: string; name: string }) => {
     if (!selectedProject) return;
+    const once = `template-apply:${selectedProject.id}:${template.id}`;
     const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
     if (res.ok) {
       const data = await res.json();
       await loadTasks();
-      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
+      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`, once });
     } else {
-      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error' });
+      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error', once });
     }
   };
 

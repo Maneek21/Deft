@@ -6,7 +6,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { newlineInCode } from '@tiptap/pm/commands';
 import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
-import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, type Place } from '@/lib/composer-text';
+import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, whyNotSent, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -682,9 +682,7 @@ export function RichComposer({
       if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
     };
     message.done = deliver().then(() => finish(null), (error: unknown) => finish(
-      error instanceof Error && error.name === 'TimeoutError' ? 'The server did not answer.'
-        : error instanceof Error ? error.message
-          : isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message',
+      whyNotSent(error, isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : undefined),
     ));
   };
 
@@ -834,13 +832,13 @@ export function RichComposer({
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
     void Promise.resolve().then(action).catch((error) => {
-      setSendError(error instanceof Error ? error.message : 'Failed to run command');
+      setSendError(whyNotSent(error, 'Failed to run command'));
     });
   };
   const runDesktopAction = (action: () => void | Promise<void>) => {
     setDesktopActionsOpen(false);
     void Promise.resolve().then(action).catch((error) => {
-      setSendError(error instanceof Error ? error.message : 'Failed to run command');
+      setSendError(whyNotSent(error, 'Failed to run command'));
     });
   };
 

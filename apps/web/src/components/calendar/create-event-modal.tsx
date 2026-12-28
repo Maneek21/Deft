@@ -14,9 +14,11 @@ import { canRepeat, dayInZone, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, r
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
+import ConfirmDialog from '../confirm-dialog';
 import { AppDialog } from '../overlay-primitives';
 import { Callout } from '../controls/callout';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
+import { useLeaveQuestion } from '@/lib/use-leave-question';
 import { useIsGuest } from '@/hooks/use-is-guest';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
@@ -36,7 +38,8 @@ export function CreateEventModal({
   onClose, onCreated, defaultDate, defaultStart, defaultEndDate, defaultEnd, editEvent,
 }: {
   onClose: () => void;
-  onCreated?: () => void;
+  /** It is saved. `left`: the person closed the window before the answer came, so what is open now is another one. */
+  onCreated?: (left: boolean) => void;
   defaultDate?: string;
   defaultStart?: string;
   /** The day of the end, when it is not the day of the start. */
@@ -79,10 +82,21 @@ export function CreateEventModal({
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const createIntentRef = useRef(createNativeCreateIntent('event:create-modal'));
-  const handleClose = useCallback(() => {
-    createIntentRef.current.cancel();
+  const left = useRef(false);
+  useEffect(() => { left.current = false; return () => { left.current = true; }; }, []);
+  const leave = () => {
+    // Closed while a request is under way, its key stays: the event may be made yet.
+    if (!submitting) createIntentRef.current.cancel();
     onClose();
-  }, [onClose]);
+  };
+  // What the person has put in, as text: nothing drops it without a question.
+  const filledIn = JSON.stringify([title.trim(), date, endDate, startTime, endTime, repeats ? repeat : null, location.trim(), link, description.trim(), attendees.map((a) => a.id)]);
+  const [filledAtFirst] = useState(filledIn);
+  const asks = filledIn !== filledAtFirst;
+  // What happens after the window is closed: nothing more, or the way out that was taken (a link, Back).
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const letLeave = useLeaveQuestion(asks, useCallback((next: () => void) => setLeaving(() => next), []), 'event');
+  const handleClose = () => { if (asks) setLeaving(() => () => undefined); else leave(); };
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
@@ -172,7 +186,7 @@ export function CreateEventModal({
 
       if (res.ok) {
         if (intentKey) createIntentRef.current.acknowledgeSuccess(intentKey);
-        onCreated?.();
+        onCreated?.(left.current);
       } else {
         const data = await res.json().catch(() => null);
         setError(data?.error || (editEvent ? 'Failed to save event' : 'Failed to create event'));
@@ -184,7 +198,7 @@ export function CreateEventModal({
     }
   };
 
-  return (
+  return (<>
     <AppDialog
       onClose={handleClose}
       title={editEvent ? 'Edit event' : 'New event'}
@@ -406,5 +420,17 @@ export function CreateEventModal({
         </div>
       </form>
     </AppDialog>
-  );
+    {leaving && (
+      <ConfirmDialog
+        title="Leave without saving?"
+        message={submitting ? 'This event is still being saved. If that fails after you leave, what you filled in is lost.'
+          : editEvent ? 'Your changes to this event will be lost.' : 'What you filled in for this event will be lost.'}
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        danger
+        onConfirm={() => { letLeave(); leave(); leaving(); }}
+        onCancel={() => setLeaving(null)}
+      />
+    )}
+  </>);
 }

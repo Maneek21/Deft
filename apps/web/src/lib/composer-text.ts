@@ -16,6 +16,10 @@ export function joinTexts(docs: JSONContent[]): JSONContent | null {
 }
 
 export const NOT_SENT = 'Failed to send message';
+/** Why something did not go, for the person who sent it: in Deft's own words where the browser has only its own. */
+export const whyNotSent = (error: unknown, otherwise = NOT_SENT): string => (!(error instanceof Error) ? otherwise
+  : error.name === 'TimeoutError' ? 'The server did not answer.'
+    : error instanceof TypeError ? 'Deft could not be reached. Try again.' : error.message);
 
 /** A message's place among those sent to one room (or thread), also from a box that was closed since. */
 export type Place = {

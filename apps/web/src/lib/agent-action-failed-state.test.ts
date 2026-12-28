@@ -54,6 +54,7 @@ test('Fix 5: a retryable approve failure gives a plain message and is not shown 
   const noUse = retryableApprovalMessage({ ...answer, approve_again: false, error: 'Invalid status transition from done to done.' });
   assert.match(noUse!, /approving it again will not change that\. You can dismiss it\. Reason: Invalid status transition/);
   assert.doesNotMatch(noUse!, /you can approve it again/);
+  assert.match(retryableApprovalMessage({ ...answer, error: 'INVALID_STATUS_TRANSITION: Cannot move every selected task to done' })!, /Reason: Cannot move every selected task to done$/);
   assert.equal(retryableApprovalMessage({ status: 'failed', error: 'x' }), null);
   assert.equal(retryableApprovalMessage({ status: 'pending' }), null);
   assert.equal(retryableApprovalMessage(undefined), null);

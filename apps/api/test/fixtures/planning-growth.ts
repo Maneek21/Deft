@@ -21,9 +21,16 @@ export type Growth = { anon: number; peak: number };
 
 /**
  * How much a fresh backend grows (kB) planning `statement`: its private
- * memory (`RssAnon`, which the backend keeps after the statement) and its
- * peak resident size (`VmHWM`, which also counts the shared catalog pages a
- * new backend reads). Null when the session cannot read /proc.
+ * memory (`RssAnon`, which the backend keeps after the statement) and the
+ * peak of it while planning. Null when the session cannot read /proc.
+ *
+ * The peak is `VmHWM`, the peak resident size, without the shared part as it
+ * is after planning (`RssShmem`, the shared catalog pages the backend read,
+ * and `RssFile`, the program's own): how many shared pages a new backend
+ * reads depends on what the server did before, by several MB for the same
+ * statement. That is never more than the true private peak: shared pages only
+ * grow while a statement is planned, so at the moment of the peak there were
+ * at most as many as afterwards.
  *
  * With JIT off, as the API's connections run (lib/db.ts): on a database with
  * rows and statistics the estimated cost of these statements passes
@@ -37,13 +44,15 @@ export async function planningGrowth(statement: { sql: string; params: unknown[]
   try {
     await backend.query('SET jit = off');
     const read = async (): Promise<Growth | null> => {
+      // Private memory, and the peak resident size without the shared part of now.
       const { rows } = await backend.query(`SELECT substring(s from 'RssAnon:\\s*([0-9]+)')::int AS anon,
-        substring(s from 'VmHWM:\\s*([0-9]+)')::int AS peak FROM pg_read_file('/proc/self/status') s`);
+        substring(s from 'VmHWM:\\s*([0-9]+)')::int - substring(s from 'RssShmem:\\s*([0-9]+)')::int
+          - substring(s from 'RssFile:\\s*([0-9]+)')::int AS peak FROM pg_read_file('/proc/self/status') s`);
       return rows[0]?.anon == null || rows[0]?.peak == null ? null : { anon: rows[0].anon, peak: rows[0].peak };
     };
     let before: Growth | null;
     try { before = await read(); } catch (error) { if (inCi) throw error; return null; }
-    if (before == null) { if (inCi) throw new Error('/proc/self/status gave no RssAnon or VmHWM'); return null; }
+    if (before == null) { if (inCi) throw new Error('/proc/self/status gave no RssAnon, VmHWM, RssShmem or RssFile'); return null; }
     await backend.query(`EXPLAIN ${statement.sql}`, statement.params);
     const afterPlanning = (await read())!;
     return { anon: afterPlanning.anon - before.anon, peak: afterPlanning.peak - before.peak };
