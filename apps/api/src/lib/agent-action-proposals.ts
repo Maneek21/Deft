@@ -936,7 +936,9 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
     ? null
     : params.projectNameHint;
-  const roomProject = !projectHint
+  // The project of the room is only for a task that names none, in the request or in the draft it is about.
+  const named = requestedHint || pendingDraftActions(params).some((action) => stringValue(action.params.project_name));
+  const roomProject = !named
     ? await resolveProjectTarget(params.orgId, { sourceSpaceId: params.sourceSpaceId, requesterId: params.requesterId }).catch(() => null)
     : null;
   const defaultProject = roomProject?.status === 'resolved' && scopedAudience

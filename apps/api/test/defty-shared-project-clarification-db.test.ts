@@ -15,6 +15,7 @@ import pg from 'pg';
 
 import { closeDb } from '../src/lib/db.js';
 import { deftyConversationAudience } from '../src/lib/defty-audience.js';
+import { env } from '../src/lib/env.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -378,4 +379,54 @@ test('mixed-script hidden project cannot be exposed by an ASCII-only prefix in a
   });
 });
 
-
+test('a project named only nearly is asked about, and the project of the room is not taken instead', { skip: !canRun, concurrency: false }, async (t) => {
+  await withFixture(async (f) => {
+    const birch = `Birch site ${f.runTag}`, acme = 'Acme search';
+    const birchId = await f.addProject(birch, 'BIR', { linkedSpaceId: f.sharedRoomId });
+    await f.client.query('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), birchId, f.deftyDmId]);
+    await f.addProject(acme, 'ACM');
+    // The model asks which project, as it is told to; its draft names none.
+    const keys = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'OLLAMA_URL'] as const;
+    const saved = keys.map((key) => [key, env[key], process.env[key]] as const);
+    const set = (values: Record<string, string>) => { Object.assign(env, values); Object.assign(process.env, values); };
+    set({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' });
+    const answer = JSON.stringify({ question: 'Which project do you mean?', draft_actions: [{ action: 'create_task', params: { title: 'Check the page titles' } }] });
+    const model = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: answer }] }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    const ask = async (spaceId: string, where: string) => {
+      const messageId = randomUUID(), content = `@Defty create a task to check the page titles ${where}`;
+      await f.client.query('DELETE FROM agent_actions WHERE org_id = $1', [f.orgId]);
+      // Each request stands alone, so it is not read as the answer to the question before.
+      await f.client.query('UPDATE messages SET is_deleted = true WHERE org_id = $1', [f.orgId]);
+      await f.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [messageId, f.orgId, spaceId, f.memberId, content]);
+      await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId: f.orgId, spaceId, messageId, userId: f.memberId, content } }, {
+        io: null,
+        runQuery: async () => ({ text: 'Which project do you mean?', pendingActions: [], executedActions: [], citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false } as any),
+      });
+      const cards = (await f.client.query("SELECT params->>'project_name' AS project FROM agent_actions WHERE org_id = $1 AND action = 'create_task'", [f.orgId])).rows;
+      const [reply] = (await f.client.query('SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3 ORDER BY created_at DESC LIMIT 1', [f.orgId, spaceId, f.deftyUserId])).rows;
+      return { cards: cards.map((row) => row.project), reply: String(reply?.content) };
+    };
+    try {
+      for (const where of ['in project "AcmeSearch"', 'in project "Acme se"', 'in the Cedar pages project']) {
+        for (const room of [f.deftyDmId, f.sharedRoomId]) {
+          const { cards, reply } = await ask(room, where);
+          assert.deepEqual(cards, [], `${where}: ${reply}`);
+          assert.match(reply, /Which project|Name the project exactly/, where);
+          assert.equal(reply.includes(birch), false, `${where}: ${reply}`);
+          // The guest in the shared room can't open it.
+          if (room === f.sharedRoomId) assert.equal(reply.includes(acme), false, reply);
+        }
+      }
+      // Named in full it is taken, and without a name it is the project of the room.
+      assert.deepEqual((await ask(f.deftyDmId, `in project "${acme}"`)).cards, [acme]);
+      for (const where of ['', 'here']) assert.deepEqual((await ask(f.deftyDmId, where)).cards, [birch], where);
+    } finally {
+      model.mock.restore();
+      for (const [key, was, before] of saved) {
+        Object.assign(env, { [key]: was });
+        if (before === undefined) delete process.env[key]; else process.env[key] = before;
+      }
+    }
+  });
+});

@@ -1416,7 +1416,12 @@ async function resolveProjectNameForMentionFallback(
     sourceSpaceId: spaceId,
     requesterId,
   });
-  if (resolution.status !== 'resolved') return null;
+  // What was said goes on, so that it is asked about and the project of the room is not taken instead. "In this project"
+  // and "in the other project" name none.
+  if (resolution.status !== 'resolved') {
+    return explicitProjectName && (resolution.status === 'ambiguous' || /^\p{Lu}/u.test(explicitProjectName) || /\bproject\s+["']/i.test(content))
+      ? explicitProjectName : null;
+  }
   const heldAudience = sharedAudience(audience);
   if (heldAudience
     && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
