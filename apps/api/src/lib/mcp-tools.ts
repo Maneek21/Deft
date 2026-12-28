@@ -198,11 +198,12 @@ export async function discoverMcpToolsForConnections(
 }
 
 /**
- * Discover MCP tools available for the agent, filtered by org and optionally
- * by an agent employee's allowed MCP connections.
+ * Discover MCP tools available for the agent: those of the connections that
+ * are given to it. A connection is used through its agents only, so without an
+ * agent there is none, for Defty and for a plan that names no agent.
  *
  * - Queries active MCP connections for the org
- * - If agentEmployeeId is provided, filters to only the connections in that employee's mcp_connection_ids
+ * - Filters to the connections in that employee's mcp_connection_ids
  * - Discovers/caches tools via MCPClientManager
  * - Applies tool overrides and disabled_tools filtering
  */
@@ -212,7 +213,7 @@ export async function getMCPToolsForAgent(
 ): Promise<(MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[]> {
   // A paused start connects to no outside tool server. Callers fall back to
   // marking steps by tool name and params (agent-plans withDestructiveMarks).
-  if (isPausedStart()) return [];
+  if (isPausedStart() || !agentEmployeeId) return [];
   // 1. Get active MCP connections for the org
   let activeConnections = await db
     .select()

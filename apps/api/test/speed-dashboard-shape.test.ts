@@ -58,6 +58,17 @@ pg.Pool.prototype.query = async function (config: string | { text: string }, val
   }
 } as never;
 
+// A read in a transaction of its own holds a connection as well, until it lets go of it. What it asks finds nothing.
+pg.Pool.prototype.connect = async function () {
+  seen.running += 1;
+  seen.most = Math.max(seen.most, seen.running);
+  let held = 1;
+  return {
+    query: () => new Promise((done) => setTimeout(done, 5, { rows: [], rowCount: 0, fields: [] })),
+    release: () => { seen.running -= held; held = 0; },
+  };
+} as never;
+
 const app = new Hono();
 app.use('*', async (c, next) => {
   c.set('user' as never, { id: 'viewer', org_id: 'org', email: 'viewer@test.local', role: 'member' } as never);
@@ -172,7 +183,7 @@ test('two of Home\'s top-level reads run at a time, never more', async () => {
 });
 
 test('a failed read answers the same error and leaves no read running', async () => {
-  world.failing = /from "notifications"/;
+  world.failing = /from "wiki_pages"/;
   const answer = await home();
   assert.equal(answer.status, 500);
   assert.deepEqual(answer.body, { error: 'Failed to load dashboard', code: 'INTERNAL_ERROR' });
@@ -222,7 +233,7 @@ test('one read at a time with nothing of one\'s own to read, two as soon as ther
 
 test('a failed read on the one connection answers the same error and leaves no read running', async () => {
   Object.assign(world, { spaces: 0, projects: 0 });
-  for (const failing of [/"tasks"\."updated_at", "tasks"\."assignee_id"/, /from "notifications"/]) {
+  for (const failing of [/"tasks"\."updated_at", "tasks"\."assignee_id"/, /from "wiki_pages"/]) {
     world.failing = failing;
     seen.statements = [];
     const answer = await home();

@@ -3,7 +3,7 @@
 // module reads no database itself.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { tasks } from '@deft/db/schema';
-import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
+import { taskAliasColumns, visibleTaskOnceSql } from './task-visibility.js';
 
 /** The task and the sign-off a condition reads, by their names in the statement. */
 type TaskRef = Record<'id' | 'org_id' | 'title' | 'description', SQLWrapper>;
@@ -60,7 +60,7 @@ export const signOffMarkSql = sql<SignOffMark | null>`(SELECT jsonb_build_object
  * another request replaced. Never null.
  */
 export function signOffNoticeVisibleSql(userId: string | SQL, signOffId: SQLWrapper, orgId: SQLWrapper): SQL {
-  return sql`COALESCE((SELECT ${visibleTaskSql(userId, taskAliasColumns('noticed_sign_task'))}
+  return sql`COALESCE((SELECT ${visibleTaskOnceSql(userId, taskAliasColumns('noticed_sign_task'))}
       AND CASE noticed_sign_off.status WHEN 'waiting' THEN (${changedSql(signOffRef('noticed_sign_off'), taskRef('noticed_sign_task'))}) IS NULL
         ELSE noticed_sign_off.status <> 'replaced' END
     FROM task_sign_offs noticed_sign_off

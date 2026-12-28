@@ -79,6 +79,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { DOC_ROLES, documents, drives, type DocRole } from '@deft/db/documents';
 import { driveFiles } from '@deft/db/drive-files';
+import { planOnceEnd, type PlanOnce } from './plan-once.js';
 import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
 
 export type { DocRole };
@@ -135,15 +136,52 @@ const accessDrive: DriveRefs = {
  * One way to hold a role: the rows that grant it (`from` and `where`,
  * correlated with the drive or the document) and the role they grant.
  * `highest` is the most it can grant, so a branch that can never reach the
- * asked role is left out of the statement.
+ * asked role is left out of the statement. With no `from`, `where` reads rows
+ * the statement already has.
  */
-type Grant = { from: SQL; where: SQL; role: SQL; highest: DocRole };
+type Grant = { from: SQL | null; where: SQL; role: SQL; highest: DocRole };
 
 /** Grants that all need `guard` (a frozen drive's own grants need it unfrozen). */
 type GrantGroup = { guard: SQL | null; grants: Grant[] };
 
-/** The drive's own grants: its members (people and chats), and on an open drive owners, admins and members. */
-function driveGrants(userId: UserRef, drive: DriveRefs): GrantGroup {
+/**
+ * The rows of a grant table that name a chat of the drive's workspace the
+ * person is in. For one document or drive (`byId`) the chat and the seat are
+ * lookups by key, as in folderGrantOn, which PostgreSQL plans in less memory
+ * than the join; over many documents the join stays.
+ */
+function chatGrant(
+  table: 'drive_members' | 'document_shares', alias: string, of: SQL, userId: UserRef, orgId: SQL, byId: boolean,
+): Pick<Grant, 'from' | 'where'> {
+  const chat = sql.raw(`${alias}.principal_id`);
+  const rows = sql.raw(`${table} ${alias}`);
+  const named = sql`${of} AND ${sql.raw(alias)}.principal_type = 'space'`;
+  if (!byId) return {
+    from: sql`${rows}
+          JOIN spaces access_chat ON access_chat.id = ${chat}
+          JOIN space_members access_chat_seat ON access_chat_seat.space_id = access_chat.id`,
+    where: sql`${named}
+          AND access_chat.org_id = ${orgId} AND access_chat_seat.user_id = ${userId}`,
+  };
+  return {
+    from: rows,
+    where: sql`${named}
+          AND (SELECT access_chat.org_id FROM spaces access_chat WHERE access_chat.id = ${chat}) = ${orgId}
+          AND (SELECT true FROM space_members access_chat_seat
+            WHERE access_chat_seat.space_id = ${chat} AND access_chat_seat.user_id = ${userId} LIMIT 1)`,
+  };
+}
+
+/** The columns of the actor's own membership row and user (activeActorSql), of the drive's workspace. */
+type ActorRefs = { role: SQL; kind: SQL };
+const accessActor: ActorRefs = { role: sql.raw('access_actor.role'), kind: sql.raw('access_actor_user.kind') };
+
+/**
+ * The drive's own grants: its members (people and chats), and on an open drive owners, admins and members.
+ * `actor`: the row that says the person is active in the workspace, when the grants are asked inside that lookup;
+ * it is the same row the open drive's rule reads (org_members holds one per person and workspace).
+ */
+function driveGrants(userId: UserRef, drive: DriveRefs, actor?: ActorRefs): GrantGroup {
   return {
     guard: sql`${drive.frozenAt} IS NULL`,
     grants: [
@@ -155,15 +193,16 @@ function driveGrants(userId: UserRef, drive: DriveRefs): GrantGroup {
         highest: 'full',
       },
       {
-        from: sql`drive_members access_chat_member
-          JOIN spaces access_chat ON access_chat.id = access_chat_member.principal_id
-          JOIN space_members access_chat_seat ON access_chat_seat.space_id = access_chat.id`,
-        where: sql`access_chat_member.drive_id = ${drive.id} AND access_chat_member.principal_type = 'space'
-          AND access_chat.org_id = ${drive.org} AND access_chat_seat.user_id = ${userId}`,
+        ...chatGrant('drive_members', 'access_chat_member', sql`access_chat_member.drive_id = ${drive.id}`, userId, drive.org, actor !== undefined),
         role: sql`access_chat_member.role`,
         highest: 'full',
       },
-      {
+      actor ? {
+        from: null,
+        where: sql`${drive.kind} = 'open' AND ${actor.role} IN ('owner', 'admin', 'member') AND ${actor.kind} = 'human'`,
+        role: sql`CASE WHEN ${actor.role} IN ('owner', 'admin') THEN 'full' ELSE ${drive.defaultRole} END`,
+        highest: 'full',
+      } : {
         from: sql`org_members access_open JOIN users access_open_user ON access_open_user.id = access_open.user_id`,
         where: sql`${drive.kind} = 'open' AND access_open.org_id = ${drive.org} AND access_open.user_id = ${userId}
           AND access_open.is_active = true AND access_open.role IN ('owner', 'admin', 'member')
@@ -176,7 +215,7 @@ function driveGrants(userId: UserRef, drive: DriveRefs): GrantGroup {
 }
 
 /** The document's shares, to the person or a chat they are in. Out of a frozen drive they give view at most. */
-function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantGroup {
+function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs, byId: boolean): GrantGroup {
   const capped = (role: SQL) => sql`CASE WHEN ${drive.frozenAt} IS NULL THEN ${role} ELSE 'view' END`;
   return {
     guard: null,
@@ -189,11 +228,7 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
         highest: 'edit',
       },
       {
-        from: sql`document_shares access_chat_share
-          JOIN spaces access_share_chat ON access_share_chat.id = access_chat_share.principal_id
-          JOIN space_members access_share_seat ON access_share_seat.space_id = access_share_chat.id`,
-        where: sql`access_chat_share.document_id = ${documentId} AND access_chat_share.principal_type = 'space'
-          AND access_share_chat.org_id = ${drive.org} AND access_share_seat.user_id = ${userId}`,
+        ...chatGrant('document_shares', 'access_chat_share', sql`access_chat_share.document_id = ${documentId}`, userId, drive.org, byId),
         role: capped(sql`access_chat_share.role`),
         highest: 'edit',
       },
@@ -292,13 +327,15 @@ function rolesAtLeastList(min: DocRole): SQL {
  * least `min`, or by `filter` instead (the view-or-edit check, which passes
  * view so that every branch is kept).
  */
-function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQL): SQL {
+function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQL, once = sql``): SQL {
   // Every role is at least view, so view needs no filter.
   const roleFilter = filter ?? ((role: SQL) => (min === 'view' ? sql`` : sql` AND ${role} IN (${rolesAtLeastList(min)})`));
   const parts: SQL[] = [];
   for (const group of groups) {
     const branches = group.grants.filter((grant) => roleAtLeast(grant.highest, min))
-      .map((grant) => sql`EXISTS (SELECT 1 FROM ${grant.from} WHERE ${grant.where}${roleFilter(grant.role)})`);
+      .map((grant) => grant.from
+        ? sql`EXISTS (SELECT 1 FROM ${grant.from} WHERE ${grant.where}${roleFilter(grant.role)}${once})`
+        : sql`(${grant.where}${roleFilter(grant.role)})`);
     if (branches.length === 0) continue;
     const any = sql.join(branches, sql` OR `);
     parts.push(group.guard ? sql`(${group.guard} AND (${any}))` : sql`(${any})`);
@@ -318,7 +355,7 @@ function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQ
  * `userId` and `orgId` are parameters, `access_target` columns or another
  * alias that isn't `access_*`: never caller SQL (see accessDrive).
  */
-function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL): SQL {
+function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL, once = sql``, holds?: SQL): SQL {
   return sql`EXISTS (SELECT 1 FROM org_members access_actor
     JOIN users access_actor_user ON access_actor_user.id = access_actor.user_id
     WHERE access_actor.org_id = ${orgId} AND access_actor.user_id = ${userId} AND access_actor.is_active = true
@@ -329,12 +366,16 @@ function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL
             AND ${reviewedEmployeeId
               ? sql`(access_actor_employee.id = ${reviewedEmployeeId} OR
                      (access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false))`
-              : sql`access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false`}))))`;
+              : sql`access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false`}${once})))${holds ? sql`
+      AND ${holds}` : sql``}${once})`;
 }
 
-/** The access rule for the document row `documentId` in the drive row `access_drive`, given the actor check is made. */
-function documentGrants(userId: UserRef, documentId: SQL): GrantGroup[] {
-  return [driveGrants(userId, accessDrive), shareGrants(userId, documentId, accessDrive), folderGrants(userId, documentId, accessDrive)];
+/**
+ * The access rule for the document row `documentId` in the drive row `access_drive`, given the actor check is made.
+ * With `actor` (the actor check's own row), for one document: the same grants in the form that plans in the least memory.
+ */
+function documentGrants(userId: UserRef, documentId: SQL, actor?: ActorRefs): GrantGroup[] {
+  return [driveGrants(userId, accessDrive, actor), shareGrants(userId, documentId, accessDrive, actor !== undefined), folderGrants(userId, documentId, accessDrive)];
 }
 
 /**
@@ -352,7 +393,9 @@ function documentGrants(userId: UserRef, documentId: SQL): GrantGroup[] {
  */
 function documentIdVisibleSql(
   userId: UserRef, orgId: OrgRef, documentId: SQL, min: DocRole, viewSuffices?: SQL, reviewedEmployeeId?: SQL,
+  options?: PlanOnce,
 ): SQL {
+  const once = planOnceEnd(options);
   const user = sql.raw('access_target.user_id');
   const floor = viewSuffices === undefined ? undefined
     : (role: SQL) => sql` AND (access_target.view_suffices OR ${role} IN (${rolesAtLeastList('edit')}))`;
@@ -362,8 +405,11 @@ function documentIdVisibleSql(
     JOIN documents access_doc ON access_doc.id = access_target.id AND access_doc.org_id = access_target.org_id
     JOIN drives access_drive ON access_drive.id = access_doc.drive_id AND access_drive.org_id = access_doc.org_id
     WHERE access_doc.is_deleted = false AND access_drive.is_deleted = false${andSpreadsheetsHiddenSql(sql.raw('access_doc.kind'))}
-      AND ${activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId)}
-      AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor)})`;
+      AND ${options?.planOnce
+        ? activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId, once,
+          anyGrant(documentGrants(user, sql.raw('access_doc.id'), accessActor), checkedRole(min), floor, once))
+        : sql`${activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId)}
+      AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor)}`}${once})`;
 }
 
 /**
@@ -387,9 +433,14 @@ export function visibleDocumentCondition(userId: string, orgId: string, min: Doc
  * and `metadata->>'document_id'`), under any alias, the check's own
  * `access_*` names included: they are bound before those exist
  * (documentIdVisibleSql).
+ *
+ * `planOnce`, for a statement that asks about one document (who asked for an
+ * approval, what it came from): the same grants in the form that plans in the
+ * least memory. Leave it off where the statement asks about many documents:
+ * there PostgreSQL reads the grants once for all of them.
  */
-export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, documentId: SQL, min: DocRole = 'view'): SQL {
-  return documentIdVisibleSql(userId, orgId, documentId, min);
+export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, documentId: SQL, min: DocRole = 'view', options?: PlanOnce): SQL {
+  return documentIdVisibleSql(userId, orgId, documentId, min, undefined, undefined, options);
 }
 
 /**
@@ -398,7 +449,7 @@ export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, docume
  * This never authorizes opening a document as that employee.
  */
 export function visibleDocumentProposalSourceSql(viewer: SQL, orgId: SQL, documentId: SQL, employeeId: SQL): SQL {
-  return documentIdVisibleSql(viewer, orgId, documentId, 'view', undefined, employeeId);
+  return documentIdVisibleSql(viewer, orgId, documentId, 'view', undefined, employeeId, { planOnce: true });
 }
 
 /**
