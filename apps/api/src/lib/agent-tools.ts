@@ -148,7 +148,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       type: 'object' as const,
       properties: {
         title: { type: 'string', description: 'Task title' },
-        project_name: { type: 'string', description: 'Project name (e.g., "Deft v1")' },
+        project_name: { type: 'string', description: 'The exact name of the project (e.g., "Deft v1")' },
         priority: {
           type: 'string',
           enum: ['p0', 'p1', 'p2', 'p3'],

@@ -66,6 +66,7 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
@@ -80,7 +81,7 @@ import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis, type T
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
-  defaultTaskProjectId,
+  employeeProjectsSql,
   noTaskProjectMessage,
 } from './employee-project-access.js';
 
@@ -216,6 +217,7 @@ async function queueAction(
   args: Record<string, unknown>,
   ctx: ToolContext,
   messageId: string | null = null,
+  said = QUEUE_MESSAGE,
 ): Promise<ToolResult> {
   const shadowUserId = await getShadowUserId(ctx.employee_id);
   if (!shadowUserId) {
@@ -240,7 +242,7 @@ async function queueAction(
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult(`queueAction: insert returned no row`);
   await raiseApprovalAttention(ctx.org_id, row.id);
-  return asPseudoResult(row.id, QUEUE_MESSAGE);
+  return asPseudoResult(row.id, said);
 }
 
 /** Look up agent_employees.user_id for FK-satisfying inserts. */
@@ -261,13 +263,13 @@ function taskProjectCondition(room?: ToolContext['room']) {
 }
 
 /** Resolves a project_id only if it belongs to the caller's org. */
-async function verifyProjectInOrg(
+async function projectInOrg(
   projectId: string,
   orgId: string,
   room?: ToolContext['room'],
-): Promise<boolean> {
+): Promise<TaskProject | undefined> {
   const [row] = await db
-    .select({ id: projects.id })
+    .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
     .where(and(
       eq(projects.id, projectId),
@@ -277,7 +279,7 @@ async function verifyProjectInOrg(
       eq(projects.is_deleted, false),
     ))
     .limit(1);
-  return !!row;
+  return row;
 }
 
 type AccessibleTaskSnapshot = {
@@ -403,6 +405,7 @@ export type TaskCreateArgs = {
   title: string;
   description?: string;
   project_id?: string;
+  project_name?: string;
   space_id?: string;
   assignee_id?: string;
   assignee_name?: string;
@@ -437,27 +440,11 @@ export async function executeTaskCreate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    const projectAccess = await loadEmployeeProjectAccess(ctx);
-    if (!projectAccess.resolved) {
-      return errorResult('task_create: project not found');
-    }
-
-    // Resolve project — use provided project_id (scoped to caller org) or
-    // fall back to the first project in the employee's current boundary.
-    let projectId = args.project_id ?? null;
-    if (projectId) {
-      if (
-        !employeeProjectAccessAllows(projectAccess, projectId)
-        || !(await verifyProjectInOrg(projectId, ctx.org_id, ctx.room))
-      ) {
-        return errorResult('task_create: project not found');
-      }
-    } else {
-      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess, taskProjectCondition(ctx.room));
-      if (!projectId) return errorResult('task_create: no project available in org');
-    }
-
-    const shadowUserId = projectAccess.userId;
+    // An id was checked with its name when it was asked for. A project renamed since is still the one that was approved.
+    const place = await projectForNewTask(ctx, args.project_id ? { project_id: args.project_id } : args);
+    // The answer to an approval is kept, and others than the agent read it: no project is named there.
+    if ('refusal' in place) return errorResult(opts?.actionId && !args.project_id ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
+    const { projectId, userId: shadowUserId } = place;
 
     const priority = args.priority ?? 'p2';
 
@@ -567,6 +554,7 @@ export async function executeTaskCreate(
       id: task.id,
       task_id: task.id,
       project_id: task.project_id,
+      project_name: project.name,
       number: task.number,
       identifier: task.identifier,
       title: task.title,
@@ -611,25 +599,25 @@ export async function executeTaskCreate(
 
 /**
  * The project a new task of this agent goes to: the one it names, when it may
- * add tasks there, or its default. Settled before a proposal is stored, so the
- * project the card names is the one the task lands in, also when the default
- * changes before someone approves it. Access is checked again then.
+ * add tasks there, or the only one there is (`projectForTask`). Settled before
+ * a proposal is stored, so the project the card names is the one the task
+ * lands in. Access is checked again then. `userId` is the agent's own account.
  */
 export async function projectForNewTask(
-  ctx: ToolContext, requested: unknown,
-): Promise<{ projectId: string } | { refusal: string }> {
+  ctx: ToolContext, asked: { project_id?: unknown; project_name?: unknown },
+): Promise<{ projectId: string; projectName: string; userId: string } | { refusal: string }> {
   const access = await loadEmployeeProjectAccess(ctx);
-  const named = typeof requested === 'string' ? requested : null;
-  if (
-    !access.resolved
-    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id, ctx.room))))
-  ) {
-    return { refusal: 'task_create: project not found' };
-  }
-  // With no project the task could only fail after someone approved it, so the
-  // agent hears about it now and nothing reaches the Inbox.
-  const projectId = named || await defaultTaskProjectId(ctx.org_id, access, taskProjectCondition(ctx.room));
-  return projectId ? { projectId } : { refusal: noTaskProjectMessage(access) };
+  const id = typeof asked.project_id === 'string' ? asked.project_id : null;
+  const named = access.resolved && id && employeeProjectAccessAllows(access, id) ? await projectInOrg(id, ctx.org_id, ctx.room) : undefined;
+  if (named && !saysProject(named, { name: asked.project_name })) return { refusal: `task_create: ${PROJECT_SAID_TWICE}` };
+  if (named) return { projectId: named.id, projectName: named.name, userId: access.userId! };
+  if (!access.resolved || asked.project_id) return { refusal: 'task_create: project not found' };
+  const { project, possible } = await projectForTask(ctx.org_id, {
+    name: asked.project_name, may: employeeProjectsSql(access), here: taskProjectCondition(ctx.room),
+  });
+  if (project) return { projectId: project.id, projectName: project.name, userId: access.userId };
+  // The agent hears about it now, and nothing that could only fail after someone approved it reaches the Inbox.
+  return { refusal: possible.length > 0 ? `task_create: ${nameTheProject(possible)}` : noTaskProjectMessage(access) };
 }
 
 /**
@@ -646,14 +634,15 @@ export async function taskCreate(
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_create');
 
-  const project = await projectForNewTask(ctx, args.project_id);
+  const project = await projectForNewTask(ctx, args);
   if ('refusal' in project) return errorResult(project.refusal);
+  const { project_name: _name, ...settled } = { ...args, project_id: project.projectId };
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {
-    return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
+    return queueAction('task_create', settled as Record<string, unknown>, ctx, cited.messageId, `${QUEUE_MESSAGE} The task goes to the project ${project.projectName}.`);
   }
 
-  return executeTaskCreate({ ...args, project_id: project.projectId }, ctx, { citedMessageId: cited.deliveredId });
+  return executeTaskCreate(settled, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -1652,7 +1641,7 @@ async function findOrCreateDmSpace(
       AND s.type = 'dm'
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdB})
-      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     LIMIT 1
   `);
   if (existing.rows.length > 0) {

@@ -534,7 +534,7 @@ mock.module('../src/lib/mcp-tools/employee-project-access.js', {
       unrestricted: false,
       projectIds: [...allowedProjectIds],
     }),
-    defaultTaskProjectId: async () => [...allowedProjectIds][0] ?? null,
+    employeeProjectsSql: () => undefined,
     noTaskProjectMessage: () => 'No project available',
     noProjectForNewTask: async () => null,
   },

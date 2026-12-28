@@ -10,6 +10,31 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.10] — 2026-12-29 (prerelease)
+
+A small update for installations that stay on 171.9 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your workspace has guests or AI agents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.9 runs on the same database.
+
+### Changed
+
+- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
+- **New people pick their time zone from a list.** It starts with the time zone of their browser, and they can search it by city or region.
+
+### Fixed
+
+- **When an agent or a connected AI app makes a task, the task goes to the project that is named,** or to the only one there is. If there are several and none is named clearly, no task is made, and the answer asks for the project. If you have instructions for an agent that makes tasks, name the project in them.
+- A message that an agent or a connected AI app sends to itself goes to its own chat.
+- **With an OpenRouter key and no model of your own choice,** the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
+- Two plans of agents that change app records at the same time no longer block each other.
+- **Guests** no longer get answers about the sources of connected apps, and take over an agent's work only when they hold it themselves.
+- A new task keeps its link to a message only if the person can open that message, or if it is the message that asked for the task.
+
 ## [0.3.0-preview.171.9] — 2026-12-28 (prerelease)
 
 A small update for installations that stay on 171.8 for now. **If you already run preview.172 or later, do not install this version:** it is older. The same repairs are in preview.173.

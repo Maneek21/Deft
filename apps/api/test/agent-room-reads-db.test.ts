@@ -1143,6 +1143,25 @@ test('unnamed note retries match the same readers only, in either request order'
   assert.notEqual(repeated.replayed, other.replayed);
 });
 
+test('with two requests at once a task without a project is not made, and the answer does not choose one', options, async () => {
+  const tasks = async () => (await db.execute(sql`SELECT project_id FROM tasks WHERE org_id = ${orgId} AND title = 'Raise the prices'`)).rows;
+  const { rows: names } = await db.execute(sql`SELECT id, name FROM projects WHERE org_id = ${orgId}`) as { rows: Array<{ id: string; name: string }> };
+  for (const [first, second] of [[ownerDm, guestRoom], [guestRoom, ownerDm]] as const) {
+    await fresh();
+    await request({ room: first });
+    await request({ room: second });
+    for (const asked of [{}, { project_name: names.find((one) => one.id === record.hidden.project)!.name }]) {
+      const answer = await call('task_create', { title: 'Raise the prices', ...asked });
+      assert.equal(answer.isError, true, answer.text);
+      assert.match(answer.text, /No task was made.+If the project of the request is not in this list, do not choose another one/);
+      assert.ok(answer.text.includes(record.visible.project), answer.text);
+      assert.ok(!answer.text.includes(record.hidden.project), answer.text);
+      assert.ok(!answer.text.includes(names.find((one) => one.id === record.hidden.project)!.name), answer.text);
+    }
+    assert.deepEqual(await tasks(), []);
+  }
+});
+
 test('owner sends still check their source and explicit document locations', options, async () => {
   await fresh();
   await request({ room: ownerDm });

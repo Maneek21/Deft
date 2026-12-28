@@ -291,9 +291,9 @@ test('a room is named only to someone who can read it, and a conversation by its
     { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, 'the room a name means to the person it posts for');
 });
 
-test("a connected agent's task names its default project, and lands there after the default changes", skip, async () => {
+test("a connected agent's task names the project it is for, and lands there after the agent's list changes", skip, async () => {
   const title = `Order the badges ${s}`;
-  const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title },
+  const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title, project_name: 'website' },
     { org_id: orgId, employee_id: helper, employee_slug: `helper-${s}`, trust_level: 'conservative' });
   assert.equal(queued.isError ?? false, false, queued.content[0]?.text);
   const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
@@ -314,7 +314,7 @@ test('a task asked for through a general approval request is settled the same wa
   const setDefault = (first: string, second: string) => q('UPDATE agent_employees SET project_ids=ARRAY[$1,$2]::text[] WHERE id=$3', [first, second, helper]);
   await setDefault(project.first, project.second);
   const title = `Book the hall ${s}`;
-  const asked = await ask({ title });
+  const asked = await ask({ title, project_name: 'website' });
   assert.equal(asked.isError ?? false, false, asked.content[0]?.text);
   const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
   assert.equal(row.params.project_id, project.first);
@@ -458,7 +458,7 @@ test('what a connected agent did on its own from a message shows its receipt in 
   await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key)
     VALUES($1,$2,$3,'message.created','message',$4,$5,$6,$1)`, [delivery, orgId, helper, asked, room.launch, asker]);
   const handling = { ...ctx, channel_event_id: delivery };
-  const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, source_message_id: asked }, handling);
+  const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, project_id: project.first, source_message_id: asked }, handling);
   assert.equal(made.isError ?? false, false, made.content[0]?.text);
   const said = await sendMessage({ caller_employee_slug: ctx.employee_slug, target: { space_id: room.launch }, content: `Done ${s}`, source_message_id: asked } as never, handling);
   assert.equal(said.isError ?? false, false, said.content[0]?.text);

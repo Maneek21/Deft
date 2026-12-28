@@ -508,11 +508,13 @@ export async function requestHumanApproval(
   }
 
   // As task_create itself does: the project is settled now, not when it is approved.
-  let taskProject: { project_id: string } | null = null;
+  let taskProject: { project_id: string } | null = null, projectName: string | undefined;
   if (normalized.action === 'task_create') {
-    const project = await projectForNewTask(ctx, normalized.params.project_id);
+    const project = await projectForNewTask(ctx, normalized.params);
     if ('refusal' in project) return errorResult(project.refusal);
     taskProject = { project_id: project.projectId };
+    projectName = project.projectName;
+    delete normalized.params.project_name;
   }
 
   const [emp] = await db
@@ -572,6 +574,7 @@ export async function requestHumanApproval(
     ok: true,
     action_id: row!.id,
     status: 'pending',
+    ...(projectName ? { project_name: projectName } : {}),
     message:
       'Queued for human review. Poll `poll_pending_work` to check for a ' +
       'resolution.',

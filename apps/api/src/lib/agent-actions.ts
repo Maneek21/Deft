@@ -25,6 +25,7 @@ import {
   moduleRecords,
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { loadMessagesForReader } from './space-membership.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
@@ -112,13 +113,13 @@ import {
 import { getActiveOrgMembership, requireActiveOrgMembership } from './org-membership.js';
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { visibleProjectSql } from './project-visibility.js';
-import { taskAddRefusal } from './resolve-project-target.js';
-import { escapeSearchLike } from './search-like.js';
+import { canAddTasksToProjectSql, visibleProjectSql } from './project-visibility.js';
+import { PLAN_TASK_NEEDS_PROJECT, projectForTask, taskAddRefusal } from './resolve-project-target.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
   employeeProjectAccessAllows,
+  employeeProjectsSql,
   loadEmployeeProjectAccess,
 } from './mcp-tools/employee-project-access.js';
 import {
@@ -220,18 +221,9 @@ async function buildModuleActionActor(
 // legacy MCP also pass through here, sometimes with only a project name.
 async function pinTaskProposalProject(params: Record<string, any>, orgId: string, userId: string) {
   if (typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim()) return;
-  const name = typeof params.project_name === 'string' ? params.project_name.trim() : '';
-  if (!name) return;
-
-  // Include closed projects so an archived exact match cannot silently
-  // redirect the proposal to a similarly named active project.
-  const pattern = escapeSearchLike(name);
-  const matches = await db.select({ id: projects.id, name: projects.name }).from(projects)
-    .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${pattern}%`)))
-    .orderBy(desc(ilike(projects.name, pattern)))
-    .limit(2);
-  const exact = matches.filter((row) => row.name.toLowerCase() === name.toLowerCase());
-  const project = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
+  // Whether they may add a task to the one they name is said where it is made (taskAddRefusal).
+  const named = [params.project_name, params.project_id].some((said) => typeof said === 'string' && said.trim() !== '');
+  const { project } = await projectForTask(orgId, { id: params.project_id, name: params.project_name, may: named ? visibleProjectSql(userId) : canAddTasksToProjectSql(userId) });
   if (project) params.resolved_project_id = project.id;
 }
 
@@ -1370,6 +1362,7 @@ async function employeeTaskWriteScopeError(
   params: Record<string, any>,
   orgId: string,
   agentEmployeeId: string | null,
+  userId: string,
 ): Promise<string | null> {
   if (!agentEmployeeId || !EMPLOYEE_TASK_WRITE_ACTIONS.has(action)) return null;
 
@@ -1385,31 +1378,25 @@ async function employeeTaskWriteScopeError(
     const requestedProjectId = typeof params.resolved_project_id === 'string'
       ? params.resolved_project_id.trim()
       : '';
-    const projectName = typeof params.project_name === 'string' ? params.project_name : '';
-    const projectQuery = requestedProjectId
-      ? db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, orgId),
-          eq(projects.id, requestedProjectId),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1)
-      : db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, orgId),
-          ilike(projects.name, `%${projectName}%`),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1);
-    const [project] = await projectQuery;
+    if (!requestedProjectId) {
+      const { project } = await projectForTask(orgId, {
+        id: params.project_id, name: params.project_name, may: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
+      });
+      // Pinned, so the write uses the project checked.
+      if (project) params.resolved_project_id = project.id;
+      return project ? null : PLAN_TASK_NEEDS_PROJECT;
+    }
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(
+        eq(projects.org_id, orgId),
+        eq(projects.id, requestedProjectId),
+        eq(projects.is_archived, false),
+        eq(projects.is_deleted, false),
+      ))
+      .limit(1);
     if (!project || !employeeProjectAccessAllows(access, project.id)) return 'Project not found';
-    // Pin name-based resolution so the write uses the exact project checked.
     params.resolved_project_id = project.id;
     return null;
   }
@@ -1561,6 +1548,7 @@ export async function preflightPlanActionInput(
     params,
     orgId,
     agentEmployeeId ?? null,
+    userId,
   );
   if (taskScopeError) throw new Error(taskScopeError);
   // Keep the plan's request key based on the step input. The direct
@@ -1718,6 +1706,7 @@ export async function executeAction(
       params,
       orgId,
       agentEmployeeId,
+      userId,
     );
     if (taskScopeError) return { success: false, result: null, error: taskScopeError };
     const requesterTaskError = await requesterTaskWriteScopeError(action, params, orgId, userId, agentEmployeeId);
@@ -2103,6 +2092,12 @@ export async function executeAction(
           }
         }
 
+        // A link to a message stays only if the person can open it, or if it is the message this was asked in.
+        const cited = typeof params.source_message_id === 'string' ? params.source_message_id.trim() : '';
+        const [askedIn] = cited ? await db.select({ message_id: agentActions.message_id }).from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1) : [];
+        const linkKept = cited !== '' && (askedIn?.message_id === cited || (await loadMessagesForReader([cited], userId, orgId)).has(cited));
+
         const bundle = recovered
           ? summarizeCreatedTaskBundle({ ...recovered, reused: true }, project.prefix)
           : await createTaskBundle({
@@ -2118,7 +2113,7 @@ export async function executeAction(
             dueDate: params.due_date ?? null,
             startDate: params.start_date ?? null,
             estimation: params.estimation ?? null,
-            sourceMessageId: params.source_message_id || null,
+            sourceMessageId: linkKept ? cited : null,
             actionId,
             actingAgentEmployeeId: agentEmployeeId,
             subtasks: Array.isArray(params.subtasks) ? params.subtasks : null,
@@ -3881,9 +3876,12 @@ async function executeActionDirectLocked(
     params,
     orgId,
     options?.agentEmployeeId ?? null,
+    userId,
   );
   if (taskScopeError) throw new Error(taskScopeError);
   await prepareCreateTaskRecordLink(action, params, orgId, userId, options?.agentEmployeeId);
+  // A plan shows its steps in words only, so nobody could see which project was found.
+  if (options?.source === 'plan' && action === 'create_task' && !params.resolved_project_id) throw new Error(PLAN_TASK_NEEDS_PROJECT);
 
   let effectiveApprovalTier = approvalTier;
   let effectiveMcpConnectionId = options?.mcpConnectionId;
