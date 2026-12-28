@@ -1,4 +1,5 @@
 /** A step of a plan that is given to an agent sees what the agent and the plan's maker may both see. */
+import './fixtures/app-run-enabled-env.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after } from 'node:test';
@@ -8,6 +9,7 @@ import { humanModuleActor, installModuleFromManifest, createModuleRecord, update
 import { linkModuleRecordToTask } from '../src/lib/module-task-links.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { shutdownAppRunRuntime } from '../src/lib/app-run-runtime.js';
+import { databaseCompleteAppRunTestKeyringFixture } from './fixtures/app-run-test-keyrings.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const databaseUrl = safeTestDatabaseUrl();
@@ -55,7 +57,7 @@ test('an agent working on a plan reads apps for the person who made it, and for 
     const forMember = await linked(memberId);
     assert.deepEqual(forMember.ids, new Set([openTask, sharedTask]), 'the agent on a plan of a member');
     assert.ok(!forMember.text.includes(agentsTask));
-    assert.equal((await call('module_record_get', { record_id: record.id }, memberId)).result.id, record.id, 'records have no rule per person');
+    assert.equal((await call('module_record_get', { record_id: record.id }, memberId)).result.record.id, record.id, 'records have no rule per person');
 
     for (const [tool, input] of [
       ['app_runtime_action_list', {}], ['app_runtime_action_get', { runtime_binding_id: randomUUID() }],
@@ -78,6 +80,10 @@ test('an agent working on a plan reads apps for the person who made it, and for 
         'standard', 'v1', $5, 'v1', $6, '{}', '{}', $1,
         now() + interval '5 minutes', now() + interval '10 minutes', now() + interval '1 day', 1)`,
     [runId, orgId, employeeId, snapshotId, `hmac-sha256:${'1'.repeat(64)}`, `hmac-sha256:${'2'.repeat(64)}`]);
+    // The runtime starts only with every key the stored rows name, this one and those of earlier test files.
+    const keyrings = await databaseCompleteAppRunTestKeyringFixture('plan-step');
+    process.env.DEFT_APP_RUN_KEYRINGS = keyrings.environment;
+    keyrings.keys.destroy();
     assert.equal((await call('app_run_get', { run_id: runId }, agentUser)).result.run.id, runId, 'a run of its own');
     await assert.rejects(call('app_run_get', { run_id: runId }, memberId), 'a run the member may not see');
   } finally {
