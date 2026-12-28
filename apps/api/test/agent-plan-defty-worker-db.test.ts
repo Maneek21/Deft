@@ -266,15 +266,12 @@ test('plan worker still denies inactive, noncanonical deleted, and cross-org emp
     // Reproduce a stored binding from before the employee became unavailable.
     const planId = await createApprovedPlan((await ensureDeftyEmployee(orgId)).employeeId);
     await client.query('UPDATE agent_plans SET agent_employee_id = $1 WHERE id = $2', [employeeId, planId]);
-    await assert.rejects(
-      handlePlanExecutor(planJob(planId)),
-      /Plan agent employee is inactive, deleted, or outside this organization/,
-    );
-    const result = await client.query<{ status: string }>(
-      'SELECT status FROM agent_plans WHERE id = $1',
+    await handlePlanExecutor(planJob(planId));
+    const result = await client.query<{ status: string; error: string | null; step: string }>(
+      "SELECT status, error, steps->0->>'status' AS step FROM agent_plans WHERE id = $1",
       [planId],
     );
-    assert.equal(result.rows[0]?.status, 'approved');
+    assert.deepEqual(result.rows[0], { status: 'paused', error: 'Agent employee is not available', step: 'pending' });
   }
 });
 
@@ -1105,21 +1102,28 @@ test('a plan whose job failed for good says that it stopped, and can be resumed'
   const { employeeId: deftyEmployeeId } = await ensureDeftyEmployee(orgId);
   const read = async (planId: string) => (await client.query<{ status: string; error: string | null }>(
     'SELECT status, error FROM agent_plans WHERE id = $1', [planId])).rows[0]!;
-  const [stopped, refused, later, done] = [
+  const noJob = `no_job_${randomUUID().replaceAll('-', '')}`;
+  const [stopped, refused, later, done, slow] = [
     await createApprovedPlan(deftyEmployeeId), await createApprovedPlan(deftyEmployeeId),
-    await createApprovedPlan(deftyEmployeeId), await createApprovedPlan(deftyEmployeeId),
+    await createApprovedPlan(deftyEmployeeId), await createApprovedPlan(deftyEmployeeId), await createApprovedPlan(deftyEmployeeId),
   ];
-  const all = [stopped, refused, later, done];
+  const all = [stopped, refused, later, done, slow];
   try {
-    await client.query("UPDATE agent_plans SET status = 'executing' WHERE id = ANY($1::text[])", [[stopped, later]]);
+    await client.query(`UPDATE agent_plans SET status = 'executing', steps = jsonb_set(steps, '{0,status}', '"running"') WHERE id = ANY($1::text[])`, [[stopped, later, slow]]);
     await client.query("UPDATE agent_plans SET status = 'completed' WHERE id = $1", [done]);
 
     // The server ended during the last try, and nobody holds the job any more.
-    for (const planId of [stopped, later, done]) await addJob(planId, 3, '-1 minute');
+    for (const planId of [stopped, later, done, slow]) await addJob(planId, 3, '-1 minute');
+    // Except for this one: its worker is only slow, and still holds the plan.
+    await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [`agent-plan:${orgId}:${slow}`]);
     // Somebody resumed this one meanwhile: another job has it.
     await addJob(later, 1, '10 minutes');
     await cleanupStaleJobs();
+    await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [`agent-plan:${orgId}:${slow}`]);
+    assert.deepEqual(await read(slow), { status: 'executing', error: null });
     assert.deepEqual(await read(stopped), { status: 'paused', error: PLAN_GAVE_UP_ERROR });
+    const { rows: [step] } = await client.query("SELECT steps->0->>'status' AS status FROM agent_plans WHERE id = $1", [stopped]);
+    assert.equal(step.status, 'pending', 'the step that had begun waits again');
     assert.deepEqual(await read(later), { status: 'executing', error: null });
     assert.deepEqual(await read(done), { status: 'completed', error: null });
 
@@ -1133,10 +1137,18 @@ test('a plan whose job failed for good says that it stopped, and can be resumed'
     assert.equal(await failJob(last!.id, last!.lock_token, 'no'), true);
     assert.deepEqual(await read(refused), { status: 'paused', error: PLAN_GAVE_UP_ERROR });
 
+    // It goes on only together with its new job: without one, the failure of an older job would pause it again.
+    await client.query(`CREATE FUNCTION ${noJob}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no job'; END $$`);
+    await client.query(`CREATE TRIGGER ${noJob} BEFORE INSERT ON job_queue FOR EACH ROW WHEN (NEW.data->>'planId' = '${stopped}') EXECUTE FUNCTION ${noJob}()`);
+    assert.equal((await app.request(`/api/agent-plans/${stopped}/resume`, { method: 'POST' })).status, 500);
+    assert.equal((await read(stopped)).status, 'paused');
+    await client.query(`DROP FUNCTION ${noJob}() CASCADE`);
+
     await resumePlan(stopped);
     await handlePlanExecutor(planJob(stopped));
     assert.equal((await read(stopped)).status, 'completed');
   } finally {
+    await client.query(`DROP FUNCTION IF EXISTS ${noJob}() CASCADE`);
     await client.query("DELETE FROM job_queue WHERE name = 'plan-executor' AND data->>'planId' = ANY($1::text[])", [all]);
   }
 });

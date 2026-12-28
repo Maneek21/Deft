@@ -175,11 +175,15 @@ function planWorkAllowedSql() {
   })})`;
 }
 
-export async function assertPlanMayRun(orgId: string, planId: string) {
+async function planMayRun(orgId: string, planId: string): Promise<boolean> {
   const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
     eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
   ));
-  if (!permitted) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+  return permitted !== undefined;
+}
+
+export async function assertPlanMayRun(orgId: string, planId: string) {
+  if (!await planMayRun(orgId, planId)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**
@@ -848,13 +852,27 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
 
 /**
  * The job of a plan failed for good: a plan that is not over is paused and says so, instead of looking as if it still ran.
- * Not one that somebody resumed meanwhile, which has a job of its own.
+ * Not one that somebody resumed meanwhile, which has a job of its own, and not one whose worker is only slow: it still holds
+ * the plan (executePlan) and writes the outcome itself. A step that had begun waits again; what it did is known (earlierRun).
  */
 export async function pauseGivenUpPlan(orgId: string, planId: string): Promise<void> {
-  await db.update(agentPlans)
-    .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, updated_at: new Date() })
-    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing']),
-      sql`NOT EXISTS (SELECT 1 FROM job_queue WHERE name = 'plan-executor' AND status IN ('pending', 'running') AND data->>'planId' = ${planId})`));
+  await db.transaction(async (tx) => {
+    const { rows: [lock] } = await tx.execute<{ free: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${planLockKey(orgId, planId)}, 0)) AS free`);
+    if (!lock?.free) return;
+    await tx.update(agentPlans)
+      .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
+      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing']),
+        sql`NOT EXISTS (SELECT 1 FROM job_queue WHERE queue = 'agent-jobs' AND name = 'plan-executor' AND status IN ('pending', 'running') AND data->>'planId' = ${planId})`));
+  });
+}
+
+/** One worker at a time runs a plan, and holds this lock while it does. */
+const planLockKey = (orgId: string, planId: string) => `agent-plan:${orgId}:${planId}`;
+
+/** The steps of a stored plan that stops, with the one that was under way waiting again. */
+function begunStepsWaitAgainSql() {
+  return sql`(select coalesce(jsonb_agg(case when step ->> 'status' = 'running' then step || '{"status":"pending"}'::jsonb else step end order by place), '[]'::jsonb)
+    from jsonb_array_elements(${agentPlans.steps}) with ordinality listed(step, place))`;
 }
 
 export async function executePlan(
@@ -864,7 +882,7 @@ export async function executePlan(
   onEvent?: (event: PlanEvent) => void,
 ): Promise<void> {
   return withDbAdvisoryLock(
-    `agent-plan:${orgId}:${planId}`,
+    planLockKey(orgId, planId),
     () => executePlanUnlocked(planId, orgId, userId, onEvent),
   );
 }
@@ -1091,8 +1109,14 @@ async function executePlanUnlocked(
   let trustLevel: TrustLevel = 'standard';
   if (plan.agent_employee_id) {
     const employeePolicy = await getActiveAgentToolPolicy(orgId, plan.agent_employee_id);
-    if (!employeePolicy) throw new Error('Plan agent employee is inactive, deleted, or outside this organization');
-    await assertPlanMayRun(orgId, planId);
+    if (!employeePolicy || !await planMayRun(orgId, planId)) {
+      // Trying again would change nothing, so it says why it waits (resuming asks the same again).
+      await db.update(agentPlans)
+        .set({ status: 'paused', error: PLAN_EMPLOYEE_UNAVAILABLE_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
+        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing'])));
+      onEvent?.({ type: 'plan:pause', data: { reason: 'agent_unavailable' } });
+      return;
+    }
     trustLevel = employeePolicy.trustLevel;
   } else {
     const [org] = await db
