@@ -2445,10 +2445,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   entityType="task"
                   entityId={taskId}
                   appliedTags={taskTags}
-                  onTagsChange={(tags) => {
+                  onTagsChange={(change) => {
                     if (activeTaskId.current !== taskId) return;
-                    setTaskTags(tags);
-                    // What was seen when it was pressed may lack tags: they are read again.
+                    setTaskTags(change);
+                    // The list may not have arrived yet, or lack tags of others: they are read again.
                     void loadTaskTags();
                   }}
                 />

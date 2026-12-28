@@ -7050,6 +7050,16 @@ test('a tag added before the tags of the task have arrived stays, together with 
   assert.deepEqual(errors, []);
 });
 
+/** Lets go what is held; the read of the tags that follows is held instead, and is on its way when this returns. */
+async function letGoAndHoldRead(page: any, read: string) {
+  const path = read.replace('GET ', '');
+  const before = await sent(page, 'GET', path);
+  await page.evaluate(() => { (window as any).__letFirstGo = (window as any).__deftLetGo; });
+  await hold(page, read);
+  await page.evaluate(() => (window as any).__letFirstGo());
+  await page.waitForFunction(([p, n]: any[]) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === p).length > n, [path, before]);
+}
+
 test('two tags added quickly are both there', async (t) => {
   const tag = (name: string) => ({ id: name, name, color: '#111111' });
   const TAGS = 'GET /api/tags/entity/task/t4';
@@ -7062,10 +7072,36 @@ test('two tags added quickly are both there', async (t) => {
   await answers(page, { [TAGS]: [tag('stitched')] });
   await page.getByRole('button', { name: '#stitched' }).click();
   await has('stitched').waitFor();
-  await answers(page, { [TAGS]: [tag('bound'), tag('stitched')] });
-  await letGo(page);
+  // 'printed' came from someone else: it shows that the read has arrived.
+  await answers(page, { [TAGS]: [tag('bound'), tag('stitched'), tag('printed')] });
+  await letGoAndHoldRead(page, TAGS);
   await has('bound').waitFor();
+  assert.deepEqual([await has('bound').count(), await has('stitched').count(), await has('printed').count()], [1, 1, 0], 'while the tags are read again');
+  await letGo(page);
+  await has('printed').waitFor();
+  assert.deepEqual([await has('bound').count(), await has('stitched').count()], [1, 1], 'once they are read');
+  assert.deepEqual(errors, []);
+});
+
+test('a tag taken off while another was being added stays off', async (t) => {
+  const tag = (name: string) => ({ id: name, name, color: '#111111' });
+  const TAGS = 'GET /api/tags/entity/task/t4';
+  const { page, errors } = await open(t, { at: AT_T4, answers: { 'GET /api/tags': [tag('bound'), tag('stitched')], [TAGS]: [tag('stitched')] } });
+  const has = (name: string) => panelOf(page).getByRole('button', { name: `Remove ${name}` });
   await has('stitched').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Tag', exact: true }).click();
+  await hold(page, 'POST /api/tags/bound/apply');
+  await page.getByRole('button', { name: '#bound' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path === '/api/tags/bound/apply'));
+  await page.keyboard.press('Escape');
+  await answers(page, { [TAGS]: [] });
+  await has('stitched').click();
+  await has('stitched').waitFor({ state: 'detached' });
+  await answers(page, { [TAGS]: [tag('bound')] });
+  await letGoAndHoldRead(page, TAGS);
+  await has('bound').waitFor();
+  assert.equal(await has('stitched').count(), 0);
+  await letGo(page);
   assert.deepEqual(errors, []);
 });
 
