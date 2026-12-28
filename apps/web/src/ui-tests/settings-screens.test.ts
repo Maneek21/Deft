@@ -765,12 +765,12 @@ for (const [status, says] of [[500, 'Could not load this agent.'], [403, 'You do
 }
 
 /** The Access page of an agent that works in `project_ids`; the workspace has two projects. */
-async function agentProjects(project_ids: string[] | null | undefined, { can = true, tools = [] as string[], role = 'owner' as 'owner' | 'member', put = { body: {} } as Reply, facts = {} as object,
+async function agentProjects(project_ids: string[] | null | undefined, { can = true, tools = [] as string[], role = 'owner' as 'owner' | 'member', put = { body: {} } as Reply, facts = {} as object, open = [] as object[],
   list = () => ({ body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, { id: 'p2', name: 'Borealis', prefix: 'BOR' }] }) as Reply } = {}) {
   const page = await show('app/(app)/settings/agent-employees/[id]/access/page.tsx', {
     params: { id: 'e1' }, role,
     api: (method, at) => at === '/api/projects' ? list()
-      : at === '/api/spaces/browse' ? { body: { spaces: [] } }
+      : at === '/api/spaces/browse' ? { body: { spaces: open } }
         : at === '/api/agent-employees/e1' ? (method === 'PUT' ? put
           : { body: { id: 'e1', name: 'Scout', is_active: true, disabled_tools: tools, space_ids: null, project_ids, management: { owner_only: false, can_manage: can }, ...facts } }) : undefined,
   });
@@ -861,7 +861,7 @@ test('agent access: the list is called up to date only when it was read again', 
   assert.equal(page.button('Save projects')!.disabled, true, 'nothing to save without a list');
   await page.click('Try again');
   assert.equal((await page.box('Atlas')).checked, true);
-  assert.doesNotMatch(page.part().textContent, /Borealis/);
+  assert.doesNotMatch(page.part().textContent, /Borealis|on its list/);
   assert.equal(page.saved().length, 1);
 });
 
@@ -902,6 +902,46 @@ test('agent access: a long list can be searched, says how many are ticked, and s
   await page.until('the save', () => page.saved().length === 1);
   // What is ticked and not on the screen is saved too.
   assert.deepEqual(page.saved()[0].project_ids.sort(), ['n1', 'n11']);
+});
+
+test('agent access: a list that is short after a refused save is shown whole, whatever was searched before', async () => {
+  let lists = 0;
+  const many = Array.from({ length: 11 }, (_, n) => ({ id: `n${n}`, name: `Client ${String.fromCharCode(65 + n)}`, prefix: `C${n}` }));
+  const page = await agentProjects(['n0'], {
+    put: { status: 400, body: { error: 'Every project_id must reference an active project in this organization', code: 'VALIDATION_ERROR' } },
+    list: () => ({ body: ++lists === 1 ? many : many.slice(0, 10) }),
+  });
+  (await page.box('Client K')).click();
+  fill(page, page.part().querySelector('input[type="search"]'), 'Client K');
+  await page.until('only the one found', () => page.part().querySelectorAll('li').length === 1);
+  await page.click('Save projects');
+  await page.until('all that are left', () => lists === 2 && page.part().querySelectorAll('li').length === 10);
+  assert.equal(page.part().querySelector('input[type="search"]'), null);
+});
+
+test('agent access: ticks left behind “Every project” do not hide that somebody else gave it a list', async () => {
+  let reads = 0;
+  const page = await agentProjects(null, { facts: { owner_left: true, get project_ids() { return ++reads === 1 ? null : ['p1']; } } });
+  (await page.box('Only some projects')).click();
+  (await page.box('Borealis')).click();
+  (await page.box('Every project')).click();
+  await page.click('Pause Scout now');
+  await page.until('the list of now', () => page.part().querySelectorAll('input[type="checkbox"]').length === 2);
+  assert.deepEqual([(await page.box('Atlas')).checked, (await page.box('Borealis')).checked], [true, false]);
+  assert.equal(page.button('Save projects')!.disabled, true);
+});
+
+test('agent access: a channel that a save took off its list is not said to be on it any more', async () => {
+  let reads = 0;
+  const page = await agentProjects(null, {
+    tools: ['deft:post-messages-only'], open: [{ id: 's1', name: 'general', type: 'public' }],
+    facts: { get space_ids() { return ++reads === 1 ? ['s1', 'hidden'] : ['s1']; } },
+  });
+  await page.until('the note', () => /1 channel on its list isn.t shown here/.test(page.text()));
+  await page.click('Save', page.document.querySelector('section[aria-label="What this agent can do"]'));
+  await page.until('the save', () => page.saved().length === 1);
+  await page.until('nothing is said any more', () => !page.text().includes('shown here'));
+  assert.deepEqual(page.saved()[0].space_ids, ['s1']);
 });
 
 test('agent access: saving what it can do keeps the ticks in Projects that are not saved yet', async () => {

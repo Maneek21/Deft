@@ -33,7 +33,8 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
   const [seen, setSeen] = useState<ReadonlySet<string>>(kept);
   if (!same(seen, kept)) {
     setSeen(kept);
-    if (only === seen.size > 0 && same(ticked, seen)) {
+    // Ticks behind "Every project" are no choice.
+    if (only === (seen.size > 0) && (!only || same(ticked, seen))) {
       setOnly(kept.size > 0);
       setTicked(kept);
     }
@@ -48,10 +49,17 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     return answer.ok ? answer.data : null;
   }, []);
   useEffect(() => { if (canEdit) void load(); }, [canEdit, load]);
+  /** The list again. The tick of a project that is gone and was not on its list goes with it. */
+  const loadAgain = async () => {
+    const now = await load();
+    if (now) setTicked((ids) => new Set([...ids].filter((id) => kept.has(id) || now.some((project) => project.id === id))));
+    return now;
+  };
 
   // Those on its list come first. A box moves only with a save.
   const listed = offered && [...offered.filter(({ id }) => kept.has(id)), ...offered.filter(({ id }) => !kept.has(id))];
-  const wanted = search.trim().toLowerCase();
+  const long = (offered?.length ?? 0) > 10;
+  const wanted = long ? search.trim().toLowerCase() : '';
   const shown = listed?.filter(({ name, prefix }) => `${name} ${prefix}`.toLowerCase().includes(wanted)) ?? [];
   const chosen = offered?.filter(({ id }) => ticked.has(id)).map(({ id }) => id) ?? [];
   const notShown = offered ? ticked.size - chosen.length : 0;
@@ -64,9 +72,8 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     setResult(null);
     const answer = await send(api.put(`/api/agent-employees/${agentId}`, { project_ids: next }));
     if (!answer.ok && answer.code === 'VALIDATION_ERROR') {
-      // A project was archived or deleted while the page was open: the list is read again, and its tick goes with it.
-      const now = await load();
-      if (now) setTicked((ids) => new Set([...ids].filter((id) => kept.has(id) || now.some((project) => project.id === id))));
+      // A project was archived or deleted while the page was open.
+      const now = await loadAgain();
       setResult({ ok: false, text: `Not saved: a project you ticked was just archived or deleted.${now ? ' The list is up to date again.' : ''}` });
       setSaving(false);
       return;
@@ -105,7 +112,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
               {loadFailed ? (
                 <div role="alert" className="flex flex-wrap items-center gap-3 text-xs">
                   <p>The projects could not be loaded.</p>
-                  <button type="button" onClick={() => void load()} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
+                  <button type="button" onClick={() => void loadAgain()} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
                 </div>
               ) : !offered ? (
                 <p role="status" className="text-xs" style={MUTED}>Loading…</p>
@@ -114,7 +121,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
               ) : (
                 <fieldset disabled={saving}>
                   <legend className="sr-only">Its projects</legend>
-                  {offered.length > 10 && (
+                  {long && (
                     <input type="search" aria-label="Find a project" placeholder="Find a project" value={search} onChange={(event) => setSearch(event.target.value)}
                       className="deft-input mb-2" />
                   )}
@@ -133,7 +140,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
                     ))}
                   </ul>
                   {shown.length === 0 && <p className="text-xs" style={MUTED}>No project with this name.</p>}
-                  {offered.length > 10 && <p role="status" className="mt-2 text-xs" style={MUTED}>{chosen.length} of {offered.length} ticked</p>}
+                  {long && <p role="status" className="mt-2 text-xs" style={MUTED}>{chosen.length} of {offered.length} ticked</p>}
                 </fieldset>
               )}
               {offered && offered.length > 0 && chosen.length === 0 && <p className="mt-2 text-xs" style={MUTED}>Tick at least one project.</p>}
