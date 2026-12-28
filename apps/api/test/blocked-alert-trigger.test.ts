@@ -22,6 +22,7 @@ function stubBlockedAlertDatabase(leadCanReadSpace = true) {
     const query = {
       from(value: unknown) { table = value; return query; },
       innerJoin() { return query; },
+      leftJoin() { return query; },
       where() { return query; },
       orderBy() { return query; },
       limit() { return query; },
