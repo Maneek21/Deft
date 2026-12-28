@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { isSectionNameTooLong, MAX_SECTION_NAME, MAX_SPACE_SECTIONS, partSpaces, SPACE_SECTIONS_PATH as PATH, withChannelIn, withSectionMoved, type SpaceSection } from '@/lib/space-sections';
 import ConfirmDialog from './confirm-dialog';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 
 type Channel = { id: string; name: string };
 /** What is new in a channel, and whether it stays visible under a closed section. */
@@ -132,10 +132,10 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
 
   const parted = partSpaces(spaces, sections ?? []);
   const save = (next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
-    void change(next, send).catch((cause: unknown) => {
+    void change(next, send).then(() => { withdrawToast('sections'); }, (cause: unknown) => {
       setSaid('');
       onFailed?.();
-      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.' });
+      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.', once: 'sections' });
     });
   };
   const move = (channel: Channel, sectionId: string | null) => {

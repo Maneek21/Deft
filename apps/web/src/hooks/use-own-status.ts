@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
+import { withdrawToast } from '@/components/toast';
 
 /** `status_expires_at` is when it ends; left out or null, it does not. */
 export type OwnStatus = { status_emoji: string | null; status_text: string | null; status_expires_at?: string | null };
@@ -47,11 +48,13 @@ export function useOwnStatus() {
 
   /**
    * Saves a status with `write`, which answers what is now saved, or throws when the server refuses or cannot be
-   * reached: then this throws too, and nothing has changed here.
+   * reached: then this throws too, and nothing has changed here. A message named `own-status` that an earlier one was
+   * not saved goes.
    */
   const saveStatus = useCallback(async (write: () => Promise<OwnStatus>) => {
     const [before, scope] = [heard, getActiveSessionCacheScope()];
     const status = await write();
+    withdrawToast('own-status');
     if (heard === before && getActiveSessionCacheScope() === scope) confirmStatus(status);
   }, [confirmStatus]);
 

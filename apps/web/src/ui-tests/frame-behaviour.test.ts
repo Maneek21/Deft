@@ -283,6 +283,12 @@ for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-e
   app.click(app.named('Clear'));
   await app.until('it says so', () => app.document.body.textContent.includes('Your status could not be cleared. Try again.'));
   assert.equal(app.moons(), 1, 'still on');
+  app.data.fail = {};
+  await app.until('the menu has closed', () => !app.menuItem('Log out'));
+  await app.userMenu();
+  app.click(app.named('Clear'));
+  await app.until('it is cleared', () => app.moons() === 0);
+  await app.until('and says no longer that it could not be', () => !app.document.body.textContent.includes('could not be cleared'));
 });
 
 test('Set your status is a window with named fields; it stays with what was typed when a save fails, and then shows the status', async (t) => {

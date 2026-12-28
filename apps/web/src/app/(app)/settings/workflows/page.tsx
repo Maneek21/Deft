@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
 import { RuleWebAddress, WebAddressSecret, WhatIsSent } from '@/components/task-rule-web-address';
@@ -192,8 +192,9 @@ export default function TaskRulesPage() {
     setSaving(true);
     const saved = await read<{ web_address_secret?: string }>(editing ? api.patch(`/api/workflows/${editing.id}`, body) : api.post('/api/workflows', { ...body, is_active: true }));
     setSaving(false);
-    if (!saved.ok) toast({ message: `Could not ${editing ? 'save' : 'create'} the task rule. ${saved.reason}`, tone: 'error' });
+    if (!saved.ok) toast({ message: `Could not ${editing ? 'save' : 'create'} the task rule. ${saved.reason}`, tone: 'error', once: 'rule-save' });
     else {
+      withdrawToast('rule-save');
       const secret = saved.data.web_address_secret;
       setNewSecret(secret ? { ruleName: body.name, secret } : null);
       closeForm();
@@ -203,15 +204,19 @@ export default function TaskRulesPage() {
 
   const handleToggleActive = async (rule: TaskRule) => {
     const changed = await send(api.patch(`/api/workflows/${rule.id}`, { is_active: !rule.is_active }));
-    if (changed.ok) await load();
-    else toast({ message: `Could not change ${rule.name}. ${changed.reason}`, tone: 'error' });
+    const once = `rule-active:${rule.id}`;
+    if (!changed.ok) return toast({ message: `Could not change ${rule.name}. ${changed.reason}`, tone: 'error', once });
+    withdrawToast(once);
+    await load();
   };
 
   const handleDelete = async (rule: TaskRule) => {
     setRuleToDelete(null);
     const deleted = await send(api.delete(`/api/workflows/${rule.id}`));
-    if (deleted.ok) setRules((prev) => prev.filter((r) => r.id !== rule.id));
-    else toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error' });
+    const once = `rule-delete:${rule.id}`;
+    if (!deleted.ok) return toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error', once });
+    withdrawToast(once);
+    setRules((prev) => prev.filter((r) => r.id !== rule.id));
   };
 
   return (

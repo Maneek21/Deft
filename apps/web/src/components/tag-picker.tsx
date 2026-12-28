@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { isComposingKey } from '@/lib/composing-key';
 import { deletedProjectText } from '@/lib/deleted-project';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 import { api } from '@/lib/api';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
@@ -72,10 +72,12 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
     // The name lets a guest add a tag that was there before they made it.
     const result = await (add ? api.post(path, { ...body, name: tag.name })
       : api.fetch(path, { method: 'DELETE', body: JSON.stringify(body) })).catch(() => null);
+    const once = `tag:${entityId}:${tag.id}`;
     if (!result?.ok) {
-      toast({ message: await deletedProjectText(result) ?? 'The tag change could not be saved. Try again.', tone: 'error' });
+      toast({ message: await deletedProjectText(result) ?? 'The tag change could not be saved. Try again.', tone: 'error', once });
       return;
     }
+    withdrawToast(once);
     onTagsChange(add ? [...appliedTags, tag] : appliedTags.filter(t => t.id !== tag.id));
   };
 

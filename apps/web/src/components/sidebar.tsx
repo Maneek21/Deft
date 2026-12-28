@@ -865,7 +865,7 @@ export function Sidebar({
       await saveStatus(() => accepted(next ? DO_NOT_DISTURB : NO_STATUS, api.patch('/api/users/dnd', { enabled: next })));
     } catch {
       setMobileOpen(false); // On a phone the open menu would lie over the message.
-      toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.` });
+      toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.`, once: 'own-status' });
     } finally {
       setAskedDnd(null);
     }
@@ -876,7 +876,7 @@ export function Sidebar({
       await saveStatus(() => accepted(NO_STATUS, api.delete('/api/users/status')));
     } catch {
       setMobileOpen(false);
-      toast({ tone: 'error', message: 'Your status could not be cleared. Try again.' });
+      toast({ tone: 'error', message: 'Your status could not be cleared. Try again.', once: 'own-status' });
     }
   };
 

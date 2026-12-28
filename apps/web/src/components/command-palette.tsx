@@ -242,10 +242,14 @@ export function CommandPalette() {
       icon: FileText,
       action: () => {
         let asked = false;
+        // As for Do Not Disturb below: a late answer leaves what is asked for by now alone.
+        const submission = promptSubmission.current;
         asked = leaveScreen(async () => {
           const outcome = await createDocumentAndOpen(api, router);
           // A failure keeps the palette open with the reason, rather than closing on nothing.
-          if (outcome.ok) close(); else if (asked) toast({ message: outcome.message, tone: 'error' }); else setPromptError(outcome.message);
+          if (outcome.ok) close();
+          else if (asked || submission !== promptSubmission.current) toast({ message: outcome.message, tone: 'error' });
+          else setPromptError(outcome.message);
         });
         if (asked) close();
       },
@@ -292,7 +296,7 @@ export function CommandPalette() {
         } catch {
           // It stays open and says so, as for a document that could not be made.
           const message = 'Do Not Disturb could not be changed. Try again.';
-          if (submission === promptSubmission.current) setPromptError(message); else toast({ message, tone: 'error' });
+          if (submission === promptSubmission.current) setPromptError(message); else toast({ message, tone: 'error', once: 'own-status' });
         }
       },
     },
@@ -741,8 +745,10 @@ export function CommandPalette() {
                       if (cmd.prompt) {
                         promptSubmission.current += 1;
                         setActivePrompt({ label: cmd.label, placeholder: cmd.prompt.placeholder, submit: cmd.prompt.submit });
-            setPromptError(null);
+                        setPromptError(null);
                         setQuery('');
+                        // The pressed row is gone, and the words go into the field.
+                        inputRef.current?.focus();
                       } else if (cmd.action) {
                         void Promise.resolve(cmd.action());
                       }

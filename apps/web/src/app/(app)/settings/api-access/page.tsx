@@ -4,7 +4,7 @@ import { useState, useEffect, useId } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import Link from 'next/link';
 import { Trash2, X, Key, Bot, Server, ShieldCheck } from 'lucide-react';
@@ -50,7 +50,7 @@ export default function ApiAccessPage() {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const toast = useToast();
-  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
+  const failed = (once: string, what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error', once });
 
   const load = async () => {
     setLoading(true);
@@ -69,8 +69,9 @@ export default function ApiAccessPage() {
   const handleDelete = async (id: string) => {
     const deleted = await send(api.delete(`/api/api-keys/${id}`));
     closeQuestion();
-    if (deleted.ok) setKeys(prev => prev.filter(k => k.id !== id));
-    else failed('Could not delete the key.', deleted.reason);
+    if (!deleted.ok) return failed(`key-delete:${id}`, 'Could not delete the key.', deleted.reason);
+    withdrawToast(`key-delete:${id}`);
+    setKeys(prev => prev.filter(k => k.id !== id));
   };
 
   const handleToggleActive = async (key: ApiKey) => {
@@ -79,8 +80,9 @@ export default function ApiAccessPage() {
       body: JSON.stringify({ is_active: !key.is_active }),
     }));
     closeQuestion();
-    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, ...changed.data } : k));
-    else failed(`Could not change ${key.name}.`, changed.reason);
+    if (!changed.ok) return failed(`key-active:${key.id}`, `Could not change ${key.name}.`, changed.reason);
+    withdrawToast(`key-active:${key.id}`);
+    setKeys(prev => prev.map(k => k.id === key.id ? { ...k, ...changed.data } : k));
   };
 
   const getEmployeeName = (id: string | null) => {

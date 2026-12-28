@@ -226,27 +226,33 @@ test('search is a named window: Tab stays in it, and closing it gives the keyboa
   }
 
   // Nor does it close one that asks for words since, however that command was chosen.
-  for (const choose of [
-    () => { press('Enter', {}, field()); },
-    () => { [...panelNow().querySelectorAll('button')].find((button) => button.textContent.includes('Set status'))!.click(); },
-  ]) {
+  const byKey = () => { press('Enter', {}, field()); };
+  // A press of the mouse gives the button the keyboard first.
+  const byMouse = () => { const row = [...panelNow().querySelectorAll('button')].find((button) => button.textContent.includes('Set status'))!; row.focus(); row.click(); };
+  for (const [first, route, answer, choose] of [
+    ['Toggle Do Not Disturb', 'PATCH /api/users/dnd', { body: {} }, byKey],
+    ['Toggle Do Not Disturb', 'PATCH /api/users/dnd', { body: {} }, byMouse],
+    ['New document', 'POST /api/drives/mine', { status: 500, body: {} }, byKey],
+  ] as const) {
     let release = (_: unknown) => {};
-    window.__deftApiOverride = (method: string, asked: string) => (method === 'PATCH' && asked === '/api/users/dnd'
+    window.__deftApiOverride = (method: string, asked: string) => (`${method} ${asked}` === route
       ? new Promise((resolve) => { release = resolve; }) : undefined);
     const words = () => document.querySelector('input[placeholder="e.g. 🍕 Lunch"]');
     const sent = window.__deftApiCalls.length;
     await open();
-    type('/toggle do not');
-    await until('the command is listed', () => document.body.textContent.includes('Toggle Do Not Disturb'));
+    type(`/${first.toLowerCase()}`);
+    await until('the command is listed', () => panelNow().textContent.includes(first));
     press('Enter', {}, field());
-    await until('it is asked for', () => window.__deftApiCalls.slice(sent).some((call: { path: string }) => call.path === '/api/users/dnd'));
+    await until('it is asked for', () => window.__deftApiCalls.slice(sent).some((call: { path: string }) => route.endsWith(call.path)));
     type('/set status');
-    await until('the command is listed', () => document.body.textContent.includes('Set status') && !document.body.textContent.includes('Toggle Do Not Disturb'));
+    await until('the command is listed', () => panelNow().textContent.includes('Set status') && !panelNow().textContent.includes(first));
     choose();
     await until('it asks for the words', words);
-    release({ body: {} });
+    await until('the field for them has the keyboard', () => document.activeElement === words());
+    release(answer);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(words(), 'it still asks for them');
+    assert.ok(!words()!.closest('[role="dialog"]')!.querySelector('[role="alert"]'), 'and says nothing of the other one');
     press('Escape');
     await until('back in the list of commands', () => field()?.value === '/');
     press('Escape');

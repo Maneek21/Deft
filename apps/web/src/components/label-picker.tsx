@@ -8,7 +8,7 @@ import { isRefusedForGood, noticeOfRefusal, startTaskChange, tryChangeAgain } fr
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 
 type Label = {
   id: string;
@@ -105,6 +105,7 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
       setLoadCount((count) => count + 1);
       return;
     }
+    withdrawToast('label-create');
     const label: Label = { id: created.data.id, name: created.data.name, color: created.data.color };
     setAllLabels(prev => [...prev, label]);
     setQuery('');

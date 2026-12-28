@@ -1586,9 +1586,9 @@ export default function TasksPage() {
     if (res.ok) {
       const data = await res.json();
       await loadTasks();
-      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
+      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`, once: 'template-apply' });
     } else {
-      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error' });
+      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error', once: 'template-apply' });
     }
   };
 
