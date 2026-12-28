@@ -23,6 +23,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
   const [only, setOnly] = useState((projectIds?.length ?? 0) > 0);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set(projectIds ?? []));
   const [offered, setOffered] = useState<Project[] | null>(null);
+  const [asked, setAsked] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
@@ -34,9 +35,13 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
   if (!same(seen, kept)) {
     setSeen(kept);
     // Ticks behind "Every project" are no choice.
-    if (only === (seen.size > 0) && (!only || same(ticked, seen))) {
-      setOnly(kept.size > 0);
-      setTicked(kept);
+    const untouched = only === (seen.size > 0) && (!only || same(ticked, seen));
+    if (untouched) setOnly(kept.size > 0);
+    if (untouched || same(ticked, seen)) setTicked(kept);
+    // A project made after this page was opened is not in the list yet. Until it is read again, it would look archived.
+    if (offered && [...kept].some((id) => !seen.has(id) && !offered.some((project) => project.id === id))) {
+      setOffered(null);
+      setAsked((times) => times + 1);
     }
   }
 
@@ -48,7 +53,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     setLoadFailed(!answer.ok);
     return answer.ok ? answer.data : null;
   }, []);
-  useEffect(() => { if (canEdit) void load(); }, [canEdit, load]);
+  useEffect(() => { if (canEdit) void load(); }, [canEdit, load, asked]);
   /** The list again. The tick of a project that is gone and was not on its list goes with it. */
   const loadAgain = async () => {
     const now = await load();
@@ -74,7 +79,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     if (!answer.ok && answer.code === 'VALIDATION_ERROR') {
       // A project was archived or deleted while the page was open.
       const now = await loadAgain();
-      setResult({ ok: false, text: `Not saved: a project you ticked was just archived or deleted.${now ? ' The list is up to date again.' : ''}` });
+      setResult({ ok: false, text: `Not saved: one of the ticked projects was archived or deleted after you opened this page.${now ? ' The list is up to date again.' : ''}` });
       setSaving(false);
       return;
     }
@@ -99,13 +104,13 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
     <section className="deft-soft-card min-w-0 p-5 text-sm" aria-label="Projects">
       <h2 className="mb-3 text-base font-semibold text-[var(--on-surface)]">Projects</h2>
       {!canEdit ? (
-        <p>{kept.size > 0 ? `This agent works only in the projects chosen for it (${kept.size}).` : 'This agent works in every project.'}</p>
+        <p>{kept.size > 0 ? 'This agent works only in the projects chosen for it.' : 'This agent works in every project.'}</p>
       ) : (
         <>
           <fieldset className="space-y-3" disabled={saving}>
             <legend className="sr-only">Projects this agent works in</legend>
             {choice(false, 'Every project', 'It can work with the tasks of every project, new ones too. Agents start like this.')}
-            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else. If all of them are archived or deleted, it gets no others instead.')}
+            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else. If all of them are archived or deleted, it can’t work on tasks until you choose others.')}
           </fieldset>
           {only && (
             <div className="mt-3 min-w-0 rounded-xl p-3" style={{ border: '1px solid var(--border)' }}>
@@ -139,14 +144,14 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
                       </li>
                     ))}
                   </ul>
-                  {shown.length === 0 && <p className="text-xs" style={MUTED}>No project with this name.</p>}
+                  {shown.length === 0 && <p className="text-xs" style={MUTED}>No matching projects.</p>}
                   {long && <p role="status" className="mt-2 text-xs" style={MUTED}>{chosen.length} of {offered.length} ticked</p>}
                 </fieldset>
               )}
               {offered && offered.length > 0 && chosen.length === 0 && <p className="mt-2 text-xs" style={MUTED}>Tick at least one project.</p>}
               {notShown > 0 && (
                 <p className="mt-2 text-xs" style={MUTED}>
-                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted.{chosen.length > 0 ? ` Saving takes ${notShown === 1 ? 'it' : 'them'} off.` : kept.size === notShown && ' Until you choose others, this agent can add tasks nowhere.'}
+                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted.{chosen.length > 0 ? ` Saving takes ${notShown === 1 ? 'it' : 'them'} off.` : kept.size === notShown && ' Until you choose others, this agent can’t add tasks anywhere.'}
                 </p>
               )}
             </div>

@@ -765,12 +765,13 @@ for (const [status, says] of [[500, 'Could not load this agent.'], [403, 'You do
 }
 
 /** The Access page of an agent that works in `project_ids`; the workspace has two projects. */
-async function agentProjects(project_ids: string[] | null | undefined, { can = true, tools = [] as string[], role = 'owner' as 'owner' | 'member', put = { body: {} } as Reply, facts = {} as object, open = [] as object[],
+async function agentProjects(project_ids: string[] | null | undefined, { can = true, tools = [] as string[], role = 'owner' as 'owner' | 'member', put = { body: {} } as Reply, facts = {} as object, open = [] as object[], preview = undefined as object | undefined,
   list = () => ({ body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, { id: 'p2', name: 'Borealis', prefix: 'BOR' }] }) as Reply } = {}) {
   const page = await show('app/(app)/settings/agent-employees/[id]/access/page.tsx', {
     params: { id: 'e1' }, role,
     api: (method, at) => at === '/api/projects' ? list()
       : at === '/api/spaces/browse' ? { body: { spaces: open } }
+        : at === '/api/agent-employees/e1/access-preset' && preview ? { body: { dry_run: true, preview } }
         : at === '/api/agent-employees/e1' ? (method === 'PUT' ? put
           : { body: { id: 'e1', name: 'Scout', is_active: true, disabled_tools: tools, space_ids: null, project_ids, management: { owner_only: false, can_manage: can }, ...facts } }) : undefined,
   });
@@ -785,7 +786,7 @@ test('agent access: an agent is kept to the projects ticked, and let into every 
   const page = await agentProjects(null);
   assert.equal((await page.box('Every project')).checked, true);
   assert.match(page.part().textContent, /new ones too\. Agents start like this\./);
-  assert.match(page.part().textContent, /If all of them are archived or deleted, it gets no others instead\./);
+  assert.match(page.part().textContent, /If all of them are archived or deleted, it can.t work on tasks until you choose others\./);
   assert.equal(page.part().querySelectorAll('input[type="checkbox"]').length, 0, 'no list while it is every project');
   (await page.box('Only some projects')).click();
   await page.box('Borealis');
@@ -842,7 +843,7 @@ test('agent access: a project archived while the page was open is said in plain 
   (await page.box('Borealis')).click();
   await page.click('Save projects');
   await page.until('the new list', () => lists === 2 && !page.part().textContent.includes('Borealis'));
-  assert.match(page.part().textContent, /Not saved: a project you ticked was just archived or deleted\. The list is up to date again\./);
+  assert.match(page.part().textContent, /Not saved: one of the ticked projects was archived or deleted after you opened this page\. The list is up to date again\./);
   assert.doesNotMatch(page.part().textContent, /project_id|on its list/);
   assert.equal((await page.box('Atlas')).checked, true);
 });
@@ -856,7 +857,7 @@ test('agent access: the list is called up to date only when it was read again', 
   (await page.box('Borealis')).click();
   await page.click('Save projects');
   await page.until('it says so', () => page.part().textContent.includes('The projects could not be loaded.'));
-  await page.until('why it was not saved', () => page.part().textContent.includes('Not saved: a project you ticked was just archived or deleted.'));
+  await page.until('why it was not saved', () => page.part().textContent.includes('Not saved: one of the ticked projects was archived or deleted after you opened this page.'));
   assert.doesNotMatch(page.part().textContent, /up to date/);
   assert.equal(page.button('Save projects')!.disabled, true, 'nothing to save without a list');
   await page.click('Try again');
@@ -879,6 +880,16 @@ test('agent access: when the agent is read again, projects somebody else chose a
   }
 });
 
+test('agent access: what a change would do is not shown any more once the agent was paused', async () => {
+  const now = { preset: 'private', allowed_user_ids: [], allowed_team_ids: [], legacy_broad_project_access: false, project_ids: [], space_ids: [] };
+  const page = await agentProjects(['p1'], { facts: { owner_left: true }, preview: { current: now, proposed: { ...now, preset: 'workspace' }, warnings: [], changes_broad_project_access: false, requests_stopped: 3 } });
+  const shown = () => page.document.querySelector('[data-access-preset-preview]');
+  await page.click('Preview changes');
+  await page.until('what the change would do', shown);
+  await page.click('Pause Scout now');
+  await page.until('it is gone', () => !shown());
+});
+
 test('agent access: a long list can be searched, says how many are ticked, and starts with those', async () => {
   const many = Array.from({ length: 12 }, (_, n) => ({ id: `n${n}`, name: `Client ${String.fromCharCode(65 + n)}`, prefix: `C${n}` }));
   const page = await agentProjects(['n11'], { list: () => ({ body: many }) });
@@ -897,7 +908,7 @@ test('agent access: a long list can be searched, says how many are ticked, and s
   (await page.box('Client B')).click();
   await page.until('both count', () => page.part().textContent.includes('2 of 12 ticked'));
   type('nobody');
-  await page.until('that there is none', () => page.part().textContent.includes('No project with this name.'));
+  await page.until('that there is none', () => page.part().textContent.includes('No matching projects.'));
   await page.click('Save projects');
   await page.until('the save', () => page.saved().length === 1);
   // What is ticked and not on the screen is saved too.
@@ -928,6 +939,30 @@ test('agent access: ticks left behind “Every project” do not hide that someb
   await page.click('Pause Scout now');
   await page.until('the list of now', () => page.part().querySelectorAll('input[type="checkbox"]').length === 2);
   assert.deepEqual([(await page.box('Atlas')).checked, (await page.box('Borealis')).checked], [true, false]);
+  assert.equal(page.button('Save projects')!.disabled, true);
+});
+
+test('agent access: a new project somebody else gave it is not called archived, and no save takes it off', async () => {
+  let reads = 0, lists = 0;
+  const all = [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, { id: 'p3', name: 'Cedar', prefix: 'CED' }];
+  const page = await agentProjects(['p1'], { list: () => ({ body: ++lists === 1 ? all.slice(0, 1) : all }),
+    facts: { owner_left: true, get project_ids() { return ++reads === 1 ? ['p1'] : ['p1', 'p3']; } } });
+  await page.box('Atlas');
+  await page.click('Pause Scout now');
+  assert.deepEqual([(await page.box('Cedar')).checked, (await page.box('Atlas')).checked], [true, true]);
+  assert.doesNotMatch(page.part().textContent, /on its list/);
+  assert.equal(page.button('Save projects')!.disabled, true);
+});
+
+test('agent access: going back to “Only some projects” shows the list of now, not the one from before', async () => {
+  let reads = 0;
+  const page = await agentProjects(['p1'], { facts: { get owner_left() { return reads === 0; }, get project_ids() { return ++reads === 1 ? ['p1'] : ['p2']; } } });
+  await page.box('Atlas');
+  (await page.box('Every project')).click();
+  await page.click('Pause Scout now');
+  await page.until('the agent as it is now', () => !page.button('Pause Scout now'));
+  (await page.box('Only some projects')).click();
+  assert.deepEqual([(await page.box('Atlas')).checked, (await page.box('Borealis')).checked], [false, true]);
   assert.equal(page.button('Save projects')!.disabled, true);
 });
 
@@ -967,14 +1002,14 @@ test('agent access: when all its projects are gone it says so and asks for one',
   await page.box('Atlas');
   const none = await agentProjects(['gone'], { list: () => ({ body: [] }) });
   await none.until('that there is none to choose', () => none.part().textContent.includes('There are no active projects.'));
-  assert.match(page.part().textContent, /2 projects on its list were archived or deleted\. Until you choose others, this agent can add tasks nowhere\./);
+  assert.match(page.part().textContent, /2 projects on its list were archived or deleted\. Until you choose others, this agent can.t add tasks anywhere\./);
   assert.doesNotMatch(page.part().textContent, /Saving takes/);
   assert.match(page.part().textContent, /Tick at least one project/);
   assert.equal(page.button('Save projects')!.disabled, true);
 });
 
 test('agent access: who may not change its projects reads how many it has, and nothing where they may not know', async () => {
-  assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /This agent works only in the projects chosen for it \(2\)\./);
+  assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /This agent works only in the projects chosen for it\./);
   assert.match((await agentProjects(null, { role: 'member', can: false })).part().textContent, /works in every project/);
   assert.equal((await agentProjects(undefined, { role: 'member', can: false })).part(), null);
   // Somebody's own agent has fixed settings, also for an owner whose own it is.

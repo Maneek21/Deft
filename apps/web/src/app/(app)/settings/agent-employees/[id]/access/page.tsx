@@ -166,7 +166,7 @@ export default function EmployeeAccessPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  /** After Take over, Pause or a save: the agent as it is now. Choices not saved yet stay. */
+  /** After Take over, Pause or a save: the agent as it is now. Choices not saved yet stay; what a change would do is asked again. */
   const refreshEmployee = async (): Promise<Employee | null> => {
     const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
     if (!res?.ok) {
@@ -175,6 +175,7 @@ export default function EmployeeAccessPage() {
     }
     const row = (await res.json()) as Employee;
     setEmployee(row);
+    setPresetPreview(null);
     return row;
   };
 
@@ -311,7 +312,6 @@ export default function EmployeeAccessPage() {
       if (row) {
         setMode(accessModeOf(row.disabled_tools));
         setSelected(new Set(row.space_ids ?? []));
-        setPresetPreview(null);
       }
     } else {
       setErr(answer.reason);
