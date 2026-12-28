@@ -6,7 +6,7 @@ import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
-import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
+import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
 import { moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
@@ -22,7 +22,6 @@ import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
-import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -146,7 +145,7 @@ dashboardRoutes.get('/', async (c) => {
     // beside the first while there is nothing to read.
     const {
       unread,
-      activity, projectStats, notifCount, recentAgentActivity, recentDecisions, standup, calendarEvents,
+      activity, projectStats, recentAgentActivity, recentDecisions, standup, calendarEvents,
     } = await readTogether(myWork.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
       unread: async () => {
         // 5. Spaces with unread — get user's spaces and last_read info
@@ -357,16 +356,6 @@ dashboardRoutes.get('/', async (c) => {
           my_tasks: countsOf.get(p.id)?.mine || 0,
         }));
       },
-      // 8. Unread notification count
-      // Count only notifications whose current source the reader can still see,
-      // by the notification list's own rule (lib/native-mention-visibility.ts):
-      // a guest's count leaves out notices of tasks hidden from them, and
-      // nobody's counts a notice of a chat, message, wiki page or drive they can
-      // no longer read.
-      notifCount: () => db.select({ count: sql<number>`count(*)::int` })
-        .from(notifications)
-        .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
-          nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))),
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
       recentAgentActivity: async () => {
@@ -530,7 +519,6 @@ dashboardRoutes.get('/', async (c) => {
       unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
-      unread_notifications: notifCount[0]?.count || 0,
       calendar_events: calendarEvents,
       agent_activity: recentAgentActivity,
       recent_decisions: recentDecisions,

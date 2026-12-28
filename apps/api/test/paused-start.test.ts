@@ -110,7 +110,7 @@ test('paused provider and transport entry points refuse before network, files or
   await assert.rejects(capabilityService.discover({} as any), PausedStartError);
   await assert.rejects(capabilityService.invoke({}), PausedStartError);
   assert.deepEqual(await capabilityService.invokePinned({} as any), { status: 'not_attempted' });
-  assert.deepEqual(await getMCPToolsForAgent('no-db-org'), []);
+  assert.deepEqual(await getMCPToolsForAgent('no-db-org', 'no-db-agent'), []);
   await assert.rejects(sendPushTest({ orgId: 'no-db-org', userId: 'no-db-user' }), PausedStartError);
   await assert.rejects(sendAttentionDelivery('no-db-delivery'), PausedStartError);
 });

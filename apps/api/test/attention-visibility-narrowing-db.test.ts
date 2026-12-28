@@ -988,7 +988,8 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     .where(and(both, visibleAttentionCondition(people.member, scope))));
   assert.deepEqual(sorted(new Set(shown.map((row) => row.id))), sorted(new Set([capture, ...lookalikes.map((row) => row.id)])),
     'the capture and both look-alike items are shown');
-  // A change takes stored types as they are (writeAttentionWithSourceTypes): the whole gate.
+  // Stored types given as a list keep the whole gate. (A change passes no list but a scope, which keeps the whole
+  // approval rule too: writeAttentionWithSourceTypes.)
   assert.ok((await visibleIds(people.member, ['agent_action', 'agent_action:no-captures'], 'agent_action')).has(capture),
     'stored types passed as a list never narrow the gate');
 });
@@ -1359,7 +1360,7 @@ test('a change takes the item types under a row lock: no type change can commit 
   try {
     await other.query("SET lock_timeout = '300ms'");
     const changed = await writeAttentionWithSourceTypes(where, async (tx, types) => {
-      assert.deepEqual(types, ['task']);
+      assert.deepEqual(types.types, ['task']);
       await assert.rejects(other.query("UPDATE attention_items SET source_type='space' WHERE id=$1", [id]), /lock timeout/,
         'a concurrent type change waits for the lock');
       await other.query(`INSERT INTO attention_events(id,org_id,attention_item_id,user_id,event_type,source_event_id)
@@ -1385,7 +1386,7 @@ test('a gated change takes only the items it locked: items committed meanwhile s
     eq(attentionItems.lane, lane), eq(attentionItems.state, 'open_unseen'));
   const [space, task] = [randomUUID(), randomUUID()];
   const marked = await writeAttentionWithSourceTypes(unseen, async (tx, types, lockedIds) => {
-    assert.deepEqual(types, ['task']);
+    assert.deepEqual(types.types, ['task']);
     assert.deepEqual(lockedIds, [first]);
     // A readable space item and a task item arrive in one commit after the lock (as an upsert batch would).
     await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title)
