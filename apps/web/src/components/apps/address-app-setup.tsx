@@ -35,7 +35,7 @@ function Lines({ lines, label }: { lines: string[]; label: string }) {
   useEffect(() => { setCopied(false); }, [text]);
   return (
     <div className="rounded-[var(--radius-md)] border" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
-      <pre tabIndex={0} role="region" aria-label={label} className="overflow-x-auto px-3 pt-3 font-mono text-[12px] leading-5" style={{ color: 'var(--on-surface)' }}>{text}</pre>
+      <pre tabIndex={0} role="region" aria-label={label} className="whitespace-pre-wrap px-3 pt-3 font-mono text-[12px] leading-5 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{text}</pre>
       <div className="flex justify-end p-1.5">
         <button type="button" onClick={() => { void copyOrShow(text).then(setCopied); }} className="deft-btn deft-btn-ghost deft-btn-sm">
           {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Copied' : 'Copy'}
