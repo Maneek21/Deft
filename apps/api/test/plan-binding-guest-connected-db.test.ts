@@ -158,12 +158,12 @@ function post(app: Hono, path: string, body?: unknown) {
 const NATIVE_STEP = { id: 'list', description: 'List projects', tool: 'list_projects', params: {} };
 const READ_STEP = { id: 'read', description: 'Look up', tool: MCP_READ, params: { id: 'c-1' } };
 
-async function insertPlanRow(userId: string, steps: unknown[], status = 'draft'): Promise<string> {
+async function insertPlanRow(userId: string, steps: unknown[], status = 'draft', employeeId: string | null = EMPLOYEE): Promise<string> {
   const id = randomUUID();
   await client.query(
     `INSERT INTO agent_plans (id, org_id, user_id, agent_employee_id, title, steps, status, current_step, context)
      VALUES ($1, $2, $3, $4, 'D0 plan', $5::jsonb, $6, 0, '{"created_via":"api"}'::jsonb)`,
-    [id, ORG, userId, EMPLOYEE, JSON.stringify(steps.map((step) => ({ ...(step as object), status: 'pending' }))), status],
+    [id, ORG, userId, employeeId, JSON.stringify(steps.map((step) => ({ ...(step as object), status: 'pending' }))), status],
   );
   return id;
 }
@@ -247,6 +247,181 @@ dbTest('a plan run executes only for its own creator', async () => {
   assert.equal((await client.query('SELECT status FROM agent_plans WHERE id = $1', [planId])).rows[0].status, 'approved');
 });
 
+// ─── Guests and agents ───────────────────────────────────────────────────────
+
+const runPlan = (planId: string, userId: string) =>
+  handlePlanExecutor({ id: randomUUID(), name: 'plan-executor', data: { planId, orgId: ORG, userId }, attempts: 1 } as any);
+const planRow = async (planId: string) => (await client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId])).rows[0];
+const forgetGuestPlans = async () => {
+  await client.query('DELETE FROM agent_actions WHERE org_id = $1 AND user_id = $2', [ORG, GUEST]);
+  await client.query('DELETE FROM agent_plans WHERE org_id = $1 AND user_id = $2', [ORG, GUEST]);
+};
+
+dbTest('a plan is given to an agent by a member; the answer to a guest is the same for every agent', async (t) => {
+  t.after(forgetGuestPlans);
+  const answers: string[] = [];
+  for (const employeeId of [EMPLOYEE, DISABLED_EMPLOYEE, `d0-missing-${s}`]) {
+    const made = await post(appAs(GUEST), '/api/agent-plans', { title: 'Guest', steps: [NATIVE_STEP], agent_employee_id: employeeId });
+    assert.equal(made.status, 403, employeeId);
+    answers.push(await made.text());
+  }
+  assert.equal(new Set(answers).size, 1, `answers must be identical: ${answers.join(' | ')}`);
+  await assert.rejects(createPlanRow({ org_id: ORG, user_id: GUEST, title: 'Guest', steps: [NATIVE_STEP], agent_employee_id: EMPLOYEE }));
+  const stored = await client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1 AND user_id = $2', [ORG, GUEST]);
+  assert.equal(stored.rows[0].n, 0);
+
+  // The guest's own plan, given to nobody, and a member's plan for the agent both run.
+  for (const [person, employeeId] of [[GUEST, null], [MEMBER, EMPLOYEE]] as const) {
+    const made = await createPlanRow({ org_id: ORG, user_id: person, title: 'Runs', steps: [NATIVE_STEP], agent_employee_id: employeeId, created_via: 'api' });
+    assert.equal((await post(appAs(person), `/api/agent-plans/${made.plan_id}/approve`)).status, 200, person);
+    await runPlan(made.plan_id, person);
+    assert.equal((await planRow(made.plan_id)).status, 'completed', person);
+    assert.equal((await appAs(person).request(`/api/agent-plans/${made.plan_id}`)).status, 200, person);
+  }
+});
+
+dbTest('a stored plan that is given to an agent is not shown to a guest, and not changed, approved or run for one', async (t) => {
+  t.after(forgetGuestPlans);
+  const guest = appAs(GUEST);
+  const step = { ...NATIVE_STEP, result: { note: 'CANARY-plan-result' } };
+  const planId = await insertPlanRow(GUEST, [step], 'completed');
+  assert.equal((await guest.request(`/api/agent-plans/${planId}`)).status, 404);
+  const list = await (await guest.request('/api/agent-plans')).text();
+  assert.ok(!list.includes(planId) && !list.includes('CANARY-plan-result'), list);
+
+  const edit = { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Changed' }) };
+  await client.query("UPDATE agent_plans SET status = 'draft' WHERE id = $1", [planId]);
+  assert.equal((await guest.request(`/api/agent-plans/${planId}`, edit)).status, 404);
+  for (const [verb, status] of [['approve', 'draft'], ['execute', 'approved'], ['resume', 'paused']] as const) {
+    await client.query('UPDATE agent_plans SET status = $1 WHERE id = $2', [status, planId]);
+    for (const person of [GUEST, ADMIN]) {
+      assert.equal((await post(appAs(person), `/api/agent-plans/${planId}/${verb}`)).status, 404, `${verb} by ${person}`);
+    }
+    assert.equal((await planRow(planId)).status, status, verb);
+  }
+  assert.deepEqual(await executorJobUserIds(planId), []);
+
+  // Queued already: it stops before its first step.
+  await client.query("UPDATE agent_plans SET status = 'approved', steps = $2::jsonb WHERE id = $1", [planId, JSON.stringify([{ ...NATIVE_STEP, status: 'pending' }])]);
+  await runPlan(planId, GUEST);
+  const run = await planRow(planId);
+  assert.equal(run.status, 'paused', JSON.stringify(run));
+  assert.equal(run.steps[0].result, undefined);
+
+  // Stopping it stays open, and says nothing of it.
+  await client.query('UPDATE agent_plans SET steps = $2::jsonb WHERE id = $1', [planId, JSON.stringify([step])]);
+  const stopped = await post(guest, `/api/agent-plans/${planId}/abort`);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(await stopped.json(), { id: planId, status: 'failed' });
+
+  // A member reads the same plan of their own.
+  const memberPlan = await insertPlanRow(MEMBER, [step], 'completed');
+  assert.ok((await (await appAs(MEMBER).request(`/api/agent-plans/${memberPlan}`)).text()).includes('CANARY-plan-result'));
+});
+
+dbTest('a waiting step of a plan that is given to an agent is carried out for a member and not for a guest', async (t) => {
+  t.after(forgetGuestPlans);
+  const projectId = randomUUID();
+  await client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $1, $3, $4)', [projectId, ORG, `P${s.slice(0, 4).toUpperCase()}`, OWNER]);
+  t.after(async () => {
+    await client.query('DELETE FROM tasks WHERE project_id = $1', [projectId]);
+    await client.query('DELETE FROM projects WHERE id = $1', [projectId]);
+  });
+  const waiting = async (userId: string) => {
+    const planId = await insertPlanRow(userId, [NATIVE_STEP], 'paused');
+    const [id, title] = [randomUUID(), `CANARY-waiting-${userId}`];
+    await client.query(
+      `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, plan_id, plan_step_id, action, params, approval_tier, approval_status)
+       VALUES ($1, $2, $3, $4, 'plan', $5, 'list', 'create_task', $6::jsonb, 'quick', 'pending')`,
+      [id, ORG, userId, EMPLOYEE, planId, JSON.stringify({ title, resolved_project_id: projectId, priority: 'p2' })]);
+    return { id, title };
+  };
+  const tasksNamed = async (title: string) => (await client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1 AND title = $2', [ORG, title])).rows[0].n;
+
+  const ofGuest = await waiting(GUEST);
+  for (const path of ['/api/agent/actions?limit=200', '/api/agent/actions/pending']) {
+    const text = await (await appAs(GUEST).request(path)).text();
+    assert.ok(!text.includes(ofGuest.id) && !text.includes(ofGuest.title), path);
+  }
+  for (const person of [GUEST, ADMIN, OWNER]) {
+    const answer = await post(appAs(person), `/api/agent/actions/${ofGuest.id}/approve`);
+    assert.notEqual(answer.status, 200, `${person}: ${await answer.text()}`);
+  }
+  assert.equal(await tasksNamed(ofGuest.title), 0);
+  assert.equal((await client.query('SELECT executed_at FROM agent_actions WHERE id = $1', [ofGuest.id])).rows[0].executed_at, null);
+
+  const ofMember = await waiting(MEMBER);
+  const approved = await post(appAs(MEMBER), `/api/agent/actions/${ofMember.id}/approve`);
+  assert.equal(approved.status, 200, await approved.text());
+  assert.equal(await tasksNamed(ofMember.title), 1);
+});
+
+legacyTest('a plan that is given to an agent stops at its next step once its creator is a guest', async (t) => {
+  const calls = stubProvider(t);
+  const execute = mcpClientManager.executeTool;
+  // The creator becomes a guest during the first step.
+  mcpClientManager.executeTool = async (...args) => {
+    await client.query("UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]);
+    return execute(...args);
+  };
+  t.after(() => client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]));
+  const planId = await insertPlanRow(CREATOR, [READ_STEP, NATIVE_STEP], 'approved');
+  await runPlan(planId, CREATOR);
+  const run = await planRow(planId);
+  assert.deepEqual(calls, [READ_TOOL]);
+  assert.equal(run.status, 'paused', JSON.stringify(run));
+  assert.equal(run.steps[1].result, undefined);
+  assert.equal((await appAs(CREATOR).request(`/api/agent-plans/${planId}`)).status, 404);
+});
+
+dbTest('a plan is given to an agent only by people who may give that agent work', async (t) => {
+  const setAccess = (policy: object | null) => client.query('UPDATE agent_employees SET heartbeat_overrides = $2::jsonb WHERE id = $1',
+    [EMPLOYEE, JSON.stringify(policy ? { access_policy: policy } : {})]);
+  const old = (await client.query('SELECT heartbeat_overrides FROM agent_employees WHERE id = $1', [EMPLOYEE])).rows[0].heartbeat_overrides;
+  t.after(() => client.query('UPDATE agent_employees SET heartbeat_overrides = $2::jsonb WHERE id = $1', [EMPLOYEE, old === null ? null : JSON.stringify(old)]));
+  t.after(() => client.query('DELETE FROM agent_plans WHERE org_id = $1 AND user_id = ANY($2::text[])', [ORG, [MEMBER, CREATOR, OWNER]]));
+  const make = (userId: string, employeeId: string) => post(appAs(userId), '/api/agent-plans', { title: 'Shared', steps: [NATIVE_STEP], agent_employee_id: employeeId });
+  const nested = (userId: string) => executeToolCall('create_plan', { title: 'Nested', steps: [NATIVE_STEP] }, ORG, userId, undefined, EMPLOYEE, { createdVia: 'api' });
+
+  const draft = await insertPlanRow(MEMBER, [NATIVE_STEP], 'draft');
+  const approved = await insertPlanRow(MEMBER, [NATIVE_STEP], 'approved');
+  const paused = await insertPlanRow(MEMBER, [NATIVE_STEP], 'paused');
+  const running = await insertPlanRow(MEMBER, [NATIVE_STEP], 'approved');
+  await setAccess({ preset: 'private' });
+
+  const refused = await make(MEMBER, EMPLOYEE);
+  const unknown = await make(MEMBER, `d0-missing-${s}`);
+  assert.equal(refused.status, unknown.status);
+  assert.equal(await refused.text(), await unknown.text());
+  await assert.rejects(nested(MEMBER), /Agent employee is not available/);
+  for (const [planId, verb] of [[draft, 'approve'], [approved, 'execute'], [paused, 'resume']] as const) {
+    for (const person of [MEMBER, ADMIN]) {
+      const answer = await post(appAs(person), `/api/agent-plans/${planId}/${verb}`);
+      assert.ok(answer.status >= 400, `${person} ${verb}: ${answer.status}`);
+    }
+    assert.deepEqual(await executorJobUserIds(planId), []);
+  }
+  await runPlan(running, MEMBER);
+  const stopped = await planRow(running);
+  assert.equal(stopped.status, 'paused', JSON.stringify(stopped));
+  assert.equal(stopped.steps[0].result, undefined);
+
+  const action = randomUUID();
+  await client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, plan_id, plan_step_id, action, params, approval_tier, approval_status)
+     VALUES ($1, $2, $3, $4, 'plan', $5, 'list', 'create_reminder', '{}'::jsonb, 'quick', 'pending')`, [action, ORG, MEMBER, EMPLOYEE, paused]);
+  const waiting = await post(appAs(MEMBER), `/api/agent/actions/${action}/approve`);
+  assert.equal(waiting.status, 403, await waiting.text());
+  assert.equal((await client.query('SELECT executed_at FROM agent_actions WHERE id = $1', [action])).rows[0].executed_at, null);
+
+  assert.equal((await make(OWNER, EMPLOYEE)).status, 201, 'its owner always may');
+  await setAccess({ preset: 'private', allowed_user_ids: [CREATOR] });
+  assert.equal((await make(CREATOR, EMPLOYEE)).status, 201, 'a person named on the Access page');
+  assert.ok((await nested(CREATOR)).result.plan_id);
+  await setAccess(null);
+  assert.equal((await make(MEMBER, EMPLOYEE)).status, 201, 'an agent for the whole workspace');
+});
+
 // ─── Guests and connected tools ──────────────────────────────────────────────
 
 legacyTest('a guest cannot create or approve a plan with a connected step', async (t) => {
@@ -261,7 +436,7 @@ legacyTest('a guest cannot create or approve a plan with a connected step', asyn
   // Guests keep native plans.
   assert.equal((await post(guest, '/api/agent-plans', { title: 'Guest native', steps: [NATIVE_STEP] })).status, 201);
 
-  const existing = await insertPlanRow(GUEST, [READ_STEP]);
+  const existing = await insertPlanRow(GUEST, [READ_STEP], 'draft', null);
   assert.equal((await post(guest, `/api/agent-plans/${existing}/approve`)).status, 403);
   assert.equal((await client.query('SELECT status FROM agent_plans WHERE id = $1', [existing])).rows[0].status, 'draft');
   assert.equal(calls.length, 0);
@@ -277,7 +452,7 @@ legacyTest('a guest cannot create or approve a plan with a connected step', asyn
 
 legacyTest('a guest-owned plan step calling a connected tool fails without calling the provider', async (t) => {
   const calls = stubProvider(t);
-  const planId = await insertPlanRow(GUEST, [READ_STEP], 'approved');
+  const planId = await insertPlanRow(GUEST, [READ_STEP], 'approved', null);
   await handlePlanExecutor({ id: randomUUID(), name: 'plan-executor', data: { planId, orgId: ORG, userId: GUEST }, attempts: 1 } as any);
   const plan = await client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId]);
   assert.equal(calls.length, 0);
@@ -377,7 +552,7 @@ legacyTest('a connected plan step refused at execution fails the step instead of
     return discover(...args);
   };
   t.after(() => client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [ORG, CREATOR]));
-  const planId = await insertPlanRow(CREATOR, [READ_STEP], 'approved');
+  const planId = await insertPlanRow(CREATOR, [READ_STEP], 'approved', null);
   await handlePlanExecutor({ id: randomUUID(), name: 'plan-executor', data: { planId, orgId: ORG, userId: CREATOR }, attempts: 1 } as any);
   const plan = await client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId]);
   assert.equal(calls.length, 0);
