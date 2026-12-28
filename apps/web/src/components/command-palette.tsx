@@ -170,10 +170,10 @@ export function CommandPalette() {
     if (!openRef.current) openersRef.current = openerChain(document.activeElement);
     setOpen(true);
   }, []);
-  /** Closes without going anywhere: the keyboard is back where it was, in a message with its cursor in its place. */
+  /** Closes without going anywhere: the keyboard is back where it was, in a message with its cursor in its place, and the page stays where it is. */
   const closeAndReturn = useCallback(() => {
     close();
-    requestAnimationFrame(() => restoreFocus(openersRef.current, null));
+    requestAnimationFrame(() => restoreFocus(openersRef.current, null, { preventScroll: true }));
   }, [close]);
 
   const mode = activePrompt ? 'prompt' : query.startsWith('/') ? 'commands' : 'search';
@@ -276,12 +276,15 @@ export function CommandPalette() {
       icon: BellOff,
       action: async () => {
         setPromptError(null);
+        // Closed meanwhile, or closed and open again: a late answer leaves the window and the keyboard alone.
+        const submission = promptSubmission.current;
         try {
           await saveStatus(async () => ((await toggleDnd(api, user?.status_text ?? null)).dndOn ? DO_NOT_DISTURB : NO_STATUS));
-          closeAndReturn();
+          if (submission === promptSubmission.current) closeAndReturn();
         } catch {
           // It stays open and says so, as for a document that could not be made.
-          setPromptError('Do Not Disturb could not be changed. Try again.');
+          const message = 'Do Not Disturb could not be changed. Try again.';
+          if (submission === promptSubmission.current) setPromptError(message); else toast({ message, tone: 'error' });
         }
       },
     },

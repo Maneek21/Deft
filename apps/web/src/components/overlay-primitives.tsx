@@ -92,8 +92,9 @@ function focusEditor(el: Element) {
  * After a dialog or a sheet closed: the focus goes back to what opened it. Is that gone (a deleted row), then to the
  * page's title. While a dialog is still open below, the focus never goes behind it: to what opened this one if that is in
  * the dialog or in a popover of it, else to its first control. A focus that has already moved elsewhere stays there.
+ * `options`: how the opener takes it. What opens by a shortcut may have been opened from far off its opener.
  */
-export function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
+export function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null, options?: FocusOptions) {
   const active = document.activeElement;
   if (active && active !== document.body && !panel?.contains(active)) {
     if (openers.some((el) => el === active)) focusEditor(active);
@@ -105,7 +106,7 @@ export function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) 
     .filter((el) => el !== panel && el.getClientRects().length > 0 && (!el.hasAttribute('data-overlay') || openedBy.has(el))).at(-1);
   const opener = openers.find((el) => el.isConnected && (!below || openerChain(el).some((link) => below.contains(link))));
   if (opener) {
-    if (!focusEditor(opener)) opener.focus();
+    if (!focusEditor(opener)) opener.focus(options);
     return;
   }
   if (below) {

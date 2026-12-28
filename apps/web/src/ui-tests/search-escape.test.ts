@@ -179,6 +179,43 @@ test('search is a named window: Tab stays in it, and closing it gives the keyboa
   await until('it closes', () => !field());
   await until('the keyboard is back in the message', () => document.activeElement === message);
 
+  // The page stays where it was scrolled to: the shortcut works far from what had the keyboard.
+  const taken: unknown[] = [];
+  await open();
+  const focus = message.focus;
+  message.focus = function (options: unknown) { taken.push(options); focus.call(this); };
+  press('Escape');
+  await until('the keyboard is back in the message', () => document.activeElement === message);
+  delete message.focus;
+  assert.deepEqual(taken.map((options) => ({ ...(options as object) })), [{ preventScroll: true }]);
+
+  // An answer that comes after the window was closed leaves the keyboard, and a search opened since, alone.
+  for (const answer of [{ body: {} }, { status: 500, body: {} }]) {
+    let release = (_: unknown) => {};
+    window.__deftApiOverride = (method: string, asked: string) => (method === 'PATCH' && asked === '/api/users/dnd'
+      ? new Promise((resolve) => { release = resolve; }) : undefined);
+    const sent = () => window.__deftApiCalls.filter((call: { path: string }) => call.path === '/api/users/dnd').length;
+    const before = sent();
+    await open();
+    type('/toggle do not');
+    await until('the command is listed', () => document.body.textContent.includes('Toggle Do Not Disturb'));
+    press('Enter', {}, field());
+    await until('it is asked for', () => sent() > before);
+    press('Escape');
+    if (field()) press('Escape');
+    await until('it closes', () => !field());
+    await until('the keyboard is back in the message', () => document.activeElement === message);
+    await open();
+    type('/tog');
+    release(answer);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(field()?.value, '/tog', `${answer.status ?? 200}: the search opened since stays`);
+    assert.ok(!panelNow().textContent.includes('could not be changed'), 'and says nothing of the other one');
+    press('Escape');
+    if (field()) press('Escape');
+    await until('it closes', () => !field());
+  }
+
   // A message that is gone meanwhile takes no keyboard.
   await open();
   message.remove();
