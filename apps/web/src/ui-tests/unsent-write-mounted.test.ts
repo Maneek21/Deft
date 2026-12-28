@@ -117,6 +117,19 @@ test('files, exports and answers of the agent may take their time', async (t) =>
   assert.deepEqual(heard, [true, false]);
 });
 
+test('"Clear" in the Inbox is a change like any other: without an answer for long, that is said', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const heard: boolean[] = [];
+  t.after(onSlowWrite((waits) => { heard.push(waits); }));
+  let end = () => {};
+  const change = watchWrite('/api/attention/a1/resolve', new Promise<void>((resolve) => { end = resolve; }));
+  t.mock.timers.tick(SLOW_WRITE_MS);
+  assert.deepEqual(heard, [true]);
+  end();
+  await change;
+  assert.deepEqual(heard, [true, false]);
+});
+
 test('a slow change of a session that ended is said to nobody, and does not hide one of the next', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const heard: boolean[] = [];

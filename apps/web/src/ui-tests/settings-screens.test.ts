@@ -208,6 +208,26 @@ test('deleting a mention group asks in Deft’s own box, naming it', async () =>
   assert.deepEqual(deletes(), ['/api/groups/g1']);
 });
 
+for (const [what, file, list, row, confirm, says] of [
+  ['group', 'groups', '/api/groups', GROUP, ['Delete Press crew', 'Delete group'], 'Could not delete the group.'],
+  ['tag', 'tags', '/api/tags', { id: 'x1', name: 'launch', color: null, count: 3 }, ['Delete tag launch', 'Delete tag'], 'Could not delete the tag.'],
+  ['task rule', 'workflows', '/api/workflows', { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true },
+    ['Delete Ship on done', 'Delete task rule'], 'Could not delete Ship on done.'],
+] as const) test(`once a ${what} is deleted, nothing says any longer that it could not be`, async () => {
+  let status = 500;
+  const page = await show(`app/(app)/settings/${file}/page.tsx`, { api: (method, at) => method === 'DELETE' ? { status, body: {} } : at === list ? { body: [row] } : undefined });
+  const remove = async () => {
+    await page.click(confirm[0]);
+    await page.click(confirm[1], await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]')));
+  };
+  await remove();
+  await page.until('it says so', () => page.text().includes(says));
+  status = 200;
+  await remove();
+  await page.until('it is gone', () => !page.button(confirm[0]));
+  await page.until('and so are the words', () => !page.text().includes(says));
+});
+
 test('deleting a task rule asks in Deft’s own box, naming it', async () => {
   const rule = { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true };
   const page = await show('app/(app)/settings/workflows/page.tsx', {

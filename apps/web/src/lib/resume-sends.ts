@@ -1,6 +1,6 @@
 /** After a reload: posts what the page before it was sending, once more and under the same keys, or puts it back into its box. */
 import { chatDraftKey, draftWaitsForItsPerson } from './chat-drafts';
-import { giveBack, keptDraft, NOT_SENT, takePlace } from './composer-text';
+import { giveBack, keptDraft, NOT_SENT, takePlace, whyNotSent } from './composer-text';
 import { keptSends, type KeptSend } from './kept-sends';
 import { knowsKept, postMessage, roomOutbox, SavedThenDeletedError, type OutboxRow, type RoomKept } from './room-outbox';
 
@@ -46,7 +46,7 @@ async function resumeBox(draftKey: string, kept: Array<{ name: string; send: Roo
       else {
         // Nor do those after it go: they were written to follow it.
         for (const { id: back, send: { key } } of going) outbox.fail(back, key);
-        const why = !(error instanceof Error) ? NOT_SENT : error.name === 'TimeoutError' ? 'The server did not answer.' : error.message;
+        const why = whyNotSent(error);
         if (!place.over || draftWaitsForItsPerson(draftKey)) giveBack(draftKey, going.map(({ send: { doc } }) => doc), why, place);
         for (const one of going) one.place.leave();
         return;

@@ -276,7 +276,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
       'Could not move the file');
     if (outcome.ok) setMovingFile(null);
     if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
-    await refreshFiles();
+    // Not moved: the window says so at once, not after a server that is away was asked again.
+    const refreshed = refreshFiles();
+    if (outcome.ok) await refreshed;
     if (target.driveId !== driveId) void mutateCache(driveFilesKey(target.driveId));
     return outcome;
   });
@@ -399,7 +401,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
           items={tabs.map(({ id, count }) => ({ id, count, label: TAB_LABEL[id] }))}
         />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={segmentedTabId(`drive-panel-${tab}`, tab)} className="flex flex-col gap-4 pt-3">
-          {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
+          {message && movingFile === null && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
           {notice && <Callout tone="info" onClose={() => setNotice(null)}>{notice}</Callout>}
           {tab === 'documents' && (
             <DriveDropZone
@@ -467,7 +469,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                       title={title} nodes={nodes} names={names} kinds={kinds} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
                       onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
-                      onFileMove={canEdit ? (id) => setMovingFile(fileById(id)) : undefined}
+                      onFileMove={canEdit ? (id) => { setMessage(null); setMovingFile(fileById(id)); } : undefined}
                       onFileShare={canEdit && fileCaps.linksOutside && user && user.role !== 'guest' ? (id) => setSharingFile(fileById(id)) : undefined}
                       onFileDelete={canEdit ? setDeletingFile : undefined}
                       onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
@@ -547,8 +549,8 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
       )}
       {movingFile !== null && canEdit && (
         <DriveFileMoveDialog
-          fileName={movingFile.name} currentDriveId={movingFile.drive_id} currentFolderId={movingFile.folder_id} busy={busy}
-          onMove={(target) => { void moveFile(target); }} onClose={() => setMovingFile(null)}
+          fileName={movingFile.name} currentDriveId={movingFile.drive_id} currentFolderId={movingFile.folder_id} busy={busy} failure={message}
+          onMove={(target) => { void moveFile(target); }} onClose={() => { setMessage(null); setMovingFile(null); }}
         />
       )}
       {sharingFile !== null && canEdit && <ShareOutsideDialog file={sharingFile} onClose={() => setSharingFile(null)} />}

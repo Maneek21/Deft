@@ -4264,10 +4264,11 @@ test('the title of a new subtask keeps every letter typed without a pause', asyn
 });
 
 test('a refused subtask status, dependency or label says why', async (t) => {
+  const CYCLE = { status: 400, body: { error: 'Would create a circular dependency', code: 'DEPENDENCY_CYCLE' } };
   const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
   const { page } = await open(t, { at: AT_T4, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)], refused: {
     'PATCH /api/tasks/t9': { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: 'cancelled', requested_status: 'done', allowed_next_statuses: ['backlog'] } },
-    'POST /api/tasks/t4/dependencies': { status: 400, body: { error: 'Would create a circular dependency', code: 'DEPENDENCY_CYCLE' } },
+    'POST /api/tasks/t4/dependencies': CYCLE,
     'POST /api/projects/p1/tasks': 'network-error',
   }, unlisted: [child], answers: { 'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }] } });
   const panel = panelOf(page);
@@ -4279,12 +4280,19 @@ test('a refused subtask status, dependency or label says why', async (t) => {
   await page.keyboard.press('Enter');
   await messages(page).getByText('The subtask was not added. Check your connection and try again.').waitFor();
   assert.equal(await panel.getByRole('textbox', { name: 'Subtask title' }).inputValue(), 'Trim it');
+  // Once it is added, nothing says any longer that it was not.
+  await refuse(page, { 'POST /api/tasks/t4/dependencies': CYCLE });
+  await panel.getByRole('textbox', { name: 'Subtask title' }).press('Enter');
+  await messages(page).getByText('The subtask was not added.').waitFor({ state: 'detached' });
 
   await panel.getByRole('tab', { name: /^Dependencies/ }).click();
   await panel.getByRole('button', { name: 'Add', exact: true }).click();
   await panel.getByRole('textbox', { name: 'Search tasks by title or ID' }).fill('FEST-3');
   await panel.getByRole('button', { name: /Print run on Press 2/ }).click();
   await messages(page).getByText('The dependency was not added. These tasks would then wait for each other.').waitFor();
+  await works(page);
+  await panel.getByRole('button', { name: /Print run on Press 2/ }).click();
+  await messages(page).getByText('The dependency was not added.').waitFor({ state: 'detached' });
 
   await refuse(page, { 'POST /api/tasks/t4/labels': 'network-error' });
   await panel.getByRole('button', { name: 'Label', exact: true }).click();

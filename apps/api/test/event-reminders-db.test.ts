@@ -25,6 +25,7 @@ const { eventRoutes } = await import('../src/routes/events.js');
 const { calendarRoutes } = await import('../src/routes/calendar.js');
 const { reminderRoutes } = await import('../src/routes/reminders.js');
 const { syncOne } = await import('../src/workers/handlers/ics-sync.js');
+const { reminderFireHandler } = await import('../src/workers/handlers/reminder-fire.js');
 const { eventReminderFireHandler, eventReminderZoneHandler, rehydrateEventReminders } = await import('../src/workers/handlers/event-reminder-fire.js');
 const { humanCalendarEventCancel, humanCalendarEventUpdate } = await import('../src/lib/mcp-tools/human.js');
 const { _setWorkspaceLimitsForTest, DEFAULT_WORKSPACE_LIMITS } = await import('../src/lib/workspace-limits.js');
@@ -533,4 +534,24 @@ test('a cancelled event has no reminder: reading, setting and removing answer th
     assert.deepEqual(answers.map(({ status, body }) => [status, body.code]), Array(3).fill([404, 'NOT_FOUND']));
   }
   assert.equal((await q('SELECT 1 FROM event_reminders WHERE org_id = $1', [fx.orgId])).rowCount, 0);
+});
+
+test('a reminder that comes late says when it was due, on the clock of the person; one on time does not', opts, async () => {
+  const { member } = fx.people;
+  await q(`UPDATE users SET timezone = 'Asia/Kolkata' WHERE id = $1`, [member]);
+  const remindAt = async (content: string, minutesAgo: number) => {
+    const { body } = await call(member, 'POST', '/api/reminders', { content, remind_at: at(0).toISOString() });
+    const due = new Date(Date.now() - minutesAgo * MINUTE);
+    await q('UPDATE reminders SET remind_at = $2 WHERE id = $1', [body.id, due]);
+    await reminderFireHandler({ id: 'x', name: 'reminder-fire', data: { reminderId: body.id }, attempts: 1 } as never);
+    return due;
+  };
+  await remindAt('on time', 1);
+  const due = await remindAt('held up', 3 * 60);
+  const shown = new Date(due.getTime() + 5.5 * HOUR).toISOString();
+  const { rows } = await q(`SELECT title, body FROM notifications WHERE org_id = $1 AND type = 'reminder' ORDER BY created_at`, [fx.orgId]);
+  assert.deepEqual(rows.map((row) => row.title), ['on time', 'held up']);
+  assert.equal(rows[0].body, null);
+  const hour = Number(shown.slice(11, 13));
+  assert.match(rows[1].body, new RegExp(`^Was due \\w{3}, \\w{3} ${Number(shown.slice(8, 10))}, ${hour % 12 || 12}:${shown.slice(14, 16)}\\s${hour < 12 ? 'AM' : 'PM'}$`));
 });
