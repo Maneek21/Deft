@@ -67,9 +67,10 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
       const request = requests.module_schema_get.parse(input);
       const schema = await getModuleSchema(actor, request.module_id);
       // An agent sees which reminders are set. People have them in the settings, which are for owners and admins.
-      // Only one that may propose a reminder needs them: Defty, or an agent that may change this app's records.
-      const proposes = actor.kind === 'defty' || (actor.kind === 'agent_employee'
-        && (await installationFor(request.module_id)).agent_access === 'write' && await mayChangeRecords(db, actor.org_id, actor.actor_id));
+      // Only one that may propose a reminder needs them: in an app that agents may change, Defty, or an agent whose key may change records.
+      const proposes = (actor.kind === 'defty' || actor.kind === 'agent_employee')
+        && (await installationFor(request.module_id)).agent_access === 'write'
+        && (actor.kind === 'defty' || await mayChangeRecords(db, actor.org_id, actor.actor_id));
       const result = results.module_schema_get.parse(!proposes ? schema
         : { ...schema, date_reminders: await remindersForAgent(actor.org_id, schema.installation_id, schema.manifest) });
       return { result, citations: [{ type: 'module', id: result.installation_id, title: result.manifest.name,

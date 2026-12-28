@@ -1202,11 +1202,11 @@ test('set reminders are told without email addresses, and only to a caller that 
       assert.doesNotMatch(JSON.stringify(reminder), /@/);
     }
     await q(`UPDATE module_installations SET agent_access = 'read' WHERE id = $1`, [app.id]);
-    assert.equal(await told(agent), undefined, 'an app that agents only read');
-    assert.equal((await told(defty))!.length, 1, 'Defty as before');
+    for (const who of [agent, defty]) assert.equal(await told(who), undefined, 'an app that agents only read');
     await q(`UPDATE module_installations SET agent_access = 'write' WHERE id = $1`, [app.id]);
     await q(`UPDATE mcp_tokens SET scopes = '{read:modules}' WHERE agent_employee_id = $1`, [employeeId]);
     assert.equal(await told(agent), undefined, 'an agent that may not change records');
+    assert.equal((await told(defty))!.length, 1, 'Defty has no key and is not asked');
   } finally { await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]); }
 });
 
