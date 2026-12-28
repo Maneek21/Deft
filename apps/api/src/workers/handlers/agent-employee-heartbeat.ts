@@ -7,9 +7,8 @@ import { logNumber } from '../../lib/log-metadata.js';
 // the existing guard gates pass (budget, circuit breaker, idempotency,
 // loop detector), we insert an `agent_actions` row with
 // `action='heartbeat_tick'` so the BYOA client picks it up via
-// `poll_pending_work`. Persistence to `agent_heartbeat_turns` and the
-// `agent:heartbeat:turn` socket fanout are preserved for the inspector
-// UI.
+// `poll_pending_work`. Each tick is written to `agent_heartbeat_turns` for
+// the usage page.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
@@ -22,7 +21,6 @@ import { eq, and, desc, gt, inArray, sql } from 'drizzle-orm';
 import { refreshDeliveryLines } from '../../lib/agent-delivery-line.js';
 import { acceptsHeartbeatSql } from '../../lib/agent-trigger-authority.js';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
-import { emitToVisiblePeople } from '../../socket.js';
 import { HEARTBEAT_PROMPT_FORMAT } from '../../lib/heartbeat-tick-scrub.js';
 
 export type HeartbeatOutcome =
@@ -34,14 +32,12 @@ export type HeartbeatOutcome =
   | 'error';
 
 /**
- * Persist the turn row + broadcast `agent:heartbeat:turn` for the UI
- * feed. Swallows errors so a bad insert never cancels the dispatch
- * loop.
+ * Persist the turn row. Swallows errors so a bad insert never cancels
+ * the dispatch loop.
  */
 async function logHeartbeatTurn(params: {
   orgId: string;
   employeeId: string;
-  employeeUserId: string | null;
   cadenceMinutes: number;
   promptSha: string;
   outcome: HeartbeatOutcome;
@@ -54,7 +50,7 @@ async function logHeartbeatTurn(params: {
   rawResponse?: unknown;
 }): Promise<void> {
   try {
-    const [row] = await db
+    await db
       .insert(agentHeartbeatTurns)
       .values({
         org_id: params.orgId,
@@ -69,19 +65,7 @@ async function logHeartbeatTurn(params: {
         outcome_reason: params.outcomeReason ?? null,
         summary: params.summary ?? null,
         raw_response: params.rawResponse ?? null,
-      })
-      .returning();
-    if (row && params.employeeUserId) {
-      // Route heartbeat ticks by people visibility: org members and only
-      // guests who share a space with this employee.
-      emitToVisiblePeople(params.orgId, params.employeeUserId, 'agent:heartbeat:turn', {
-        id: row.id,
-        agent_employee_id: row.agent_employee_id,
-        fired_at: row.fired_at,
-        outcome: row.outcome,
-        cadence_minutes: row.cadence_minutes,
       });
-    }
   } catch (err) {
     console.error('[heartbeat] logHeartbeatTurn failed:');
   }
@@ -242,7 +226,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       await logHeartbeatTurn({
         orgId: employee.org_id,
         employeeId: employee.id,
-        employeeUserId: employee.user_id,
         cadenceMinutes,
         promptSha: 'n/a',
         outcome: 'skipped_unhealthy',
@@ -260,7 +243,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       await logHeartbeatTurn({
         orgId: employee.org_id,
         employeeId: employee.id,
-        employeeUserId: employee.user_id,
         cadenceMinutes,
         promptSha: 'n/a',
         outcome: 'skipped_budget',
@@ -281,7 +263,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       await logHeartbeatTurn({
         orgId: employee.org_id,
         employeeId: employee.id,
-        employeeUserId: employee.user_id,
         cadenceMinutes,
         promptSha: 'n/a',
         outcome: 'skipped_budget',
@@ -310,7 +291,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         await logHeartbeatTurn({
           orgId: employee.org_id,
           employeeId: employee.id,
-          employeeUserId: employee.user_id,
           cadenceMinutes,
           promptSha: prompt_sha,
           outcome: 'skipped_idempotent',
@@ -343,7 +323,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         await logHeartbeatTurn({
           orgId: employee.org_id,
           employeeId: employee.id,
-          employeeUserId: employee.user_id,
           cadenceMinutes,
           promptSha: prompt_sha,
           outcome: 'skipped_unhealthy',
@@ -381,7 +360,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       await logHeartbeatTurn({
         orgId: employee.org_id,
         employeeId: employee.id,
-        employeeUserId: employee.user_id,
         cadenceMinutes,
         promptSha: prompt_sha,
         outcome: 'queued',
@@ -399,7 +377,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       await logHeartbeatTurn({
         orgId: employee.org_id,
         employeeId: employee.id,
-        employeeUserId: employee.user_id,
         cadenceMinutes,
         promptSha: 'n/a',
         outcome: 'error',

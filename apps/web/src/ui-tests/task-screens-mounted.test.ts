@@ -4462,6 +4462,28 @@ test('while a task or a view is being deleted, deleting it again does nothing', 
   await panelOf(page).waitFor({ state: 'detached' });
 });
 
+test('who deletes the open task is told that it was deleted, whether the live word or the answer comes first', async (t) => {
+  for (const wordFirst of [true, false]) {
+    const { page, errors } = await open(t, { at: AT_T4 });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (wordFirst) await hold(page, 'DELETE /api/tasks/t4');
+    await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await dialogOf(page, 'Delete this task?').getByRole('button', { name: 'Delete task' }).click();
+    if (wordFirst) {
+      await dialogOf(page, 'Delete this task?').waitFor({ state: 'detached' });
+      await page.evaluate(() => (window as any).__deftDeliver('task:deleted', { id: 't4' }));
+      await panelOf(page).waitFor({ state: 'detached' });
+      await letGo(page);
+    }
+    await messages(page).getByText('FEST-4 was deleted.').waitFor();
+    await panelOf(page).waitFor({ state: 'detached' });
+    assert.equal(await messages(page).getByText('is no longer available').count(), 0, String(wordFirst));
+    assert.equal(await page.evaluate(() => new URLSearchParams(location.search).get('task')), null);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('a task that was not deleted can be deleted again', async (t) => {
   const { page } = await open(t, { at: AT_T4, refused: { 'DELETE /api/tasks/t4': 'network-error' } });
   await heading(page, 'Saddle stitch and trim').waitFor();

@@ -33,6 +33,7 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, linkCountLabel, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
+import { changedParts } from '@deft/shared/knowledge-changes';
 import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
@@ -76,11 +77,13 @@ function useIsPhone(): boolean {
 function formatActivityDetails(operation: string, details: any): string {
   if (!details) return '';
   if (details.message) return details.message;
-  if (details.title) return `${operation === 'create' ? 'Created' : 'Updated'} "${details.title}" (${details.type || ''})`;
-  if (details.updated_fields) return `Changed: ${details.updated_fields.join(', ')}`;
+  if (details.title) return `${operation === 'create' ? 'Created' : 'Updated'} "${details.title}"${details.type ? ` (${details.type})` : ''}`;
+  const fields = details.updated_fields ?? details.changed_fields;
+  if (fields) return changedParts(fields);
   if (details.triggered_by) return `Cascade from "${details.triggered_by}"`;
   if (details.appended_text) return details.appended_text.slice(0, 100);
-  return JSON.stringify(details).slice(0, 100);
+  // What two pages say differently, or why an agent suggests a change.
+  return String(details.description ?? details.reason ?? '').slice(0, 100);
 }
 
 /** Who made a change: Deft itself, an agent, or a person, by hand or through one. A guest gets no name of a person they may not see. */
@@ -1739,6 +1742,7 @@ export default function KnowledgePage() {
             <div className="deft-soft-card divide-y divide-[var(--ghost-border)]">
               {activityLog.map(entry => {
                 const pair = entry.operation === 'create' ? 'done' : entry.operation === 'contradiction' ? 'blocked' : 'neutral';
+                const details = formatActivityDetails(entry.operation, entry.details);
                 return (
                   <div key={entry.id} className="px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1760,9 +1764,9 @@ export default function KnowledgePage() {
                         {activityBy(entry)} &middot; {formatRelative(entry.created_at)}
                       </span>
                     </div>
-                    {entry.details && (
+                    {details && (
                       <p className="mt-1 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
-                        {formatActivityDetails(entry.operation, entry.details)}
+                        {details}
                       </p>
                     )}
                   </div>

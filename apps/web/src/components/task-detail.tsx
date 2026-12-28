@@ -313,6 +313,8 @@ type Props = {
   /** False when they may not add a task to this one's project: no copy and no subtask. */
   canAddTasks?: boolean;
   onDelete?: (taskId: string) => void;
+  /** Whether the page that shows this task is the one deleting it: that page says so itself. */
+  deletedHere?: (taskId: string) => boolean;
   onTaskNavigate?: (taskId: string) => void;
 };
 
@@ -985,7 +987,7 @@ function CommentText({ content, byAgent }: { content: string; byAgent: boolean }
   return <div className="mt-0.5">{byAgent && !isRichText(content) ? <AgentCommentText content={content} asWritten={text} /> : text}</div>;
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, deletedHere, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -1233,7 +1235,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (task?.id !== taskId) return;
     setTask(null);
     if (newComment.trim() || unsavedDescription()) return;
-    toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
+    // Who deletes the task here is told so by the page they delete it from.
+    if (!deletedHere?.(taskId)) toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
     onClose();
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */

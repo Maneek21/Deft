@@ -102,9 +102,10 @@ for (const stage of ['only older agents', 'a personal agent too'] as const) {
     for (const viewer of VIEWERS) {
       const { stats, sidebar, of } = await same(viewer);
       assert.equal(sidebar.rows.length, stage === 'only older agents' ? 2 : 3, viewer);
-      // The channel is read also when nobody has a personal agent.
+      // The channel is read also when nobody has a personal agent. A guest gets one time for all contact (lib/agent-diagnostics.ts).
       assert.equal(of(shared.id)!.channel_status, 'connected', viewer);
-      assert.ok(of(shared.id)!.channel_last_seen_at, viewer);
+      assert.ok(of(shared.id)![viewer === 'guest' ? 'last_mcp_call_at' : 'channel_last_seen_at'], viewer);
+      assert.equal('channel_last_seen_at' in of(shared.id)!, viewer !== 'guest', viewer);
       // An approval counts for the person who may review it, and for nobody else.
       assert.equal(of(shared.id)!.pending_action_count, viewer === 'member' ? 1 : 0, viewer);
       // Someone who may not use the agent reads nothing of its state.

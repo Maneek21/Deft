@@ -215,11 +215,11 @@ export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
 
 /**
  * The entries of a task's history a reader is told, for every read that gives them out: a guest hears of no parent
- * task that is gone. `fullViews` are `fullWorkspaceViewSql` of the person and, in a shared conversation, of everyone
+ * task, neither one that is gone nor one it was moved to. `fullViews` are `fullWorkspaceViewSql` of the person and, in a shared conversation, of everyone
  * who reads the answer (`fullWorkspaceViewForAudienceSql`). Never NULL when the action is not.
  */
 export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrapper = taskActivity.action): SQL {
-  return sql`(${action} <> 'parent_deleted' OR (${sql.join([...fullViews], sql` AND `)}))`;
+  return sql`(${action} NOT IN ('parent_deleted', 'parent_changed') OR (${sql.join([...fullViews], sql` AND `)}))`;
 }
 
 /**
