@@ -52,13 +52,23 @@ export const MESSAGE_POST_TIMEOUT_MS = 60_000;
 const KEEPALIVE_MAX_BYTES = 16_000;
 /** The browser asks the page whether it may go, cuts its requests off, and only then says that it goes. */
 const LEAVING_MS = 1_000;
+/** Most messages are answered long before. One that is not may never be, also when the browser goes on with it after its page. */
+const SLOW_SEND_MS = 3_000;
 
 let mayGo = -Infinity;
 let gone = false;
 const heard = new Set<() => void>();
 /** The page goes: what fails now failed because of that. A page brought back as it was starts afresh when a message was on its way. */
 export function watchPage(page: Window): void {
-  page.addEventListener('beforeunload', () => { mayGo = Date.now(); });
+  page.addEventListener('beforeunload', (event) => {
+    mayGo = Date.now();
+    if (!goesWithTab()) return;
+    // The browser asks the person. The page waits for the answer, however long that takes, and goes only then.
+    event.preventDefault();
+    event.returnValue = '';
+    mayGo = Infinity;
+    setTimeout(() => { mayGo = Date.now(); });
+  });
   page.addEventListener('pagehide', () => {
     gone = true;
     for (const tell of [...heard]) tell();
@@ -120,7 +130,7 @@ const rooms = new Map<string, RoomOutboxState<Row>>();
 const listeners = new Set<Listener>();
 let session = 0;
 /** What this page is sending, by room and id, also after its session: the answer may still come. */
-const underway = new Map<string, { key: string; kept: string | null }>();
+const underway = new Map<string, { key: string; kept: string | null; begun: number }>();
 /** The kept ones this page knows of already, in this session. */
 const known = new Set<string>();
 /** For what came back beside a box: the place of the message it went with. */
@@ -170,8 +180,13 @@ export const canOpen = (spaceId: string, ...messageIds: Array<string | null | un
 const standsInBox = ({ attached: { quote, files, documents }, hasText, draftKey }: Tried, state: RoomOutboxState<Row>) => (!draftKey || canOpen(draftSpace(draftKey), draftThread(draftKey)))
   && (Boolean(quote && state.quotes.includes(quote)) || files.some(({ id }) => state.files.some((file) => file.id === id))
     || documents.some(({ id }) => state.documents.some((doc) => doc.id === id)) || Boolean(hasText && draftKey && keptDraft(draftKey)));
-onUnsavedAsked(() => ([...rooms.values()].some((state) => state.sends.length + state.scheduling.length > 0 || state.tried.some((send) => standsInBox(send, state)))
+const failedInBox = (state: RoomOutboxState<Row>) => state.tried.some((send) => standsInBox(send, state));
+onUnsavedAsked(() => ([...rooms.values()].some((state) => state.sends.length + state.scheduling.length > 0 || failedInBox(state))
   ? [{ kind: 'message' }] : []));
+/** Whether a message is lost when the tab closes: it failed, or has waited for its answer for too long. */
+const goesWithTab = () => [...rooms].some(([room, state]) => failedInBox(state)
+  || [...state.sends.map((send) => send.message.id), ...state.scheduling.map((send) => send.id)]
+    .some((id) => Date.now() - (underway.get(`${room} ${id}`)?.begun ?? Infinity) > SLOW_SEND_MS));
 
 /** For the tab's storage: where it is posted, and what stood in the box of this draft. `kept` is told when it was taken. */
 export type Keep = { draftKey: string | null; path: string; post: unknown; doc: JSONContent; kept: () => void };
@@ -238,7 +253,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       // A picture can be large, and the next page has it.
       row: message && { ...message.row, user_avatar: null }, known: [...send?.known ?? []], since: send?.since ?? 0,
     }) : null;
-    underway.set(slot(id), { key, kept });
+    underway.set(slot(id), { key, kept, begun: Date.now() });
     if (kept) known.add(kept);
     update((state) => {
       const quotes = attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes;
@@ -326,7 +341,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
         }));
         return id;
       }
-      underway.set(slot(id), { key, kept: name });
+      underway.set(slot(id), { key, kept: name, begun: Date.now() });
       const sent: Sent = { attached, body, at, key, draftKey, hasText };
       const row = send.row && { ...send.row, id } as T;
       update((state) => (row
