@@ -216,6 +216,69 @@ test('thread: an edit that failed in it is asked about no more once the person d
   } finally { await close(); }
 });
 
+test('a save that ends while another thread is open leaves the edit that waits there alone', async () => {
+  const { page, errors, close } = await open({ thread: true, second: true });
+  const goTo = async (root: string, there: string) => {
+    await page.locator(`[data-message-id="${root}"]`).hover();
+    await page.locator(`[data-message-id="${root}"]`).getByRole('button', { name: 'Reply', exact: true }).click();
+    await reply(page, there).waitFor();
+  };
+  const box = (id: string) => reply(page, id).getByRole('textbox', { name: 'Edit message' });
+  const edit = async (id: string, words: string) => {
+    await reply(page, id).hover();
+    await reply(page, id).getByRole('button', { name: 'More message actions' }).click();
+    await pick(page, 'Edit');
+    await box(id).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+    await page.keyboard.type(words);
+  };
+  try {
+    await page.evaluate(() => {
+      const priya = { user_id: 'u-priya', user_name: 'Priya Shah', space_id: 's1', user_kind: 'human', user_avatar: null, is_deleted: false, is_pinned: false, edited_at: null,
+        created_at: '2026-10-22T10:00:03.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] };
+      const w = window as any;
+      w.__answers['GET /api/messages/m2/thread'] = { body: { parent: { ...priya, id: 'm2', content: '<p>I will write</p>' }, replies: [{ ...priya, id: 'r9', parent_id: 'm2', content: '<p>Fine</p>' }] } };
+      w.__answers['PATCH /api/messages/r1'] = new Promise((resolve) => { w.__answerPatch = resolve; });
+    });
+    await goTo('m2', 'r9');
+    await edit('r9', ' by me');
+    await goTo('m1', 'r1');
+    await edit('r1', ' to them');
+    await page.keyboard.press('Enter');
+    await goTo('m2', 'r9');
+    await box('r9').getByText('Fine by me').waitFor();
+    await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+    await page.waitForFunction(() => (window as any).__unsaved().length === 0);
+    await page.waitForTimeout(100);
+    await box('r9').getByText('Fine by me').waitFor();
+    await goTo('m1', 'r1');
+    assert.equal(await box('r1').count(), 0, 'the saved one is over');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('room: an edit that was opened and not changed is over once the person goes to another room', async () => {
+  const { page, errors, close } = await open({ second: true });
+  const goTo = (space: string) => page.evaluate((id: string) => { history.pushState(null, '', `/chat?space=${id}`); dispatchEvent(new PopStateEvent('popstate')); }, space);
+  const message = page.locator('[data-message-id="m2"]'), box = message.getByRole('textbox', { name: 'Edit message' });
+  try {
+    await page.evaluate(() => {
+      (window as any).__answers['GET /api/messages/s2'] = { body: { messages: [{ id: 'n1', space_id: 's2', user_id: 'u-lee', user_name: 'Lee Moreau', user_kind: 'human', user_avatar: null, content: '<p>Welcome</p>', is_deleted: false, is_pinned: false,
+        edited_at: null, created_at: '2026-10-22T10:00:03.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] }] } };
+    });
+    await message.hover();
+    await message.getByRole('button', { name: 'More message actions' }).click();
+    await pick(page, 'Edit');
+    await box.waitFor();
+    await goTo('s2');
+    await page.locator('[data-message-id="n1"]').waitFor();
+    await goTo('s1');
+    await message.waitFor();
+    assert.equal(await box.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 for (const place of ['room', 'thread'] as const) {
   for (const heard of ['at once', 'when the connection is back'] as const) test(`${place}: an edit that failed is asked about no more once its message is deleted, heard ${heard}`, async () => {
     const id = place === 'thread' ? 'r1' : 'm2';
@@ -642,6 +705,32 @@ for (const place of ['room', 'thread'] as const) {
       await page.waitForFunction(() => (window as any).__unsaved().length === 0);
       assert.equal(await page.getByRole('alert').filter({ hasText: EARLIER_WAITS }).count(), 0);
       assert.equal((await calls(page, 'PATCH')).length, 2);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: the old words typed again while the newer ones are being saved wait too`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    const message = (which: string) => (place === 'thread' ? reply(page, which) : page.locator(`[data-message-id="${which}"]`));
+    try {
+      await deliver(page, 'message:new', { id: 'own2', space_id: 's1', parent_id: place === 'thread' ? 'm1' : null, content: '<p>One more thing</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', user_avatar: null,
+        is_deleted: false, is_pinned: false, edited_at: null, created_at: '2026-10-22T10:00:09.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] });
+      await message('own2').waitFor();
+      await page.keyboard.type(' x');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+      await message('own2').hover();
+      await message('own2').getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await page.getByRole('alert').filter({ hasText: EARLIER_WAITS }).waitFor();
+      await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+      await page.waitForFunction(() => (window as any).__unsaved().length === 0);
+      await message(id).hover();
+      await message(id).getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await box.waitFor();
+      assert.doesNotMatch(await box.innerText(), / x$/);
       assert.deepEqual(errors, []);
     } finally { await close(); }
   });

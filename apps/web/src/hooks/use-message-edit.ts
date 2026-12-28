@@ -50,16 +50,17 @@ const forget = (id: string) => {
   redraw();
 };
 const shownIn = (box: string) => edits.get(boxes.get(box) ?? '');
-const typed = ({ content, known }: Edit) => content !== known[0];
-/** Whether these words are being saved now. */
-const onTheirWay = ({ id, content }: Edit) => { const save = saves.get(id); return !!save && !save.cancelled && save.words === content; };
+/** The save the person waits for. */
+const coming = (id: string) => { const save = saves.get(id); return save?.cancelled ? undefined : save; };
+/** Whether it has words that are neither saved nor on their way. */
+const typed = ({ id, content, known }: Edit) => content !== (coming(id)?.words ?? known[0]);
 /** Whether an edit goes on once its box shows another one, or its place is closed. If not, it is over. */
 const keeps = (edit: Edit) => {
-  const save = saves.get(edit.id);
-  const wanted = !edit.gone && (typed(edit) || edit.error !== null || (!!save && !save.cancelled));
+  const wanted = !edit.gone && (typed(edit) || coming(edit.id) !== undefined);
   if (!wanted) edits.delete(edit.id);
   return wanted;
 };
+const onScreen = (box: string | undefined, spaceId?: string) => [...screens].some((screen) => screen.box === box && (!spaceId || screen.here.current.spaceId === spaceId));
 
 /** Sends the words after the save of that message that is on its way (`earlier`), or the older ones could arrive last. */
 function send(id: string, content: string, earlier?: Promise<Answer>): Promise<Answer> {
@@ -92,7 +93,7 @@ function settle(id: string, save: Save, answer: Answer, say: (message: string) =
     return false;
   }
   const box = [...boxes].find(([, shown]) => shown === id)?.[0];
-  const seen = [...screens].some((screen) => screen.box === box && screen.here.current.spaceId === edit.openedIn.spaceId);
+  const seen = onScreen(box, edit.openedIn.spaceId);
   if (answer.gone && !seen) {
     forget(id);
     say(box ? MESSAGE_GONE : EARLIER_NOT_SAVED);
@@ -103,7 +104,6 @@ function settle(id: string, save: Save, answer: Answer, say: (message: string) =
   return false;
 }
 
-const onScreen = (box: string) => [...screens].some((screen) => screen.box === box);
 /**
  * For as long as the words are kept and the person can get back to them. A thread that is open stays open when its first
  * message is deleted, and an edit in it can still be saved.
@@ -139,15 +139,15 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     return () => {
       screens.delete(screen);
       const left = shownIn(box);
-      if (left && !onScreen(box) && !keeps(left)) boxes.delete(box);
+      if (left && !onScreen(box, left.openedIn.spaceId) && !keeps(left)) forget(left.id);
     };
-  }, [box]);
+  }, [box, spaceId]);
 
   /** Begins with the message's words, or goes on with the edit of that message that waits, or is open already. */
   const startEdit = useCallback((id: string, words: string) => {
     const place = here.current, was = shownIn(boxOf(place));
     if (id === was?.id) return;
-    if (was && keeps(was) && typed(was) && !onTheirWay(was)) say.current(EARLIER_WAITS);
+    if (was && keeps(was) && typed(was)) say.current(EARLIER_WAITS);
     boxes.set(boxOf(place), id);
     const sent = sentLast.get(id);
     if (!edits.has(id)) edits.set(id, { id, content: words, known: sent === undefined ? [words] : [words, sent], error: null, gone: false, openedIn: place });
@@ -170,7 +170,7 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     if (open) change(open.id, { content });
   }, []);
 
-  /** True once it is saved and the box is closed. */
+  /** True once it is saved, and its box, still before the person, is closed. */
   const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {
     const open = edits.get(id);
     if (!open) return false;
@@ -178,16 +178,16 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     if (!hasFiles && isBlankHtml(content)) { offerDelete(id); return false; }
     if (!content.trim()) return false;
     // Pressed twice, or these words were sent before its box showed another message for a while.
-    if (onTheirWay(open)) return false;
+    if (coming(id)?.words === content) return false;
     const earlier = saves.get(id);
     // The same words are on their way already, sent from a box that was closed since.
-    const save = earlier?.words === content ? earlier : { words: content, answer: send(id, content, earlier?.answer), cancelled: false };
-    save.cancelled = false;
+    const save = { words: content, answer: earlier?.words === content ? earlier.answer : send(id, content, earlier?.answer), cancelled: false };
     saves.set(id, save);
     sentLast.set(id, content);
     change(id, { error: null, gone: false, known: [...known, content] });
     const answer = await save.answer;
-    const shown = shownIn(box)?.id === id;
+    // The person can be in another room or thread by now, where another edit waits.
+    const shown = shownIn(boxOf(here.current))?.id === id;
     return settle(id, save, answer, (message) => say.current(message)) && shown;
   };
 
