@@ -53,7 +53,7 @@ import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { askedInValues, unansweredActionSql } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
+import { loadAccessibleTaskForEmployee, projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
@@ -490,6 +490,9 @@ export async function requestHumanApproval(
   if (refusal) return errorResult(refusal);
 
   if (normalized.action === 'task_update') {
+    // As task_update itself does: a change is proposed only for a task the agent works with.
+    const taskId = typeof normalized.params.task_id === 'string' ? normalized.params.task_id : '';
+    if (!(await loadAccessibleTaskForEmployee(taskId, ctx))) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${taskId} not found`);
     const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
     if (duplicate) return duplicate;
   }

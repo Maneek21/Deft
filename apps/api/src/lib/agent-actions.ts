@@ -1387,7 +1387,7 @@ async function employeeTaskWriteScopeError(
       : '';
     if (!requestedProjectId) {
       const { project } = await projectForTask(orgId, {
-        id: params.project_id, name: params.project_name, may: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
+        id: params.project_id, name: params.project_name, limit: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
       });
       // Pinned, so the write uses the project checked.
       if (project) params.resolved_project_id = project.id;
@@ -2681,7 +2681,7 @@ export async function executeAction(
         const [space] = await db
           .select()
           .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), params.resolved_space_id ? eq(spaces.id, params.resolved_space_id) : ilike(spaces.name, `%${params.space_name}%`)))
+          .where(and(eq(spaces.org_id, orgId), eq(spaces.id, String(params.resolved_space_id ?? ''))))
           .limit(1);
         if (!space) return { success: false, result: null, error: `Space "${params.space_name}" not found` };
 

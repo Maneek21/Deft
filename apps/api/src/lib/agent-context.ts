@@ -89,6 +89,7 @@ import { redactActionContent, visibleModuleActionSql } from './module-action-vis
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
+  actionInAgentProjectsSql,
   loadEmployeeProjectAccess,
   type EmployeeProjectAccess,
 } from './mcp-tools/employee-project-access.js';
@@ -98,7 +99,7 @@ import {
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { assertNobodyBehindAgent, personBehindAgent } from './person-behind-agent.js';
-import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
+import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition, wrongPageFilter } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
 import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
@@ -1969,64 +1970,6 @@ async function executeToolCallFor(
       return { result: formatted, citations };
     }
 
-    case 'add_knowledge': {
-      const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, (params.content as string) || (params.title as string) || '');
-      if (isKnowledgePageTooLong(text)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
-      const spaceName = params.space_name as string;
-      const [space] = await db.select({ id: spaces.id })
-        .from(spaces)
-        .where(and(eq(spaces.org_id, orgId), ilike(spaces.name, `%${spaceName}%`)))
-        .limit(1);
-
-      if (!space) {
-        return { result: { error: `Space "${spaceName}" not found` }, citations };
-      }
-
-      // Map legacy 4-type knowledge to wiki's 7-type taxonomy.
-      const legacyToWiki: Record<string, string> = {
-        decision: 'decision',
-        resource: 'resource',
-        action_item: 'procedure',
-        note: 'fact',
-      };
-      const wikiType = (legacyToWiki[params.type as string] || 'fact') as
-        'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact';
-
-      const title = params.title as string;
-      const baseSlug = title.toLowerCase()
-        .replace(/[^a-z0-9\s-]/g, '')
-        .replace(/\s+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 80) || 'knowledge';
-
-      // Ensure unique slug within org (append timestamp suffix on collision).
-      const [existingSlug] = await db.select({ id: wikiPages.id })
-        .from(wikiPages)
-        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, baseSlug)))
-        .limit(1);
-      const slug = existingSlug ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
-
-      const [entry] = await db.insert(wikiPages).values({
-        org_id: orgId,
-        scope: 'space',
-        space_id: space.id,
-        user_id: _userId,
-        type: wikiType,
-        title,
-        slug,
-        content: text,
-        confidence: 1.0,
-      }).returning();
-
-      citations.push({ type: 'knowledge', id: entry!.id, title: `${wikiType}: ${title}` });
-
-      return {
-        result: { success: true, id: entry!.id, message: `Added "${title}" to #${spaceName} knowledge` },
-        citations,
-      };
-    }
-
     // ─── Manager / Team Tools ───
 
     case 'get_team_health': {
@@ -2417,6 +2360,8 @@ async function executeToolCallFor(
     // ─── Wiki Tools ───
 
     case 'wiki_search': {
+      const wrong = wrongPageFilter(params);
+      if (wrong) return { result: { error: wrong }, citations: [] };
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
         agentEmployeeId, conversationId, audience });
       const pages = reader ? await searchNativeWiki(reader, params, undefined, embeddingFor) : [];
@@ -2675,7 +2620,8 @@ async function executeToolCallFor(
       // An employee's read also leaves out the steps of a plan whose creator
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
-      if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql());
+      // Nor what it did in projects it no longer works in.
+      if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql(), actionInAgentProjectsSql(agentEmployeeId));
       // D-003: the content rule of the person the result reaches. A read as
       // an employee on a person's behalf takes that person's role; the
       // employee's own read (no person) keeps its row rule.

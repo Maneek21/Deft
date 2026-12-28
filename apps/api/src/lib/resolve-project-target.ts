@@ -184,14 +184,22 @@ export function exactlyNamed<T extends ProjectTargetRow>(all: T[], text: string)
  *
  * `may`: the projects the asker may add a task to. `here`: those of them everybody who reads the answer can open; only
  * these are taken or named. The only one here is not taken unnamed when the asker has others: the task may be for those.
+ *
+ * `limit`: the projects an agent was given. It takes and lists only those. When one of them and another one that can be
+ * opened here have the name that was said, neither is taken, and `shared` says why: the other one may be meant. `beside`
+ * says for those other ones who can open them, when that is not what `here` says.
  */
 export async function projectForTask(
-  orgId: string, { id, name, key, may, here }: { id?: unknown; name?: unknown; key?: unknown; may?: SQL; here?: SQL },
-): Promise<{ project?: TaskProject; possible: TaskProject[] }> {
-  const all = await db.select({ id: projects.id, name: projects.name, prefix: projects.prefix, closed: projects.is_archived, here: sql<boolean>`${here ?? sql`true`}` })
+  orgId: string, { id, name, key, may, here, limit, beside = here }: { id?: unknown; name?: unknown; key?: unknown; may?: SQL; here?: SQL; limit?: SQL; beside?: SQL },
+): Promise<{ project?: TaskProject; possible: TaskProject[]; shared?: true }> {
+  const every = await db.select({
+    id: projects.id, name: projects.name, prefix: projects.prefix, closed: projects.is_archived, own: sql<boolean>`${limit ?? sql`true`}`,
+    here: sql<boolean>`CASE WHEN ${limit ?? sql`true`} THEN ${here ?? sql`true`} ELSE ${beside ?? sql`true`} END`,
+  })
     .from(projects)
     .where(and(eq(projects.org_id, orgId), eq(projects.is_deleted, false), may))
     .orderBy(asc(projects.name), asc(projects.id));
+  const all = every.filter((row) => row.own);
   const rows = all.filter((row) => !row.closed);
   const possible: TaskProject[] = rows.filter((row) => row.here).map((row) => ({ id: row.id, name: row.name, prefix: row.prefix }));
   const only = (found: TaskProject[]) => ({ project: found.length === 1 ? found[0] : undefined, possible });
@@ -199,6 +207,7 @@ export async function projectForTask(
   if (typeof id === 'string' && id.trim()) return only(possible.filter((row) => row.id === id.trim() && saysProject(row, { name, key })));
   if (!plain(key) && !plain(name)) return rows.length === 1 ? only(possible) : { possible };
   const named = (row: TaskProject) => !plain(name) || plain(row.name) === plain(name);
+  if (plain(name) && possible.some(named) && every.some((row) => !row.own && !row.closed && row.here && named(row))) return { possible, shared: true };
   if (!plain(key)) return rows.filter(named).length === 1 ? only(possible.filter(named)) : { possible };
   // An archived project keeps its key: the only open one is not taken when the key says both. Nor is Q4 for Q4-2026, when that is a name.
   const [keyed, ...others] = withKey(all, key);
@@ -207,7 +216,7 @@ export async function projectForTask(
 }
 
 /** What the maker of a plan reads when a step's project is not clear. A plan's readers are not known: no project is named. */
-export const PLAN_TASK_NEEDS_PROJECT = 'Project not found. Name the project: give its exact name in project_name, or its id in project_id.';
+export const PLAN_TASK_NEEDS_PROJECT = 'Project not found. Name the project: give its exact name in project_name, or its id in project_id. If more than one project has that name, ask first which one is meant.';
 
 /**
  * What whoever asked has to do when `projectForTask` found no project, though there are some. The same words however
@@ -218,6 +227,23 @@ export function nameTheProject(possible: TaskProject[]): string {
   const more = possible.length > 20 ? `, and ${possible.length - 20} more` : '';
   return `No task was made. Name the project this task goes to: take it from the request and send its id as project_id. Here you can use: ${shown}${more}. `
     + 'If the project of the request is not in this list, do not choose another one: ask which project is meant, or answer in the room the request came from.';
+}
+
+/** Said to an agent that works in only one of the projects with the name it sent. Neither is listed: it would take its own. */
+export const NAME_OF_ANOTHER_TOO = 'No task was made: more than one project has this name, and the one that is meant may be one you cannot work in. '
+  + 'Do not take yours: ask which one is meant. If it is yours, send its project_id. If it is not, say that you cannot add tasks there.';
+
+const SEVERAL_PROJECTS = 'I found several possible projects: ';
+const PROJECT_GONE = 'I could not find that active project. Choose an existing project and I will draft it again.';
+
+export function severalProjects(matches: ReadonlyArray<{ name: string }>): string {
+  return `${SEVERAL_PROJECTS}${matches.map((project) => project.name).join(', ')}. Which one should I use?`;
+}
+
+/** Whether a question of Defty asks which project is meant: one of these here, or one its model wrote. */
+export function asksWhichProject(question: string): boolean {
+  return question.includes(SEVERAL_PROJECTS) || question.includes(PROJECT_GONE)
+    || /\b(?:which|what|target|name the)(?: of (?:these|those|the))?(?: \p{L}+){0,2} projects?\b(?! (?:members?|leads?|managers?|owners?)\b)/iu.test(question);
 }
 
 const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
@@ -239,7 +265,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     }
     return {
       status: 'missing',
-      message: 'I could not find that active project. Choose an existing project and I will draft it again.',
+      message: PROJECT_GONE,
       candidates: [],
     };
   }
@@ -292,7 +318,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     return {
       status: 'ambiguous',
       message: matches.length === 1 ? `Which project should this task belong to: ${matches[0]!.name}?`
-        : `I found several possible projects: ${matches.map((project) => project.name).join(', ')}. Which one should I use?`,
+        : severalProjects(matches),
       matches,
       candidates: matches,
     };
@@ -324,7 +350,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     const matches = candidates.filter((candidate) => top.confidence - candidate.confidence < 0.1).slice(0, 5);
     return {
       status: 'ambiguous',
-      message: `I found several possible projects: ${matches.map((project) => project.name).join(', ')}. Which one should I use?`,
+      message: severalProjects(matches),
       matches,
       candidates: candidates.slice(0, 5),
     };
@@ -387,10 +413,11 @@ export async function resolveProjectTarget(
     projectName: args.projectName,
     linkedProjectIds,
   });
-  // When the name is exactly that of a project the task cannot go to, such as an archived one, a similar one is not taken instead.
+  // When the name is exactly that of a project the task cannot go to, such as an archived one or one that others here
+  // cannot open, a similar one is not taken instead.
   if (resolution.status === 'resolved' && !args.projectId && plain(args.projectName) && plain(resolution.project.name) !== plain(args.projectName)) {
     const known = await db.select({ id: projects.id, name: projects.name, prefix: projects.prefix }).from(projects)
-      .where(and(eq(projects.org_id, orgId), args.requesterId ? visibleProjectSql(args.requesterId) : undefined, where));
+      .where(and(eq(projects.org_id, orgId), args.requesterId ? visibleProjectSql(args.requesterId) : undefined));
     const project = resolution.project;
     if (namesAnother(args.projectName, project, known) || withKey(known, args.projectName).some((row) => row.id !== project.id)) return { status: 'missing', message: PROJECT_NOT_MATCHED, candidates: resolution.candidates };
   }
