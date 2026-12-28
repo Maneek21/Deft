@@ -17,6 +17,8 @@ export type LLMConfig = {
   model: string;
   apiKey?: string;
   reasoning_effort?: string;
+  /** Tokens added to the answer's length for a model that always thinks first. Only the defaults below set it. */
+  thinking_room?: number;
   baseUrl?: string; // for Ollama or custom endpoints
 };
 
@@ -38,10 +40,11 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
   },
   openrouter: {
     // Effort `none`: like GPT-4o and 4o mini before them (OpenAI retires both on
-    // 14 January 2027), these answer without thinking first. See callOpenAI.
+    // 14 January 2027), Luna answers without thinking first. Sol always thinks: OpenRouter
+    // lists it as `mandatory` and refuses `none`, so it thinks little. See callOpenAI.
     classify: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
     summarize: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
-    reason: { provider: 'openrouter', model: 'openai/gpt-6.2-sol', reasoning_effort: 'none' },
+    reason: { provider: 'openrouter', model: 'openai/gpt-6.2-sol', reasoning_effort: 'low', thinking_room: 4_096 },
     extract: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
   },
   ollama: {
@@ -366,8 +369,9 @@ async function callOpenAI(
   };
   // Thinking counts against max_tokens, which callers size for the answer alone
   // (some ask for 256): a model that thinks by default could return no text.
-  if (config.provider === 'openrouter' && config.reasoning_effort === 'none') {
-    body.reasoning = { effort: 'none' };
+  if (config.provider === 'openrouter' && (config.reasoning_effort === 'none' || config.thinking_room)) {
+    body.reasoning = { effort: config.reasoning_effort };
+    body.max_tokens += config.thinking_room ?? 0;
   }
 
   if (params.tools && params.tools.length > 0) {
@@ -400,6 +404,10 @@ async function callOpenAI(
         input: JSON.parse(tc.function.arguments || '{}'),
       }))
     : undefined;
+  // The whole length went into thinking: the callers have words of their own for a failed call, none for an empty one.
+  if (choice?.finish_reason === 'length' && !text.trim() && !toolCalls) {
+    throw new Error('AI provider response incomplete; retry the request.');
+  }
 
   return {
     text,
