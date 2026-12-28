@@ -242,6 +242,18 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     assert.equal(directMalformed.error, 'Invalid action target');
   });
 
+  test('a card for a Knowledge entry says its space exactly, or there is no card', async () => {
+    const [space] = (await db.execute(sql`SELECT name FROM spaces WHERE id = ${SHARED_SPACE}`)).rows as Array<{ name: string }>;
+    const propose = (space_name: string) => resolvePendingActionTargets(ORG, A, SHARED_SPACE, [
+      { action: 'add_knowledge', params: { space_name, title: `Entry ${run}`, content: 'x', type: 'note' } },
+    ]);
+    assert.equal((await propose(space!.name.toUpperCase())).actions.length, 1);
+    const part = space!.name.slice(0, -1);
+    const similar = await propose(part);
+    assert.equal(similar.actions.length, 0);
+    assert.deepEqual(similar.warnings, [`Space "${part}" not found. Use its full name.`]);
+  });
+
   test('a guest cannot write org pages through the wiki_write tool', async () => {
     const guestError = { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
     // A company page from outside the guest's rooms is hidden from them, so it is not found.

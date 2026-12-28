@@ -30,6 +30,7 @@ import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.j
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { claimsDraft, withPlanNote } from '../../lib/agent-plan-in-words.js';
 import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { authorizeNativeActionTarget } from '../../lib/agent-action-visibility.js';
 import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
@@ -590,6 +591,15 @@ export async function resolvePendingActionTargets(
         },
       });
       continue;
+    }
+
+    // The approval takes only the exact name of a space, so a card for another one could not be approved.
+    if (action.action === 'add_knowledge') {
+      const target = await authorizeNativeActionTarget('add_knowledge', action.params, orgId, userId);
+      if ('error' in target) {
+        warnings.push(target.error.endsWith('not found') ? `${target.error}. Use its full name.` : `${target.error}.`);
+        continue;
+      }
     }
 
     if (action.action === 'wiki_write') {

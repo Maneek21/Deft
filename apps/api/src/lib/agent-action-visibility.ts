@@ -181,15 +181,10 @@ export async function authorizeNativeActionTarget(
       const spaceName = action === 'write_canvas' ? params.space_name.trim() : params.space_name;
       if (!spaceName) return action === 'write_canvas' ? { params: next } : { error: INVALID_TARGET };
       const wanted = spaceName.toLowerCase();
-      const rows = await roomsOf(orgId, userId, true);
-      const exact = rows.filter((space) => space.name.toLowerCase() === wanted);
-      // write_canvas matches the whole name; add_knowledge matches a part of
-      // it, preferring a single whole-name match.
-      const candidates = action === 'write_canvas' || exact.length === 1
-        ? exact
-        : rows.filter((space) => space.name.toLowerCase().includes(wanted));
+      // Who reads what is written depends on the space, so a part of a name is not taken for it.
+      const candidates = (await roomsOf(orgId, userId, true)).filter((space) => space.name.toLowerCase() === wanted);
       if (candidates.length === 0) return { error: `Space "${spaceName}" not found` };
-      if (candidates.length > 1) return { error: `Space "${spaceName}" matches more than one space; use its full name` };
+      if (candidates.length > 1) return { error: `Space "${spaceName}" is the name of more than one space` };
       return { params: { ...next, resolved_space_id: candidates[0]!.id } };
     }
     case 'post_thread_reply': {

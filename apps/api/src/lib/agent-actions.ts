@@ -2680,7 +2680,7 @@ export async function executeAction(
         const [space] = await db
           .select()
           .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), params.resolved_space_id ? eq(spaces.id, params.resolved_space_id) : ilike(spaces.name, `%${params.space_name}%`)))
+          .where(and(eq(spaces.org_id, orgId), eq(spaces.id, String(params.resolved_space_id ?? ''))))
           .limit(1);
         if (!space) return { success: false, result: null, error: `Space "${params.space_name}" not found` };
 
