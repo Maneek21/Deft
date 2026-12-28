@@ -487,5 +487,5 @@ test('the account menu and search each open the Appearance page', () => {
   const read = (file: string) => readFileSync(new URL(`../components/${file}`, import.meta.url), 'utf8');
   // As the other links do: the phone's side menu closes first.
   assert.match(read('sidebar.tsx'), /label: 'Appearance',[\s\S]{0,120}handleNav\(\); router\.push\('\/settings\/appearance'\)/);
-  assert.match(read('command-palette.tsx'), /label: 'Open appearance settings',[\s\S]{0,120}router\.push\('\/settings\/appearance'\)/);
+  assert.match(read('command-palette.tsx'), /label: 'Open appearance settings',[\s\S]{0,120}\bgo\('\/settings\/appearance'\)/);
 });

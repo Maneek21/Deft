@@ -3166,6 +3166,9 @@ test('a reaction on a task that was not saved goes back and says so, once', asyn
     await page.waitForTimeout(100);
     assert.equal(await page.locator('[data-toast]').count(), 1, 'one message');
     await works(page);
+    await panelOf(page).getByTitle('React with 🎉').click();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('[data-toast]').count(), 1, 'another one that is saved leaves the message');
     await react.click();
     await page.waitForTimeout(150);
     assert.equal(await page.locator('[data-toast]').count(), 0, 'a saved one says nothing, and takes the message away');
@@ -4164,6 +4167,31 @@ test('the question before deleting several tasks is in plain words, and a refuse
   await page.getByRole('menuitem', { name: 'In Review' }).click();
   await dialogOf(page, 'Change task status').getByRole('button', { name: 'Apply change' }).click();
   await messages(page).getByText("The change was not saved. At least one of these tasks can't go there from its status now. Nothing was changed.").waitFor();
+});
+
+test('the message about a refused change of several tasks goes with the same change saved, not with another one', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', refused: { 'PATCH /api/tasks/bulk': { status: 500, body: { error: 'Unavailable' } } } });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  const bar = page.getByRole('region', { name: 'Selected tasks' });
+  const change = async (field: string, value: string) => {
+    if (await bar.count() === 0) {
+      await page.getByRole('button', { name: 'Select', exact: true }).click();
+      for (const name of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${name}` }).locator('xpath=..').click();
+    }
+    await bar.getByRole('button', { name: field }).click();
+    await page.getByRole('menuitem', { name: value }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Apply change' }).click();
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+  };
+  const refusal = messages(page).getByText('The change was not saved.');
+  await change('Status', 'In Review');
+  await refusal.waitFor();
+  await works(page);
+  await change('Priority', 'High');
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await refusal.count(), 1);
+  await change('Status', 'In Review');
+  await refusal.waitFor({ state: 'detached', timeout: 3_000 });
 });
 
 test('a start date is cleared with a button beside it, like the due date', async (t) => {
@@ -6475,6 +6503,26 @@ test('Use mine of a title in the table works at once, before the table is read a
     assert.equal(await page.getByLabel('Title for FEST-4').count(), 0, 'the box closes with it');
     assert.deepEqual(errors, []);
   }
+});
+
+test('Try again of a title in the table asks first when somebody else gave the task another one meanwhile', async (t) => {
+  const { page, errors } = await orderedServer(t, { at: '/tasks?project=p1&view=table', refused: T4_LOST }, false);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Title for FEST-4').fill('Mine');
+  await page.getByLabel('Title for FEST-4').press('Enter');
+  await messages(page).getByText('The title “Mine” was not saved.').waitFor();
+  await page.getByLabel('Title for FEST-4').press('Escape');
+  await works(page);
+  await colleague(page, { title: 'Theirs' }, true);
+  await page.locator('tr', { hasText: 'FEST-4' }).getByText('Theirs', { exact: true }).waitFor();
+  await again(page);
+  await messages(page).getByText('The title was changed to “Theirs” meanwhile, so “Mine” was not saved.').waitFor();
+  assert.equal((await kept(page)).title, 'Theirs');
+  await pressUseMine(page).click();
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'Mine');
+  assert.deepEqual(errors, []);
 });
 
 test('a title of the table that is the new one by then counts as saved', async (t) => {

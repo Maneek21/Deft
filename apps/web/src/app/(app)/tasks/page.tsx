@@ -870,6 +870,7 @@ export default function TasksPage() {
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const session = api.getAccessToken();
       const order = changeOrder();
+      const once = `tasks-change:${pendingBulkAction.danger ? 'delete' : things.join()}:${ids.join()}`;
       let res: Response | null = null;
       try {
         await Promise.all(made.map((change) => change.turn));
@@ -883,7 +884,7 @@ export default function TasksPage() {
         for (const change of made) change.failed(!res || res.status >= 500);
       }
       if (res?.ok) {
-        withdrawToast('tasks-change');
+        withdrawToast(once);
         const bulkData = await res.json().catch(() => null) as {
           updated?: number;
           deleted?: number;
@@ -907,7 +908,7 @@ export default function TasksPage() {
         }
       } else {
         const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
-        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error', once: 'tasks-change' });
+        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error', once });
       }
     } finally {
       bulkRunning.current = false;
@@ -1250,6 +1251,8 @@ export default function TasksPage() {
       // The box keeps the words, so nothing was put back; the message goes once a title was saved.
       const now = code === 'FIELD_CHANGED' ? body?.current?.title : code === 'TASK_STALE' ? body?.current_task?.title : undefined;
       const newer = typeof now === 'string' && (code === 'FIELD_CHANGED' || now !== previousTask.title) ? now : null;
+      // What it may replace is settled now: a title that somebody else gives it before "Try again" is asked about then.
+      const mayReplace = replaces ?? made.expected(true);
       const say = () => toast({
         message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
           : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
@@ -1257,7 +1260,7 @@ export default function TasksPage() {
         once: unsavedNotice(taskId, 'title'),
         ...(code !== 'PROJECT_DELETED' && { action: {
           label: newer !== null ? 'Use mine' : 'Try again',
-          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : replaces); return null; }),
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : mayReplace); return null; }),
         } }),
       });
       // Once the message that asked has gone.

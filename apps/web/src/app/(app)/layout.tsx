@@ -50,6 +50,7 @@ import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { leaveFor, leaveScreen } from '@/lib/use-leave-question';
 import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
 import { printCurrentDocument } from '@/lib/document-export';
 import {
@@ -738,9 +739,12 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
       if (isEditableEventTarget(e.target)) return;
 
+      // These leave the screen like a link does: with something on it that is not saved, the person is asked first.
+      const go = (to: string) => { leaveFor(to, () => router.push(to)); };
+
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
-        router.push('/settings');
+        go('/settings');
         return;
       }
 
@@ -780,17 +784,19 @@ function AppFrame({ children }: { children: React.ReactNode }) {
             e.preventDefault();
             e.stopImmediatePropagation();
             switch (secondKey) {
-              case 'd': router.push('/dashboard'); break;
-              case 'c': router.push('/chat'); break;
-              case 't': router.push('/tasks'); break;
-              case 'a': router.push('/inbox?tab=approvals'); break;
-              case 's': router.push('/settings'); break;
+              case 'd': go('/dashboard'); break;
+              case 'c': go('/chat'); break;
+              case 't': go('/tasks'); break;
+              case 'a': go('/inbox?tab=approvals'); break;
+              case 's': go('/settings'); break;
               case 'n':
-                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
+                leaveScreen(() => {
+                  void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
+                });
                 break;
-              case 'l': router.push('/calendar'); break;
-              case 'k': router.push('/knowledge'); break;
-              case 'r': router.push('/reminders'); break;
+              case 'l': go('/calendar'); break;
+              case 'k': go('/knowledge'); break;
+              case 'r': go('/reminders'); break;
             }
           }
         }

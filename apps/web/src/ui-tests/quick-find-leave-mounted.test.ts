@@ -24,19 +24,27 @@ const HARNESS = `
 import { createElement, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandPalette } from '@/components/command-palette';
+import { AppDialog } from '@/components/overlay-primitives';
 import { useLeaveQuestion } from '@/lib/use-leave-question';
 localStorage.setItem('deft-access-token', 'mounted-test-token');
-function Screen() {
+window.__setChanged = {};
+function Screen({ name }) {
   const [changed, setChanged] = useState(false);
   const [leaving, setLeaving] = useState(null);
-  const letLeave = useLeaveQuestion(changed, useCallback((leave) => setLeaving(() => leave), []));
-  useEffect(() => { window.__setChanged = setChanged; }, []);
-  return createElement('div', null, createElement('p', null, changed ? 'Not saved yet' : 'All saved'),
-    leaving && createElement('div', { role: 'dialog', 'aria-label': 'Leave without saving?' },
-      createElement('button', { onClick: () => { letLeave(); setLeaving(null); leaving(); } }, 'Leave'),
+  // A new function each time, as a screen may give one.
+  const letLeave = useLeaveQuestion(changed, (leave) => setLeaving(() => leave));
+  useEffect(() => { window.__setChanged[name] = setChanged; }, [name]);
+  return createElement('div', null, createElement('p', null, name + (changed ? ' not saved yet' : ' all saved')),
+    leaving && createElement('div', { role: 'dialog', 'aria-label': 'Leave ' + name + ' without saving?' },
+      createElement('button', { onClick: () => { letLeave(); setChanged(false); setLeaving(null); leaving(); } }, 'Leave'),
       createElement('button', { onClick: () => setLeaving(null) }, 'Stay')));
 }
-createRoot(document.getElementById('root')).render(createElement('div', null, createElement(Screen), createElement(CommandPalette)));`;
+function Window() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => { window.__openWindow = setOpen; }, []);
+  return open && createElement(AppDialog, { title: 'A window', onClose: () => setOpen(false) }, createElement('input', { 'aria-label': 'Its field' }));
+}
+createRoot(document.getElementById('root')).render(createElement('div', null, createElement(Screen, { name: 'Page' }), createElement(Screen, { name: 'Event' }), createElement(Window), createElement(CommandPalette)));`;
 
 let bundled: { js: string; css: string } | null = null;
 async function bundle(): Promise<{ js: string; css: string }> {
@@ -75,7 +83,7 @@ const SERVER = `(() => (method, bare) => {
   return bare.startsWith('/api/') ? { body: [] } : undefined;
 })()`;
 
-test('Quick Find asks before it leaves something that is not saved, by a click and by Enter', async () => {
+const onKnowledge = async (run: (on: { page: any; at: () => Promise<string>; input: any; question: (name?: string) => any; changed: (name: string, now: boolean) => Promise<void>; find: (words: string) => Promise<void> }) => Promise<void>) => {
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -89,17 +97,30 @@ test('Quick Find asks before it leaves something that is not saved, by a click a
     await page.goto(`${ORIGIN}/knowledge`);
     await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
     await page.addScriptTag({ content: js });
-    await page.getByText('All saved').waitFor();
-    const at = () => page.evaluate(() => location.pathname + location.search);
+    await page.getByText('Page all saved').waitFor();
     const input = page.getByPlaceholder('Search anything...');
-    const question = page.getByRole('dialog', { name: 'Leave without saving?' });
-    const changed = (now: boolean) => page.evaluate((value: boolean) => (window as any).__setChanged(value), now);
-    const find = async (words: string) => {
-      await page.evaluate(() => document.dispatchEvent(new Event('deft:open-command-palette')));
-      await input.fill(words);
-    };
+    await run({ page, input,
+      at: () => page.evaluate(() => location.pathname + location.search),
+      question: (name = 'Page') => page.getByRole('dialog', { name: `Leave ${name} without saving?` }),
+      changed: async (name, now) => {
+        await page.evaluate(([one, value]: [string, boolean]) => (window as any).__setChanged[one](value), [name, now]);
+        await page.getByText(`${name} ${now ? 'not saved yet' : 'all saved'}`).waitFor();
+      },
+      find: async (words) => {
+        await page.evaluate(() => document.dispatchEvent(new Event('deft:open-command-palette')));
+        await input.fill(words);
+      },
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+};
 
-    await changed(true);
+test('Quick Find asks before it leaves something that is not saved, by a click and by Enter', async () => {
+  await onKnowledge(async ({ page, at, input, question: ask, changed, find }) => {
+    const question = ask();
+    await changed('Page', true);
     for (const how of ['click', 'Enter'] as const) {
       await find('press');
       const room = page.getByText('press-room').first();
@@ -118,14 +139,67 @@ test('Quick Find asks before it leaves something that is not saved, by a click a
     await page.waitForFunction(() => location.pathname === '/calendar');
 
     // With nothing to lose nobody is asked.
-    await changed(false);
-    await page.getByText('All saved').waitFor();
+    await page.getByText('Page all saved').waitFor();
     await find('press');
     await page.getByText('press-room').first().click();
     await page.waitForFunction(() => location.search === '?space=s-press');
     assert.equal(await question.count(), 0);
-    assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-  }
+  });
+});
+
+test('with two things that are not saved Quick Find asks about each, the one opened last first', async () => {
+  await onKnowledge(async ({ page, at, question, changed, find }) => {
+    await changed('Page', true);
+    await changed('Event', true);
+    const goToCalendar = async () => {
+      await find('/calendar');
+      await page.getByText('Go to Calendar', { exact: true }).click();
+    };
+    await goToCalendar();
+    await question('Event').getByRole('button', { name: 'Stay' }).click();
+    assert.equal(await question().count(), 0);
+    await goToCalendar();
+    await question('Event').getByRole('button', { name: 'Leave' }).click();
+    await question().getByRole('button', { name: 'Stay' }).click();
+    assert.equal(await at(), '/knowledge');
+    await page.getByText('Page not saved yet').waitFor();
+    await goToCalendar();
+    await question().getByRole('button', { name: 'Leave' }).click();
+    await page.waitForFunction(() => location.pathname === '/calendar');
+  });
+});
+
+test('Quick Find asks nothing when it goes to where the person is already', async () => {
+  await onKnowledge(async ({ page, at, input, question, changed, find }) => {
+    const goToRoom = async () => {
+      await find('press');
+      await page.getByText('press-room').first().click();
+      await input.waitFor({ state: 'detached' });
+    };
+    await goToRoom();
+    await page.waitForFunction(() => location.search === '?space=s-press');
+    await changed('Page', true);
+    await goToRoom();
+    assert.equal(await question().count(), 0);
+    assert.equal(await at(), '/chat?space=s-press');
+    await page.getByText('Page not saved yet').waitFor();
+  });
+});
+
+test('Ctrl+K does not open Quick Find behind a window', async () => {
+  await onKnowledge(async ({ page, input }) => {
+    await page.evaluate(() => (window as any).__openWindow(true));
+    const field = page.getByLabel('Its field');
+    await field.focus();
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type('press');
+    assert.equal(await field.inputValue(), 'press');
+    assert.equal(await input.count(), 0);
+    await page.evaluate(() => (window as any).__openWindow(false));
+    await field.waitFor({ state: 'detached' });
+    await page.keyboard.press('Control+k');
+    await input.waitFor();
+    await page.keyboard.press('Control+k');
+    await input.waitFor({ state: 'detached' });
+  });
 });

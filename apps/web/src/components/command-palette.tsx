@@ -24,7 +24,7 @@ import {
   setStatusFromArgs,
   openDeftyDm,
 } from '@/lib/quick-actions';
-import { leaveScreen } from '@/lib/use-leave-question';
+import { leaveFor, leaveScreen } from '@/lib/use-leave-question';
 import { createReminderFromArgs } from '@/lib/reminder-command';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { paletteFiles, type PaletteFile } from '@/lib/palette-files';
@@ -105,7 +105,7 @@ const SEARCHING: SearchStep = { kind: 'search' };
 export function CommandPalette() {
   const router = useRouter();
   /** Goes there, unless something on the screen is not saved: then the person is asked first. */
-  const go = useCallback((to: string) => { leaveScreen(() => router.push(to)); }, [router]);
+  const go = useCallback((to: string) => { leaveFor(to, () => router.push(to)); }, [router]);
   const pathname = usePathname();
   const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
@@ -318,7 +318,8 @@ export function CommandPalette() {
         e.preventDefault();
         // Closing goes through close(): the prompt, its error and any answer still on its way are dropped too.
         if (openRef.current) close();
-        else setOpen(true);
+        // It would lie behind an open window, and take the keys from it.
+        else if (!document.querySelector('[data-overlay][aria-modal="true"]')) setOpen(true);
       }
     };
     document.addEventListener('keydown', handler);

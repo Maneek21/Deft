@@ -129,6 +129,27 @@ for (const [name, { at, make, says, end }] of Object.entries(WAITS)) {
   });
 }
 
+test('the shortcuts to another place ask first while a Knowledge page is not saved', async (t) => {
+  const { at, make } = WAITS['a Knowledge page']!;
+  const page = await open(t, at);
+  await make(page);
+  await page.getByRole('textbox', { name: 'Content' }).blur();
+  const place = () => page.evaluate(() => location.pathname);
+  const question = dialog(page, 'Discard what you wrote?');
+  for (const keys of [['g', 't'], ['g', 'n'], ['Control+,']]) {
+    for (const key of keys) await page.keyboard.press(key);
+    await question.getByRole('button', { name: 'Keep writing' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.equal(await place(), '/knowledge', keys.join(' '));
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  }
+  assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'POST' && call.path === '/api/documents').length), 0);
+  assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'Coated, 170 g.');
+  for (const key of ['g', 't']) await page.keyboard.press(key);
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await page.waitForFunction(() => location.pathname === '/tasks');
+});
+
 test('the password form asks first while something waits, and changes nothing until the person says so', async (t) => {
   const page = await open(t, WAITS['a change of a task']!.at);
   await changeTask(page);
