@@ -189,6 +189,15 @@ test('search is a named window: Tab stays in it, and closing it gives the keyboa
   delete message.focus;
   assert.deepEqual(taken.map((options) => ({ ...(options as object) })), [{ preventScroll: true }]);
 
+  // Also when a frame is drawn before the window is gone, as after an answer from the server.
+  const later = window.requestAnimationFrame;
+  window.requestAnimationFrame = (draw: (at: number) => void) => { draw(0); return 0; };
+  await open();
+  press('Escape');
+  await until('it closes', () => !field());
+  await until('the keyboard is back in the message, whenever a frame is drawn', () => document.activeElement === message);
+  window.requestAnimationFrame = later;
+
   // An answer that comes after the window was closed leaves the keyboard, and a search opened since, alone.
   for (const answer of [{ body: {} }, { status: 500, body: {} }]) {
     let release = (_: unknown) => {};
@@ -213,6 +222,34 @@ test('search is a named window: Tab stays in it, and closing it gives the keyboa
     assert.ok(!panelNow().textContent.includes('could not be changed'), 'and says nothing of the other one');
     press('Escape');
     if (field()) press('Escape');
+    await until('it closes', () => !field());
+  }
+
+  // Nor does it close one that asks for words since, however that command was chosen.
+  for (const choose of [
+    () => { press('Enter', {}, field()); },
+    () => { [...panelNow().querySelectorAll('button')].find((button) => button.textContent.includes('Set status'))!.click(); },
+  ]) {
+    let release = (_: unknown) => {};
+    window.__deftApiOverride = (method: string, asked: string) => (method === 'PATCH' && asked === '/api/users/dnd'
+      ? new Promise((resolve) => { release = resolve; }) : undefined);
+    const words = () => document.querySelector('input[placeholder="e.g. 🍕 Lunch"]');
+    const sent = window.__deftApiCalls.length;
+    await open();
+    type('/toggle do not');
+    await until('the command is listed', () => document.body.textContent.includes('Toggle Do Not Disturb'));
+    press('Enter', {}, field());
+    await until('it is asked for', () => window.__deftApiCalls.slice(sent).some((call: { path: string }) => call.path === '/api/users/dnd'));
+    type('/set status');
+    await until('the command is listed', () => document.body.textContent.includes('Set status') && !document.body.textContent.includes('Toggle Do Not Disturb'));
+    choose();
+    await until('it asks for the words', words);
+    release({ body: {} });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(words(), 'it still asks for them');
+    press('Escape');
+    await until('back in the list of commands', () => field()?.value === '/');
+    press('Escape');
     await until('it closes', () => !field());
   }
 

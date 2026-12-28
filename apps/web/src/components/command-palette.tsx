@@ -149,8 +149,10 @@ export function CommandPalette() {
   // After "Show more" the selection moves to the first new message instead of back to the top.
   const selectAfterLoadRef = useRef<number | null>(null);
 
+  const returning = useRef(false);
   const close = useCallback(() => {
     searchRequestRef.current += 1;
+    returning.current = false;
     setOpen(false);
     setQuery('');
     setFilters([]);
@@ -173,8 +175,14 @@ export function CommandPalette() {
   /** Closes without going anywhere: the keyboard is back where it was, in a message with its cursor in its place, and the page stays where it is. */
   const closeAndReturn = useCallback(() => {
     close();
-    requestAnimationFrame(() => restoreFocus(openersRef.current, null, { preventScroll: true }));
+    returning.current = openRef.current;
   }, [close]);
+  // In the step in which the window goes: any earlier its field still has the keyboard, and keeps it.
+  useLayoutEffect(() => {
+    if (open || !returning.current) return;
+    returning.current = false;
+    restoreFocus(openersRef.current, null, { preventScroll: true });
+  }, [open]);
 
   const mode = activePrompt ? 'prompt' : query.startsWith('/') ? 'commands' : 'search';
 
@@ -537,7 +545,8 @@ export function CommandPalette() {
         } else if (selected.type === 'command') {
           const cmd = selected.item as Command;
           if (cmd.prompt) {
-            // Enter sub-mode: blank the input, swap to prompt placeholder.
+            // Enter sub-mode: blank the input, swap to prompt placeholder. What a command before it answers is not for this one.
+            promptSubmission.current += 1;
             setActivePrompt({ label: cmd.label, placeholder: cmd.prompt.placeholder, submit: cmd.prompt.submit });
             setPromptError(null);
             setQuery('');
@@ -730,6 +739,7 @@ export function CommandPalette() {
                     }}
                     onClick={() => {
                       if (cmd.prompt) {
+                        promptSubmission.current += 1;
                         setActivePrompt({ label: cmd.label, placeholder: cmd.prompt.placeholder, submit: cmd.prompt.submit });
             setPromptError(null);
                         setQuery('');
