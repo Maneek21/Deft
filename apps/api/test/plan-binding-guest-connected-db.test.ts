@@ -462,11 +462,16 @@ dbTest('a plan that names the row of Defty reads as the person who made it', asy
     await client.query(`INSERT INTO events (id, org_id, source, event_type, title, timestamp, metadata, user_id)
        VALUES ($1, $2, 'ics', 'calendar_event', $3, '2037-06-15T10:00:00Z', '{}'::jsonb, $4)`, [randomUUID(), ORG, title, person]);
   }
-  const planId = await insertPlanRow(MEMBER, [{ id: 'day', description: 'Look at the day', tool: 'check_calendar', params: { date: '2037-06-15' } }], 'approved', employeeId);
+  const planId = await insertPlanRow(MEMBER, [
+    { id: 'day', description: 'Look at the day', tool: 'check_calendar', params: { date: '2037-06-15' } },
+    { id: 'more', description: 'Plan the rest', tool: 'create_plan', params: { title: 'The rest', steps: [NATIVE_STEP] } },
+  ], 'approved', employeeId);
   await runPlan(planId, MEMBER);
   const run = await planRow(planId);
   assert.equal(run.status, 'completed', JSON.stringify(run));
   assert.deepEqual(run.steps[0].result.map((event: { title: string }) => event.title), ['CANARY-own-meeting']);
+  const further = await client.query("SELECT agent_employee_id FROM agent_plans WHERE org_id = $1 AND user_id = $2 AND title = 'The rest'", [ORG, MEMBER]);
+  assert.deepEqual(further.rows, [{ agent_employee_id: employeeId }], 'a further plan follows the same settings');
 });
 
 dbTest('a plan is given to an agent only by people who may give that agent work', async (t) => {

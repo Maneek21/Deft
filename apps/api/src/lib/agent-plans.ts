@@ -1112,8 +1112,10 @@ async function executePlanUnlocked(
   const asDefty = await answersAsDefty(orgId, plan.agent_employee_id);
   const readForStep = async (tool: string, params: Record<string, any>, origin?: Parameters<typeof executeToolCall>[6]) => {
     const refused = asDefty ? await agentToolPolicyError(orgId, plan.agent_employee_id, tool) : null;
+    // A further plan is given to the same row, so that it follows the same settings.
+    const agentId = asDefty && tool !== 'create_plan' ? undefined : plan.agent_employee_id ?? undefined;
     return refused ? { result: { error: refused } } : executeToolCall(
-      tool, params, orgId, userId, plan.conversation_id ?? undefined, asDefty ? undefined : plan.agent_employee_id ?? undefined, origin,
+      tool, params, orgId, userId, plan.conversation_id ?? undefined, agentId, origin,
     );
   };
   // Fix round 2: a step naming a document read that completed in an earlier
