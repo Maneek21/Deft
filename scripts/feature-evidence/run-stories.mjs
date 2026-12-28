@@ -6,6 +6,7 @@ import path from 'node:path';
 import { launch } from './browser.mjs';
 import { makeCompany } from './company.mjs';
 import { createContext } from './context.mjs';
+import { startFront } from './front.mjs';
 import { prepareDatabase, startInstall } from './install.mjs';
 import { ENGINE, HERE, option, plain, storyNames } from './lib.mjs';
 
@@ -38,6 +39,7 @@ async function runStory(name) {
   };
   console.log(`\n== ${name}`);
   let install;
+  let stopFront;
   let context;
   let browsers = [];
   let timer;
@@ -45,10 +47,12 @@ async function runStory(name) {
     const story = await import(new URL(`./stories/${name}.mjs`, import.meta.url));
     if (typeof story.title !== 'string' || typeof story.run !== 'function') throw new Error('A story exports title, hosted, setup and run');
     Object.assign(result, { title: story.title, hosted: story.hosted === true });
-    install = await startInstall({ app, hosted: result.hosted, settings: story.settings, logs: path.join(work, 'logs'), standIns: story.standIns });
+    if (story.address && ENGINE !== 'chromium') throw new Error('A story with an address of its own runs in Chromium only');
+    install = await startInstall({ app, hosted: result.hosted, settings: story.settings, logs: path.join(work, 'logs'), standIns: story.standIns, address: story.address });
+    if (story.address) stopFront = await startFront(story.address, story.beside);
     const { sessions, company } = await makeCompany(install);
-    browsers = [await launch(playwright), await launch(playwright, 300)];
-    context = createContext({ result, folder, work, install, sessions, company, expect, browsers, expected: story.expected ?? [] });
+    browsers = [await launch(playwright, 0, story.address), await launch(playwright, 300, story.address)];
+    context = createContext({ result, folder, work, install, sessions, company, expect, browsers, expected: story.expected ?? [], web: story.address });
     stray = (error) => fail('Nothing goes wrong outside a step', error);
     await story.setup?.(context.ctx);
     context.setupIsDone();
@@ -65,6 +69,7 @@ async function runStory(name) {
   clearTimeout(timer);
   stray = () => {};
   await Promise.all(browsers.map((browser) => browser.close().catch(() => {})));
+  await stopFront?.();
   await install?.stop();
   stray = null;
   result.seconds = Math.round((Date.now() - began) / 1_000);

@@ -1,4 +1,5 @@
 // The browser side: one context per opened screen, a watcher for errors and failed requests, and waiting for stillness.
+import { FRONT, nameOf } from './front.mjs';
 import { API, ENGINE, WEB, plain, sleep } from './lib.mjs';
 import { setSpeed } from './relay.mjs';
 
@@ -14,15 +15,17 @@ const ALLOWED = { chromium: ['clipboard-read', 'clipboard-write'], webkit: ['cli
 // How each browser words a request that was cancelled.
 const CANCELLED = { chromium: ['net::ERR_ABORTED'], webkit: ['Load request cancelled', 'cancelled'], firefox: ['NS_BINDING_ABORTED'] }[ENGINE];
 
-export const launch = (playwright, slowMo = 0) => (ENGINE === 'chromium' ? launchChromium(playwright.chromium, slowMo) : playwright[ENGINE].launch({
+export const launch = (playwright, slowMo = 0, address = '') => (ENGINE === 'chromium' ? launchChromium(playwright.chromium, slowMo, address) : playwright[ENGINE].launch({
   slowMo,
   // The browser's own test camera, without a question.
   ...(ENGINE === 'firefox' ? { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true } } : {}),
 }));
-const launchChromium = (chromium, slowMo) => chromium.launch({
+/** A story with an address of its own: this name and all under it are this machine, on the port of front.mjs. */
+const named = (address) => (address ? ['--no-proxy-server', `--host-resolver-rules=${['', '*.'].map((under) => `MAP ${under}${nameOf(address)}:443 127.0.0.1:${FRONT}`).join(',')}`] : []);
+const launchChromium = (chromium, slowMo, address) => chromium.launch({
   slowMo,
   executablePath: process.env.DEFT_CHROMIUM || undefined,
-  args: ['--force-color-profile=srgb', '--disable-lcd-text', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(process.env.DEFT_CHROMIUM ? ['--no-sandbox'] : [])],
+  args: ['--force-color-profile=srgb', '--disable-lcd-text', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(process.env.DEFT_CHROMIUM ? ['--no-sandbox'] : []), ...named(address)],
 });
 
 /** Shows in a video where the mouse is and where it is pressed; a screen recording has no pointer of its own. */
@@ -44,33 +47,38 @@ const showPointer = () => {
       if (event.pointerType === 'touch') setTimeout(() => { dot.remove(); }, 900);
     }
   };
+  // In a frame the pointer is the frame's to show, and out of it no longer.
+  addEventListener('pointerover', (event) => { if (event.target instanceof HTMLIFrameElement) dot?.remove(); }, { capture: true, passive: true });
+  addEventListener('pointerout', (event) => { if (!event.relatedTarget && window !== window.top) dot?.remove(); }, { capture: true, passive: true });
+  if (window !== window.top) addEventListener('blur', () => dot?.remove());
   addEventListener('pointermove', (event) => place(event, false), { capture: true, passive: true });
   addEventListener('pointerdown', (event) => place(event, true), { capture: true, passive: true });
 };
 
 /** One person (or, without a session, a visitor) at one screen. `problems` fills while they work. */
-export async function openSeat(browser, { label, session = null, theme = 'light', phone = false, video = false, where }) {
+export async function openSeat(browser, { label, session = null, theme = 'light', phone = false, video = false, where, web = WEB }) {
   const size = phone ? PHONE : video ? VIDEO_DESKTOP : DESKTOP;
   const context = await browser.newContext({
-    baseURL: WEB, viewport: size, locale: 'en-US', timezoneId: process.env.TZ, colorScheme: theme, reducedMotion: video ? 'no-preference' : 'reduce',
+    baseURL: web, ...(web === WEB ? {} : { ignoreHTTPSErrors: true }), viewport: size, locale: 'en-US', timezoneId: process.env.TZ, colorScheme: theme, reducedMotion: video ? 'no-preference' : 'reduce',
     permissions: ALLOWED, ...(phone ? { ...(ENGINE === 'firefox' ? {} : { isMobile: true }), hasTouch: true } : {}),
   });
   context.setDefaultTimeout(15_000);
-  await context.addInitScript(([access, refresh, look]) => {
-    if (!location.origin.startsWith('http')) return;
+  await context.addInitScript(([access, refresh, look, deft]) => {
+    // Only Deft's own pages: an app at another address never gets the sign-in.
+    if (location.origin !== deft) return;
     // The notice that no AI provider is set is closed once, as a person would.
     sessionStorage.setItem('deft-ai-banner-dismissed', '1');
     if (localStorage.getItem('feature-evidence')) return;
     localStorage.setItem('feature-evidence', '1');
     localStorage.setItem('deft-theme', look);
     if (access) { localStorage.setItem('deft-access-token', access); localStorage.setItem('deft-refresh-token', refresh); }
-  }, [session?.access, session?.refresh, theme]);
+  }, [session?.access, session?.refresh, theme, web]);
   if (video) await context.addInitScript(showPointer);
   if (ENGINE === 'webkit') await context.addInitScript(noteFileName);
   const seat = { label, context, phone, theme, size, problems: [], busy: new Set(), cancelled: new Set(), downloads: new Set(), arrived: new Map() };
   const problem = (text, excused) => seat.problems.push({ text: plain(text).slice(0, 300), where: where(), excused });
   const cameTo = (url, since) => seat.arrived.get(url.split(/[?#]/)[0]) >= since;
-  const address = (request) => `${request.method()} ${request.url().split(/[?#]/)[0].replace(API, '').replace(WEB, '')}`;
+  const address = (request) => `${request.method()} ${request.url().split(/[?#]/)[0].replace(API, '').replace(web, '')}`;
   context.on('page', (page) => {
     page.on('load', () => seat.arrived.set(page.url().split(/[?#]/)[0], Date.now()));
     page.on('websocket', (socket) => socket.on('framereceived', () => { seat.live = Date.now(); }));

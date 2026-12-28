@@ -47,10 +47,10 @@ function standInLoader(standIns) {
   return ['--import', `data:text/javascript,${encodeURIComponent(code)}`];
 }
 
-export async function startInstall({ app, hosted, settings = {}, logs, standIns }) {
+export async function startInstall({ app, hosted, settings = {}, logs, standIns, address }) {
   mkdirSync(logs, { recursive: true });
   // Something else on these ports would be tested instead of this install.
-  for (const port of [4010, 4011, 4013, ...(RELAYED ? [4019] : [])]) {
+  for (const port of [4010, 4011, ...(address ? [4012] : []), 4013, ...(RELAYED ? [4019] : [])]) {
     const taken = await new Promise((resolve) => { const socket = connect(port, 'localhost', () => { socket.destroy(); resolve(true); }); socket.once('error', () => resolve(false)); });
     if (taken) throw new Error(`Port ${port} is in use. Stop what runs there; two runs on one machine are not possible`);
   }
@@ -63,6 +63,8 @@ export async function startInstall({ app, hosted, settings = {}, logs, standIns 
     JWT_SECRET: secret(), JWT_REFRESH_SECRET: secret(), ENCRYPTION_KEY: secret(),
     // Everyone in a story shares one address, so the limits per address are raised.
     ...Object.fromEntries(['AUTH', 'INVITE', 'LOGIN_IP', 'UPLOAD', 'DEFAULT'].map((name) => [`DEFT_${name}_RATE_LIMIT_PER_MINUTE`, '100000'])),
+    // Deft has one public address, the made-up one; the pages still ask the API where the build says.
+    ...(address ? { NEXT_PUBLIC_APP_URL: address, DEFT_PUBLIC_URL: address } : {}),
     // What a story's feature needs switched on.
     ...settings,
   };

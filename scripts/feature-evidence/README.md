@@ -55,6 +55,10 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 A feature that asks an outside service needs a stand-in: `export const standIns = { 'https://api.example.com': 'http://localhost:4014' };`
 sends the API's requests for the first address to the second, where the story file itself listens (`web-search.mjs` does).
 
+A feature that needs Deft at an https address of its own: `export const address = 'https://team.example';`. Everybody then opens
+Deft there, and `export const beside = { 'https://app.team.example': 4015 };` puts what the story serves on that port next to it.
+Only in Chromium; the names are made up and never leave the machine (`own-address.mjs`, `front.mjs`).
+
 `example-tasks.mjs` and `example-hosted-invite.mjs` are complete ones.
 
 ### People
@@ -157,5 +161,6 @@ Install it first (`pnpm exec playwright install --with-deps webkit`).
 - `context.mjs` is what a story gets, `browser.mjs` opens and watches the pages, `film.mjs` makes the videos: it records
   every screen with clock times, puts them next to each other and adds the caption bar below the picture.
 - Every run uses a timezone in which it is about ten in the morning (`zone.sh`), so the day does not change during it.
+- `front.mjs` is the proxy in front of a Deft with an address of its own, with a certificate made for the run.
 - `relay.mjs` passes everything on to the API for the browsers that cannot slow a connection down themselves.
 - `pack.mjs` writes the pages of the pack.

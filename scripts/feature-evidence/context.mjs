@@ -10,7 +10,7 @@ const HOLD_MS = 1_500;
 const number = (n) => String(n).padStart(2, '0');
 const name = (value) => { if (!/^[a-z_]+$/.test(value)) throw new Error(`Not a table or column: ${value}`); return `"${value}"`; };
 
-export function createContext({ result, folder, work, install, sessions, company, expect, browsers, expected }) {
+export function createContext({ result, folder, work, install, sessions, company, expect, browsers, expected, web = WEB }) {
   const [quick, slow] = browsers;
   const seats = new Set();
   let inSetup = true;
@@ -76,7 +76,7 @@ export function createContext({ result, folder, work, install, sessions, company
     const session = visitor ? null : await signIn(key);
     const person = company.people[key];
     const who = called ? called : visitor ? 'Visitor, not signed in' : `${person.name}, ${key === 'outsider' ? company.otherName : person.role}`;
-    const made = await openSeat(browser, { label: `${who}${phone ? ', phone' : ''}${theme === 'dark' ? ', dark' : ''}`, session, theme, phone, video, where });
+    const made = await openSeat(browser, { label: `${who}${phone ? ', phone' : ''}${theme === 'dark' ? ', dark' : ''}`, session, theme, phone, video, where, web });
     seats.add(made);
     last = made;
     return made;
@@ -84,7 +84,7 @@ export function createContext({ result, folder, work, install, sessions, company
   const close = async (entry) => { await entry.context.close(); seats.delete(entry); };
 
   const ctx = {
-    company, expect, until, sleep, web: WEB, check, skip, engine: ENGINE, copied, copy, connection, fileName,
+    company, expect, until, sleep, web, check, skip, engine: ENGINE, copied, copy, connection, fileName,
     open: async (person, options) => (await seat(quick, person, options)).page,
     visitor: async (options) => (await seat(quick, 'visitor', options)).page,
     api: async (person, method, address, body) => {
