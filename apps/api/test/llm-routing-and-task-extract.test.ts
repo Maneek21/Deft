@@ -9,7 +9,7 @@ test('llm defaults extract to OpenAI when only an org OpenAI key is configured',
   });
 
   assert.equal(config.provider, 'openai');
-  assert.equal(config.model, 'gpt-5.6-sol');
+  assert.equal(config.model, 'gpt-6-luna');
 });
 
 test('llm defaults extract to Ollama when only an org Ollama URL is configured', () => {
@@ -46,17 +46,37 @@ test('deterministic task fallback builds a concise title from chat wording', () 
   );
 });
 
-test('all OpenAI stage defaults use Sol while provider precedence and explicit routes remain authoritative', () => {
+test('a key without the small model does the small jobs with the main one; a saved model is called as it is', async (t) => {
+  const replies = [404, 200, 403, 503, 503, 404, 404];
+  const sent: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)).model);
+    const status = replies.shift()!;
+    return status === 200
+      ? Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }] })
+      : new Response('refused', { status });
+  });
+  const ask = (task: 'summarize' | 'extract' | 'reason', ai_models?: Record<string, unknown>) =>
+    llm({ task, messages: [{ role: 'user', content: 'hi' }], orgConfig: { api_keys: { openai: 'key' }, ai_models } });
+  assert.equal((await ask('summarize')).model, 'gpt-6.3-astra');
+  await assert.rejects(ask('extract'), /503/); // refused, then the main one is not there either
+  await assert.rejects(ask('extract'), /503/); // not a refusal: no second call
+  await assert.rejects(ask('extract', { extract: { provider: 'openai', model: 'gpt-6-luna' } }), /404/);
+  await assert.rejects(ask('reason'), /404/);
+  assert.deepEqual(sent, ['gpt-6-luna', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-6-luna', 'gpt-6.3-astra']);
+});
+
+test('OpenAI answers with Astra and does the small jobs with Luna, while provider precedence and explicit routes remain authoritative', () => {
   for (const task of ['classify', 'summarize', 'reason', 'extract'] as const) {
     const route = getModelConfig(task, { api_keys: { openai: 'key' } });
-    assert.equal(route.provider, 'openai'); assert.equal(route.model, 'gpt-5.6-sol');
+    assert.equal(route.provider, 'openai'); assert.equal(route.model, task === 'reason' ? 'gpt-6.3-astra' : 'gpt-6-luna');
   }
   const explicitExtract = { provider: 'openai' as const, model: 'gpt-4.1-mini', reasoning_effort: 'low', baseUrl: 'https://api.openai.com/v1' };
   assert.strictEqual(getModelConfig('extract', { api_keys: { openai: 'key' }, ai_models: { extract: explicitExtract } }), explicitExtract, 'Explicit org Extract model, effort and endpoint remain unchanged');
   const cfg = { api_keys: { openai: 'key', anthropic: 'other' } };
-  assert.equal(getModelConfig('reason', cfg).model, 'gpt-5.6-sol');
+  assert.equal(getModelConfig('reason', cfg).model, 'gpt-6.3-astra');
   assert.equal(getModelConfig('classify', cfg).provider, 'anthropic');
-  assert.equal(getModelConfig('extract', { api_keys: { openai: 'key' } }).model, 'gpt-5.6-sol');
+  assert.equal(getModelConfig('extract', { api_keys: { openai: 'key' } }).model, 'gpt-6-luna');
   assert.equal(getModelConfig('reason', { ...cfg, ai_models: { reason: { provider: 'anthropic', model: 'pinned' } } }).model, 'pinned');
 });
 

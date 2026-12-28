@@ -1,6 +1,7 @@
 // Unified multi-model LLM router — all LLM calls in the codebase go through this.
 import { env } from './env.js';
-import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
+import { AiProviderError } from './ai-provider-error.js';
+import { DEFAULT_DEFTY_OPENAI_MODEL, DEFAULT_SMALL_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
@@ -29,10 +30,10 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
-    classify: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
-    summarize: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
+    classify: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
+    summarize: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
     reason: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
-    extract: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
+    extract: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
   },
   openrouter: {
     // Effort `none`: like GPT-4o and 4o mini before them (OpenAI retires both on
@@ -149,6 +150,12 @@ function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>, b
   }
 }
 
+/** The provider says this key cannot use the model. */
+function isModelDenied(error: unknown): boolean {
+  return error instanceof AiProviderError && (error.status === 403 || error.status === 404 ||
+    (error.status === 400 && /\bmodel_not_found\b/.test(error.message)));
+}
+
 // The main function — call any LLM with a unified interface
 export async function llm(params: {
   task: LLMTask;
@@ -196,7 +203,13 @@ export async function llm(params: {
       break;
     case 'openai':
     case 'openrouter':
-      result = await callOpenAI(config, apiKey, params);
+      try {
+        result = await callOpenAI(config, apiKey, params);
+      } catch (error) {
+        // Only for a small job on Deft's own OpenAI default: a route the workspace saved is called as it is.
+        if (config.provider !== 'openai' || params.task === 'reason' || params.orgConfig?.ai_models?.[params.task] || !isModelDenied(error)) throw error;
+        result = await callOpenAI({ ...config, model: DEFAULT_DEFTY_OPENAI_MODEL }, apiKey, params);
+      }
       break;
     case 'ollama':
       result = await callOllama(config, params);
