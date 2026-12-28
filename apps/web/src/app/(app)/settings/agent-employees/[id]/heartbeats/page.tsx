@@ -86,8 +86,11 @@ export default function HeartbeatsPage() {
   const resetButton = useRef<HTMLButtonElement>(null);
   const usageHeading = useRef<HTMLHeadingElement>(null);
 
+  // Only the newest read fills the page, says that it failed, or ends the loading.
+  const newestRead = useRef(0);
   const load = useCallback(async () => {
     if (!id || !userId) return;
+    const read = ++newestRead.current;
     setLoading(true);
     setError(null);
     setActionError(null);
@@ -96,8 +99,10 @@ export default function HeartbeatsPage() {
       if (filterOutcome !== 'all') qs.set('outcome', filterOutcome);
       const empRes = await api.get(`/api/agent-employees/${id}`);
       const emp = empRes.ok ? await empRes.json() : null;
+      if (read !== newestRead.current) return;
       // Someone who only owns the agent sees its numbers, and the scheduled checks are not for them.
       const turnsRes = emp && ownsWithoutManaging(emp, userId) ? null : await api.get(`/api/agent-employees/${id}/heartbeats?${qs.toString()}`);
+      if (read !== newestRead.current) return;
       if (turnsRes && !turnsRes.ok) {
         setTurns([]);
         setSummary(null);
@@ -107,6 +112,7 @@ export default function HeartbeatsPage() {
         throw new Error(body.error ?? `Request failed with ${turnsRes.status}`);
       }
       const data = turnsRes ? await turnsRes.json() : {};
+      if (read !== newestRead.current) return;
       setTurns(data.turns ?? []);
       setSummary(data.cost_summary_24h ?? null);
       if (!emp) setEmployee(null);
@@ -128,13 +134,16 @@ export default function HeartbeatsPage() {
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (read === newestRead.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (read === newestRead.current) setLoading(false);
     }
   }, [id, userId, filterOutcome]);
 
+  // For what is answered late, when another filter may be chosen than the one it was asked in.
+  const loadShown = useRef(load);
   useEffect(() => {
+    loadShown.current = load;
     load();
   }, [load]);
 
@@ -143,7 +152,7 @@ export default function HeartbeatsPage() {
     setResettingBudget(true);
     setActionError(null);
     const answer = await send(api.post(`/api/agent-employees/${id}/action-budget/reset`, {}));
-    if (answer.ok) await load();
+    if (answer.ok) await loadShown.current();
     else setActionError(answer.reason);
     setResettingBudget(false);
     return answer.ok;
@@ -233,7 +242,7 @@ export default function HeartbeatsPage() {
 
       {employee && (
         <div className="deft-soft-card p-4 mb-4">
-          <AgentOwnerLeft agent={employee} onChanged={load} className="mb-3" />
+          <AgentOwnerLeft agent={employee} onChanged={() => loadShown.current()} className="mb-3" />
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 ref={usageHeading} tabIndex={-1} className="text-sm font-medium text-[var(--on-surface)] focus:outline-none focus-visible:outline-none">
               Today&apos;s usage
@@ -273,7 +282,7 @@ export default function HeartbeatsPage() {
                         setActionError(result.reason);
                         return;
                       }
-                      await load();
+                      await loadShown.current();
                     } finally {
                       setMarkHealing(false);
                     }

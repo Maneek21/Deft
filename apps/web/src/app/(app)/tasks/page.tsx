@@ -822,10 +822,15 @@ export default function TasksPage() {
 
   // Fetch rolling velocity for selected project
   useEffect(() => {
+    setVelocity(null);
     if (!selectedProject) return;
+    let overtaken = false;
     api.get(`/api/projects/${selectedProject.id}/velocity`).then(async res => {
-      if (res.ok) setVelocity(await res.json());
+      if (!res.ok) return;
+      const figure = await res.json();
+      if (!overtaken) setVelocity(figure);
     }).catch(() => {});
+    return () => { overtaken = true; };
   }, [selectedProject?.id]);
 
   // Clear selection when leaving selection mode

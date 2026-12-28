@@ -70,7 +70,7 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
   getOrgAIConfig: async () => ({ api_keys: {} }),
 } });
 
-const { runAgentQuery } = await import('../src/lib/agent-runner.js');
+const { PLAN_IN_WORDS, runAgentQuery } = await import('../src/lib/agent-runner.js');
 const { executeToolCall } = await import('../src/lib/agent-context.js');
 const { AGENT_TOOLS, ACTION_TOOLS } = await import('../src/lib/agent-tools.js');
 const { TOOL_APPROVAL_TIERS } = await import('../src/lib/agent-approval.js');
@@ -1009,18 +1009,23 @@ test('fix round 2 (I3): a document draft\'s approval item names nothing, pending
   }
 });
 
-test('fix round 2: a plan Defty drafts in a shared room keeps its literal text in the plan, for its creator alone', { skip }, async () => {
+test('fix round 2: a plan of a shared room keeps its literal text in the plan, for its creator alone, and the room keeps none', { skip }, async () => {
   const { member, member2 } = fx.people;
   await setTrust('standard');
   const room = await insertChat([member, member2]);
   const literal = token('planlit');
-  const callId = `toolu_m7_plan_${run}`;
   const planTitle = `Agenda plan ${run}`;
-  const { results } = await askDefty({ asker: member, spaceId: room, content: 'Plan the agenda document', turns: [[{ id: callId, name: 'create_plan', input: {
+  const input = {
     title: planTitle,
     steps: [{ id: 'doc', description: 'Write the agenda', tool: 'create_document', params: { title: `Agenda ${literal}`, markdown: `# ${literal}` } }],
-  } }]] });
-  assert.notEqual(results.get(callId)?.isError, true, text(results.get(callId)));
+  };
+  // In chat a plan is written in the answer, so a call for a saved one saves nothing.
+  const callId = `toolu_m7_plan_${run}`;
+  const { results } = await askDefty({ asker: member, spaceId: room, content: 'Plan the agenda document', turns: [[{ id: callId, name: 'create_plan', input: structuredClone(input) }]] });
+  assert.deepEqual(results.get(callId)?.content, PLAN_IN_WORDS);
+  assert.equal((await fx.client.query('SELECT id FROM agent_plans WHERE org_id = $1 AND title = $2', [fx.orgId, planTitle])).rowCount, 0);
+  const { result } = await executeToolCall('create_plan', input, fx.orgId, member, room);
+  assert.ok(!('error' in (result as object)), text(result));
 
   // The plan keeps the text written for it, for its creator.
   const { rows: [plan] } = await fx.client.query('SELECT id, steps FROM agent_plans WHERE org_id = $1 AND user_id = $2 AND title = $3',
@@ -2395,7 +2400,7 @@ test('A1: a plan with a write_canvas step is refused when created; a stored one 
   assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
 });
 
-test('A1 final review (I1): Defty\'s create_plan with a write_canvas step gets the retired tool result naming edit_document, and no plan is saved', { skip }, async () => {
+test('a plan Defty asks to save in chat, with a write_canvas step, is not saved: the plan belongs in its answer', { skip }, async () => {
   const { member, member2 } = fx.people;
   await setTrust('standard');
   const room = await insertChat([member, member2]);
@@ -2409,11 +2414,9 @@ test('A1 final review (I1): Defty\'s create_plan with a write_canvas step gets t
     steps: [{ id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: await spaceName(room), content: `Plan ${phrase}` } }],
   } }]] });
 
-  // The model is told the tool is retired and where to go instead, not that a lookup failed.
   const reply = results.get(callId);
   assert.ok(reply?.isError, text(reply));
-  assert.deepEqual(reply.content, { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, text(reply));
-  assert.match(reply.content.error, /edit_document/);
+  assert.deepEqual(reply.content, PLAN_IN_WORDS, text(reply));
   const { rows: [saved] } = await fx.client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1 AND title = $2', [fx.orgId, planTitle]);
   assert.equal(saved.n, 0, 'no plan is saved');
   assert.deepEqual(await canvasWrites(canvas.id), before, 'nothing queued, written or suggested');

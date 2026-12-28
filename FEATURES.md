@@ -46,7 +46,7 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 - Project updates: on track, at risk or off track, with a note; the newest one stands beside the project
 - Task rules that start when a task is made, assigned or moved, by a person or an agent, for all projects or one. A rule can comment, assign, label, notify, or send a signed message to a web address
 - Bulk selection and bulk status, priority, assignment, date, estimate, label, and delete operations
-- Task creation from chat and agent-drafted task plans with approval
+- Task creation from chat: Defty proposes a task, and it is made when you approve it
 - Project archive and soft delete with recovery support
 
 ### Drive and documents

@@ -493,7 +493,7 @@ export async function setOrgAPIKey(orgId: string, provider: LLMProvider, key: st
     delete api_keys[provider];
   }
   await writeStored(orgId, { ...stored, api_keys });
-  (await import('./llm.js')).retryChatSorting(orgId);
+  (await import('./llm.js')).retrySmallModel(orgId);
 }
 
 /**

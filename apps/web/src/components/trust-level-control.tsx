@@ -44,10 +44,10 @@ export const TRUST_LEVELS: ReadonlyArray<{ value: TrustLevel; label: string; des
 export const TRUST_LEGEND = 'Defty trust level';
 
 export const TRUST_SCOPE_NOTE =
-  'This workspace setting applies to plans Defty runs after you approve them. Steps of a plan you approved run under that approval, except a step classed as destructive, which always needs its own approval. This level decides whether a change that later steps depend on can run on its own or needs its own approval, and it limits what Defty may run on its own when it retries a failed step.';
+  'This workspace setting applies to plans that are approved and started through the API. Steps of such a plan run under that approval, except a step classed as destructive, which always needs its own approval. This level decides whether a change that later steps depend on can run on its own or needs its own approval, and it limits what Defty may run on its own when it retries a failed step.';
 
 export const TRUST_CHAT_NOTE =
-  'Chat does not use this level. In chat, Defty proposes tasks, messages and similar changes for your approval. A few housekeeping actions happen without a prompt, such as saving a memory, drafting a plan for your review, or cancelling its own unsent app work.';
+  'Chat does not use this level. In chat, Defty proposes tasks, messages and similar changes for your approval. A few housekeeping actions happen without a prompt, such as saving a memory or cancelling its own unsent app work.';
 
 export const TRUST_EMPLOYEE_NOTE =
   'Agent employees are not affected. Each employee has its own trust level, chosen when it is connected and shown when you open it under Employees below.';
