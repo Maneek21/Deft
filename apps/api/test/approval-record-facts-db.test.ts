@@ -163,7 +163,7 @@ test('the app of a new record is named from the file this reader may read, and e
   assert.deepEqual(off.target, { kind: 'place', id: '', name: null });
 });
 
-test('one broken app is not named, says so once in the log, and leaves the other cards whole', options, async () => {
+test('one broken app is not named, says so in the log in one line for each record, and leaves the other cards whole', options, async () => {
   const other = { ...MANIFEST, id: 'workspace.other', slug: 'other', name: 'Other app' } as DeftModuleManifest;
   const otherDigest = (await installModuleFromManifest(owner, other, { source: 'sideloaded' })).manifest_digest;
   await updateModuleInstallation(owner, 'other', { agent_access: 'write' });
@@ -182,16 +182,16 @@ test('one broken app is not named, says so once in the log, and leaves the other
     await tx.execute(sql`SET LOCAL session_replication_role = 'replica'`);
     await tx.execute(sql`UPDATE module_versions SET manifest = manifest || ${JSON.stringify({ name })}::jsonb WHERE org_id = ${ws.orgId} AND manifest->>'id' = ${MANIFEST.id}`);
   });
-  const quiet = () => {
-    assert.equal(warnings.length, 1, warnings.join('; '));
-    assert.doesNotMatch(warnings[0]!, /Quiet words|calmer checkout|Meet the studio|Priya/);
+  const quiet = (ids: number) => {
+    assert.deepEqual([warnings.length, new Set(warnings).size], [ids, ids], warnings.join('; '));
+    assert.doesNotMatch(warnings.join('; '), /Quiet words|calmer checkout|Meet the studio|Priya/);
   };
 
   await storedName('Changed by hand');
   const broken = await read();
   assert.deepEqual([broken.get(create)!.target, broken.get(change)!.target, broken.get(whole)!.target?.name], [{ kind: 'place', id: '', name: null }, null, 'Other app']);
   assert.deepEqual(broken.get(change)!.record_facts?.names, { [priya]: null, [summer]: null });
-  quiet();
+  quiet(3);
   await storedName(MANIFEST.name);
 
   // A record whose title cannot be made: here, one with a field that its app does not know.
@@ -199,6 +199,6 @@ test('one broken app is not named, says so once in the log, and leaves the other
   const untitled = await read();
   assert.equal(untitled.get(change)!.record_facts?.names[summer], null);
   assert.equal(untitled.get(change)!.target?.name, 'Content calendar');
-  quiet();
+  quiet(1);
   await ws.run(sql`UPDATE module_records SET data = data - 'unknown_field' WHERE id = ${summer}`);
 });
