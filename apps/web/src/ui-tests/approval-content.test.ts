@@ -439,6 +439,16 @@ test('a task proposed from a chat message shows its own fields, and none of what
     [['title', 'Collect'], ['source_message_content', 'Its own words'], ['source_message_space_id', 'S-1']]);
 });
 
+test('a task Defty was asked for in a room shows nothing of what the server keeps about the request', () => {
+  const kept = { command_message_id: 'hidden-command', context_mode: 'discussion', discussion_source_message_ids: ['hidden-one', 'hidden-two'] };
+  const asked = { title: 'Book the crane', source_message_id: 'hidden-source', origin_message_id: 'hidden-origin', origin_space_id: 'hidden-room' };
+  for (const action of ['create_task', 'comment_on_task']) assert.equal(contentText(action, { ...asked, metadata: kept }), 'Book the crane', action);
+  // What the proposal itself puts there is still read out.
+  const own = contentText('create_task', { ...asked, metadata: { ...kept, budget: '1200 euro' } });
+  assert.match(own, /1200 euro/);
+  assert.doesNotMatch(own, /hidden|discussion/);
+});
+
 test('who asked through an agent is under Details, not in the content', () => {
   assert.equal(contentText('task_update', { task_id: 'BCN-11', patch: { comment: 'Ten.' }, requested_by_agent: 'scout' }).includes('scout'), false);
 });
