@@ -293,6 +293,8 @@ test('one page may link to more records and people than one question to the data
   await records(places, 'places', 'Place', LINKS, sql`jsonb_build_object('name', 'Place ' || n)`);
   await records(wide, 'wide', 'Wide', 250, sql`jsonb_build_object('title', 'Wide ' || lpad(n::text, 3, '0'))
     || (SELECT jsonb_object_agg('who_' || (ARRAY['one', 'two', 'three'])[f + 1], (SELECT jsonb_agg(CASE WHEN i = 99 THEN ${people.member} ELSE 'gone-' || (n * 300 + f * 100 + i) END ORDER BY i) FROM generate_series(0, 99) i)) FROM generate_series(0, 2) f)`);
+  // Postgres counts the rows by itself within minutes. Until then it takes the tables for small, and reads them whole for every link.
+  await ws.run(sql`ANALYZE module_records`);
   await inParts(LINKS, (rows) => ws.run(sql`INSERT INTO module_record_relations (id, org_id, installation_id, field_key, source_record_id, target_record_id, position, created_by_actor_type, created_by_actor_id, updated_by_actor_type, updated_by_actor_id)
     SELECT gen_random_uuid()::text, ${ws.orgId}, ${wide.id}, 'part_' || (ARRAY['one', 'two', 'three'])[n / 100 % 3 + 1], ${`Wide-${ws.orgId}-`} || n / 300, ${`Part-${ws.orgId}-`} || n, n % 100, 'human', ${people.owner}, 'human', ${people.owner}
     FROM ${rows}`));
@@ -300,8 +302,7 @@ test('one page may link to more records and people than one question to the data
     SELECT ${`set-${ws.orgId}-`} || n, ${ws.orgId}, 'module', ${wide.id}, 'wide', ${`Wide-${ws.orgId}-`} || n / 3, 'place_' || (ARRAY['one', 'two', 'three'])[n % 3 + 1], 1, 'human', ${people.owner} FROM generate_series(0, 749) n`);
   await inParts(LINKS, (rows) => ws.run(sql`INSERT INTO resource_relation_edges (id, org_id, relation_set_id, target_provider_kind, target_provider_instance_id, target_resource_type, target_resource_id, position, created_by_actor_type, created_by_actor_id)
     SELECT gen_random_uuid()::text, ${ws.orgId}, ${`set-${ws.orgId}-`} || n / 100, 'module', ${places.id}, 'places', ${`Place-${ws.orgId}-`} || n, n % 100, 'human', ${people.owner} FROM ${rows}`));
-  // Postgres does this by itself within minutes; without it, it guesses that there are few rows and reads them slowly.
-  await ws.run(sql`ANALYZE module_records, module_record_relations, resource_relation_sets, resource_relation_edges`);
+  await ws.run(sql`ANALYZE module_record_relations, resource_relation_sets, resource_relation_edges`);
 
   const { rows } = await file(await as(people.member!)('export', { collection_key: 'wide', sort: byTitle }, 'wide'));
   assert.equal(rows.length, 250);
