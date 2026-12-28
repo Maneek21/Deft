@@ -41,6 +41,7 @@ const inventory: Record<string, Read[]> = {
   ],
   'lib/agent-management.ts': [[projection, 'Loaded alongside ownerLeft for currentAgentOwnerId under lock.']],
   'lib/agent-access-hint.ts': [[projection, dispatch]],
+  'lib/person-behind-agent.ts': [[projection, dispatch]],
   'routes/agent-employees.ts': [
     ['employee.created_by ?? []', 'Collect candidate names for the visible membership query.'],
   ],

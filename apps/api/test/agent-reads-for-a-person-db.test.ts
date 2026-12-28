@@ -156,8 +156,9 @@ test('every name a step of a plan can look up is one of those asked above, and a
   const listed = new Set([...AGENT_TOOLS, ...CALENDAR_READ_TOOLS, ...GITHUB_TOOLS, ...MANAGER_TOOLS, ...SUPERINTENDENT_TOOLS].map((tool) => tool.name));
   const source = readFileSync(new URL('../src/lib/agent-context.ts', import.meta.url), 'utf8');
   const lookups = source.slice(source.indexOf('async function executeToolCallFor('));
-  const answered = [...lookups.matchAll(/^ {4}case '(\w+)':|toolName\s*===\s*'(\w+)'/gm)].map((match) => (match[1] ?? match[2])!);
+  const answered = [...lookups.matchAll(/^ {4}case ['"`](\w+)['"`]\s*:|toolName\s*===?\s*['"`](\w+)['"`]/gm)].map((match) => (match[1] ?? match[2])!);
   assert.ok(answered.length > 40, `${answered.length} names read from the source`);
+  assert.equal(lookups.match(/^ {4}case\b/gm)!.length + lookups.match(/toolName\s*===?/g)!.length, answered.length, 'every place that answers a name was read');
   assert.deepEqual(answered.filter((name) => !listed.has(name)), [], 'a name that is answered belongs in a tool list, and so in the test above');
   for (const who of [f.samId, guestId]) assert.deepEqual(await read('no_such_lookup', {}, who, f.employeeId), { error: 'Unknown tool: no_such_lookup' });
 });
