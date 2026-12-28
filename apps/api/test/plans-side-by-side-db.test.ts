@@ -24,6 +24,7 @@ import { executePlan, type PlanEvent } from '../src/lib/agent-plans.js';
 import { createModuleRecord, humanModuleActor, installBundledModule, updateModuleInstallation } from '../src/lib/module-service.js';
 import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import { deliverNativeMention, nativeContentHash, publishNativeMentions } from '../src/lib/native-mentions.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -44,6 +45,7 @@ before(async () => {
   f = await createNativeMentionFixture();
   // An agent that changes records without asking first.
   await client.query(`UPDATE agent_employees SET trust_level = 'standard' WHERE id = $1`, [f.employeeId]);
+  await agentMayChangeRecords(f.orgId, f.employeeId);
   const owner = humanModuleActor({ orgId: f.orgId, userId: f.ownerId, role: 'owner' });
   manifestDigest = (await installBundledModule(owner, 'contacts')).manifest_digest;
   await updateModuleInstallation(owner, 'contacts', { agent_access: 'write' });
