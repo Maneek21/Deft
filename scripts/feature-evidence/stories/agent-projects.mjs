@@ -109,7 +109,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   for (const screen of [{}, { phone: true }]) {
     const page = await open('member', screen);
     await page.goto(access);
-    await seen(page, 'This agent works in 1 project only.');
+    await seen(page, 'This agent works only in the projects chosen for it.');
     await check('A member reads it and has nothing to press', async () => await part(page).getByRole('button').count() === 0);
     await part(page).scrollIntoViewIfNeeded();
     await photo(page, 'What a member reads');
@@ -124,9 +124,24 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
     const page = await open('owner', screen);
     await show(page);
-    await part(page).getByText('this agent can add tasks nowhere').waitFor();
+    await part(page).getByText('this agent can’t add tasks anywhere').waitFor();
     await check('It is not back at every project', () => choice(page, /Only some projects/).isChecked());
     await photo(page, 'Its only project was archived');
+  }
+  // 5. An agency with many clients: a search field, and how many are ticked.
+  await api('owner', 'PUT', `/api/agent-employees/${scout.id}`, { project_ids: [company.project] });
+  const clients = ['Aspen Dental', 'Birch Bakery', 'Cedar Hotels', 'Delta Tours', 'Elm Garden', 'Fir Fitness', 'Grove Books', 'Harbor Boats', 'Iris Flowers', 'Juniper Toys', 'Kestrel Bikes'];
+  for (const [n, name] of clients.entries()) await api('owner', 'POST', '/api/projects', { name, prefix: `CL${String.fromCharCode(65 + n)}` });
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
+    const page = await open('owner', screen);
+    await show(page);
+    await part(page).getByText(`1 of ${clients.length + 1} ticked`).waitFor();
+    await check('The one on its list comes first', () => part(page).getByRole('checkbox').first().isChecked());
+    await photo(page, 'Many projects: the ones on its list come first');
+    await part(page).getByRole('searchbox', { name: 'Find a project' }).fill('birch');
+    await box(page, /Birch Bakery/).check();
+    await check('Only the one found is shown, both are counted', async () => await part(page).getByRole('checkbox').count() === 1 && await part(page).getByText(`2 of ${clients.length + 1} ticked`).count() === 1);
+    await photo(page, 'Many projects: one found and ticked');
   }
   await check('A member cannot change it', () => api('member', 'PUT', `/api/agent-employees/${scout.id}`, { project_ids: [] }).then(() => false, (error) => error.status === 403));
   await check('An unknown project is refused', () => api('owner', 'PUT', `/api/agent-employees/${scout.id}`, { project_ids: ['nothing-here'] }).then(() => false, (error) => error.status === 400));

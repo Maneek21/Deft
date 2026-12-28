@@ -78,6 +78,8 @@ export interface RetrieveContextParams {
    */
   org_readers?: DeftyAudience;
   types?: Array<'wiki' | 'memory' | 'notes' | 'decisions' | 'tasks' | 'modules'>;
+  /** Of Knowledge pages and decisions, only those of this type and scope: they alone count towards `limit`. */
+  pages?: { type?: typeof wikiPages.$inferSelect.type; scope?: typeof wikiPages.$inferSelect.scope };
   limit?: number;
   /**
    * When true (default), combine FTS score with cosine similarity when an
@@ -1398,7 +1400,10 @@ export async function retrieveContextWithDiagnostics(
     permitted: new Set<string>(),
     // A company page or decision comes back only when everyone who reads the
     // answer can see it: in a room with a guest, only those from the guest's rooms.
-    companyPageHold: and(orgPageEveryReaderSeesCondition(org_readers), agentNoteVisibleSql(org_readers)),
+    // Every read of pages and decisions carries this condition, so what was asked for (`pages`) is part of it.
+    companyPageHold: and(orgPageEveryReaderSeesCondition(org_readers), agentNoteVisibleSql(org_readers),
+      params.pages?.type ? eq(wikiPages.type, params.pages.type) : undefined,
+      params.pages?.scope ? eq(wikiPages.scope, params.pages.scope) : undefined),
   };
 
   // 4. The branches that do not rank by vector start now, while the

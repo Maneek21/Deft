@@ -166,11 +166,17 @@ export default function EmployeeAccessPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  /** After Take over or Pause: the agent as it is now. Choices not saved yet stay. */
-  const refreshEmployee = async () => {
+  /** After Take over, Pause or a save: the agent as it is now. Choices not saved yet stay; what a change would do is asked again. */
+  const refreshEmployee = async (): Promise<Employee | null> => {
     const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
-    if (!res?.ok) return load();
-    setEmployee((await res.json()) as Employee);
+    if (!res?.ok) {
+      await load();
+      return null;
+    }
+    const row = (await res.json()) as Employee;
+    setEmployee(row);
+    setPresetPreview(null);
+    return row;
   };
 
   // Why an admin may not change this agent: it is the workspace owner's to manage, or someone's personal agent.
@@ -301,7 +307,12 @@ export default function EmployeeAccessPage() {
     if (answer.ok) {
       refreshOrgMembers?.();
       setSaved(true);
-      await load();
+      // Other parts of the page may have changes that are not saved yet.
+      const row = await refreshEmployee();
+      if (row) {
+        setMode(accessModeOf(row.disabled_tools));
+        setSelected(new Set(row.space_ids ?? []));
+      }
     } else {
       setErr(answer.reason);
     }
@@ -342,7 +353,7 @@ export default function EmployeeAccessPage() {
           </div>
         ) : (
           <div className="space-y-5">
-            <AgentOwnerLeft agent={employee} onChanged={refreshEmployee} />
+            <AgentOwnerLeft agent={employee} onChanged={async () => { await refreshEmployee(); }} />
             <OwnAgentAccess runtimeKind={employee.runtime_kind} profile={employee.access_profile ?? null} viewerId={user?.id ?? null}>
               <AccessPresetSection
                 employeeName={employee.name}
@@ -390,7 +401,10 @@ export default function EmployeeAccessPage() {
                 agentId={employee.id}
                 projectIds={employee.project_ids}
                 canEdit={canManage && !employee.personal_agent}
-                onSaved={(project_ids) => setEmployee((current) => current && { ...current, project_ids })}
+                onSaved={(project_ids) => {
+                  setEmployee((current) => current && { ...current, project_ids });
+                  setPresetPreview(null);
+                }}
               />
             )}
           </div>

@@ -463,6 +463,107 @@ for (const tool of ['fetch_unread', 'poll_pending_work']) {
   });
 }
 
+test('a trigger about a task of a project the agent no longer works in is not offered', options, async () => {
+  const other = randomUUID();
+  await db.execute(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${other}, ${orgId}, 'Another project', 'RRO')`);
+  try {
+    for (const tool of ['fetch_unread', 'poll_pending_work']) {
+      await fresh();
+      const stalled = await trigger({ task: record.visible.task });
+      await db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${other}]::text[] WHERE id = ${employeeId}`);
+      assert.ok(!(await call(tool)).text.includes(stalled), tool);
+      await db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${other}, ${record.visible.project}]::text[] WHERE id = ${employeeId}`);
+      assert.ok((await call(tool)).text.includes(stalled), `${tool}: with its project`);
+    }
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    await settle();
+  }
+});
+
+test('what an agent notes, proposes and reads about its work stays within its projects', options, async () => {
+  await fresh();
+  const other = randomUUID(), { task, project } = record.visible;
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  await db.execute(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${other}, ${orgId}, 'Another project', 'RRP')`);
+  const works = (projects: string[]) => db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${sql.join(projects.map((id) => sql`${id}`), sql`, `)}]::text[] WHERE id = ${employeeId}`);
+  const note = () => call('memory_write', { title: 'How it goes', body: `Noted ${randomUUID()}`, type: 'fact', idempotency_key: randomUUID(), source_refs: [{ kind: 'task', id: task }] });
+  const propose = () => call('request_human_approval', { action: 'task_update', params: { task_id: task, patch: { status: 'done' } }, summary: 'It is finished' });
+  const proposals = async () => (await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND action = 'task_update'`)).rows.length;
+  const activity = async () => JSON.stringify((await executeToolCall('get_agent_activity', { limit: 100 }, orgId, agent, undefined, employeeId)).result);
+  const [inTask, inProject, byKey, inMany, byName, byProjectKey, elsewhere, moved, odd, list, checkIn] = Array.from({ length: 11 }, () => randomUUID());
+  const [{ identifier, name, prefix }] = (await db.execute(sql`SELECT p.prefix || '-' || t.number AS identifier, p.name, p.prefix FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ${task}`)).rows as Array<{ identifier: string; name: string; prefix: string }>;
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status) VALUES
+    (${inTask}, ${orgId}, ${agent}, ${employeeId}, 'task_update', ${JSON.stringify({ task_id: task, patch: { title: 'A new title' } })}::jsonb, 'auto', 'approved'),
+    (${inProject}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_id: project, title: 'One more' })}::jsonb, 'auto', 'approved'),
+    (${byKey}, ${orgId}, ${agent}, ${employeeId}, 'comment_on_task', ${JSON.stringify({ task_identifier: identifier.toLowerCase(), content: 'Said there' })}::jsonb, 'auto', 'approved'),
+    (${inMany}, ${orgId}, ${agent}, ${employeeId}, 'bulk_update_tasks', ${JSON.stringify({ task_identifiers: ['RRP-1', `#${identifier}`], updates: { status: 'done' } })}::jsonb, 'auto', 'approved'),
+    (${byName}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_name: ` ${name.toUpperCase()}`, title: 'Named only' })}::jsonb, 'auto', 'rejected'),
+    (${byProjectKey}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_identifier: prefix.toLowerCase(), title: 'By its key' })}::jsonb, 'auto', 'rejected'),
+    (${moved}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_name: name, resolved_project_id: other, title: 'Its project had this name' })}::jsonb, 'auto', 'approved'),
+    (${odd}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', '{"task_ids":[null,5,{"a":1},["x"]],"project_id":7,"project_name":null}'::jsonb, 'auto', 'approved'),
+    (${list}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', '[null,"x"]'::jsonb, 'auto', 'approved'),
+    (${elsewhere}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', ${JSON.stringify({ project_id: 'a project of another tool', task_identifier: 'NOPE-1' })}::jsonb, 'auto', 'approved'),
+    (${checkIn}, ${orgId}, ${agent}, ${employeeId}, 'heartbeat_tick', '{"heartbeat_prompt":"Tasks of before"}'::jsonb, 'auto', 'expired')`);
+  try {
+    for (const [projects, open] of [[[other], false], [[other, project], true]] as Array<[string[], boolean]>) {
+      await works(projects);
+      const before = await proposals();
+      const [noted, proposed, seen] = [await note(), await propose(), await activity()];
+      assert.equal(noted.isError, !open, noted.text);
+      assert.equal(proposed.isError, !open, proposed.text);
+      assert.equal(await proposals() - before, open ? 1 : 0);
+      for (const id of [inTask, inProject, byKey, inMany, byName, byProjectKey]) assert.equal(seen.includes(id), open, seen);
+      for (const id of [moved, odd, list]) assert.ok(seen.includes(id), seen);
+      // What no project here is said by stays. An earlier check-in lists the tasks of the projects of that day.
+      assert.deepEqual([seen.includes(elsewhere), seen.includes(checkIn)], [true, false], seen);
+    }
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    const all = await activity();
+    for (const id of [inTask, inProject, byKey, inMany, byName, byProjectKey, moved, odd, list, elsewhere, checkIn]) assert.ok(all.includes(id), all);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    await db.execute(sql`DELETE FROM agent_actions WHERE org_id = ${orgId} AND (action IN ('task_update', 'task_create') OR id IN (${byKey}, ${inMany}, ${odd}, ${list}, ${elsewhere}, ${checkIn}))`);
+    await settle();
+  }
+});
+
+/** Asks for work `times` at once while `hold` keeps the trigger's row, which each call has looked at by then. */
+async function askWhileHeld(tool: string, times: number, hold: ReturnType<typeof sql>): Promise<string[]> {
+  const { answers } = await db.transaction(async (tx) => {
+    await tx.execute(hold);
+    const pid = (await tx.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+    const answers = Promise.all(Array.from({ length: times }, () => call(tool)));
+    for (const deadline = Date.now() + 5_000; ;) {
+      const { rows } = await db.execute(sql`WITH RECURSIVE held AS (
+          SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT a.pid FROM held h JOIN pg_stat_activity a ON h.pid = ANY(pg_blocking_pids(a.pid)))
+        SELECT pid FROM held`);
+      if (rows.length === times) return { answers };
+      assert.ok(Date.now() < deadline, `${tool}: ${rows.length} of ${times} calls wait`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
+  return (await answers).map((answer) => answer.text);
+}
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`a trigger is handed out by the call that marks it, and by no other (${tool})`, options, async () => {
+    const marked = async (id: string) => (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE id = ${id}`)).rows[0]!.runtime_request_key !== null;
+    await fresh();
+    const twice = await trigger({ task: record.visible.task });
+    const both = await askWhileHeld(tool, 2, sql`SELECT 1 FROM agent_actions WHERE id = ${twice} FOR UPDATE`);
+    assert.equal(both.filter((text) => text.includes(twice)).length, 1, 'one of two calls at once');
+    assert.equal(await marked(twice), true);
+    assert.ok((await call(tool)).text.includes(twice), 'it is in hand, so the next call shows it');
+    await fresh();
+    const closed = await trigger({ task: record.visible.task });
+    const [answer] = await askWhileHeld(tool, 1, sql`UPDATE agent_actions SET approval_status = 'approved', approved_at = now() WHERE id = ${closed}`);
+    assert.ok(!answer!.includes(closed), 'closed in between');
+    assert.equal(await marked(closed), false);
+  });
+}
+
 test('a message that a trigger passed on is held to its room, and to what its author may do', options, async () => {
   // Gail sees this project through her task only, so she may add none to it.
   const project = randomUUID(), theirs = randomUUID();
@@ -1535,6 +1636,25 @@ test('unnamed note retries match the same readers only, in either request order'
   assert.notEqual(other.page_id, first.page_id);
   assert.equal(repeated.page_id, other.page_id);
   assert.notEqual(repeated.replayed, other.replayed);
+});
+
+test('with two requests at once a task without a project is not made, and the answer does not choose one', options, async () => {
+  const tasks = async () => (await db.execute(sql`SELECT project_id FROM tasks WHERE org_id = ${orgId} AND title = 'Raise the prices'`)).rows;
+  const { rows: names } = await db.execute(sql`SELECT id, name FROM projects WHERE org_id = ${orgId}`) as { rows: Array<{ id: string; name: string }> };
+  for (const [first, second] of [[ownerDm, guestRoom], [guestRoom, ownerDm]] as const) {
+    await fresh();
+    await request({ room: first });
+    await request({ room: second });
+    for (const asked of [{}, { project_name: names.find((one) => one.id === record.hidden.project)!.name }]) {
+      const answer = await call('task_create', { title: 'Raise the prices', ...asked });
+      assert.equal(answer.isError, true, answer.text);
+      assert.match(answer.text, /No task was made.+If the project of the request is not in this list, do not choose another one/);
+      assert.ok(answer.text.includes(record.visible.project), answer.text);
+      assert.ok(!answer.text.includes(record.hidden.project), answer.text);
+      assert.ok(!answer.text.includes(names.find((one) => one.id === record.hidden.project)!.name), answer.text);
+    }
+    assert.deepEqual(await tasks(), []);
+  }
 });
 
 test('owner sends still check their source and explicit document locations', options, async () => {

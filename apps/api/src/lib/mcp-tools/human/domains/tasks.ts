@@ -23,7 +23,7 @@ import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../.
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
-import { resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
+import { exactlyNamed, resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -251,7 +251,6 @@ export async function humanResolveProject(args: { query?: string; limit?: number
   if (scopeError) return scopeError;
   const query = args.query?.trim();
   if (!query) return errorResult('resolve_project requires query');
-  const lookupQuery = query.includes('-') ? (query.split('-')[0] ?? query) : query;
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
     SELECT p.id, p.name, p.prefix, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
@@ -259,10 +258,8 @@ export async function humanResolveProject(args: { query?: string; limit?: number
     LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND p.is_archived = false
       AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
     ORDER BY p.updated_at DESC
-    LIMIT 200
   `);
   const projectsRows = (((rows as any).rows ?? []) as Array<Record<string, unknown>>)
     .map((project) => ({ ...project, is_deleted: false })) as Array<{
@@ -273,15 +270,17 @@ export async function humanResolveProject(args: { query?: string; limit?: number
       is_deleted: boolean;
       [key: string]: unknown;
     }>;
-  const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: lookupQuery });
+  const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: query });
   const limit = Math.min(Math.max(1, args.limit ?? 5), 20);
   const candidates = resolution.candidates.slice(0, limit);
+  // The caller goes on with this project, so one that is only similar is for the person to confirm.
+  const sure = resolution.status === 'resolved' && exactlyNamed(projectsRows, query)?.id === resolution.project.id;
   return textResult({
     query,
-    status: resolution.status === 'missing' ? 'not_found' : resolution.status,
-    selected: resolution.status === 'resolved' ? resolution.project : null,
+    status: resolution.status === 'missing' ? 'not_found' : sure ? 'resolved' : 'ambiguous',
+    selected: sure ? resolution.project : null,
     candidates,
-    needs_confirmation: resolution.status !== 'resolved',
+    needs_confirmation: !sure,
     confidence: candidates[0]?.confidence ?? 0,
   });
 }

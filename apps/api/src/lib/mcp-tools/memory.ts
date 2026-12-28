@@ -23,6 +23,7 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { projectOfAgentSql } from './employee-project-access.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
 import { conversationRetry } from './room-reads.js';
 import {
@@ -496,7 +497,7 @@ type ValidatedMemorySource = NonNullable<MemoryWriteArgs['source_refs']>[number]
 async function validateMemorySources(
   sources: MemoryWriteArgs['source_refs'],
   orgId: string,
-  employeeUserId: string,
+  employee: { id: string; user_id: string },
   audience?: DeftyAudience,
 ): Promise<{ sources?: ValidatedMemorySource[]; error?: string }> {
   const validated: ValidatedMemorySource[] = [];
@@ -525,7 +526,7 @@ async function validateMemorySources(
             sql`exists (
               select 1 from ${spaceMembers}
               where ${spaceMembers.space_id} = ${messages.space_id}
-                and ${spaceMembers.user_id} = ${employeeUserId}
+                and ${spaceMembers.user_id} = ${employee.user_id}
             )`,
           ),
         ))
@@ -546,7 +547,8 @@ async function validateMemorySources(
           eq(projects.org_id, orgId),
           eq(projects.is_deleted, false),
           eq(tasks.is_deleted, false),
-          visibleTaskCondition(employeeUserId),
+          visibleTaskCondition(employee.user_id),
+          projectOfAgentSql(employee.id, tasks.project_id),
           taskVisibleToAudienceSql(audience),
         ))
         .limit(1);
@@ -677,7 +679,7 @@ export async function memoryWrite(
       .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
       .limit(1);
     if (!employee?.user_id) return errorResult('memory_write: employee shadow user not found');
-    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, employee.user_id, ctx.room?.audience);
+    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, { id: ctx.employee_id, user_id: employee.user_id }, ctx.room?.audience);
     if (sourceValidation.error) return errorResult(sourceValidation.error);
     const validatedSources = sourceValidation.sources ?? [];
     const result = await db.transaction(async (tx) => {

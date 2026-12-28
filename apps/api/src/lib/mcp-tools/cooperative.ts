@@ -53,7 +53,7 @@ import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { askedInValues, unansweredActionSql } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
+import { loadAccessibleTaskForEmployee, projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
@@ -490,6 +490,9 @@ export async function requestHumanApproval(
   if (refusal) return errorResult(refusal);
 
   if (normalized.action === 'task_update') {
+    // As task_update itself does: a change is proposed only for a task the agent works with.
+    const taskId = typeof normalized.params.task_id === 'string' ? normalized.params.task_id : '';
+    if (!(await loadAccessibleTaskForEmployee(taskId, ctx))) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${taskId} not found`);
     const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
     if (duplicate) return duplicate;
   }
@@ -511,11 +514,13 @@ export async function requestHumanApproval(
   }
 
   // As task_create itself does: the project is settled now, not when it is approved.
-  let taskProject: { project_id: string } | null = null;
+  let taskProject: { project_id: string } | null = null, projectName: string | undefined;
   if (normalized.action === 'task_create') {
-    const project = await projectForNewTask(ctx, normalized.params.project_id);
+    const project = await projectForNewTask(ctx, normalized.params);
     if ('refusal' in project) return errorResult(project.refusal);
     taskProject = { project_id: project.projectId };
+    projectName = project.projectName;
+    delete normalized.params.project_name;
   }
 
   const [emp] = await db
@@ -575,6 +580,7 @@ export async function requestHumanApproval(
     ok: true,
     action_id: row!.id,
     status: 'pending',
+    ...(projectName ? { project_name: projectName } : {}),
     message:
       'Queued for human review. Poll `poll_pending_work` to check for a ' +
       'resolution.',

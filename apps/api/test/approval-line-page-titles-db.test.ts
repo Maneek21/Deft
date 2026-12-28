@@ -24,6 +24,7 @@ const skip = !safeTestDatabaseUrl();
 const run = randomUUID().replace(/-/g, '').slice(0, 10);
 let fx: DrivesFixture;
 let deftyId: string;
+let teamName: string;
 /** What is sent live, and to whom. */
 const emitted: Array<{ to: string; event: string; data: unknown }> = [];
 
@@ -34,6 +35,7 @@ before(async () => {
   if (skip) return;
   fx = await setupDrivesFixture('approval-line', { routes: [{ path: '/api/agent', app: agentRoutes }, { path: '/api/messages', app: messageRoutes }] });
   deftyId = await ensureDeftyMembership(fx.orgId);
+  teamName = (await q('SELECT name FROM spaces WHERE id = $1', [fx.spaces.team])).rows[0].name;
   if (!getIO()) setupSocket(createServer());
   const send = (to: string) => ({ emit: (event: string, data: unknown) => { emitted.push({ to, event, data }); return true; } });
   mock.method(getIO()!, 'to', send);
@@ -110,7 +112,7 @@ test('the line for each approved page action names no title or slug, in anything
     json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Body' }] }] } });
   const { room, source, ids } = await propose([
     { action: 'wiki_write', params: { title: `Page ${word}`, content: 'Body', type: 'fact' } },
-    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: 'team' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: teamName } },
     { action: 'note_to_wiki', params: { note_id: note, type: 'fact' } },
   ]);
   for (const id of ids) {
@@ -132,7 +134,7 @@ test('the line for declined page actions names no title or slug either', { skip 
   const word = `pgdeclined${run}`;
   const { room, source, ids } = await propose([
     { action: 'wiki_write', params: { title: `Page ${word}`, content: 'Body', type: 'fact' } },
-    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: 'team' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: teamName } },
     { action: 'note_to_wiki', params: { note_id: randomUUID(), title: `Note ${word}`, type: 'fact' } },
   ]);
   for (const id of ids) {
@@ -152,7 +154,7 @@ test('the line for page actions that did not complete names no title or slug eit
   const content = FAIL_APPROVAL_FINAL_MARKER;
   const { room, source, ids } = await propose([
     { action: 'wiki_write', params: { title: `Page ${word}`, content, type: 'fact' } },
-    { action: 'add_knowledge', params: { title: `Item ${word}`, content, type: 'note', space_name: 'team' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content, type: 'note', space_name: teamName } },
     { action: 'note_to_wiki', params: { note_id: randomUUID(), title: `Note ${word}`, content, type: 'fact' } },
   ]);
   for (const id of ids) {
