@@ -22,21 +22,30 @@ export default function Link({ href, children, prefetch, onClick, ...rest }) { r
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
   'simple-peer': 'export default class Peer {}',
 };
-const ENTRY = `import { createElement as h, Fragment } from 'react';
+const ENTRY = `import { createElement as h, Fragment, StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import Link from 'next/link';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { unsavedNow, unsavedText } from '@/lib/unsaved-changes';
 import { CommandPalette } from '@/components/command-palette';
+import { AppDialog } from '@/components/overlay-primitives';
 import { ModuleWorkspace } from '@/components/modules/module-workspace';
 import RecordPage from ${JSON.stringify(path.join(web, 'src/app/(app)/modules/[slug]/[collectionKey]/[recordId]/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 window.__unsaved = () => unsavedText(unsavedNow());
-createRoot(document.getElementById('root')).render(h(SWRConfig, { value: { dedupingInterval: 0 } },
+// Two plain windows, open as \`__windows(names)\` says.
+function Windows() {
+  const [names, setNames] = useState([]);
+  window.__windows = setNames;
+  return ['One', 'Two'].map((name) => h(AppDialog, { key: name, open: names.includes(name), onClose: () => {}, title: name }, name));
+}
+const root = createRoot(document.getElementById('root'));
+window.__leavePage = () => root.unmount();
+root.render(h(window.__strict ? StrictMode : Fragment, null, h(SWRConfig, { value: { dedupingInterval: 0 } },
   h('div', { style: { height: '100dvh', display: 'flex', flexDirection: 'column' } },
-    h(Link, { href: '/tasks' }, 'To the tasks'), h(window.__deftTestParams.recordId ? RecordPage : ModuleWorkspace), h(CommandPalette))));`;
+    h(Link, { href: '/tasks' }, 'To the tasks'), h(window.__deftTestParams.recordId ? RecordPage : ModuleWorkspace), h(CommandPalette), h(Windows)))));`;
 
 const MANIFEST = JSON.parse(readFileSync(path.join(web, '../../packages/shared/test/fixtures/equipment-loans.app.json'), 'utf8'));
 MANIFEST.collections[0].fields.push(
@@ -45,8 +54,9 @@ MANIFEST.collections[0].fields.push(
   { key: 'parts', label: 'Parts', type: 'multi_select', required: false, options: [{ value: 'lens', label: 'Lens' }, { value: 'bag', label: 'Bag' }] },
   { key: 'labels', label: 'Labels', type: 'tags', required: false },
   { key: 'returned_at', label: 'Returned at', type: 'datetime', required: false },
+  { key: 'price', label: 'Price', type: 'number', required: false },
 );
-MANIFEST.collections[0].views[2].fields.push('extras', 'insured', 'parts', 'labels', 'returned_at');
+MANIFEST.collections[0].views[2].fields.push('extras', 'insured', 'parts', 'labels', 'returned_at', 'price');
 
 /** A save waits for \`__answer(answer)\`, which gives what the server says or lets the usual answer through. */
 const SERVER = `(() => { const s = window.__server; const at = '/api/modules/${SLUG}'; return async (method, bare, full) => {
@@ -97,7 +107,10 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 /** The list of a collection, or the page of one record, after a page that Back leads to. */
-async function open(t: any, collectionKey: 'loans' | 'items', recordId = '') {
+async function open(t: any, collectionKey: 'loans' | 'items', recordId = '', { strict = false, titled = false } = {}) {
+  const manifest = structuredClone(MANIFEST);
+  // A loan that can be saved with nothing typed.
+  if (titled) manifest.collections[0].fields[0].default = 'New loan';
   const session = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Berlin' });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -114,10 +127,12 @@ async function open(t: any, collectionKey: 'loans' | 'items', recordId = '') {
     w.__server = { waiting: [], installation: given.installation, record: given.record, items: { i1: 'Camera', i2: 'Tripod', i3: 'Lamp' } };
     w.__deftTestUser = { role: 'member' };
     w.__deftTestParams = given.params;
+    w.__strict = given.strict;
   }, {
+    strict,
     at: `/modules/${SLUG}/${collectionKey}${recordId ? `/${recordId}` : '?view=all'}`,
     params: { slug: SLUG, collectionKey, ...(recordId ? { recordId } : {}) },
-    installation: { id: 'inst-1', slug: SLUG, module_id: MANIFEST.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest: MANIFEST },
+    installation: { id: 'inst-1', slug: SLUG, module_id: MANIFEST.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest },
     record: { id: 'r1', collection_key: 'loans', revision: 1, data: { title: 'Camera for Ola', status: 'requested', notes: 'Back by Friday.', parts: ['lens', 'bag'], labels: ['studio', 'summer'], returned_at: '2026-12-20T10:00:30.000Z' },
       relations: [{ field_key: 'item_id', records: [{ id: 'i1', collection_key: 'items', label: 'Camera' }] }, { field_key: 'extras', records: [{ id: 'i1', collection_key: 'items', label: 'Camera' }, { id: 'i2', collection_key: 'items', label: 'Tripod' }] }], members: [] },
   });
@@ -258,7 +273,9 @@ test('a value put back to what it was is no change', async (t) => {
   await form.getByLabel('Labels').fill('studio, summer'); await changed(false, 'labels');
   await form.getByRole('button', { name: 'Remove Camera' }).nth(1).click(); await changed(true, 'links');
   await form.getByRole('button', { name: 'Change extras' }).click();
-  await form.getByRole('button', { name: /^Camera/ }).click(); await changed(false, 'links, chosen in another order');
+  await form.getByRole('button', { name: /^Camera/ }).click(); await changed(true, 'links in another order: the server keeps their order');
+  await form.getByRole('button', { name: 'Remove Tripod' }).click();
+  await form.getByRole('button', { name: /^Tripod/ }).click(); await changed(false, 'links in the order they had');
   // A year that is still being typed is no date, and must not take the form down.
   const time = form.getByLabel('Returned at');
   const before = await time.inputValue();
@@ -371,6 +388,29 @@ for (const [name, collection, record, button] of [['the list', 'loans', undefine
   });
 }
 
+for (const strict of [false, true]) test(`a save from a selection opens the new record, but not for whoever left the page meanwhile${strict ? ' (strict mode)' : ''}`, async (t) => {
+  for (const leaves of [false, true]) {
+    const on = await open(t, 'items', '', { strict, titled: true });
+    const { form, page } = on;
+    await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+    await page.getByRole('button', { name: 'Prepare Loan' }).click();
+    await page.getByRole('button', { name: 'Select loaded' }).click();
+    await page.getByRole('button', { name: 'Continue with 3 selected' }).click();
+    // Nothing has to be typed here, so nothing asks on the way out.
+    await form.getByRole('button', { name: 'Create loan' }).click();
+    await page.waitForFunction(() => (window as any).__server.waiting.length === 1);
+    if (leaves) {
+      await WAYS_OUT[0]![2](on);
+      await page.waitForFunction(() => location.pathname === '/tasks');
+      await page.evaluate(() => (window as any).__leavePage());
+    }
+    await on.answer();
+    if (leaves) await page.waitForTimeout(400);
+    else await page.waitForFunction((path: string) => location.pathname === path, `/modules/${SLUG}/loans/r2`);
+    assert.equal(await on.at(), leaves ? '/tasks' : `/modules/${SLUG}/loans/r2`);
+  }
+});
+
 test('a record made from a selection does not call a person back who left while it was being saved', async (t) => {
   const on = await open(t, 'items');
   const { form, page } = on;
@@ -433,4 +473,130 @@ test('left while the newest version loads: it does not come into the form opened
   await page.waitForTimeout(300);
   assert.equal(await form.getByText('Someone else changed this record').count(), 0);
   assert.equal(await form.getByLabel('Title').inputValue(), 'Second');
+});
+
+test('a number, a date or a time that is only half typed is a change, until it is deleted', async (t) => {
+  const on = await open(t, 'loans', 'r1');
+  const { form, page, question } = on;
+  await on.start('Edit');
+  const halves: Array<[string, string[], string[]]> = [
+    ['Price', ['-'], ['Backspace']],
+    ['Price', ['1', 'e'], ['Backspace', 'Backspace']],
+    // Month, then day: only the day is typed.
+    ['Due on', ['ArrowRight', '1', '5'], ['Backspace']],
+  ];
+  for (const [label, typed, deleted] of halves) {
+    const input = form.getByLabel(label);
+    await input.focus();
+    for (const key of typed) await page.keyboard.press(key);
+    assert.equal(await input.inputValue(), '', `${label}: the browser has no value for it`);
+    assert.equal(await on.tabAsks(), true, `${label} ${typed}`);
+    await page.keyboard.press('Escape');
+    await question.waitFor();
+    await on.keep();
+    assert.equal(await input.evaluate((el: HTMLInputElement) => el.validity.badInput), true, `${label}: still there`);
+    await input.focus();
+    if (label === 'Due on') await page.keyboard.press('ArrowRight');
+    for (const key of deleted) await page.keyboard.press(key);
+    assert.equal(await on.tabAsks(), false, `${label} deleted`);
+  }
+  // Left with a half value, the next form does not ask about it.
+  await form.getByLabel('Price').focus();
+  await page.keyboard.press('-');
+  await page.keyboard.press('Escape');
+  await on.leave();
+  await on.closed();
+  await on.start('Edit');
+  assert.equal(await on.tabAsks(), false, 'opened again');
+  // A time that was there and is only half there now.
+  await form.getByLabel('Returned at').focus();
+  await page.keyboard.press('Backspace');
+  assert.equal(await on.tabAsks(), true, 'time');
+});
+
+test('Yours for a time that differs only in its seconds is still to be saved, so the form asks', async (t) => {
+  const on = await open(t, 'loans', 'r1');
+  const { form, page, question } = on;
+  await on.start('Edit');
+  await form.getByLabel('Returned at').fill('2026-12-27T11:00');
+  await page.evaluate(() => { const s = (window as any).__server; s.record = { ...s.record, revision: 2, data: { ...s.record.data, returned_at: '2026-12-27T10:00:45.000Z' } }; });
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  await on.answer({ status: 409, body: { error: 'The record changed since it was read', code: 'MODULE_REVISION_CONFLICT' } });
+  await form.getByText('Which value of Returned at should stay?').waitFor();
+  assert.equal(await on.tabAsks(), true, 'not chosen yet');
+  await form.getByRole('radio', { name: /^Yours/ }).click();
+  assert.equal(await on.tabAsks(), true, 'yours');
+  await page.keyboard.press('Escape');
+  await question.waitFor();
+  await on.keep();
+  await form.getByRole('radio', { name: /^Theirs/ }).click();
+  assert.equal(await on.tabAsks(), false, 'theirs');
+  await page.keyboard.press('Escape');
+  await on.closed();
+});
+
+test('the newest version holds what was typed: the question goes, the form stays and says what happened', async (t) => {
+  const on = await open(t, 'loans', 'r1');
+  const { form, page, question } = on;
+  await on.start('Edit');
+  await form.getByLabel('Title').fill('Lens for Mia');
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  await WAYS_OUT[0]![2](on);
+  await question.waitFor();
+  await page.evaluate(() => { const s = (window as any).__server; s.record = { ...s.record, revision: 2, data: { ...s.record.data, title: 'Lens for Mia' } }; });
+  await on.answer({ status: 409, body: { error: 'The record changed since it was read', code: 'MODULE_REVISION_CONFLICT' } });
+  await question.waitFor({ state: 'detached' });
+  await form.getByRole('alert').getByText('Someone else changed this record').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert');
+  assert.ok((await on.at()).endsWith('/loans/r1'));
+  assert.equal(await on.tabAsks(), false);
+  await page.keyboard.press('Escape');
+  await on.closed();
+});
+
+test('Keep editing after the last control is gone goes to the first one of the form, not to the page behind', async (t) => {
+  const on = await open(t, 'loans', 'r1');
+  await on.start('Edit');
+  await on.form.getByRole('button', { name: 'Remove Tripod' }).click();
+  await on.page.keyboard.press('Escape');
+  await on.question.waitFor();
+  await on.keep();
+  // After the frame in which a closing window gives the focus back.
+  await on.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await on.form.getByLabel('Title').evaluate((el: Element) => el === document.activeElement), true);
+});
+
+test('a form that goes away together with its question leaves the page scrolling', async (t) => {
+  // This form is taken out of the page as a whole; the one of Edit only closes.
+  for (const [collection, record, button] of [['items', 'i1', 'Add loan'], ['loans', 'r1', 'Edit']] as const) {
+    const on = await open(t, collection, record);
+    await on.start(button);
+    await on.form.getByLabel('Title').fill('Lens for Mia');
+    await on.page.keyboard.press('Escape');
+    await on.leave();
+    await on.closed();
+    assert.equal(await on.page.evaluate(() => document.body.style.overflow), '', button);
+  }
+});
+
+test('the page scrolls again once both windows are gone, in whatever order they go', async (t) => {
+  const on = await open(t, 'loans', 'r1');
+  const { page } = on;
+  const overflow = (): Promise<string> => page.evaluate(() => document.body.style.overflow);
+  const windows = async (...names: string[]) => {
+    await page.evaluate((given: string[]) => (window as any).__windows(given), names);
+    for (const name of ['One', 'Two']) await page.getByRole('dialog', { name, exact: true }).waitFor({ state: names.includes(name) ? 'visible' : 'detached' });
+  };
+  for (const own of ['', 'clip']) {
+    await page.evaluate((value: string) => { document.body.style.overflow = value; }, own);
+    for (const order of [['One'], ['Two'], []]) {
+      await windows('One');
+      await windows('One', 'Two');
+      assert.equal(await overflow(), 'hidden');
+      await windows(...order);
+      if (order.length) assert.equal(await overflow(), 'hidden', 'one is still open');
+      await windows();
+      assert.equal(await overflow(), own, `left open last: ${order[0] ?? 'both'}`);
+    }
+  }
 });

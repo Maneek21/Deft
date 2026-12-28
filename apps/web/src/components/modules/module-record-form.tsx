@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import ConfirmDialog from '@/components/confirm-dialog';
-import { AppDialog } from '@/components/overlay-primitives';
+import { AppDialog, getFocusable } from '@/components/overlay-primitives';
 import { useModuleMembers } from '@/hooks/use-modules';
 import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
 import { ModuleRelationInput } from './module-relation-input';
@@ -75,7 +75,14 @@ export function ModuleRecordFormDialog({
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
   const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
   const heldReason = useModulePageHold(open);
-  const asks = open && moduleFormChanged(collection, unchanged, values);
+  const formRef = useRef<HTMLFormElement>(null);
+  // A number or a date that is only half typed ("-", a day without its month) has no value yet, but is not nothing.
+  const [halfTyped, setHalfTyped] = useState(false);
+  const lookForHalfTyped = () => setHalfTyped([...(formRef.current?.querySelectorAll('input') ?? [])].some((input) => input.validity.badInput));
+  // Also when the form closes, or takes over a value from somebody else.
+  useEffect(lookForHalfTyped, [open, values]);
+  // Yours, or not chosen yet: still to be saved, also where the form shows the same text for both.
+  const asks = open && (halfTyped || moduleFormChanged(collection, unchanged, values) || conflicts.some((conflict) => conflict.choice !== 'theirs'));
   // What happens after the form is closed: nothing more, or the way out that was taken (a link, Back).
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const letLeave = useLeaveQuestion(asks, useCallback((next: () => void) => setLeaving(() => next), []), 'record');
@@ -84,8 +91,8 @@ export function ModuleRecordFormDialog({
   // How often the form was left: the answer to a save from before is not about what is open now.
   const timesLeft = useRef(0);
   // What is in the form at this moment, for an answer that comes back while the person types on.
-  const typedRef = useRef({ values, changedFields, conflicts, leaving });
-  typedRef.current = { values, changedFields, conflicts, leaving };
+  const typedRef = useRef({ values, changedFields, conflicts, questioned: false });
+  typedRef.current = { values, changedFields, conflicts, questioned: asks && leaving !== null };
   const wasOpenRef = useRef(false);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
@@ -104,15 +111,16 @@ export function ModuleRecordFormDialog({
       setMergeNotice(null);
       setRelationLabels({});
     }
-    // Saved while the question was open: there is nothing left to ask.
-    if (!open) setLeaving(null);
     wasOpenRef.current = open;
   }, [initialValues, open]);
+
+  // Saved while the question was open, by this person or with the same values by somebody else: nothing is left to ask.
+  useEffect(() => { if (!asks) setLeaving(null); }, [asks]);
 
   useEffect(() => {
     if (!submitError && !mergeNotice) return;
     // Not from behind the question.
-    if (!typedRef.current.leaving) submitErrorRef.current?.focus();
+    if (!typedRef.current.questioned) submitErrorRef.current?.focus();
     submitErrorRef.current?.scrollIntoView({ block: 'nearest' });
   }, [submitError, mergeNotice]);
 
@@ -331,7 +339,9 @@ export function ModuleRecordFormDialog({
         </div>
       }
     >
-      <form id="module-record-form" className="space-y-4" onSubmit={handleSubmit} onFocus={(event) => { lastField.current = event.target; }}>
+      <form ref={formRef} id="module-record-form" className="space-y-4" onSubmit={handleSubmit} onFocus={(event) => { lastField.current = event.target; }}
+        // A half typed date sends no input event, so the keys and leaving the field count too.
+        onInput={lookForHalfTyped} onKeyUp={lookForHalfTyped} onBlur={lookForHalfTyped}>
         {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
         {(shownError || mergeNotice) && (
           <div
@@ -376,7 +386,12 @@ export function ModuleRecordFormDialog({
         danger
         onConfirm={() => { timesLeft.current += 1; setBusy(false); letLeave(); onClose(); leaving(); }}
         // Back to the field, also after a press beside the window, which takes the cursor out of it.
-        onCancel={() => { setLeaving(null); lastField.current?.focus(); }}
+        // Is that field gone (a link that was removed) or not to be used now, then to the first one that can be.
+        onCancel={() => {
+          setLeaving(null);
+          lastField.current?.focus();
+          if (document.activeElement !== lastField.current) getFocusable(formRef.current).find((control) => !control.matches(':disabled'))?.focus();
+        }}
       />
     )}
   </>);

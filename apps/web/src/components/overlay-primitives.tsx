@@ -28,7 +28,7 @@ function useMounted() {
   return mounted;
 }
 
-function getFocusable(container: HTMLElement | null): HTMLElement[] {
+export function getFocusable(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   return Array.from(
     container.querySelectorAll<HTMLElement>(
@@ -119,13 +119,21 @@ export function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null, 
   title.focus({ preventScroll: true });
 }
 
+/** How many windows keep the page from scrolling, and the page's own value, which the last one to go puts back. */
+let scrollLocks = 0;
+let pageOverflow = '';
+
 export function useBodyScrollLock(open: boolean) {
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (scrollLocks === 0) {
+      pageOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    scrollLocks += 1;
     return () => {
-      document.body.style.overflow = previous;
+      scrollLocks -= 1;
+      if (scrollLocks === 0) document.body.style.overflow = pageOverflow;
     };
   }, [open]);
 }

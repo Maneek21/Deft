@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { MODULE_LIMITS } from '@deft/shared/modules';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -21,7 +21,8 @@ export function ModuleSelectionCreate({ installedModule, collection, records, ha
   const [targetKey, setTargetKey] = useState('');
   const [draft, setDraft] = useState<{ collection: ModuleCollection; relations: ModuleRelationGroup[]; digest: string | null } | null>(null);
   const shownDraft = useRef(draft);
-  shownDraft.current = draft;
+  // Set by the effect, not while rendering: strict mode clears it once and runs the effect again.
+  useEffect(() => { shownDraft.current = draft; return () => { shownDraft.current = null; }; }, [draft]);
   const targets = installedModule.manifest.collections.flatMap((target) => target.fields
     .filter((field) => field.type === 'relation' && field.multiple && field.targetCollection === collection.key)
     .map((field) => ({ key: `${target.key}:${field.key}`, collection: target, field })));
@@ -74,7 +75,7 @@ export function ModuleSelectionCreate({ installedModule, collection, records, ha
         if (!response.ok) throw await moduleRequestError(response, 'Unable to create the linked record.', { collection: draft.collection, data });
         const result = await response.json();
         await refreshModuleCaches(installedModule.slug);
-        // Whoever left the form meanwhile is somewhere else by now, and stays there.
+        // Whoever left the form or the page meanwhile is somewhere else by now, and stays there.
         if (shownDraft.current !== draft) return;
         setDraft(null);
         router.push(moduleRecordHref(installedModule.slug, draft.collection.key, result.record.id));
