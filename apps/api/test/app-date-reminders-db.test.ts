@@ -23,6 +23,7 @@ import { _getScheduledJobHandlerForTest } from '../src/workers/index.js';
 import { checkUpkeep } from '../src/workers/upkeep-check.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { agentRoutes } from '../src/routes/agent.js';
+import { auditRoutes } from '../src/routes/audit.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
 import { appReminderPropose, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
@@ -90,7 +91,7 @@ const wake = () => q(`UPDATE module_installations SET is_enabled = true, disable
 
 before(async () => {
   if (!url) return;
-  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }] });
+  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/audit', app: auditRoutes }] });
   app = await installModuleFromManifest(actor(), manifest(), { source: 'sideloaded' });
   await q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'owner') ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'owner'`, [randomUUID(), fx.otherOrgId, fx.people.outsider]);
   other = await installModuleFromManifest(humanModuleActor({ orgId: fx.otherOrgId, userId: fx.people.outsider, role: 'owner', source: 'rest' }), manifest(), { source: 'sideloaded' });
@@ -275,6 +276,24 @@ test('an app that is off says nothing, and what it said before is no longer show
     await q(`UPDATE notifications SET metadata = metadata || jsonb_build_object('named_app_id', $2::text) WHERE id = $1`, [notice!.id, id]);
     assert.equal((await seen())[0], 0);
   }
+});
+
+test('the log of an app tells owners and admins of its reminders and of files made of its lists, and members the rest', opts, async () => {
+  await record('Acme', { renews_on: march(17) });
+  const { id } = await remind();
+  await updateAppDateReminder(actor(), 'vendors', id, { is_on: false });
+  await deleteAppDateReminder(actor(), 'vendors', id);
+  await updateModuleInstallation(actor(), 'vendors', { agent_access: 'write' });
+  const file = await fx.request(fx.people.owner, 'POST', '/api/modules/vendors/records/export', { collection_key: 'vendors' });
+  assert.equal(file.status, 200, await file.text());
+  const log = async (person: string) => {
+    const answer = await fx.request(person, 'GET', `/api/audit?entity_type=module_installation&entity_id=${app.id}`);
+    assert.equal(answer.status, 200);
+    return (await answer.json() as Array<{ action: string }>).map(({ action }) => action).sort();
+  };
+  const all = ['module.configure', 'module.records_exported', 'module.reminder_create', 'module.reminder_delete', 'module.reminder_update'];
+  for (const person of [fx.people.owner, fx.people.admin]) assert.deepEqual(await log(person), all);
+  assert.deepEqual(await log(fx.people.member), ['module.configure']);
 });
 
 test('two jobs at once give exactly one notice, and a crash halfway gives it at the next look', opts, async () => {
