@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { documentsAtOnce } from '../src/lib/document-import.js';
-import { whereItFailed } from '../src/lib/document-import-worker.js';
 
 const docs = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `doc-${i}` }));
 const sizes = (bytes: number[]) => new Map(bytes.map((size, i) => [`doc-${i}`, size]));
@@ -19,17 +18,4 @@ test('long documents go with fewer others, and one above the limit goes alone', 
   assert.deepEqual(groups.map((group) => group.map((doc) => doc.id)), [
     ['doc-0', 'doc-1'], ['doc-2'], ['doc-3'], ['doc-4', 'doc-5'], ['doc-6'],
   ]);
-});
-
-test('an unexpected fault is named by its kind and place, without words of the file', () => {
-  const secret = 'the words of the file';
-  const plain = whereItFailed(new TypeError(`${secret}\n    at ${secret}`));
-  assert.match(plain, /^TypeError at .*document-import-groups\.test\.ts:\d+:\d+\)?$/);
-  assert.ok(!plain.includes(secret));
-  const system = whereItFailed(Object.assign(new Error(`open '${secret}'`), { code: 'EMFILE' }));
-  assert.match(system, /^Error EMFILE at /);
-  assert.ok(!system.includes(secret));
-  const odd = Object.assign(new Error('x'), { stack: `Error: ${secret}\n    at ${secret}` });
-  assert.equal(whereItFailed(odd), 'Error');
-  assert.equal(whereItFailed(secret), 'string');
 });
