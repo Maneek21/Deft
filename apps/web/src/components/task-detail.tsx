@@ -1752,8 +1752,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       target_task_id: targetTaskId,
       type: depType,
     }));
-    if (!isOpen(taskId)) return;
     if (answer.ok) {
+      if (!isOpen(taskId)) return;
       // A search begun since the press stays.
       if (search === depSearch.current) {
         setAddingDependency(false);
@@ -1765,8 +1765,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
-    if (!isOpen(taskId)) return;
     if (answer.ok) {
+      if (!isOpen(taskId)) return;
       loadDependencies();
     } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: 'dependency' });
   };

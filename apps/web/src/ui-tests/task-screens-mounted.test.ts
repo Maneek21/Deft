@@ -6834,6 +6834,45 @@ test('a dependency removed in the task before does not set the open one to loadi
   assert.deepEqual(errors, []);
 });
 
+for (const [change, request, says] of [
+  ['added', 'POST /api/tasks/t4/dependencies', 'The dependency was not added.'],
+  ['removed', 'DELETE /api/tasks/t4/dependencies/d1', 'The dependency was not removed.'],
+] as const) {
+  test(`a dependency that could not be ${change} is told also after its task was left, and the open task stays as it is`, async (t) => {
+    const { page, errors, field, type, answer, found } = await depSearch(t);
+    const panel = panelOf(page);
+    const reads = async () => [await sent(page, 'GET', '/api/tasks/t4/dependencies'), await sent(page, 'GET', '/api/tasks/t3/dependencies')];
+    await page.evaluate((key: string) => { (window as any).__deftTestData.refused = { [key]: { status: 500, body: { error: 'Unavailable' } } }; }, request);
+    await hold(page, request);
+    if (change === 'added') {
+      await type('press');
+      await answer('press');
+      await found('press').click();
+    } else {
+      await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await panel.getByRole('button', { name: 'Remove FEST-3' }).click();
+    }
+    const [method, path] = request.split(' ');
+    await page.waitForFunction(([m, p]: string[]) => (window as any).__deftApiCalls.some((c: any) => c.method === m && c.path === p), [method, path]);
+    await panel.getByRole('button', { name: 'Print run on Press 2', exact: true }).click();
+    await heading(page, 'Print run on Press 2').waitFor();
+    if (change === 'removed') await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    await type('stock');
+    await answer('stock');
+    await found('stock').waitFor();
+    const before = await reads();
+    await letGo(page);
+    await page.locator('[data-toast]').getByText(says).waitFor();
+    await drawn(page);
+    assert.deepEqual([await field.inputValue(), await found('stock').count()], ['stock', 1]);
+    // The list says 'No dependencies' or 'Loading dependencies...' only without a search.
+    await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(await panel.getByText('No dependencies', { exact: true }).count(), 1);
+    assert.deepEqual(await reads(), before, 'no dependencies are read again');
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('a search for a dependency that still waits is not sent once the task is closed', async (t) => {
   const { page, field } = await depSearch(t);
   await field.fill('press');
