@@ -168,10 +168,7 @@ export default function HeartbeatsPage() {
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
-  // Task 8.4 — the API emits `agent:heartbeat:turn` on every new row; the
-  // page-owner wires a socket subscription at the app shell level, so we
-  // just poll on window focus as a lightweight backup. Avoids pulling the
-  // socket dependency into a leaf settings page.
+  // No live event says that the agent woke up: the page reads again when somebody comes back to it.
   useEffect(() => {
     function onFocus() {
       load();

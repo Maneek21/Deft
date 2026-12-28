@@ -101,6 +101,8 @@ test('the text is the notice\'s body as text: tags gone, entities read, as the I
   const html = { ...mention, body: '<p>hey &amp; <strong>you</strong>,</p><p>Q&amp;A at 3 &lt;dock&gt;</p>' };
   assert.equal(notificationToastFor(html, context())!.body, 'hey & you, Q&A at 3 <dock>');
   assert.equal(notificationToastFor({ ...mention, body: '<p> </p>' }, context())!.body, null, 'an empty paragraph is no text');
+  const prep = { ...mention, body: '**Press day**\n\n**Open tasks**\n- BCN-3 Book the crane is `todo`\n- 2 * 3 stays' };
+  assert.equal(notificationToastFor(prep, context())!.body, 'Press day Open tasks BCN-3 Book the crane is todo 2 * 3 stays', 'the marks of a meeting brief are not read out');
 });
 
 test('markup in a notice is text: what was typed as a tag reads as the tag, and a stored tag is not shown', () => {

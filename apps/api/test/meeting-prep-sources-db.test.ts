@@ -369,14 +369,14 @@ test('a prep with only its meeting is shown, and sent to active members only', {
   try { await generateMeetingPrep(other.event); } finally { afterNotice = null; }
   assert.deepEqual(live(other), []);
 
-  // It ends while the notice is being made, for a prep with only its meeting and for one with more.
+  // It ends just before the notice is made, for a prep with only its meeting and for one with more: there is none.
   for (const metadata of [{}, { attendees: [{ email: `${ana}@prep.test` }] }]) {
     const last = await meetingOf('member');
     await q('UPDATE events SET metadata=$2::jsonb WHERE id=$1', [last.event, JSON.stringify(metadata)]);
     emitted.length = 0;
     beforeNotice = async () => { await q('UPDATE org_members SET is_active=false WHERE user_id=$1', [last.reader]); };
     try { await generateMeetingPrep(last.event); } finally { beforeNotice = null; }
-    assert.deepEqual(mine(last).map(({ event, data }) => [event, data.body, 'prep_sources' in data.metadata]), [['attention:new', MEETING_PREP_UNAVAILABLE, false]]);
+    assert.deepEqual([mine(last), (await q('SELECT 1 FROM notifications WHERE user_id=$1', [last.reader])).rowCount], [[], 0]);
   }
 });
 

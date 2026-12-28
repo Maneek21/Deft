@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import pg from 'pg';
 import { attentionItems, notifications } from '@deft/db/schema';
@@ -306,6 +306,9 @@ const shownBy = async (rule: ReturnType<typeof wholeNoticeRule>, ids: readonly s
 let shapes = new Map<string, NoticeShape>();
 let oldVisible = new Set<string>();
 const parts = Object.keys(EVERY_NOTICE) as Array<keyof NoticeShape>;
+
+// Its own start for each test, by its name: how much one draws can depend on random ids, and the next would not be the same with the same seed.
+beforeEach((t) => { state = [...t.name].reduce((sum, letter) => Math.imul(sum, 31) + letter.codePointAt(0)!, seed) >>> 0; });
 
 test('the notice rule planned for what the notices name shows exactly what the whole rule shows', { skip }, async () => {
   await seedNotices();
@@ -676,8 +679,9 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         assert.deepEqual(answer, expected, `${name}, room ${rooms.indexOf(room)}, since ${since}`);
         found += answer.length;
         for (const id of answer) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) special[kind] += 1;
-        // Named messages, some of them in other rooms: the same lines, of those messages only.
-        const named = [...some(everyMessage, 0.4), 'missing'].slice(0, 150);
+        // Named messages, some of them in other rooms: the same lines, of those messages only. One reader names the lonely one, whatever the seed: it has both kinds.
+        const surely = person === people.member ? [lonely.message] : [];
+        const named = [...new Set([...surely, ...some(everyMessage, 0.4), 'missing'])].slice(0, 150);
         const whole = await settledAt(person, room, undefined, since), atNamed = await settledAt(person, room, named, since);
         assert.deepEqual(atNamed, whole.filter((row) => named.includes(row.message_id)), `${name}, room ${rooms.indexOf(room)}, named messages`);
         narrowed += atNamed.length;
