@@ -20,12 +20,12 @@ import { isDeepStrictEqual } from 'node:util';
 import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
+import { _forgetBadgeBackfillsForTest } from '../src/lib/attention.js';
 import { closeDb } from '../src/lib/db.js';
 import { documentRoleFor } from '../src/lib/document-access.js';
 import { onDocumentAccessChanged, type DocumentAccessChange } from '../src/lib/document-access-events.js';
 import { currentAccessGeneration, onAccessLossInTx } from '../src/lib/document-access-change.js';
 import { attentionRoutes } from '../src/routes/attention.js';
-import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
@@ -39,7 +39,6 @@ const ROUTES = [
   { path: '/api/documents', app: documentRoutes },
   { path: '/api/notifications', app: notificationRoutes },
   { path: '/api/inbox', app: inboxRoutes },
-  { path: '/api/dashboard', app: dashboardRoutes },
   { path: '/api/attention', app: attentionRoutes },
 ];
 let fx: DrivesFixture | undefined;
@@ -314,14 +313,15 @@ test('a document_shared notification leaves the list and the count once access i
     const list = await call(member2, 'GET', '/api/notifications', undefined, 200);
     const inbox = await call(member2, 'GET', '/api/inbox?kind=system', undefined, 200);
     const inboxCount = await call(member2, 'GET', '/api/inbox?kind=system&count_only=1', undefined, 200);
-    const dashboard = await call(member2, 'GET', '/api/dashboard', undefined, 200);
     const attention = await call(member2, 'GET', '/api/attention?lane=updates', undefined, 200);
+    // The badge (apps/web use-inbox-count.ts) asks this route for Needs you; a shared document is told in Updates.
+    const updates = await call(member2, 'GET', '/api/attention?lane=updates&limit=1&count_only=1', undefined, 200);
     return {
       listed: (list.notifications as any[]).some((row) => row.id === notice.id),
       unread: list.unread_count as number,
       inInbox: (inbox.items as any[]).some((item) => item.id === `notif:${notice.id}`),
       inboxUnread: inboxCount.unread_count as number,
-      dashboardUnread: dashboard.unread_notifications as number,
+      updatesUnseen: updates.counts.updates.unseen as number,
       attention: (attention.items as any[]).some((item) => item.source_type === 'document' && item.source_id === document),
     };
   };
@@ -332,7 +332,7 @@ test('a document_shared notification leaves the list and the count once access i
   assert.deepEqual([lost.listed, lost.inInbox, lost.attention], [false, false, false], 'gone once access is lost');
   assert.equal(lost.unread, shown.unread - 1, 'the notification list count');
   assert.equal(lost.inboxUnread, shown.inboxUnread - 1, 'the Inbox count');
-  assert.equal(lost.dashboardUnread, shown.dashboardUnread - 1, 'the dashboard count');
+  assert.equal(lost.updatesUnseen, shown.updatesUnseen - 1, 'the count of the Inbox badge\'s route');
 });
 
 test("a viewer can't list shares", async (t) => {
@@ -571,7 +571,7 @@ test('a notification naming a document follows the document, whether or not it a
   const ids = { docAndHiddenDrive: randomUUID(), hiddenDocAndDrive: randomUUID(), docOnly: randomUUID(), hiddenDocOnly: randomUUID(),
     driveOnly: randomUUID(), hiddenDriveOnly: randomUUID(), deletedDoc: randomUUID() };
   const insert = (id: string, metadata: Record<string, string>) => fx!.client.query(`INSERT INTO notifications (id, org_id, user_id, type, title, metadata)
-    VALUES ($1, $2, $3, 'system', 'A notice', $4::jsonb)`, [id, fx!.orgId, member2, JSON.stringify(metadata)]);
+    VALUES ($1, $2, $3, 'system', 'A notice', $4::jsonb)`, [id, fx!.orgId, member2, JSON.stringify({ ...metadata, action_required: true })]); // in Needs you, which the badge counts
   await insert(ids.docAndHiddenDrive, { document_id: visible, drive_id: hiddenDrive });
   await insert(ids.hiddenDocAndDrive, { document_id: hidden, drive_id: viewDrive });
   await insert(ids.docOnly, { document_id: visible });
@@ -585,20 +585,26 @@ test('a notification naming a document follows the document, whether or not it a
   ]);
   const listed = new Set(((await call(member2, 'GET', '/api/notifications', undefined, 200)).notifications as any[]).map((row) => row.id));
   for (const [id, shown] of expected) assert.equal(listed.has(id), shown, `${[...Object.entries(ids)].find(([, v]) => v === id)![0]}`);
-  // The counts follow: list, Inbox and dashboard each count exactly the shown ones.
+  // The counts follow: list, Inbox and the badge's own read (apps/web use-inbox-count.ts) each count exactly the shown ones.
+  const badge = async () => {
+    _forgetBadgeBackfillsForTest();
+    return (await call(member2, 'GET', '/api/attention?lane=needs_you&limit=1&count_only=1', undefined, 200)).counts.needs_you.unseen as number;
+  };
   const before = {
     list: (await call(member2, 'GET', '/api/notifications', undefined, 200)).unread_count as number,
     inbox: (await call(member2, 'GET', '/api/inbox?kind=system&count_only=1', undefined, 200)).unread_count as number,
-    dashboard: (await call(member2, 'GET', '/api/dashboard', undefined, 200)).unread_notifications as number,
+    badge: await badge(),
   };
   await fx.client.query('DELETE FROM notifications WHERE id = ANY($1::text[])', [[...expected.keys()]]);
+  const { rowCount: items } = await fx.client.query(`DELETE FROM attention_items WHERE metadata->>'legacy_notification_id' = ANY($1::text[])`, [[...expected.keys()]]);
+  assert.equal(items, expected.size, 'the hidden ones had an item too');
   const after = {
     list: (await call(member2, 'GET', '/api/notifications', undefined, 200)).unread_count as number,
     inbox: (await call(member2, 'GET', '/api/inbox?kind=system&count_only=1', undefined, 200)).unread_count as number,
-    dashboard: (await call(member2, 'GET', '/api/dashboard', undefined, 200)).unread_notifications as number,
+    badge: await badge(),
   };
   const shownCount = [...expected.values()].filter(Boolean).length;
-  assert.deepEqual(before, { list: after.list + shownCount, inbox: after.inbox + shownCount, dashboard: after.dashboard + shownCount });
+  assert.deepEqual(before, { list: after.list + shownCount, inbox: after.inbox + shownCount, badge: after.badge + shownCount });
 });
 
 // ── Ruling 3: sub-pages the actor can't edit ───────────────────────────────
