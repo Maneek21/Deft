@@ -28,6 +28,7 @@ This is a core release with no Hermes compatibility claim.
 ### Fixed
 
 - **With an OpenRouter key and no model of your own choice,** the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
+- Two plans of agents that change app records at the same time no longer block each other.
 - **Guests** no longer get answers about the sources of connected apps, and take over an agent's work only when they hold it themselves.
 - A new task keeps its link to a message only if the person can open that message, or if it is the message that asked for the task.
 
