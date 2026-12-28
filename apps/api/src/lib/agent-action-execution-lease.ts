@@ -750,7 +750,7 @@ export async function recoverInterruptedApprovals(options: {
           .from(agentActions)
           .where(and(eq(agentActions.id, candidate.id), eq(agentActions.org_id, candidate.org_id)))
           .limit(1);
-        if (!row) return false;
+        if (!row) return { recovered: false, tell: null };
         const resolverOwned = options.isResolverAction(row.action);
         const recovery = await recoverInterruptedApproval(
           row,
@@ -758,10 +758,10 @@ export async function recoverInterruptedApprovals(options: {
           resolverOwned ? 'resolver' : 'legacy',
           lease,
         );
-        if (recovery.kind === 'settled_failed' && resolverOwned) {
-          await options.onResolverRecovered?.(row.id, row.approved_by_user_id ?? row.user_id);
-        }
-        return recovery.kind === 'settled_failed' || recovery.kind === 'reexecuted';
+        return {
+          recovered: recovery.kind === 'settled_failed' || recovery.kind === 'reexecuted',
+          tell: recovery.kind === 'settled_failed' && resolverOwned ? { id: row.id, actorUserId: row.approved_by_user_id ?? row.user_id } : null,
+        };
       });
       if (!held.acquired && held.reason === 'pool_busy') {
         // Every advisory connection is busy: try again on the next run.
@@ -769,7 +769,11 @@ export async function recoverInterruptedApprovals(options: {
         break;
       }
       if (!held.acquired) result.live += 1;
-      else if (held.value) result.recovered += 1;
+      else {
+        if (held.value.recovered) result.recovered += 1;
+        // The lease is free by now: telling the agent can take a while, and nobody has to wait for it.
+        if (held.value.tell) await options.onResolverRecovered?.(held.value.tell.id, held.value.tell.actorUserId);
+      }
     } catch (err) {
       console.warn('[agent-approval] interrupted approval recovery failed');
     }
