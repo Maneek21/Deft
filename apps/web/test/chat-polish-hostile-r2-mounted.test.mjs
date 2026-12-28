@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { signIn } from './mounted/signed-in.mjs';
 
 const web = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -158,6 +159,7 @@ async function run(t, kind, scenario, check) {
       });
       try {
         await page.goto('http://127.0.0.1/chat?space=s1&thread=t1');
+        await signIn(page);
         await page.evaluate(value => {window.r2Case = value;}, scenario);
         await page.addStyleTag({content:bundle.css});
         await page.addScriptTag({content:bundle.js});

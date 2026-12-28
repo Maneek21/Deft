@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { signIn } from './mounted/signed-in.mjs';
 
 const web = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -115,8 +116,8 @@ async function run(t, setup, check, { sizes = [[1280, 800], [390, 844]] } = {}) 
     });
     try {
       await page.goto('http://127.0.0.1/chat?space=s1&thread=t1');
+      await signIn(page);
       await page.evaluate(() => {
-        localStorage.setItem('deft-access-token', 'mounted-test');
         window.created = []; window.revoked = [];
         const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
         URL.createObjectURL = (blob) => { const u = create(blob); window.created.push(u); return u; };

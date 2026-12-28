@@ -111,7 +111,8 @@ beforeEach(async () => {
   general = await ws.room('public', [owner, admin, mei, bob]);
 });
 afterEach(async () => {
-  const made = await rows(sql`SELECT user_id FROM agent_employees WHERE org_id = ${ws.orgId}`);
+  // Not Defty's account: every workspace shares it.
+  const made = await rows(sql`SELECT user_id FROM agent_employees WHERE org_id = ${ws.orgId} AND slug <> 'defty-system'`);
   await ws.run(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
   await ws.drop();
   for (const { user_id } of made) await ws.run(sql`DELETE FROM users WHERE id = ${user_id}`);
@@ -1031,6 +1032,32 @@ test('Defty lists somebody’s own agent to its owner only', options, async () =
   const listed = async (user: string) => ((await executeToolCall('list_agent_employees', {}, ws.orgId, user)).result as { employees: { id: string }[] }).employees.map(({ id }) => id);
   assert.deepEqual([(await listed(mei)).includes(agent.id), (await listed(mei)).includes(shared.id)], [true, true]);
   for (const other of [bob, owner, admin]) assert.deepEqual([(await listed(other)).includes(agent.id), (await listed(other)).includes(shared.id)], [false, true]);
+
+  // Defty's own row is stored as deleted, and it is there for everybody.
+  const { ensureDeftyEmployeeRow } = await import('../src/lib/ensure-defty-membership.js');
+  await ensureDeftyEmployeeRow(ws.orgId);
+  const deftys = async (tool: string, user: string) => ((await executeToolCall(tool, {}, ws.orgId, user)).result as { employees: { name: string }[] }).employees.filter(({ name }) => name === 'Defty').length;
+  for (const user of [mei, owner, admin]) assert.deepEqual([await deftys('list_agent_employees', user), await deftys('get_agent_economics', user)], [1, 1]);
+});
+
+test('how much an agent does is told to whoever may use it, and to owners and admins', options, async () => {
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  const own = await connect(mei);
+  const shared = await ws.agent('Helper', owner, { preset: 'workspace' }), closed = await ws.agent('Bookkeeper', owner, { preset: 'private' });
+  await ws.run(sql`UPDATE agent_employees SET daily_action_count = 7, daily_action_reset_at = now() AT TIME ZONE 'UTC' WHERE id IN (${own.id}, ${closed.id})`);
+  const read = async (tool: string, user: string) => (await executeToolCall(tool, {}, ws.orgId, user)).result as {
+    employees: Array<{ id: string; trust_level?: string; daily_actions?: string; daily_actions_used?: number; daily_actions_limit?: number }>; total_daily_actions_used?: number;
+  };
+  const row = async (tool: string, user: string, id: string) => (await read(tool, user)).employees.find((employee) => employee.id === id);
+  for (const user of [bob, owner, admin, mei]) {
+    const told = user === owner || user === admin;
+    const listed = await row('list_agent_employees', user, closed.id), spent = await row('get_agent_economics', user, closed.id);
+    assert.ok(listed && spent, 'it is there for everybody');
+    assert.deepEqual(['trust_level' in listed, 'daily_actions' in listed, 'daily_actions_used' in spent, 'daily_actions_limit' in spent], [told, told, told, told]);
+    assert.equal(typeof (await row('list_agent_employees', user, shared.id))?.daily_actions, 'string', 'one that everybody may use');
+    assert.equal((await row('get_agent_economics', user, own.id))?.daily_actions_used, user === mei ? 7 : undefined);
+    assert.equal((await read('get_agent_economics', user)).total_daily_actions_used! >= 7, told || user === mei, 'the sum tells nothing more');
+  }
 });
 
 test('its project progress shows the newest update of a project its member can open, and names no task the member cannot', options, async () => {

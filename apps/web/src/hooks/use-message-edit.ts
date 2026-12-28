@@ -82,9 +82,13 @@ function send(id: string, content: string, earlier?: Promise<Answer>): Promise<A
 /** What the answer to a save means for the edit of that message, wherever it is now. True once the edit is over. */
 function settle(id: string, save: Save, answer: Answer, say: (message: string) => void): boolean {
   // A later save says for itself how it went, and after the end of the session there is nobody to tell.
-  if (saves.get(id) !== save) return false;
-  saves.delete(id);
   const edit = edits.get(id);
+  if (saves.get(id) !== save) {
+    // But the message has these words now, also when the later save fails. An edit begun anew since does not know them.
+    if (edit?.known.includes(save.words) && answer.done && !save.cancelled) change(id, { known: [save.words, ...edit.known] });
+    return false;
+  }
+  saves.delete(id);
   if (!edit || (save.cancelled && !answer.done)) return false;
   if (answer.done) {
     if (!save.cancelled && edit.content === save.words) { forget(id); return true; }

@@ -228,7 +228,7 @@ inboxRoutes.get('/', async (c) => {
     for (const s of dmSpaces) {
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
-        latest: sql<Date | null>`MAX(${messages.created_at})`,
+        latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
         preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND is_deleted = false ORDER BY created_at DESC LIMIT 1)`,
       })
         .from(messages)
@@ -249,7 +249,7 @@ inboxRoutes.get('/', async (c) => {
         title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
         body: agg.preview,
         link: `/chat?space=${s.space_id}`,
-        created_at: (agg.latest instanceof Date ? agg.latest : new Date()).toISOString(),
+        created_at: (agg.latest ?? new Date()).toISOString(),
         read: false,
         source: 'dm',
         dm: { space_id: s.space_id, unread_count: count, last_message_preview: agg.preview },
@@ -316,7 +316,9 @@ inboxRoutes.get('/', async (c) => {
       };
     });
 
-    const all = [...notifItems, ...dmItems, ...approvalItems]
+    // Like the approvals: all are counted, and listed are those of the page before the cursor.
+    const listedDmItems = dmItems.filter((item) => !cursor || new Date(item.created_at).getTime() < new Date(cursor).getTime());
+    const all = [...notifItems, ...listedDmItems, ...approvalItems]
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
     const approvalCount = !countOnly ? wantedApprovalRows.length

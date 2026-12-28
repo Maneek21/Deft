@@ -165,7 +165,9 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
     ? Math.max(1, Math.min(input.limit, 10)) : 5;
   const hits = await retrieveContext({ query: input.query, org_id: reader.orgId,
     user_id: reader.subjectUserId, conversation_id: reader.conversationId,
-    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'], limit,
+    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'],
+    // Some of these are left out below: by their type or scope, or because not everybody here may read them.
+    limit: limit * 5,
     embedding: embeddingFor({ query: input.query, org_id: reader.orgId, types: ['wiki', 'decisions'] }) });
   const ids = hits.map((hit) => hit.source_id);
   if (ids.length === 0) return [];
@@ -181,7 +183,7 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
     ...(typeof input.type === 'string' ? [eq(wikiPages.type, input.type as typeof wikiPages.$inferSelect.type)] : []),
     ...(typeof input.scope === 'string' ? [eq(wikiPages.scope, input.scope as typeof wikiPages.$inferSelect.scope)] : [])));
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const ordered = ids.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row));
+  const ordered = ids.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row)).slice(0, limit);
   const enriched = await Promise.all(ordered.map(async ({ tags, ...page }) => ({
     ...page, ...decisionState({ type: page.type, tags }), linked_pages: (await linkedPages(reader, page.id, 'out', 5))
       .map(({ slug, title }) => ({ slug, title })),

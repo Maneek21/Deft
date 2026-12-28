@@ -391,9 +391,9 @@ export async function inspectRuntimeBinding(actor: ModuleActor, bindingId: strin
     if (!registration) stale();
     if (registration.operator_user_id !== actor.actor_id) await assertManager(tx, actor);
     else {
-      const [member] = await tx.select({ is_active: orgMembers.is_active }).from(orgMembers).where(and(
+      const [member] = await tx.select({ is_active: orgMembers.is_active, role: orgMembers.role }).from(orgMembers).where(and(
         eq(orgMembers.org_id, actor.org_id), eq(orgMembers.user_id, actor.actor_id))).limit(1);
-      if (!member?.is_active) denied();
+      if (!member?.is_active || member.role === 'guest') denied();
     }
     const sessions = await tx.select({ id: appRuntimeSessions.id,
       expires_at: appRuntimeSessions.expires_at, revoked_at: appRuntimeSessions.revoked_at })

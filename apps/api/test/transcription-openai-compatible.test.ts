@@ -84,6 +84,18 @@ test('openai transcription targets a configured OpenAI-compatible endpoint, mode
   assert.equal(result.model, 'whisper-large-v3-turbo');
 });
 
+test('a model that gives the words alone is asked for them alone', async (t) => {
+  const clip = await withClip(t, { OPENAI_API_KEY: 'sk-openai', TRANSCRIPTION_OPENAI_MODEL: 'gpt-transcribe' });
+  const forms: FormData[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    forms.push(init.body as FormData);
+    return Response.json({ text: 'Hallo', languages: [{ code: 'de' }] });
+  });
+  assert.deepEqual(await transcribe(clip), { text: 'Hallo', segments: [], language: 'de', model: 'gpt-transcribe', duration_s: 0 });
+  assert.equal(forms[0]!.get('response_format'), 'json');
+  assert.equal(forms[0]!.has('timestamp_granularities[]'), false, 'only whisper-1 takes it');
+});
+
 test('a keyless self-hosted endpoint is called without an Authorization header', async (t) => {
   const clip = await withClip(t, { TRANSCRIPTION_OPENAI_BASE_URL: 'http://whisper.internal:8000/v1' });
   const calls = captureFetch(t);
@@ -153,4 +165,33 @@ test('the stored format follows the type the browser gave; anything unknown is k
   assert.equal(clipFormatOfFile('1b.mp4'), 'mp4');
   assert.equal(clipFormatOfFile('1b.webm'), 'webm');
   assert.equal(clipFormatOfFile('1b.constructor'), 'webm');
+});
+
+test('the day OpenAI ends whisper-1, the default goes on with its successor by itself', async (t) => {
+  // Last in the process of this file: from then on whisper-1 is not asked again.
+  const clip = await withClip(t, { TRANSCRIPTION_OPENAI_BASE_URL: 'http://whisper.internal:8000/v1', OPENAI_API_KEY: 'sk-openai' });
+  const asked: string[] = [];
+  let refusal: { status: number; code: string } = { status: 404, code: 'model_not_found' };
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const model = String((init.body as FormData).get('model'));
+    asked.push(model);
+    return model === 'whisper-1' ? Response.json({ error: { code: refusal.code } }, { status: refusal.status }) : Response.json({ text: 'Hello' });
+  });
+  const askedFor = async () => { asked.length = 0; await transcribe(clip).catch(() => undefined); return asked.join(); };
+
+  assert.equal(await askedFor(), 'whisper-1', 'another service answers for its own models');
+  env.TRANSCRIPTION_OPENAI_BASE_URL = '';
+  for (refusal of [{ status: 401, code: 'invalid_api_key' }, { status: 429, code: 'insufficient_quota' }, { status: 400, code: 'invalid_file' }, { status: 500, code: '' }]) {
+    assert.equal(await askedFor(), 'whisper-1', `${refusal.status} is no word on the model`);
+  }
+  env.TRANSCRIPTION_OPENAI_MODEL = 'whisper-1';
+  refusal = { status: 404, code: 'model_not_found' };
+  assert.equal(await askedFor(), 'whisper-1', 'a model somebody chose is never replaced');
+  env.TRANSCRIPTION_OPENAI_MODEL = '';
+  refusal = { status: 404, code: '' };
+  for (const time of ['once', 'again']) assert.equal(await askedFor(), 'whisper-1,gpt-transcribe', `a 404 without a word on the model, ${time}`);
+  refusal = { status: 403, code: 'model_not_found' };
+  assert.equal(await askedFor(), 'whisper-1,gpt-transcribe');
+  assert.equal((await transcribe(clip)).text, 'Hello');
+  assert.equal(await askedFor(), 'gpt-transcribe', 'and is not asked for the old one each time');
 });

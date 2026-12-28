@@ -6,8 +6,11 @@ export const isSignedInStill = (session: string | null): boolean =>
 
 /** Asks later whether the session of now still goes on. A renewal goes on with it. */
 export function sessionHeld(): () => boolean {
-  const session = api.getAccessToken() ?? readStoredRefreshToken();
-  return () => !hasStoredSessionChanged(session);
+  const here = api.getAccessToken();
+  const session = here ?? readStoredRefreshToken();
+  // This page's own token too: a browser that refuses storage has only that one.
+  const onThisPage = () => !here || here === api.getAccessToken() || isSameWebSession(here, api.getAccessToken());
+  return () => onThisPage() && !hasStoredSessionChanged(session);
 }
 
 /**

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { fetchProtectedFile, fetchProtectedPicture, forgetShownPicture, rememberShownPicture } from '@/lib/protected-file';
+import { sessionHeld } from '@/lib/session-writer';
 
 export type ProtectedFileDescriptor = {
   id: string;
@@ -133,8 +134,11 @@ export function ProtectedDownload({
     if (loading) return;
     setLoading(true);
     setError(null);
+    const held = sessionHeld();
     try {
       const blob = await fetchProtectedFile(file.id);
+      // Not for the next person who signs in here.
+      if (!held()) return;
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = objectUrl;

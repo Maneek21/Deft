@@ -380,6 +380,35 @@ test('inactive employees fail closed before direct action persistence', async ()
   await client.query('UPDATE agent_employees SET is_active = true WHERE id = $1', [employeeId]);
 });
 
+test('a task keeps its link to a message only if the person can open it', async () => {
+  const [room, ownerRoom] = [randomUUID(), randomUUID()];
+  const [open, closed, asked] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, member] of [[room, employeeUserId], [ownerRoom, ownerId]]) {
+    await client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $1, 'private', $3)", [id, orgId, ownerId]);
+    await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, member]);
+  }
+  for (const [id, space] of [[open, room], [closed, ownerRoom], [asked, ownerRoom]]) {
+    await client.query("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please')", [id, orgId, space, ownerId]);
+  }
+  const link = async (source_message_id: string, messageId?: string) => {
+    const made = await executeActionDirect('create_task', { title: 'With a link', resolved_project_id: allowedProjectId, source_message_id },
+      orgId, employeeUserId, null, 'auto', { agentEmployeeId: employeeId, source: 'runner', ...(messageId ? { messageId } : {}) });
+    assert.equal(made.success, true, made.error);
+    return (await client.query('SELECT source_message_id FROM tasks WHERE id = $1', [made.result.task_id])).rows[0].source_message_id;
+  };
+  try {
+    assert.equal(await link(open), open);
+    assert.equal(await link(closed), null, 'a room they are not in');
+    assert.equal(await link(randomUUID()), null, 'no such message');
+    assert.equal(await link(asked, asked), asked, 'the message it was asked in');
+  } finally {
+    await client.query('UPDATE tasks SET source_message_id = NULL WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM messages WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[room, ownerRoom]]);
+    await client.query('DELETE FROM spaces WHERE org_id = $1', [orgId]);
+  }
+});
+
 test('null and empty project scopes remain backward-compatible and unrestricted', async () => {
   for (const unrestrictedValue of [null, []] as const) {
     await client.query('UPDATE agent_employees SET project_ids = $2 WHERE id = $1', [

@@ -1,8 +1,9 @@
-import { employeeOwnerSql } from './agent-owner-rule.js';
+import { notSomebodyElsesAgentSql } from './agent-owner-rule.js';
+import { agentUsageShownSql } from './agent-diagnostics.js';
+import { AGENT_TOOL_REFUSED } from './lookup-refusal.js';
 import { cutText } from './plain-text.js';
 import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
-import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
@@ -55,7 +56,7 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, asc, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
@@ -104,6 +105,7 @@ import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
 import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { finishedDaysAsked, workloadByPerson, workloadDays } from './team-workload.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
+import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
@@ -264,7 +266,7 @@ async function executeToolCallFor(
   embeddingFor = startContextEmbedding,
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
-  if (policyError) return { result: { error: policyError }, citations: [] };
+  if (policyError) return { result: { error: policyError, code: AGENT_TOOL_REFUSED }, citations: [] };
 
   // A document tool's response, held to the conversation's readers before the
   // model sees it (lib/document-audience.ts): what not every reader can open
@@ -378,7 +380,7 @@ async function executeToolCallFor(
   const peopleGraphRefusal = async (): Promise<{ result: any; citations: Citation[] } | null> => {
     const access = await employeeProjectAccess();
     if (access && (!access.resolved || !access.unrestricted)) {
-      return { result: { error: 'The People Graph is unavailable for project-scoped employees' }, citations: [] };
+      return { result: { error: 'The People Graph is unavailable for project-scoped employees', code: AGENT_TOOL_REFUSED }, citations: [] };
     }
     return null;
   };
@@ -433,7 +435,7 @@ async function executeToolCallFor(
       .limit(1);
     if (emp && emp.daily_action_count >= emp.max_daily_actions) {
       return {
-        result: { error: `Daily action limit reached (${emp.daily_action_count}/${emp.max_daily_actions}). Please ask an admin to increase the limit or wait until tomorrow.` },
+        result: { error: `Daily action limit reached (${emp.daily_action_count}/${emp.max_daily_actions}). Please ask an admin to increase the limit or wait until tomorrow.`, code: AGENT_TOOL_REFUSED },
         citations: [],
       };
     }
@@ -469,7 +471,7 @@ async function executeToolCallFor(
     };
     const preflight = await capabilityService.preflight(invocationRequest);
     if (preflight.status !== 'resolved') {
-      return { result: preflight.legacy_output, citations: [] };
+      return { result: { ...preflight.legacy_output, code: 'MCP_TOOL_UNAVAILABLE' }, citations: [] };
     }
     // 2. Live classification of this exact tool on the resolved provider
     //    instance. Discovery failure or absence is not a read.
@@ -969,7 +971,7 @@ async function executeToolCallFor(
         eq(events.event_type, 'calendar_event'),
         // An agent that reads for a person shows them only what is on their own calendar as well.
         liveHumanCalendarEventCondition(orgId, _userId),
-        ...(agentEmployeeId ? [liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)] : []),
+        ...(agentEmployeeId && !await answersAsDefty(orgId, agentEmployeeId) ? [liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)] : []),
       ];
 
       if (params.query) {
@@ -990,7 +992,8 @@ async function executeToolCallFor(
       if ((await peopleViewer(orgId, _userId)).guest) {
         return { result: { error: "Pull requests are shown to the workspace's members.", code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
       }
-      const conditions: any[] = [eq(events.source, 'github'), eq(events.org_id, orgId)];
+      // As every connected source: shown to the person who connected it.
+      const conditions: any[] = [eq(events.source, 'github'), eq(events.org_id, orgId), eq(events.user_id, _userId)];
       if (params.state === 'open') conditions.push(eq(events.event_type, 'pr_opened'));
       if (params.state === 'merged') conditions.push(eq(events.event_type, 'pr_merged'));
       if (params.state === 'closed') conditions.push(eq(events.event_type, 'pr_closed'));
@@ -2201,7 +2204,7 @@ async function executeToolCallFor(
       const access = await employeeProjectAccess();
       if (access && (!access.resolved || !access.unrestricted)) {
         return {
-          result: { error: 'Workload balance is unavailable for project-scoped employees' },
+          result: { error: 'Workload balance is unavailable for project-scoped employees', code: AGENT_TOOL_REFUSED },
           citations: [],
         };
       }
@@ -2214,7 +2217,7 @@ async function executeToolCallFor(
       const canPrep = await isManager(_userId, orgId);
       if (!canPrep) {
         return {
-          result: { error: 'Manager role required. Only org owners and admins can generate 1:1 preps.' },
+          result: { error: 'Manager role required. Only org owners and admins can generate 1:1 preps.', code: AGENT_TOOL_REFUSED },
           citations: [],
         };
       }
@@ -2222,7 +2225,7 @@ async function executeToolCallFor(
       const access = await employeeProjectAccess();
       if (access && (!access.resolved || !access.unrestricted)) {
         return {
-          result: { error: '1:1 prep is unavailable for project-scoped employees' },
+          result: { error: '1:1 prep is unavailable for project-scoped employees', code: AGENT_TOOL_REFUSED },
           citations: [],
         };
       }
@@ -2375,7 +2378,7 @@ async function executeToolCallFor(
       const canView = await isManager(_userId, orgId);
       if (!canView) {
         return {
-          result: { error: 'Manager role required. Only org owners and admins can view burnout risk data.' },
+          result: { error: 'Manager role required. Only org owners and admins can view burnout risk data.', code: AGENT_TOOL_REFUSED },
           citations: [],
         };
       }
@@ -2617,14 +2620,15 @@ async function executeToolCallFor(
           is_byoa: agentEmployees.is_byoa,
           created_at: agentEmployees.created_at,
           updated_at: agentEmployees.updated_at,
+          usage_shown: agentUsageShownSql(orgId, _userId, agentEmployeeId),
         })
         .from(agentEmployees)
         .where(and(
           eq(agentEmployees.org_id, orgId),
+          or(eq(agentEmployees.is_deleted, false), canonicalDeftyEmployeeCondition()),
           status_filter === 'active' ? eq(agentEmployees.is_active, true)
             : status_filter === 'paused' ? eq(agentEmployees.is_active, false) : undefined,
-          // Somebody else's own Claude or Codex is not listed here.
-          sql`(NOT ${personalAgentRowSql} OR ${employeeOwnerSql(orgId)} = ${_userId})`,
+          notSomebodyElsesAgentSql(orgId, _userId),
         ))
         .orderBy(desc(agentEmployees.created_at));
 
@@ -2637,8 +2641,7 @@ async function executeToolCallFor(
             slug: e.slug,
             role: e.role,
             status: e.is_active ? 'active' : 'paused',
-            trust_level: e.trust_level,
-            daily_actions: `${e.daily_action_count}/${e.max_daily_actions}`,
+            ...(e.usage_shown && { trust_level: e.trust_level, daily_actions: `${e.daily_action_count}/${e.max_daily_actions}` }),
             is_byoa: e.is_byoa,
             created_at: e.created_at,
             updated_at: e.updated_at,
@@ -2743,10 +2746,13 @@ async function executeToolCallFor(
           daily_action_count: currentDailyUsage.daily_action_count,
           max_daily_actions: agentEmployees.max_daily_actions,
           is_byoa: agentEmployees.is_byoa,
+          usage_shown: agentUsageShownSql(orgId, _userId, agentEmployeeId),
         })
         .from(agentEmployees)
-        .where(eq(agentEmployees.org_id, orgId))
-        .orderBy(desc(currentDailyUsage.daily_action_count));
+        .where(and(eq(agentEmployees.org_id, orgId), or(eq(agentEmployees.is_deleted, false), canonicalDeftyEmployeeCondition()), notSomebodyElsesAgentSql(orgId, _userId)))
+        .orderBy(asc(agentEmployees.name));
+      const used = (e: typeof employees[number]) => (e.usage_shown ? e.daily_action_count : 0);
+      employees.sort((a, b) => used(b) - used(a));
 
       return {
         result: {
@@ -2755,13 +2761,12 @@ async function executeToolCallFor(
             name: e.name,
             role: e.role,
             is_active: e.is_active,
-            daily_actions_used: e.daily_action_count,
-            daily_actions_limit: e.max_daily_actions,
+            ...(e.usage_shown && { daily_actions_used: e.daily_action_count, daily_actions_limit: e.max_daily_actions }),
             is_byoa: e.is_byoa,
           })),
           total_employees: employees.length,
           total_active: employees.filter((e) => e.is_active).length,
-          total_daily_actions_used: employees.reduce((sum, e) => sum + e.daily_action_count, 0),
+          total_daily_actions_used: employees.reduce((sum, e) => sum + used(e), 0),
         },
         citations: [],
       };

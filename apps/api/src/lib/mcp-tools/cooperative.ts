@@ -28,7 +28,7 @@
  * self-hosted surface consistent with the native agent's action log.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
@@ -51,7 +51,7 @@ import { canReadTask } from './attachments.js';
 import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
-import { askedInValues } from './request-space.js';
+import { askedInValues, unansweredActionSql } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
@@ -70,6 +70,8 @@ import {
   ownNamedEventActionOrUnboundWorkSql,
   renewUnifiedWorkLease,
   resolveOwnNamedChannelEvent,
+  triggerOfferedSql,
+  waitingWorkOrder,
 } from '../agent-work-lease.js';
 import { ownEventWorkItemForUnread } from './documents.js';
 
@@ -610,6 +612,8 @@ export async function pollPendingWork(
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),
     workForRoomSql(ctx),
+    triggerOfferedSql(),
+    unansweredActionSql(ownEvent?.id),
   );
 
   const leaseExclusionConditions = [
@@ -659,7 +663,7 @@ export async function pollPendingWork(
     .where(pendingQueryWhere)
     .orderBy(
       ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
-      desc(agentActions.created_at),
+      ...waitingWorkOrder,
     )
     .limit(fetchLimit);
 

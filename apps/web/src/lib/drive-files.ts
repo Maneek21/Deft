@@ -5,6 +5,7 @@
 // move into a "+ New" menu later without changes.
 
 import { api, sendFile } from './api';
+import { sessionHeld } from './session-writer';
 
 export const DRIVE_FILES_CAPABILITIES_KEY = '/api/drive-files/capabilities';
 export const driveFilesKey = (driveId: string) => `/api/drive-files?drive_id=${encodeURIComponent(driveId)}`;
@@ -241,7 +242,10 @@ export async function fetchDriveFileBlob(fileId: string, type: string, versionId
 
 /** Downloads a version under `name`: always as application/octet-stream, so the browser saves it and never shows it here. */
 export async function downloadDriveFile(fileId: string, name: string, versionId?: string | null): Promise<void> {
-  saveBlob(await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId), name);
+  const held = sessionHeld();
+  const file = await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId);
+  // Not for the next person who signs in here.
+  if (held()) saveBlob(file, name);
 }
 
 /** Said after a restore or a move that made the file's links work again (`links_work_again` in the API's answer). */

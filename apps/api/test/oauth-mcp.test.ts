@@ -654,6 +654,15 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     attention.assigned_tasks.some((task: any) => task.id === TASK_ID),
     'attention_digest should surface assigned open tasks',
   );
+  for (const gone of ['is_deleted', 'is_archived']) {
+    await withClient((client) => client.query(`UPDATE projects SET ${gone} = true WHERE id = $1`, [PROJECT_ID]));
+    try {
+      const again = (await (await jsonPost('/api/mcp/v1', { jsonrpc: '2.0', id: 283, method: 'tools/call', params: { name: 'attention_digest', arguments: { limit: 10 } } }, token.access_token)).json()) as any;
+      assert.equal(JSON.parse(again.result.content[0].text).assigned_tasks.some((task: any) => task.id === TASK_ID), false, gone);
+    } finally {
+      await withClient((client) => client.query(`UPDATE projects SET ${gone} = false WHERE id = $1`, [PROJECT_ID]));
+    }
+  }
 
   const recentMessagesRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
