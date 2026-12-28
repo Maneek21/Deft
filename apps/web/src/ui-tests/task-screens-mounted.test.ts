@@ -1298,8 +1298,12 @@ for (const retry of [false, true]) {
       // Not where the first click was: two clicks there this soon are a double click, which selects the word.
       await words.click({ position: { x: 60, y: 12 } });
       for (const key of keys) await page.keyboard.press(key);
-      // The browser tells the editor of a moved cursor a moment after the key, later than this can type.
-      await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      // The browser tells the editor of a moved cursor a moment after the key, on a slow machine later than this can type.
+      await page.waitForFunction(() => {
+        const { focusNode, focusOffset, isCollapsed } = document.getSelection()!;
+        const { state, view } = (document.activeElement as any).editor;
+        return isCollapsed ? state.selection.empty && view.posAtDOM(focusNode, focusOffset) === state.selection.head : !state.selection.empty;
+      });
       await page.keyboard.type(type);
       await letGo(page);
       await send.waitFor();

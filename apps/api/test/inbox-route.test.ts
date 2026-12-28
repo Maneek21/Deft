@@ -176,14 +176,23 @@ test('GET /api/inbox surfaces DM unread', async () => {
     space_id: dmSpaceId,
     user_id: dmPartnerId,
     content: 'hello there',
+    created_at: new Date('2026-10-22T10:05:00.000Z'),
   }).returning();
   createdMessageIds.push(m.id);
 
   const res = await app.request('/api/inbox');
-  const body = await res.json() as { items: { kind: string; id: string; dm?: { space_id: string } }[] };
+  const body = await res.json() as { unread_count: number; items: { kind: string; id: string; created_at: string; dm?: { space_id: string } }[] };
   const dm = body.items.find((it) => it.kind === 'dm_unread' && it.dm?.space_id === dmSpaceId);
   assert.ok(dm, 'DM unread should appear');
   assert.equal(dm.id, `dm:${dmSpaceId}`);
+  assert.equal(dm.created_at, '2026-10-22T10:05:00.000Z', 'the time of its last message');
+
+  // It is on the page its time belongs to, and counted on each.
+  const before = async (cursor: string) => (await app.request(`/api/inbox?cursor=${cursor}`)).json() as Promise<typeof body>;
+  const [later, earlier] = [await before('2026-10-22T10:05:01.000Z'), await before('2026-10-22T10:05:00.000Z')];
+  assert.equal(later.items.some((it) => it.id === dm.id), true);
+  assert.equal(earlier.items.some((it) => it.id === dm.id), false);
+  assert.equal(earlier.unread_count, body.unread_count);
 });
 
 test('GET /api/inbox surfaces pending approvals', async () => {
