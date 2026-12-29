@@ -29,7 +29,7 @@ This is a core release with no Hermes compatibility claim.
 - **A guest who sees a project only through their tasks sees its name, its key and those tasks, without its description.** A guest who leads the project still reads it. It is the same in lists and in a connected AI app. For owners, admins, members and agents nothing changes.
 - **What a connected agent asks for is shown to the member who asked and to whoever decides.** Owners and admins read it when they can open what it is about. For others in the room it is at most a line that there was a request. Once a single task, a message in a room or a Knowledge page was made or changed, they can read it when they can open that. The same goes for a guest who asked. Requests of a personal agent stay with its owner, as before.
 - **After a yes or no to a connected agent, the line in the room says what kind of thing it was,** for example "Created the task". The card has the details, for those who may read them. A direct chat with the agent names it as before. Lines that are already there stay as they are.
-- **Defty looks at who is in the conversation once more when it saves its answer.** If somebody has joined or has become a guest, or an agent in the room was given fewer projects, it says that it couldn't answer and asks to be asked again. If the person who asked has left, there is no answer.
+- **Defty looks at who is in the conversation once more when it saves its answer.** If somebody new can read it, somebody has become a guest, or an agent in a private room was given fewer projects, Defty may ask you to try again. If the person who asked has left, there is no answer.
 
 ### Off until somebody uses it
 
@@ -55,8 +55,8 @@ This is a core release with no Hermes compatibility claim.
 
 - **One app whose file can't be read no longer empties the whole list of apps.** The others open as usual. Owners and admins read which app it is, and that its records are kept. A record or an exported list that links to it says "Not available" for that link and shows everything else.
 - **After you approve an import of several records, the page says that it is done.** It said "did not complete" until you opened it again, although all records were there.
-- **A task card keeps its project when the project is renamed while the card waits.** When Deft can't tell which project a card means, it makes no task, and the agent is asked to propose it again.
-- **A card for a new Knowledge entry remembers the space it was made for.** If Deft can't find that same space when you approve, nothing is saved, and the request has to be made again.
+- **A task card keeps its project when the project is renamed while the card waits.** When Deft can't tell which project a card means, it makes no task. Ask the agent to propose it again with its project.
+- **Cards for new Knowledge entries remember their space, if they are made from this version on.** If Deft can't find that same space when you approve, nothing is saved. On older cards, check the space yourself.
 - **Background refresh also works for older connections of an app,** which the server skipped before.
 - Where private questions about the records of a connected app are switched on, the Defty that comes with a new workspace answers them too.
 - **Settings → Apps** no longer says "Some apps did not load" on a server where apps from your own server are turned off.
