@@ -145,6 +145,7 @@ export async function reconcileAgentChannelRuntimeAttempt(params: {
       .innerJoin(moduleInstallations, and(
         eq(moduleInstallations.org_id, moduleMutationReceipts.org_id),
         eq(moduleInstallations.id, moduleMutationReceipts.installation_id),
+        eq(moduleInstallations.is_deleted, false),
       ))
       .innerJoin(moduleRecords, and(
         eq(moduleRecords.org_id, moduleMutationReceipts.org_id),

@@ -10,6 +10,7 @@ import {
   gt,
   inArray,
   ne,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -183,6 +184,8 @@ export type BundledModuleView = {
   installed: boolean;
   installed_version?: string;
   update_available: boolean;
+  /** For owners and admins: the deleted installation of this app that can still be brought back. */
+  recently_deleted?: { id: string };
 };
 
 export type ModuleRecordPage = {
@@ -325,6 +328,13 @@ export async function assertAgentModuleMutationPolicyWithExecutor(
   return { trustLevel: employee.trust_level as 'conservative' | 'standard' | 'autonomous' };
 }
 
+/** What an app is called where its stored file is not checked: the name in it when that can be shown and typed, else the slug. */
+export function storedModuleName(manifest: unknown, slug: string): string {
+  const name = manifest && typeof manifest === 'object' ? (manifest as Record<string, unknown>).name : undefined;
+  const text = typeof name === 'string' ? name.trim() : '';
+  return text && text.length <= 200 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? text : slug;
+}
+
 function installationJoinCondition() {
   return and(
     eq(moduleVersions.org_id, moduleInstallations.org_id),
@@ -394,7 +404,7 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
         eq(moduleInstallations.id, moduleRecords.installation_id),
       ))
       .innerJoin(moduleVersions, installationJoinCondition())
-      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId), eq(moduleInstallations.is_deleted, false)))
       .orderBy(asc(moduleRecords.id))
       .limit(batchSize);
     if (rows.length === 0) return updated;
@@ -740,7 +750,7 @@ export async function insertAudit(
   });
 }
 
-function emitModuleChange(orgId: string, payload: Record<string, unknown>): void {
+export function emitModuleChange(orgId: string, payload: Record<string, unknown>): void {
   getIO()?.to(`org-members:${orgId}`).emit('module:changed', payload);
 }
 
@@ -1467,7 +1477,7 @@ export async function expirePendingModuleActions(
   executor: DbExecutor,
   orgId: string,
   installation: InstallationRow,
-  cause: 'app_disabled' | 'agent_writes_revoked',
+  cause: 'app_disabled' | 'app_deleted' | 'agent_writes_revoked',
 ): Promise<Array<{
   id: string;
   action: string;
@@ -1509,18 +1519,32 @@ export async function expirePendingModuleActions(
         'module_record_update',
         'module_record_archive',
         APP_REMINDER_ACTION,
+        // A link between a record and a task waits only while it is pending: an approved one is ended by whoever carries it out.
+        ...(cause === 'agent_writes_revoked' ? [] : ['module_record_task_link', 'module_record_task_unlink']),
       ]),
+      or(
+        eq(agentActions.approval_status, 'pending'),
+        notInArray(agentActions.action, ['module_record_task_link', 'module_record_task_unlink']),
+      ),
     ));
   if (pending.length === 0) return [];
 
-  const reason = cause === 'app_disabled'
+  const reason = cause === 'app_deleted' ? 'The app was deleted before this action was reviewed'
+    : cause === 'app_disabled'
     ? 'The app was turned off before this action was reviewed'
     : 'Write access to this app was turned off before this action was reviewed';
+  const { endedModuleProposalParams, isModuleTaskLinkWriteAction } = await import('./agent-actions.js');
+  const targetRecordId = (action: { action: string; params: unknown }): string | null => {
+    const params = action.params as Record<string, unknown>;
+    if (!isModuleTaskLinkWriteAction(action.action)) return typeof params.record_id === 'string' ? params.record_id : null;
+    try {
+      return parseModuleRecordResourceId(params.resource_id as string);
+    } catch {
+      return null;
+    }
+  };
   const targetRecordIds = pending
-    .map((action) => {
-      const params = action.params as Record<string, unknown>;
-      return typeof params.record_id === 'string' ? params.record_id : null;
-    })
+    .map(targetRecordId)
     .filter((id): id is string => id !== null);
   const ownedRecordIds = targetRecordIds.length > 0
     ? new Set((await executor
@@ -1548,25 +1572,24 @@ export async function expirePendingModuleActions(
   const { hasHumanMcpBulkProvenance } = await import('./module-record-bulk-create.js');
   for (const action of pending) {
     const params = action.params as Record<string, unknown>;
+    const recordId = targetRecordId(action);
     const belongsToInstallation = action.action === 'module_record_create'
       || action.action === 'module_record_bulk_create'
       || action.action === APP_REMINDER_ACTION
       ? params.module_id === installation.module_id
-      : typeof params.record_id === 'string' && ownedRecordIds.has(params.record_id);
+      : recordId !== null && ownedRecordIds.has(recordId);
     if (!belongsToInstallation) continue;
     const proposedByPerson = hasHumanMcpBulkProvenance(action);
     if (cause === 'agent_writes_revoked' && proposedByPerson) continue;
 
     // A batch keeps the digest of its key, the action it retries and whose import it was, so the same call hears how
-    // it ended. What else is kept of it is said below.
-    const endedBatch = action.action === 'module_record_bulk_create'
-      ? (await import('./agent-actions.js')).endedModuleProposalParams({ ...action, org_id: orgId })
-      : null;
+    // it ended, and so does a link to a task. What else is kept of a batch is said below.
+    const ended = endedModuleProposalParams({ ...action, org_id: orgId });
     // A reminder's proposal holds no record values: it stays as it was shown.
     const terminalParams: Record<string, unknown> = action.action === APP_REMINDER_ACTION ? { ...params }
       : action.action === 'module_record_bulk_create'
       ? {
-        ...endedBatch,
+        ...ended,
         module_id: params.module_id,
         module_name: params.module_name,
         collection_key: params.collection_key,
@@ -1581,7 +1604,7 @@ export async function expirePendingModuleActions(
             return data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [];
           }))].sort()
           : params.changed_fields,
-        // One whose rows are gone already keeps the digest that endedBatch kept.
+        // One whose rows are gone already keeps the digest that `ended` kept.
         ...(Array.isArray(params.rows) && params.rows.length > 0 ? { input_digest: `sha256:${createHash('sha256').update(JSON.stringify(stableValue({
           module_id: params.module_id,
           collection_key: params.collection_key,
@@ -1589,8 +1612,8 @@ export async function expirePendingModuleActions(
           rows: params.rows,
         }))).digest('hex')}` } : {}),
       }
-      : sanitizeModuleActionParamsForHistory(action.action, params);
-    if (action.action !== 'module_record_bulk_create' && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {
+      : ended ?? sanitizeModuleActionParamsForHistory(action.action, params);
+    if (!ended && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
           orgId,
@@ -1679,7 +1702,7 @@ export async function expirePendingModuleActions(
         eq(agentActions.org_id, orgId),
         or(
           eq(agentActions.approval_status, 'pending'),
-          and(
+          isModuleTaskLinkWriteAction(action.action) ? undefined : and(
             eq(agentActions.approval_status, 'approved'),
             sql`${agentActions.executed_at} IS NULL`,
           ),
@@ -1895,8 +1918,13 @@ export async function listBundledModuleViews(actorValue: ModuleActor): Promise<B
       eq(moduleInstallations.is_deleted, false),
     ));
   const installedById = new Map(installed.map((row) => [row.module_id, row]));
+  const deleted = !isAdmin(actor) ? [] : await db
+    .select({ id: moduleInstallations.id, module_id: moduleInstallations.module_id, slug: moduleInstallations.slug })
+    .from(moduleInstallations)
+    .where(and(eq(moduleInstallations.org_id, actor.org_id), eq(moduleInstallations.is_deleted, true)));
   return listBundledModules().map((manifest) => {
     const current = installedById.get(manifest.id);
+    const recentlyDeleted = deleted.find((row) => row.module_id === manifest.id || row.slug === manifest.slug);
     return {
       slug: manifest.slug,
       module_id: manifest.id,
@@ -1908,6 +1936,7 @@ export async function listBundledModuleViews(actorValue: ModuleActor): Promise<B
       ...(current ? { installed_version: current.version } : {}),
       update_available: current?.source === 'bundled'
         && compareSemver(current.version, manifest.version) < 0,
+      ...(recentlyDeleted ? { recently_deleted: { id: recentlyDeleted.id } } : {}),
     };
   });
 }
@@ -2181,14 +2210,24 @@ export async function installModuleFromManifestWithExecutor(
     await assertCurrentModuleManagerWithExecutor(executor, actor);
     await acquireModuleInstallLocks(executor, actor.org_id, manifest.id, manifest.slug);
     const [existing] = await executor
-      .select({ id: moduleInstallations.id })
+      .select({ id: moduleInstallations.id, slug: moduleInstallations.slug, is_deleted: moduleInstallations.is_deleted, manifest: moduleVersions.manifest })
       .from(moduleInstallations)
+      .leftJoin(moduleVersions, installationJoinCondition())
       .where(and(
         eq(moduleInstallations.org_id, actor.org_id),
         or(eq(moduleInstallations.module_id, manifest.id), eq(moduleInstallations.slug, manifest.slug)),
-        eq(moduleInstallations.is_deleted, false),
       ))
+      .orderBy(asc(moduleInstallations.is_deleted))
       .limit(1);
+    if (existing?.is_deleted) {
+      const name = storedModuleName(existing.manifest, existing.slug);
+      throw new ModuleError(
+        `"${name}" has the same id or slug and was deleted recently. Bring it back in Settings > Apps > Recently deleted.`,
+        'MODULE_RECENTLY_DELETED',
+        409,
+        { id: existing.id, name },
+      );
+    }
     if (existing) {
       throw new ModuleError('An app with this id or slug is already installed', 'MODULE_ALREADY_INSTALLED', 409);
     }
