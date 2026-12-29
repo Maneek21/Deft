@@ -3363,6 +3363,36 @@ test('the last row or column takes the table with it, and its bar, and the text 
   }
 });
 
+test('the bar of a table inside a table stands at the one its buttons work in, and the other one stays', async () => {
+  const browser = await launch();
+  try {
+    const words = (text: string): Made => ({ type: 'paragraph', content: [text] });
+    const table = (...rows: Made[][][]): Made => ({ type: 'table', content: rows.map((cells) => ({ type: 'tableRow', content: cells.map((content) => ({ type: 'tableCell', content })) })) });
+    const column = table([[words('In 1')]], [[words('In 2')]]);
+    for (const [name, inner] of [['Delete column', column], ['Delete row', table([[words('In 1')], [words('In 2')]])], ['Delete table', column]] as const) {
+      const doc = new Y.Doc();
+      doc.getXmlFragment('default').insert(0, [words('Before'), table([[words('A1')], [words('B1'), inner]], [[words('A2')], [words('B2')]]), words('After')].map(yElement));
+      const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'After' });
+      const left = () => JSON.stringify(yDocToJson(doc)).match(/"text":"[^"]*"/g)!.map((text) => text.slice(8, -1)).join();
+      await tab.getByText('A1', { exact: true }).click();
+      await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+      // All of the next cell is chosen: from its words to the end of the table in it.
+      await tab.keyboard.press('Tab');
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      await tab.waitForFunction(() => {
+        const [at, box] = [document.querySelector('.ProseMirror td table')!, document.querySelector('[role="toolbar"][aria-label="Table"]')!].map((el) => el.getBoundingClientRect());
+        return Math.abs(box!.top - at!.bottom - 6) < 2 && Math.abs(box!.left - at!.left) < 2;
+      }, undefined, { timeout: 3_000 });
+      await bar.getByRole('button', { name, exact: true }).click();
+      await eventually(() => left() === 'Before,A1,B1,A2,B2,After', name, 3_000).catch(() => assert.equal(left(), 'Before,A1,B1,A2,B2,After', name));
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a toggle opens and closes in the read-only copy and for a reader, and changes nothing', async () => {
   const browser = await launch();
   try {
