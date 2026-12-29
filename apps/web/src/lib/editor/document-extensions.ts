@@ -22,7 +22,9 @@
 //   read-only.
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
+import { Fragment, type Node as PmNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { CellSelection, TableMap } from '@tiptap/pm/tables';
 import type { EditorView } from '@tiptap/pm/view';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
@@ -31,6 +33,7 @@ import Collaboration, { isChangeOrigin } from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { checkTextSizes } from '@deft/doc-schema/live-text';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
 import { WordPaste } from './word-paste';
@@ -135,7 +138,7 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  * person's change or a moved cursor, that would be saved as an edit by someone who only reads. So what `extension`
  * appends to a document is kept only after a change this person made.
  */
-function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
+function onlyAfterOwnChange(extension: AnyExtension, isLive = true): AnyExtension {
   return (extension as Extension).extend({
     addProseMirrorPlugins() {
       return (this.parent?.() ?? []).map((plugin) => {
@@ -144,13 +147,28 @@ function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
         return new Plugin({
           ...plugin.spec,
           appendTransaction(transactions, oldState, newState) {
-            const added = append.call(this, transactions, oldState, newState);
-            return added?.docChanged && !transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr)) ? null : added;
+            const own = isLive && transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr));
+            // Before the library's own repair, which may put a missing cell first in its row.
+            const even = own && extension.name === 'table' ? missingCells(newState, new Set(oldState.doc.content.content)) : null;
+            if (even) return even;
+            // After somebody else's change it sees none: to look for a table's missing cells takes long in an odd one.
+            const added = append.call(this, transactions, own ? inPlace(oldState, newState) : newState, newState);
+            return added?.docChanged && !own ? null : added;
           },
         });
       });
     },
   });
+}
+
+/**
+ * `before`, with its unchanged blocks where `state` has them. The table library compares by place, and takes a block that
+ * moved by more than two for a changed one.
+ */
+function inPlace(before: EditorState, state: EditorState): EditorState {
+  const kept = new Set(before.doc.content.content);
+  const blocks = state.doc.content.content.map((block) => (kept.has(block) ? block : block.copy(Fragment.empty)));
+  return Object.create(before, { doc: { value: state.doc.copy(Fragment.from(blocks)) } }) as EditorState;
 }
 
 /** StarterKit with its trailing line only after this person's own change (onlyAfterOwnChange). */
@@ -163,6 +181,50 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
 }
 
 /**
+ * Adds the cells that tables miss: the ones around the selection, or every one in a block that is not `kept`. Where one
+ * is missing, the library takes the whole first row for it. Each goes to the end of its row, so that every cell stays in
+ * its column.
+ */
+function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transaction | null {
+  const tr = state.tr;
+  const { from } = state.selection;
+  state.doc.nodesBetween(kept ? 0 : from, kept ? state.doc.content.size : from, (node, at, parent) => {
+    if (parent === state.doc && kept?.has(node)) return false;
+    const problems = (node.type.name === 'table' && TableMap.get(node).problems) || [];
+    // Cells that lie over each other are for the library to part: until then some place stays empty, however many are added.
+    if (kept && problems.some((problem) => problem.type === 'collision')) return true;
+    const missing = new Map(problems.flatMap((problem) => (problem.type === 'missing' ? [[problem.row, problem.n]] : [])));
+    if (missing.size > 0) node.forEach((row, offset, index) => {
+      const cell = missing.has(index) && (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
+      if (cell) tr.insert(tr.mapping.map(at + offset + row.nodeSize), new Array(missing.get(index)!).fill(cell));
+    });
+    return true;
+  });
+  return tr.docChanged ? tr : null;
+}
+export function addMissingCells(view: EditorView): boolean {
+  const added = view.editable ? missingCells(view.state) : null;
+  if (added) view.dispatch(added);
+  return false;
+}
+
+/**
+ * A table that onlyAfterOwnChange left uneven gets its missing cells before this person uses it: ahead of the keys that
+ * go from cell to cell, a paste, and a choice of cells. Not ahead of every key: Undo would take back only those cells.
+ */
+const EvenTableBeforeUse = Extension.create({
+  name: 'evenTableBeforeUse',
+  priority: 1200,
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      props: { handleKeyDown: (view, event) => /^(Tab|Arrow)/.test(event.key) && addMissingCells(view), handlePaste: addMissingCells },
+      appendTransaction: (transactions, _oldState, state) => (state.selection instanceof CellSelection && this.editor.isEditable
+        && !transactions.some(isChangeOrigin) ? missingCells(state) : null),
+    })];
+  },
+});
+
+/**
  * The document schema with the editor's own views: images through the
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
  * (TipTap's advice for Collaboration); a read-only copy never writes ids.
@@ -170,7 +232,8 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
 function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void, embedsAsLinks = false): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
     if (mode === 'live' && extension.name === 'starterKit') return quietTrailingLine(stripInheritedHeadingShortcuts(extension));
-    if (mode === 'live' && extension.name === 'table') return onlyAfterOwnChange(extension);
+    // Nobody changes a read-only copy.
+    if (extension.name === 'table') return onlyAfterOwnChange(extension, mode === 'live');
     if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
@@ -375,8 +438,11 @@ export function createDocumentExtensions(i: {
   /** An address of Figma, YouTube or Loom was pasted alone on an empty line. */
   onEmbedOffer?: (offer: EmbedOffer) => void;
 }): Extensions {
+  // Throws where the document is too large to be read, before the editor reads it (DocumentText says so).
+  checkTextSizes(i.ydoc.getXmlFragment('default'));
   return [
     ...documentViewExtensions('live', i.onPersonTagged),
+    EvenTableBeforeUse,
     WordPaste,
     Placeholder.configure({ placeholder: 'Type / for commands, [[ to link a document…' }),
     // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).

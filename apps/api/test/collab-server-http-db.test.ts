@@ -521,6 +521,20 @@ test('a SyncStep2 carrying 3 MB is refused', { skip: !url && SKIP }, async (t) =
   assert.ok(reader.text().length < 1_000, 'the 3 MB was never applied');
 });
 
+test('a look that documents don\'t have is refused, and the words stay as they are', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Looks' });
+  const editor = await open(t, doc, fx!.people.member);
+  const reader = await open(t, doc, fx!.people.member2);
+  editor.typeText('Some words');
+  await pollUntil(() => reader.text().includes('Some words'), 'the reader has the words');
+  const words = (ydoc: Y.Doc) => (ydoc.getXmlFragment('default').toArray() as Y.XmlElement[]).map((block) => block.get(0) as Y.XmlText | undefined).find((text) => text?.length)!;
+  words(editor.ydoc).format(0, 4, { bold: {} });
+  await pollUntil(() => words(reader.ydoc).toDelta().length === 2, 'one that they have arrives');
+  words(editor.ydoc).format(0, 4, { 'bold--AAAAAAAA': {} });
+  assert.equal((await editor.waitClosed()).code, 4413);
+  assert.deepEqual(words(reader.ydoc).toDelta()[0].attributes, { bold: {} });
+});
+
 test('a document over the cap still accepts deletions', { skip: !url && SKIP }, async (t) => {
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Over the cap', json: paragraphs(bigText(100_000)) });
   t.after(setCollabLimitsForTest({ docMaxBytes: 65_536 }));
@@ -1392,6 +1406,42 @@ test('a document whose final derivation fails unloads once its state is stored, 
   await pollUntil(async () => (await stored(doc)).content_text.includes('After the odd block'), 'derived once the odd block is gone', 10_000);
   fixer.destroy();
   await allUnloaded();
+});
+
+test('text that stands directly in a document gets a paragraph of its own, and what is no text goes: as it arrives, and as a stored document opens', { skip: !url && SKIP }, async (t) => {
+  const looseText = (words: string) => { const text = new Y.XmlText(); text.insert(0, words); return text; };
+  // Yjs lets a program put any value there.
+  const values = [7, null, 'x', true, { a: 1 }] as unknown as Y.XmlText[];
+  const blocks = (ydoc: Y.Doc) => ydoc.getXmlFragment('default').toArray().map((node) => (node instanceof Y.XmlElement ? node.nodeName : 'text'));
+  const lines = captureConsole(t);
+  // As it arrives.
+  const live = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Loose text, live' });
+  const writer = await open(t, live, fx!.people.member);
+  const reader = await open(t, live, fx!.people.admin);
+  writer.typeText('Before');
+  writer.ydoc.getXmlFragment('default').push([looseText('Written without a block'), ...values]);
+  (writer.ydoc.getXmlFragment('default').get(0) as Y.XmlElement).push(values);
+  await pollUntil(() => blocks(reader.ydoc).length > 1 && blocks(reader.ydoc).every((name) => name === 'paragraph'), 'the reader has it as a paragraph');
+  await pollUntil(() => blocks(writer.ydoc).every((name) => name === 'paragraph'), 'and so does the writer');
+  await pollUntil(async () => (await stored(live)).content_text.includes('Written without a block'), 'its text is stored', 10_000);
+  // Inside words that are there already.
+  const words = (ydoc: Y.Doc) => (ydoc.getXmlFragment('default').toArray() as Y.XmlElement[]).map((block) => block.get(0) as Y.XmlText | undefined).find((text) => text?.toString().startsWith('B'))!;
+  words(writer.ydoc).insertEmbed(3, { odd: 1 });
+  Y.Array.prototype.insert.call(words(writer.ydoc) as never, 1, [7, null]);
+  await pollUntil(() => words(writer.ydoc).length === 6 && words(reader.ydoc).length === 6, 'it goes at once, not with the next save', 1500);
+  assert.equal(words(reader.ydoc).toString(), 'Before');
+  // As a stored document opens.
+  const kept = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Loose text, stored' });
+  const odd = new Y.Doc();
+  appendParagraph(odd, 'Before');
+  odd.getXmlFragment('default').push([looseText('Stored without a block'), ...values]);
+  (odd.getXmlFragment('default').get(0) as Y.XmlElement).push(values);
+  await fx!.client.query('UPDATE documents SET ydoc_state = $2 WHERE id = $1', [kept, Buffer.from(Y.encodeStateAsUpdate(odd))]);
+  odd.destroy();
+  const opened = await open(t, kept, fx!.people.member);
+  assert.deepEqual(blocks(opened.ydoc), ['paragraph', 'paragraph'], 'nobody gets the text without a paragraph');
+  await pollUntil(async () => (await stored(kept)).content_text.includes('Stored without a block'), 'its text is stored', 10_000);
+  assert.equal(lines.filter((line) => line.includes('outside the schema')).length, 0);
 });
 
 test('an expired connection that sends nothing is closed at expiry', { skip: !url && SKIP }, async (t) => {

@@ -159,7 +159,7 @@ import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
-import { DOCUMENT_FRAGMENT, ensureBlockIds, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
+import { correctStrayContent, DOCUMENT_FRAGMENT, ensureBlockIds, getDocumentSchema, isTextItem, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
 import {
   countPopulatedCellsInYDoc,
   SheetValidationError,
@@ -497,6 +497,19 @@ function isOwnOrigin(origin: unknown): boolean {
   return origin === SYSTEM_ORIGIN || origin === WRITER_ORIGIN;
 }
 
+/** Whether a change put something into a text that is no words. It reads only what is new, which typing keeps to a letter. */
+function addsMoreThanWords(document: Y.Doc, transaction: Y.Transaction): boolean {
+  for (const [client, clock] of transaction.afterState) {
+    const before = transaction.beforeState.get(client) ?? 0;
+    const structs = clock > before ? document.store.clients.get(client)! : [];
+    for (let at = structs.length - 1; at >= 0 && structs[at]!.id.clock >= before; at -= 1) {
+      const item = structs[at]!;
+      if (item instanceof Y.Item && !item.deleted && item.parent instanceof Y.XmlText && !isTextItem(item)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * An image of a Deft file keeps no `src` (withoutFileImageSources,
  * @deft/doc-schema). A client's transaction that set an image attribute or
@@ -504,7 +517,8 @@ function isOwnOrigin(origin: unknown): boolean {
  * such `src` (removeFileImageSources), before a store or a derive can run, so
  * neither the stored state nor a later reader holds it. Typing (text changes)
  * never scans. Clients connected at that moment get the client's update and
- * then the removal, as with any relayed change.
+ * then the removal, as with any relayed change. Content that
+ * stands where no editor puts any is corrected the same way (correctStrayContent).
  */
 function stripFileImageSourcesAfter(document: Y.Doc, transaction: Y.Transaction): void {
   if (isOwnOrigin(transaction.origin)) return;
@@ -513,9 +527,10 @@ function stripFileImageSourcesAfter(document: Y.Doc, transaction: Y.Transaction)
     if (type instanceof Y.XmlText) continue;
     if ((type instanceof Y.XmlElement && type.nodeName === 'image') || keys.has(null)) { touched = true; break; }
   }
-  if (!touched) return;
+  if (!touched && !addsMoreThanWords(document, transaction)) return;
   queueMicrotask(() => {
     try {
+      correctStrayContent(document, SYSTEM_ORIGIN);
       removeFileImageSources(document, SYSTEM_ORIGIN);
     } catch {
       // A document unloaded meanwhile has nothing to keep; the next load removes it (onLoadDocument).
@@ -967,8 +982,11 @@ function createCollabServer(): CollabServer {
     let decoded: DecodedUpdate;
     try {
       decoded = Y.decodeUpdate(update);
-      // Every item of an update holds at least one element.
-      if (decoded.structs.some((struct) => struct.length < 1)) return dropFrame(entry, connection, 'tooLarge');
+      // Every item of an update holds at least one element, and every look of a text is one that documents have:
+      // a page takes a text with another one away, after it copied all the looks for each piece of it.
+      const isUnknownLook = (struct: object) => slot.kind !== 'spreadsheet' && struct instanceof Y.Item && struct.content instanceof Y.ContentFormat
+        && !Object.hasOwn(getDocumentSchema().marks, struct.content.key);
+      if (decoded.structs.some((struct) => struct.length < 1 || isUnknownLook(struct))) return dropFrame(entry, connection, 'tooLarge');
       charge = chargeFor(update, document, decoded);
     } catch {
       return dropFrame(entry, connection, 'tooLarge');
@@ -1547,9 +1565,9 @@ function createCollabServer(): CollabServer {
           return found;
         });
         if (!row) throw LOAD_REFUSED;
-        // A file image's `src` in stored state (stripFileImageSourcesAfter): removed before anyone syncs, and the
-        // derive below stores the cleaned state.
-        const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : removeFileImageSources(document, SYSTEM_ORIGIN);
+        // A file image's `src` or stray content in stored state (stripFileImageSourcesAfter): corrected before anyone
+        // syncs, and the derive below stores the cleaned state.
+        const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : correctStrayContent(document, SYSTEM_ORIGIN) + removeFileImageSources(document, SYSTEM_ORIGIN);
         markSizeWarning(document, encodedStateBytes(document));
         const bytes = encodedStateBytes(document);
         // Stored by a store of ydoc_state alone: derived straight away.

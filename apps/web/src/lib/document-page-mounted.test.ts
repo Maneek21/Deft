@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
-import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
+import { correctStrayContent, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { createEmptySnapshot, evaluateSheet, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
@@ -3427,6 +3427,259 @@ test('a table has a bar that adds and deletes rows and columns, on a desktop and
       await bar.waitFor({ state: 'detached' });
       assert.equal(await text.locator('table').count(), 0);
       assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// A document another program wrote may hold values the editor never writes (@deft/doc-schema's plain-values.ts).
+type Made = { type: string; attrs?: Record<string, unknown>; content?: Array<Made | string>; link?: unknown };
+function yElement(made: Made | string): Y.XmlElement | Y.XmlText {
+  if (typeof made === 'string') { const text = new Y.XmlText(); text.insert(0, made); return text; }
+  if (made.type === 'link') { const text = new Y.XmlText(); text.insert(0, 'linked words', { link: { href: made.link } }); return text; }
+  const element = new Y.XmlElement(made.type);
+  for (const [name, value] of Object.entries(made.attrs ?? {})) element.setAttribute(name, value as string);
+  element.insert(0, (made.content ?? []).map(yElement));
+  return element;
+}
+const wideTable = (attrs: Record<string, unknown>): Made => ({ type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', attrs, content: [{ type: 'paragraph', content: ['A cell'] }] }] }] });
+const ODD_BLOCKS: Made[] = [
+  { type: 'callout', attrs: { emoji: { a: 1 } }, content: [{ type: 'paragraph', content: ['Mind the step'] }] },
+  { type: 'heading', attrs: { level: 10_000_000 }, content: ['A title'] },
+  { type: 'paragraph', content: [{ type: 'link', link: 7 }] },
+  { type: 'paragraph', content: ['Asks ', { type: 'nativeMention', attrs: { kind: 7, id: { a: 1 } } }] },
+  { type: 'paragraph', content: ['Asks ', { type: 'nativeMention', attrs: { kind: 'task', id: '' } }] },
+  wideTable({ colspan: 10_000_000 }), wideTable({ rowspan: 1_000_000_000 }), wideTable({ colwidth: 'x' }),
+  { type: 'orderedList', attrs: { start: 2_000_000_000, type: 'I' }, content: [{ type: 'listItem', content: [{ type: 'paragraph', content: ['A point'] }] }] },
+  // A row may be shorter than the others: opening the document changes nothing in it.
+  { type: 'table', content: [3, 1].map((cells) => ({ type: 'tableRow', content: Array.from({ length: cells }, () => ({ type: 'tableCell', content: [{ type: 'paragraph', content: ['Short'] }] })) })) },
+  // Made equally long, its rows would get far more cells than there are.
+  { type: 'table', content: [300, ...new Array<number>(300).fill(1)].map((cells) => ({ type: 'tableRow', content: Array.from({ length: cells }, () => ({ type: 'tableCell', content: [{ type: 'paragraph', content: ['Uneven'] }] })) })) },
+  // Each cell fits by itself, together they don't.
+  { type: 'table', content: Array.from({ length: 200 }, () => wideTable({ colspan: 1000, rowspan: 65_534 }).content![0] as Made).map((row) => ({ ...row, content: [{ ...(row.content![0] as Made), content: [{ type: 'paragraph', content: ['Tall'] }] }] })) },
+];
+
+test('a document with values that no editor writes opens for everybody, and can be written in', async () => {
+  const browser = await launch();
+  try {
+    const doc = new Y.Doc();
+    doc.getXmlFragment('default').insert(0, ['Before', ...ODD_BLOCKS, 'After'].map((made) => yElement(typeof made === 'string' ? { type: 'paragraph', content: [made] } : made)));
+    const before = JSON.stringify(doc.getXmlFragment('default').toString());
+    // The stored copy holds the same values, as a server before this one stored them.
+    const plain = yDocToJson(doc) as { content: Array<Record<string, any>> };
+    plain.content[1]!.attrs.emoji = { a: 1 };
+    plain.content[2]!.attrs.level = 10_000_000;
+    plain.content[3]!.content[0].marks[0].attrs.href = 7;
+    plain.content[6]!.content[0].content[0].attrs.colspan = 10_000_000;
+    for (const [who, options] of Object.entries({
+      reader: { document: { live: true, content_json: undefined, role: 'view' }, collab: { mode: 'sync', doc, scope: 'readonly' } as Collab },
+      'read-only copy': { document: { live: false, content_json: plain } },
+      editor: { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc } as Collab },
+    })) {
+      const { tab, errors } = await open(browser, 1280, { ...options, ready: 'After' });
+      const text = tab.locator('.deft-document-editor');
+      for (const words of ['Before', 'Mind the step', 'A title', 'linked words']) assert.equal(await text.getByText(words).count(), 1, `${who}: ${words}`);
+      assert.equal(await text.getByText('A cell').count(), 3, who);
+      assert.equal(await text.getByText('Unavailable reference').count(), 2, who);
+      assert.ok(await text.locator('col').count() <= 8, `${who}: as many columns as there are`);
+      assert.deepEqual([await text.getByText('Uneven').count(), await text.locator('td').count()], [600, 807], `${who}: as many cells as there are`);
+      assert.equal(await text.getByText('Tall').count(), 200, who);
+      assert.equal(await text.getByText('A point').count(), 1, who);
+      assert.deepEqual(errors, [], who);
+      if (who === 'editor') {
+        assert.equal(JSON.stringify(doc.getXmlFragment('default').toString()), before, 'opening it wrote nothing');
+        await text.getByText('After').click();
+        await tab.keyboard.press('End');
+        await tab.keyboard.type(' all');
+        await text.getByText('Mind the step').click();
+        await tab.keyboard.press('End');
+        await tab.keyboard.type('!');
+        await text.getByText('Uneven').nth(299).click();
+        await tab.keyboard.press('End');
+        await tab.keyboard.type(' too');
+        await eventually(() => JSON.stringify(yDocToJson(doc)).match(/"Uneven(?= too"|")/g)!.length === 600 && JSON.stringify(yDocToJson(doc)).includes('Uneven too'), 'and one in a table');
+        await eventually(() => /After all/.test(JSON.stringify(yDocToJson(doc))) && /Mind the step!/.test(JSON.stringify(yDocToJson(doc))), 'both edits reach the server');
+        assert.deepEqual(errors, []);
+      }
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+type Tab = Awaited<ReturnType<typeof open>>['tab'];
+test('a table whose rows are not equally long gets the cells it misses before its cells are used, and keeps its words', async () => {
+  const browser = await launch();
+  try {
+    // A cell holds words, a box to tick, or a table.
+    type Cell = string | ReadonlyArray<readonly Cell[]>;
+    const inCell = (cell: Cell): Made => {
+      if (typeof cell !== 'string') return { type: 'table', content: cell.map(row) };
+      const box = cell.startsWith('[ ] ');
+      const words: Made = { type: 'paragraph', content: [box ? cell.slice(4) : cell] };
+      return box ? { type: 'taskList', content: [{ type: 'taskItem', content: [words] }] } : words;
+    };
+    const row = (cells: readonly Cell[]): Made => ({ type: 'tableRow', content: cells.map((cell) => ({ type: 'tableCell', content: [inCell(cell)] })) });
+    const readRows = (table: any): unknown => table.content.map((one: any) => (one.content ?? []).map((cell: any) => {
+      const [block] = cell.content;
+      if (block.type === 'table') return readRows(block);
+      if (block.type === 'taskList') return `[${block.content[0].attrs.checked ? 'x' : ' '}] ${block.content[0].content[0].content[0].text}`;
+      return cell.type === 'tableCell' ? cell.content.map((each: any) => each.content?.[0]?.text ?? '').join() : cell.type;
+    }));
+    for (const [how, rows, use, left, above = ['Before']] of [
+      ['many cells emptied', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
+        await tab.getByText('B1', { exact: true }).click();
+        await tab.getByText('B3', { exact: true }).click({ modifiers: ['Shift'] });
+        await tab.keyboard.press('Delete');
+      }, [['A1', ''], ['A2', ''], ['A3', '']]],
+      ['a step to the next cell from the last', [['A1', 'B1'], ['A2']], async (tab: Tab) => {
+        await tab.getByText('A2', { exact: true }).click();
+        // The browser tells the editor a moment after the click.
+        await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+        await tab.keyboard.press('Tab');
+        await tab.keyboard.type('B2');
+      }, [['A1', 'B1'], ['A2', 'B2']]],
+      ['words in a short first row, which stay in their column', [['A1'], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.getByText('A1', { exact: true }).click();
+        await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+        await tab.keyboard.press('End');
+        await tab.keyboard.type('!');
+      }, [['A1!', ''], ['A2', 'B2']]],
+      ['an edit elsewhere taken back, and brought back', [['A1', 'B1'], ['A2']], async (tab: Tab) => {
+        await tab.getByText('Before', { exact: true }).click();
+        await tab.keyboard.press('End');
+        await tab.keyboard.type(' now');
+        await tab.getByText('A2', { exact: true }).click();
+        await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+        // Two steps within half a second are taken back together.
+        await tab.waitForTimeout(700);
+        await tab.keyboard.press('ControlOrMeta+z');
+        await tab.getByText('Before', { exact: true }).waitFor({ timeout: 3_000 });
+        await tab.keyboard.down('Shift');
+        await tab.keyboard.press('ControlOrMeta+z');
+        await tab.keyboard.up('Shift');
+        await tab.getByText('Before now', { exact: true }).waitFor({ timeout: 3_000 });
+      }, [['A1', 'B1'], ['A2']]],
+      ['words in a table in a cell of a short first row', [[[['In1'], ['In2', 'In3']]], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.getByText('In1', { exact: true }).click();
+        await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+        await tab.keyboard.press('End');
+        await tab.keyboard.type('!');
+      }, [[[['In1!', ''], ['In2', 'In3']], ''], ['A2', 'B2']]],
+      ['a box ticked while the cursor is elsewhere', [['[ ] A1'], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.getByText('Before', { exact: true }).click();
+        await tab.getByRole('checkbox').click();
+      }, [['[x] A1', ''], ['A2', 'B2']]],
+      ['nothing: blocks above it were deleted', [['A1'], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.getByText('Before', { exact: true }).click();
+        await tab.getByText('Fourth', { exact: true }).click({ modifiers: ['Shift'] });
+        await tab.keyboard.press('Backspace');
+        await tab.getByText('Second', { exact: true }).waitFor({ state: 'detached', timeout: 3_000 });
+      }, [['A1'], ['A2', 'B2']], ['Before', 'Second', 'Third', 'Fourth']],
+      ['a quote made of it and the words above it', [['A1'], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.evaluate(() => {
+          const { editor } = document.querySelector('.ProseMirror') as any;
+          let inTable = 0;
+          editor.state.doc.descendants((node: any, at: number) => { if (node.text === 'A1') inTable = at; });
+          editor.chain().setTextSelection({ from: 1, to: inTable }).toggleBlockquote().run();
+        });
+      }, [['A1', ''], ['A2', 'B2']]],
+      ['a column deleted with its button', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
+        await tab.getByText('B1', { exact: true }).click();
+        await tab.getByRole('toolbar', { name: 'Table' }).getByRole('button', { name: 'Delete column' }).click();
+      }, [['A1'], ['A2'], ['A3']]],
+    ] as const) {
+      const doc = new Y.Doc();
+      doc.getXmlFragment('default').insert(0, [...above.map((words) => yElement({ type: 'paragraph', content: [words] })), yElement({ type: 'table', content: rows.map(row) }), yElement({ type: 'table', content: [['X1'], ['X2', 'Y2']].map(row) })]);
+      const tables = (block: any): any[] => (block.type === 'table' ? [block] : (block.content ?? []).flatMap(tables));
+      const stored = (at = 0) => readRows(tables(yDocToJson(doc))[at]);
+      const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'Before' });
+      assert.deepEqual(stored(), rows, `${how}: opening it wrote nothing`);
+      await use(tab);
+      await eventually(() => JSON.stringify(stored()) === JSON.stringify(left), how, 3_000).catch(() => assert.deepEqual(stored(), left, how));
+      assert.deepEqual(stored(1), [['X1'], ['X2', 'Y2']], `${how}: another table stays as it is`);
+      assert.deepEqual(errors, [], how);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('such values, and text without a block, may arrive while the document is open', async () => {
+  const browser = await launch();
+  try {
+    for (const role of ['edit', 'view']) {
+      const { doc } = serverDoc(['First line', 'Second line']);
+      const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined, role }, collab: { mode: 'sync', doc, scope: role === 'edit' ? 'read-write' : 'readonly' }, ready: 'Second line' });
+      const text = tab.locator('.deft-document-editor');
+      doc.getXmlFragment('default').insert(1, [yElement('Loose words')]);
+      // The server corrects it right after (apps/api/src/collab/server.ts).
+      assert.equal(correctStrayContent(doc), 1);
+      await text.getByText('Loose words').waitFor();
+      doc.getXmlFragment('default').insert(2, ODD_BLOCKS.map(yElement));
+      await text.getByText('Mind the step').waitFor();
+      // What is no text at all, in the document and in a paragraph.
+      for (const place of [doc.getXmlFragment('default'), doc.getXmlFragment('default').get(0) as Y.XmlElement]) place.insert(1, [null, 7, 'x', new Y.Map()] as unknown as Y.XmlText[]);
+      assert.ok(correctStrayContent(doc) > 0);
+      if (role === 'edit') {
+        await text.getByText('Second line').click();
+        await tab.keyboard.press('End');
+        await tab.keyboard.type(' and more');
+        await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Second line and more'), 'typing goes on');
+      }
+      // Words that are there already get such a link, and somebody comes in after it.
+      ((doc.getXmlFragment('default').get(0) as Y.XmlElement).get(0) as Y.XmlText).format(0, 5, { link: { href: 7 } });
+      const next = await open(browser, 1280, { document: { live: true, content_json: undefined, role }, collab: { mode: 'sync', doc, scope: role === 'edit' ? 'read-write' : 'readonly' }, ready: 'Second line' });
+      assert.equal(await next.tab.locator('.deft-document-editor').getByText('First', { exact: true }).count(), 1);
+      assert.deepEqual(next.errors, [], role);
+      await next.tab.close();
+      assert.deepEqual(errors, [], role);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('where the text of a document can’t be shown the page stays, and an earlier version can be brought back', async () => {
+  const browser = await launch();
+  try {
+    const broken = () => { const doc = new Y.Doc(); doc.getXmlFragment('default').insert(0, [yElement({ type: 'paragraph', content: ['Before'] }), yElement('Loose')]); return doc; };
+    // Yjs holds each look once, and an editor gets all of them for every piece.
+    const heavy = () => {
+      const doc = new Y.Doc();
+      doc.getXmlFragment('default').insert(0, [yElement({ type: 'paragraph', content: ['x'.repeat(1000)] })]);
+      const text = (doc.getXmlFragment('default').get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      doc.transact(() => {
+        for (let at = 0; at < 1000; at += 1) text.format(0, 1000, { [`look${at}`]: {} });
+        for (let at = 0; at < 1000; at += 2) text.format(at, 1, { bold: {} });
+      });
+      return doc;
+    };
+    for (const { width, role, ready, made } of [
+      { width: 1280, role: 'edit', ready: 'bring back an earlier version from History', made: heavy },
+      { width: 390, role: 'view', ready: 'ask somebody who can edit it', made: broken },
+    ]) {
+      const { tab, restores } = await open(browser, width, { document: { live: true, content_json: undefined, role }, collab: { mode: 'sync', doc: made(), scope: role === 'edit' ? 'read-write' : 'readonly' }, ready, touch: width === 390, mobile: width === 390 });
+      const said = tab.getByRole('alert').filter({ hasText: 'The text of this document could not be shown.' });
+      assert.equal(await said.count(), 1);
+      assert.equal(await inside(tab, said), true);
+      assert.equal(await tab.getByRole('heading', { name: 'Launch spec' }).or(tab.getByRole('textbox', { name: /title/i })).count() > 0, true, 'the title is there');
+      assert.equal(await tab.getByRole('button', { name: 'History' }).count(), role === 'edit' ? 1 : 0);
+      if (role === 'edit') {
+        await tab.getByRole('button', { name: 'History' }).click();
+        const panel = tab.getByRole('complementary', { name: 'Document panel' });
+        await panel.getByRole('button', { name: 'Restore Automatic save' }).click();
+        await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+        await eventually(() => restores.length === 1, 'the version is brought back');
+      }
+      const again = tab.waitForNavigation();
+      await said.getByRole('button', { name: 'Reload' }).click();
+      await again;
       await tab.close();
     }
   } finally {
