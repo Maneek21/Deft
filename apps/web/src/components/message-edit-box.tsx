@@ -3,8 +3,8 @@
 import { useEffect, useRef } from 'react';
 import { Check, X } from 'lucide-react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { StarterKitWithOwnClasses, withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 
 /** A message's own editor, in its place in the room or the thread. */
@@ -15,8 +15,8 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
-      StarterKit.configure({ heading: false, link: false }),
-      Link.configure({ openOnClick: false }),
+      StarterKitWithOwnClasses.configure({ heading: false, link: false }),
+      withOwnLinkClass(Link.configure({ openOnClick: false, HTMLAttributes: { class: 'deft-link' } })),
       // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
       NativeMention.extend({ addProseMirrorPlugins: () => [] }),
     ],

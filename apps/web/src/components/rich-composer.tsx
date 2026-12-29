@@ -7,6 +7,7 @@ import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { mayWriteChatDraft, readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
 import { addAtStart, giveBack, joinTexts, onGivenBack, takeText } from '@/lib/composer-text';
 import Link from '@tiptap/extension-link';
+import { withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
@@ -343,10 +344,10 @@ export function RichComposer({
         onPersonTagged: (id) => personTaggedRef.current(id),
         mentionSpaceId: () => mentionSpaceRef.current,
       }),
-      Link.configure({
+      withOwnLinkClass(Link.configure({
         openOnClick: false,
         HTMLAttributes: { class: 'deft-link' },
-      }),
+      })),
       MentionNode,
       CodeBlock,
     ],
