@@ -22,7 +22,20 @@ An app holds data and views. It can't run code of its own, add custom screens or
 
 An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. **Check** in the editor tells you the same before you save. The app's id and slug can't change.
 
-An installed app can be turned off, which hides it and keeps its records, but not deleted. Its id and slug stay taken. Names that belong to apps that ship with Deft, such as `contacts` or any id starting `com.deft.` or `io.deft.`, can't be used, and an App package can't carry an app that ships with Deft.
+An installed app can be turned off, which hides it and keeps its records, or [deleted](#delete-an-app). The id and slug of an app that is turned off stay taken. Names that belong to apps that ship with Deft, such as `contacts` or any id starting `com.deft.` or `io.deft.`, can't be used, and an App package can't carry an app that ships with Deft.
+
+## Delete an app
+
+Owners and admins can delete an app with **Delete app** on its card in **Settings → Apps**. They type its name to confirm. An app that this version of Deft can't read can be deleted there too. An app that belongs to an App package can't be deleted by itself.
+
+- The app is gone for everybody at once, with its records, its links to tasks and other apps, its reminders and the requests that wait for approval. The linked tasks stay.
+- For 30 days an owner or admin can bring it back with **Bring back** under **Recently deleted** on the same page. Until it is erased, its id and slug stay taken.
+- After 30 days a daily clean-up erases the app with its records. Then nobody can bring it back.
+- Links that people remove in the meantime don't come back with it. An app that was turned off comes back turned off.
+- After it is back, Defty and agent employees have no access until an owner or admin gives it again.
+- Words quoted in messages and documents stay, and so does a record's title in a task's history.
+
+For a copy, open each list of the app first, then **Tools & saved views**, and choose **Export this list**. Each list is exported by itself, up to 10,000 rows.
 
 ## App packages at this release
 
@@ -38,7 +51,7 @@ For the self-hosted Email developer preview, use the [Email reference implementa
 
 Workspace owners, admins and members can see and change every record in an app. Guests can't see apps at all. There are no private records, record types or fields.
 
-Only owners and admins install, update and turn off apps.
+Only owners and admins install, update, turn off and delete apps.
 
 A new app gives Defty and agent employees no access until an owner or admin chooses **Read** or **Read and write** under **Defty and agents** on its card, or answers yes to "Let Defty read these records?" when installing it. Defty's changes in chat wait for approval; an agent employee's changes follow its trust level; and a request to archive a record always needs a person's review.
 
