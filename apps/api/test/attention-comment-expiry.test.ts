@@ -67,6 +67,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
       return { set: () => ({ where: () => ({ returning: () => [] }) }) };
     },
   } });
+  stub('agent-actions', { keepEndedModuleProposalDigests: mock.fn() });
   stub('work-intents', { markWorkIntentsExpiredForActions: mock.fn() });
   stub('attention', { resolveApprovalItemsWithoutReviewer: mock.fn(), resolveAttentionBySource: mock.fn(), transitionAttentionItem: mock.fn() });
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
