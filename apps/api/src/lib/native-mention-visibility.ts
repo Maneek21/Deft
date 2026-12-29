@@ -124,8 +124,9 @@ export function nativeSourceAccessSql(
  * an OR or a CASE and is never joined: the EXISTS and its source branches end
  * in OFFSET 0 (planOnceSql). Without it PostgreSQL plans the check twice, and
  * each source branch inside each copy twice again. The result is the same.
- * Leave it off where the check is a plain filter of a statement
- * (listNativeMentionAttention), which PostgreSQL turns into a join.
+ * A plain filter of a statement takes it too (listNativeMentionAttention,
+ * chat-mention-seen.ts): the check then runs once per mention found and is
+ * never joined to them, whatever the table statistics say.
  */
 export function nativeDeliveryAccessSql(
   userId: string | SQL, deliveryId: SQL, orgId: SQL, options: { planOnce?: boolean } = {},
