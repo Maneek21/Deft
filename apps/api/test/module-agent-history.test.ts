@@ -229,7 +229,7 @@ test('a stored create_plan call keeps no values of app records, and a stored cre
 test('the steps of a plan as history keeps them hold no value of an app record, and all else word for word', () => {
   const changed = { status: 'completed', operation: 'module_record_create', resource_id: 'module_record:one', record_id: 'one', installation_id: 'i', module_id: 'test.boats', collection_key: 'boats', revision: 1, archived: false, changed_fields: ['name'], replayed: false };
   const steps = [
-    { id: 'a', tool: 'module_record_create', params: { module_id: 'test.boats', data: { name: 'Private name' } }, result: changed },
+    { id: 'a', tool: 'module_record_create', params: { module_id: 'test.boats', data: { name: 'Private name' } }, result: changed, condition: { field: '$step.b.result', operator: 'eq', value: 'Private name' } },
     { id: 'b', tool: 'other_tool', params: { words: 'kept' }, result: { hits: [{ id: 'module_record:one', title: 'Private name' }] } },
     { id: 'c', tool: 'other_tool', params: { words: 'kept' }, result: { hits: ['kept'] }, condition: { field: 'x', operator: 'empty' } },
     { id: 'd', tool: 'create_task', params: { title: 'Kept' }, result: null },
@@ -237,7 +237,10 @@ test('the steps of a plan as history keeps them hold no value of an app record, 
   const once = planStepsForHistory(steps) as any[];
   assert.doesNotMatch(JSON.stringify(once), /Private name/);
   assert.deepEqual(once[0].result, changed, 'the ids of what it changed');
+  assert.deepEqual(once[0].condition, { field: '$step.b.result', operator: 'eq' });
   assert.equal(once[1].result.status, 'module_result_redacted');
   assert.deepEqual(once.slice(2), steps.slice(2));
   assert.deepEqual(planStepsForHistory(once), once, 'nothing is lost a second time');
+  const withoutApps = [{ ...steps[3], condition: { field: 'x', operator: 'eq', value: 'kept' } }];
+  assert.deepEqual(planStepsForHistory(withoutApps), withoutApps);
 });

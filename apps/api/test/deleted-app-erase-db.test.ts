@@ -80,7 +80,7 @@ const links = (orgId: string, from: [App, string], to: Array<[App, string]>, rev
   schema_version: RESOURCE_CONTRACT_VERSIONS.relation, source: ref(...from), relation_key: 'linked', refs: to.map((target) => ref(...target)),
   expected_revision: revision, idempotency_key: randomUUID() });
 
-type PlanStep = { id: string; description: string; tool: string; params: Record<string, unknown>; status?: string; result?: any };
+type PlanStep = { id: string; description: string; tool: string; params: Record<string, unknown>; condition?: Record<string, unknown>; status?: string; result?: any };
 const step = (id: string, tool: string, params: Record<string, unknown>): PlanStep => ({ id, description: `Step ${id}`, tool, params });
 /** A plan that Defty made in a conversation, with the message that holds its call; carried out when it has a `run`. */
 async function plan(steps: PlanStep[], title = 'A plan', run = true): Promise<{ id: string; message: string }> {
@@ -242,7 +242,8 @@ test('nothing of an erased app is left but what other places say about it; other
   };
   const propose = (action: string, params: Record<string, unknown>) => act(action, params, true);
   const inApp = { ...base, module_id: app.module_id, collection_key: 'vendors' };
-  const done = await act('module_record_create', { ...inApp, data: { name: `${mark} by agent` } }, false);
+  const doneInput = { ...inApp, data: { name: `${mark} by agent` }, idempotency_key: `${mark}-done` };
+  const done = await act('module_record_create', doneInput, false);
   assert.equal((await q('SELECT 1 FROM module_mutation_receipts WHERE agent_action_id = $1', [done])).length, 1);
   const waiting = [
     await propose('module_record_create', { ...inApp, data: { name: `${mark} proposed` } }),
@@ -266,6 +267,11 @@ test('nothing of an erased app is left but what other places say about it; other
   const history = async (id: string) => (await q('SELECT * FROM agent_actions WHERE id = $1', [id]))[0];
   const untouched = { done: await history(done), wishElsewhere: await history(wishElsewhere) };
   assert.equal(untouched.wishElsewhere.params.link_record_title, 'keptwords first');
+  // A change that was carried out loses only what it is known by when it is sent again.
+  for (const key of ['idempotency_digest', 'input_digest']) {
+    assert.match(untouched.done.params[key], /^sha256:/);
+    delete untouched.done.params[key];
+  }
   // A task made or asked for with a link to a record loses the record's title, and nothing else.
   const untitled = { wish: await history(wish), made: await history(made) };
   assert.deepEqual([untitled.wish.params.link_record_title, untitled.made.params.link_record_title, untitled.made.result.linked_record.title], [`${mark} first`, `${mark} first`, `${mark} first`]);
@@ -377,7 +383,7 @@ test('nothing of an erased app is left but what other places say about it; other
   assert.deepEqual(await setsOfOthers(), othersBefore);
   assert.equal((await q('SELECT 1 FROM resource_relation_edges WHERE org_id = $1', [fx.orgId])).length, 0, 'also the link that was taken off');
 
-  // The agent's cards: ended, without values. Those that hold none stay as they are.
+  // The agent's cards: ended, without values.
   for (const id of [...waiting, halfway]) {
     const row = await history(id);
     assert.equal(row.approval_status, 'expired', row.action);
@@ -399,8 +405,12 @@ test('nothing of an erased app is left but what other places say about it; other
     assert.deepEqual([lines[0]!.metadata.name, lines[0]!.metadata.slug, lines[0]!.metadata.counts.module_records], ['App vendors', 'vendors', 8]);
     assert.doesNotMatch(JSON.stringify(lines), new RegExp(mark));
   }
-  // The id and the slug are free again.
-  assert.equal((await install('vendors', 'keeper')).slug, 'vendors');
+  // The id and the slug are free again, and what an agent did in the old app is not taken for work in the new one.
+  const fresh = await install('vendors', 'keeper');
+  assert.equal(fresh.slug, 'vendors');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'write' });
+  assert.notEqual(await act('module_record_create', doneInput, false), done);
+  assert.equal((await q('SELECT 1 FROM module_records WHERE installation_id = $1', [fresh.id])).length, 1);
 });
 
 const ENDED = 'An app that this plan used was deleted.';
@@ -416,6 +426,16 @@ test('a plan that did not run ends without a value of any app record; one of ano
     step('nested', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), create(other, 'apart')] })], 'Not yet', false);
   // Only a step inside a step names the app here.
   const nested = await plan([step('later', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), step('call', 'create_task', { title: 'Call them' })] })], 'Nested', false);
+  // This one names a version of the app and no more, and compares with a value of a record.
+  const looksAt = { field: '$step.all.result.items.0.title', operator: 'eq' };
+  const version = await plan([step('all', 'module_record_search', { query: 'One' }),
+    { ...step('change', 'module_record_update', { record_id: '$step.all.result.items.0.record_id', expected_revision: 1, expected_manifest_digest: app.manifest_digest, patch: { note: `${mark} version` } }),
+      condition: { ...looksAt, value: `${mark} title` } }], 'Version', false);
+  assert.deepEqual((await planRow(version.id)).steps[1].condition, { ...looksAt, value: `${mark} title` });
+  // Rows of another workspace that name this app, as only a fault could write them, are not this workspace's.
+  const foreign = { notifications: randomUUID(), cross_references: randomUUID() };
+  await insertBareRow(bare, 'notifications', { id: foreign.notifications, org_id: fx.otherOrgId, user_id: fx.people.outsider, type: 'system', metadata: { named_app_id: app.id } });
+  await insertBareRow(bare, 'cross_references', { id: foreign.cross_references, org_id: fx.otherOrgId, source_type: 'module_record', source_id: `module_record:${record}` });
   // Another workspace has an app and a plan with the same names.
   const far = randomUUID();
   await q(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, context) VALUES ($1, $2, $3, 'Far', $4, '{}')`, [far, fx.otherOrgId, fx.people.outsider, JSON.stringify([create(app, 'far')])]);
@@ -433,6 +453,13 @@ test('a plan that did not run ends without a value of any app record; one of ano
   }
   const inner = (await planRow(nested.id)).steps[0].params;
   assert.deepEqual([inner.title, inner.steps[0].params.changed_fields, inner.steps[1].params], ['Later', ['name'], { title: 'Call them' }]);
+  const ended = await planRow(version.id);
+  assert.deepEqual([ended.status, ended.error], ['failed', ENDED]);
+  for (const steps of [ended.steps, (await messageRow(version.message)).metadata.agent_blocks[1].input.steps] as PlanStep[][]) {
+    assert.ok(!JSON.stringify(steps).includes(mark));
+    assert.deepEqual(steps[1]!.condition, looksAt);
+  }
+  for (const [table, id] of Object.entries(foreign)) assert.equal((await q(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).length, 1, table);
   const again = await install('vendors', 'keeper');
   await deleteApp(again);
   await run();

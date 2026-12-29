@@ -56,13 +56,14 @@ async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<
       result = CASE WHEN result #>> '{linked_record,title}' IS NULL THEN result ELSE result #- '{linked_record,title}' END
     WHERE ${agentActions.org_id} = ${app.org_id} AND ${agentActions.action} = 'create_task' AND ${recordOf('link_record', 'module_record:')}
       AND (${agentActions.params} ? 'link_record_title' OR ${agentActions.result} #>> '{linked_record,title}' IS NOT NULL)`);
-  const rows = await tx.select().from(agentActions).where(and(
-    eq(agentActions.org_id, app.org_id),
-    sql`CASE
+  const changesTheApp = sql`CASE
       WHEN ${agentActions.action} IN ('module_record_create', 'module_record_bulk_create') THEN ${agentActions.params}->>'module_id' = ${moduleId}
       WHEN ${agentActions.action} IN ('module_record_update', 'module_record_archive') THEN ${recordOf('record_id', '')}
       WHEN ${agentActions.action} IN ('module_record_task_link', 'module_record_task_unlink') THEN ${recordOf('resource_id', 'module_record:')}
-      ELSE false END`,
+      ELSE false END`;
+  const rows = await tx.select().from(agentActions).where(and(
+    eq(agentActions.org_id, app.org_id),
+    changesTheApp,
     sql`${agentActions.params} ?| ARRAY['rows', 'data', 'patch', 'unset_fields', 'relations', 'idempotency_key', 'source_file_name']`,
   )).for('update');
   const reason = 'The app was deleted before this action was carried out';
@@ -76,6 +77,9 @@ async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<
     }).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, app.org_id)));
     if (open) await markWorkIntentsExpiredForActions({ orgId: app.org_id, actions: [{ id: row.id, params: row.params }], reason }, tx);
   }
+  // By these a change that an agent sends a second time is known. A new app with the same id gets its own answer.
+  await tx.execute(sql`UPDATE agent_actions SET params = params - 'idempotency_digest' - 'input_digest'
+    WHERE ${agentActions.org_id} = ${app.org_id} AND ${changesTheApp} AND ${agentActions.params} ?| ARRAY['idempotency_digest', 'input_digest']`);
   return rows.length;
 }
 
@@ -84,15 +88,17 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
 /**
  * Takes the values of all app records out of the plans that used the app, and ends those that had not ended. A plan
- * used it when a step names the app, or its steps or results hold the id of the app or of a record of it. On purpose
- * the whole plan, not only its steps in this app: they refer to each other, and a read of one app names records of others.
+ * used it when a step names the app or a version of it, or when its steps or results hold the id of the app or of a
+ * record of it. On purpose the whole plan, not only its steps in this app: they refer to each other, and a read of one
+ * app names records of others.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
   const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
     WITH plan AS MATERIALIZED (SELECT id, steps, concat(steps::text, ' ', context::text) AS words FROM agent_plans
       WHERE org_id = ${app.org_id} AND ${which} AND (steps::text LIKE '%"module\\_%' OR steps::text LIKE '%"link\\_record%' OR context::text LIKE '%"module\\_%'))
     SELECT id FROM plan WHERE strpos(words, ${app.id}) > 0
-      OR jsonb_path_exists(steps, '$.**.params.module_id ? (@ == $module)', jsonb_build_object('module', ${moduleId}::text))
+      OR jsonb_path_exists(steps, '$.**.params ? (@.module_id == $module || @.expected_manifest_digest == $versions[*])', jsonb_build_object('module', ${moduleId}::text,
+        'versions', (SELECT jsonb_agg(manifest_digest) FROM module_versions WHERE org_id = ${app.org_id} AND installation_id = ${app.id})))
     UNION SELECT plan.id FROM plan CROSS JOIN LATERAL regexp_matches(plan.words, ${UUID}, 'g') AS named(ids)
       JOIN module_records record ON record.id = named.ids[1] AND record.org_id = ${app.org_id} AND record.installation_id = ${app.id}`)).rows;
   const conversations = new Set<string>();

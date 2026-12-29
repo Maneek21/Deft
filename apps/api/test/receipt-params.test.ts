@@ -127,3 +127,12 @@ test('a note_to_wiki title is left out of a receipt, and of another reader\'s ca
   for (let level = 0; level < 500; level++) deep = [deep];
   assert.equal(JSON.stringify(receiptForViewer({ action_name: 'note_to_wiki', action_params_json: deep }).action_params_json).includes(title), false);
 });
+
+test('a task receipt signed with the title of the linked record is shown without it', () => {
+  const linked = { resource_id: 'module_record:r1', edge_id: 'e1' };
+  const receipt = { id: 'x', action_name: 'create_task', action_params_json: { title: 'Call them', link_record: 'module_record:r1' }, result_json: { task_id: 't1', linked_record: linked } };
+  const old = { ...receipt, action_params_json: { ...receipt.action_params_json, link_record_title: 'Private name' }, result_json: { task_id: 't1', linked_record: { ...linked, title: 'Private name' } } };
+  assert.deepEqual(receiptForViewer(old), receipt);
+  assert.equal(old.result_json.linked_record.title, 'Private name', 'what was signed stays');
+  for (const other of [receipt, { ...receipt, result_json: { task_id: 't1' } }, { ...receipt, action_params_json: null, result_json: null }]) assert.deepEqual(receiptForViewer(other), other);
+});
