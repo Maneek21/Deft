@@ -628,6 +628,19 @@ test('an approved task without a project follows the same rule', options, async 
   assert.equal((await tasksMade()).length, 1);
 });
 
+test('an older card made from a chat message goes to its project, also when that was renamed since', options, async () => {
+  const shop = await project('Shop');
+  await project('Bakery');
+  const room = await ws.room('public', [mia]);
+  const content = 'We still have to print the menu';
+  const { actionId } = await queueDeftyCreateTaskCapture({ orgId: ws.orgId, sourceUserId: mia, spaceId: room, messageId: await ws.say(room, mia, content), content, title: content, projectName: 'Shop', captureKind: 'task_candidate' });
+  // It kept the name beside the id, once.
+  await ws.run(sql`UPDATE agent_actions SET params = params || '{"project_name": "Shop"}'::jsonb WHERE id = ${actionId!}`);
+  await ws.run(sql`UPDATE projects SET name = 'New shop' WHERE id = ${shop}`);
+  await approveAction(actionId!, mia);
+  assert.deepEqual((await tasksMade()).map((task) => task.project_id), [shop]);
+});
+
 test('a card made from a chat message names the named project, or the only one, and guesses none', options, async () => {
   const room = await ws.room('public', [mia]), other = await ws.room('public', [mia]);
   const card = async (spaceId: string, projectName?: string) => {
