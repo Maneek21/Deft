@@ -176,7 +176,7 @@ export function hasAppBindingInvokeAttempt(
 }
 
 /** The runner keeps these as reads (agent-runner.ts), though each leaves something behind. */
-const DONE_THOUGH_KEPT_AS_READ: ReadonlySet<string> = new Set(['app_binding_invoke', 'wiki_suggest_update']);
+const DONE_THOUGH_KEPT_AS_READ: ReadonlySet<string> = new Set(['app_binding_invoke', 'wiki_suggest_update', 'remember']);
 
 /**
  * A write the runner settled itself: an App binding call, or a document edit
@@ -2711,7 +2711,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [], ...editsNow.lines];
       // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
       const insteadEdits = directDocumentEditRefs(editsNow.executed);
-      const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
+      const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
         ...(insteadEdits.length > 0 ? { document_edits: insteadEdits } : {}) };
       if (err instanceof DocumentAudienceChangedError) {
         // Who can see something the model read changed after it read it: the
@@ -2775,7 +2775,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           content: [failedApprovalContent, ...alreadyDone].join('\n\n'),
           parent_id: threadParentId,
           metadata: {
-            ...insteadMetadata,
+            ...insteadMetadata, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,

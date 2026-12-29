@@ -145,10 +145,10 @@ test('what was done at once is not left unsaid when the answer is not given', op
   const done = { executedActions: [{ actionId: null, action: 'app_binding_invoke', params: {}, success: true, result: { name: 'Birch' }, readOnly: true }] };
   const { said, kept } = await askWhile(() => ws.join(room, gus), undefined, done);
   assert.deepEqual(said, [`${AUDIENCE_CHANGED_REPLY}\n\n${PARTLY_DONE_LINE}`]);
-  assert.ok(!kept.includes('Birch'), kept);
+  assert.ok(!kept.includes('Birch') && !kept.includes('tokens_in'), kept);
   // The tool of an App that is installed here is marked as a write.
   const installed = { action: 'app_orders_create', readOnly: false };
-  for (const other of [installed, { action: 'wiki_suggest_update' }]) {
+  for (const other of [installed, { action: 'wiki_suggest_update' }, { action: 'remember' }]) {
     await leaves(gus);
     const { said: next } = await askWhile(() => ws.join(room, gus), undefined, { executedActions: [{ ...done.executedActions[0], ...other }] });
     assert.deepEqual(next.at(-1), `${AUDIENCE_CHANGED_REPLY}\n\n${PARTLY_DONE_LINE}`, other.action);
