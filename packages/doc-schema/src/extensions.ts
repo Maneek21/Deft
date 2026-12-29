@@ -1,6 +1,5 @@
 import { getSchema, type Extensions } from '@tiptap/core';
 import type { Schema } from '@tiptap/pm/model';
-import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { Highlight } from '@tiptap/extension-highlight';
@@ -11,6 +10,7 @@ import { NativeMention } from './nodes/native-mention';
 import { TableOfContents } from './nodes/table-of-contents';
 import { TaskView } from './nodes/task-view';
 import { Toggle, ToggleContent, ToggleSummary } from './nodes/toggle';
+import { StarterKitWithOwnClasses } from './own-classes';
 import { BLOCK_ID_TYPES } from './block-id-types';
 
 /** The heading levels a document has; imports fold deeper headings into the last one. */
@@ -31,7 +31,7 @@ export { BLOCK_ID_TYPES };
  */
 export function documentSchemaExtensions(): Extensions {
   return [
-    StarterKit.configure({ heading: { levels: [...HEADING_LEVELS] }, undoRedo: false }),
+    StarterKitWithOwnClasses.configure({ heading: { levels: [...HEADING_LEVELS] }, undoRedo: false }),
     TaskList,
     TaskItem.configure({ nested: true }),
     Table,

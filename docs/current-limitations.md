@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.174`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.174 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.175`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.175 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.174 has three database upgrades, preview.173 has none of its own, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.174.2`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
+- Preview.175 has no database upgrade of its own, preview.174 has three, preview.173 has none, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.174.2`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
 - Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
@@ -72,7 +72,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - A guest can open a company Knowledge page only when it came from one of their rooms and Deft added no text to it from a room they are not in. Deft can't tell where pasted text came from. Pages that left a room before 171.5 stay as they are; if you invite guests, check which of those they can open.
 - Guests see Deft's built-in skills, not the skills your team wrote.
 - Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
-- Somebody who is made a guest no longer leads their projects and teams. Someone who became a guest before preview.174 may still lead a project and see it. Choose another lead if they should not.
+- Somebody who is made a guest no longer leads their projects and teams. Someone who became a guest before preview.174 may still lead a project and see it. **Settings → People** names them to owners and admins, and **End lead** there ends all leads of that guest.
 - A mention in a project update does not show in Notifications yet.
 - While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
 - Guests see only the built-in task templates, not the workspace's own. A label a template needs is left out when a guest applies it and the workspace lacks it, or uses it only where the guest can't see it. Descriptions in a template are plain text.
@@ -109,7 +109,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 [Modules and Apps](modules-and-apps.md) use different packaging and installation paths. Standalone Modules do not require the experimental Apps flags. Module v1 records are organization-wide for owners, admins, and members; guests are denied, and private rows, collections, and fields are not supported.
 
 - Apps are disabled by default. The API requires `DEFT_APPS_ENABLED=true`, and the web build requires `NEXT_PUBLIC_FEATURE_APPS=true`.
-- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.173.
+- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.174.
 - Internal Apps provide declarative records and native views. The Apps developer preview adds bounded trusted UI, external Runtime and governed source-sync contracts that need reviewed setup. Arbitrary custom UI, public portals and self-granted execution are not provided.
 - A package's requested permissions are review input. The host owns installation, grants, connector binding, activation, and execution authority.
 

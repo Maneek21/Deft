@@ -2,7 +2,7 @@ import { taskLinkRefusal } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
-import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
+import { eq, and, desc, getTableColumns, gt, sql, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
@@ -17,7 +17,7 @@ import { noticeSenderName, peopleViewer, visiblePersonIds, type PeopleViewer } f
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
-import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, toldProjectDescriptionSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
@@ -78,7 +78,7 @@ projectRoutes.get('/', async (c) => {
     const result = await db.select({
       id: projects.id,
       name: projects.name,
-      description: projects.description,
+      description: toldProjectDescriptionSql(user.id, user.org_id),
       prefix: projects.prefix,
       icon: projects.icon,
       color: projects.color,
@@ -130,9 +130,9 @@ projectRoutes.get('/', async (c) => {
   }
 });
 
-// GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
-// recovery window. Surfaced in Settings to let users restore before the row
-// is hard-purged (purge is a separate cron, out of scope for task 5.8).
+/** Every column of a project of the reader's workspace, with the description as they are told it. */
+const toldProjectColumns = (user: { id: string; org_id: string }) => ({ ...getTableColumns(projects), description: toldProjectDescriptionSql(user.id, user.org_id) });
+
 /**
  * A project as its reader is told of it. A guest is not shown the task counter, which counts every task ever made there,
  * including those hidden from them (lib/task-visibility.ts), nor who leads it when they don't share a room with them.
@@ -143,6 +143,9 @@ async function toldProjects<T extends { lead_id: string | null }>(viewer: People
   return rows.map((row) => ({ ...row, task_counter: null, lead_id: row.lead_id && (!seen || seen.has(row.lead_id)) ? row.lead_id : null }));
 }
 
+// GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
+// recovery window. Surfaced in Settings to let users restore before the row
+// is hard-purged (purge is a separate cron, out of scope for task 5.8).
 projectRoutes.get('/recently-deleted', async (c) => {
   try {
     const user = c.get('user');
@@ -252,7 +255,7 @@ projectRoutes.get('/:id', async (c) => {
     const user = c.get('user');
     const projectId = c.req.param('id');
 
-    const [project] = await db.select()
+    const [project] = await db.select(toldProjectColumns(user))
       .from(projects)
       .where(
         and(
@@ -394,7 +397,7 @@ projectRoutes.patch('/:id', async (c) => {
     const hasChanges = Object.keys(updates).length > 0;
 
     // Verify project belongs to user's org (and isn't already soft-deleted).
-    const [existing] = await db.select()
+    const [existing] = await db.select(toldProjectColumns(user))
       .from(projects)
       .where(
         and(

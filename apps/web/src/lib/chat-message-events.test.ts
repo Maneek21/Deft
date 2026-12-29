@@ -53,12 +53,14 @@ test('R4: an older edit or an older latest reply without a removal is ignored', 
 
 test('a removal can move the latest reply back or clear the thread', () => {
   const base = [row('a', 1, { reply_count: 2, latest_reply_at: '2026-11-10T12:00:00.000Z' })];
-  const removal: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: '2026-11-10T11:00:00.000Z' };
+  const removal: MessageEvent = {
+    type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: '2026-11-10T11:00:00.000Z', removed_reply_at: '2026-11-10T12:00:00.000Z',
+  };
   const next = applyMessageEvent(base, removal);
   assert.equal(next[0]?.reply_count, 1);
   assert.equal(next[0]?.latest_reply_at, removal.latest_reply_at);
   assert.deepEqual(replayMessageEvents(next, [removal]), next);
-  const empty = applyMessageEvent(next, { ...removal, reply_count: 0, latest_reply_at: null });
+  const empty = applyMessageEvent(next, { ...removal, reply_count: 0, latest_reply_at: null, removed_reply_at: '2026-11-10T11:00:00.000Z' });
   assert.equal(empty[0]?.reply_count, 0);
   assert.equal(empty[0]?.latest_reply_at, null);
 });

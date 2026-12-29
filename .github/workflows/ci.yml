@@ -447,6 +447,7 @@ jobs:
           src/lib/space-socket.test.ts
           src/lib/space-socket-catch-up.test.ts
           src/lib/chat-history-merge.test.ts
+          src/lib/chat-message-events.test.ts
           src/lib/module-collection-nav.test.ts
           src/lib/apps.test.ts
           src/lib/app-upload-routing.test.ts
@@ -536,6 +537,7 @@ jobs:
           src/lib/document-comments.test.ts
           src/lib/editor/comment-highlights.test.ts
           src/lib/editor/overlay-targets.test.ts
+          src/lib/editor/own-classes.test.ts
           src/lib/version-labels.test.ts
           src/lib/document-live-content.test.ts
           src/lib/document-read-only-fill.test.ts

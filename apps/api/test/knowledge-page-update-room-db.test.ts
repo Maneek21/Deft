@@ -108,7 +108,9 @@ async function plan(room: string): Promise<string> {
 const guestReads = async (slug: string) => (await fx.request(fx.people.guest, 'GET', `/api/wiki/${slug}`)).status === 200;
 const lastEntry = async (id: string) => (await q("SELECT details FROM wiki_ops_log WHERE org_id = $1 AND page_id = $2 AND operation = 'update' ORDER BY created_at DESC LIMIT 1", [fx.orgId, id])).rows[0]?.details;
 const worked = (result: any) => assert.ok(!result.isError, JSON.stringify(result.content));
-const guestReaders = async (id: string, viewer = fx.people.member) => (await approvalReviewFacts({ id: viewer, org_id: fx.orgId, role: 'member' }, [id])).get(id)?.guest_readers;
+const guestReaders = async (id: string, viewer = fx.people.member, role = 'member') => (await approvalReviewFacts({ id: viewer, org_id: fx.orgId, role }, [id])).get(id)?.guest_readers;
+/** A request that names nobody who asked is read by owners and admins, and by whoever decides it. */
+const guestReadersForOwner = (id: string) => guestReaders(id, fx.people.owner, 'owner');
 
 before(async () => {
   if (skip) return;
@@ -283,7 +285,7 @@ test('with several requests in hand and none named, the text may be from any of 
         assert.ok(row.before_state.asked_in.length > 0);
         const shown = documentTextParamsForViewer(row, fx.people.member).before_state;
         assert.ok(!JSON.stringify(shown).includes('asked_in'), 'no reader is told the places');
-        assert.equal((await guestReaders(row.id))?.reads, place === fx.spaces.team, `${name}, ${way}: ${label}: the card`);
+        assert.equal((await guestReadersForOwner(row.id))?.reads, place === fx.spaces.team, `${name}, ${way}: ${label}: the card`);
         worked(await change(row.params, asked(null), { skipReceipt: true, actionId: row.id }));
         assert.equal(await guestReads(later.slug), place === fx.spaces.team, `${name}, ${way}: ${label}: approved`);
         await q('DELETE FROM agent_action_approvers WHERE action_id = $1', [row.id]).catch(() => undefined);
@@ -304,7 +306,7 @@ test('a call with an agent\'s own key names no request: its text may be from any
     const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.agentUser, null, 'quick', { source: 'mcp_api', agentEmployeeId: employee.id });
     const [row] = (await q("SELECT id, approval_status FROM agent_actions WHERE org_id = $1 AND action = 'wiki_write' ORDER BY created_at DESC LIMIT 1", [fx.orgId])).rows;
     if (row.approval_status === 'pending') {
-      assert.equal((await guestReaders(row.id))?.reads, reads, `${from.length} in hand: the card`);
+      assert.equal((await guestReadersForOwner(row.id))?.reads, reads, `${from.length} in hand: the card`);
       const approved = await executeWikiWriteAction({ employeeId: employee.id, actionId: row.id, params, orgId: fx.orgId, userId: fx.people.agentUser });
       assert.ok(approved.success, JSON.stringify(approved));
     } else assert.ok(written.success, JSON.stringify(written));

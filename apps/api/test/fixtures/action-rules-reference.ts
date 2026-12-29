@@ -107,6 +107,19 @@ export function actionContentVisibleSql(
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
+  // What an agent asks to do, and has not done, or did without saying what it touched: members and guests read that there is one.
+  const isRequestOfAgent = role === 'owner' || role === 'admin' ? sql`false` : sql`(CASE
+    WHEN ${isCapture} OR ${isDefty} OR ${agentActions.user_id} = ${userId} THEN false
+    WHEN ${agentActions.action} = ANY(ARRAY['chat_mention', 'task_assigned', 'heartbeat_tick', 'trigger_dispatch']) THEN false
+    WHEN ${agentActions.approval_status} <> 'approved' OR ${agentActions.error} IS NOT NULL THEN true
+    WHEN ${agentActions.executed_at} IS NULL THEN true
+    ELSE NOT EXISTS (
+      SELECT 1 FROM tasks seen_task WHERE ${agentActions.action} IN ('task_create', 'task_update') AND seen_task.org_id = ${agentActions.org_id}
+        AND (seen_task.id = ${agentActions.result}->>'task_id' OR (${agentActions.result}->>'task_id' IS NULL AND seen_task.id = ${agentActions.result}->>'id'))
+        AND ${visibleTaskSql(userId, taskAliasColumns('seen_task'))}
+      UNION ALL SELECT 1 FROM spaces room WHERE ${agentActions.action} IN ('message_post', 'send_message') AND room.org_id = ${agentActions.org_id} AND room.id = ${agentActions.result}->>'space_id'
+      UNION ALL SELECT 1 FROM wiki_pages page WHERE ${agentActions.action} IN ('wiki_create', 'wiki_update', 'memory_update') AND page.org_id = ${agentActions.org_id}
+        AND (page.id = ${agentActions.result}->>'page_id' OR page.slug = ${agentActions.result}->>'slug')) END)`;
   return sql<boolean>`COALESCE((
     ${requesterOrReviewerSql(options)}
     OR (${specialApproval} AND ${personalAgentActionSql(options)})
@@ -115,7 +128,7 @@ export function actionContentVisibleSql(
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
         ELSE true
       END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)}
-      AND (${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
+      AND ((${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} AND NOT ${isRequestOfAgent}) OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
   ), false)`;
 }
 
@@ -146,9 +159,27 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
   const requestedRoom = normalized(sql`${agentActions.params}->>'space_name'`);
+  // What names a task under another key, or by its key under `task_id`: every name is a task the reader sees.
+  const lists = ['task_identifiers', 'task_ids'];
+  const names = ['resolved_task_id', 'task_identifier', 'source_task_identifier', 'target_task_identifier', 'source_task_id', 'target_task_id', ...lists];
+  const inList = (keys: string[]) => sql`(${sql.join(keys.map((key) => sql`${key}`), sql`, `)})`;
+  const namedTasksVisible = sql`NOT EXISTS (
+    SELECT 1 FROM (VALUES (${agentActions.params}), (${agentActions.result}), (${agentActions.before_state}), (${agentActions.after_state})) held(content)
+      CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(held.content) = 'object' THEN held.content ELSE '{}'::jsonb END) entry
+      CROSS JOIN LATERAL (
+        SELECT entry.value #>> '{}' AS name WHERE NOT (entry.key IN ${inList(lists)} AND jsonb_typeof(entry.value) = 'array')
+        UNION ALL
+        SELECT item.value #>> '{}' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(entry.value) = 'array' THEN entry.value ELSE '[]'::jsonb END) item WHERE entry.key IN ${inList(lists)}
+      ) named
+    WHERE (entry.key IN ${inList(names)} OR (entry.key = 'task_id' AND named.name ~ '^[^-]+-[0-9]+$'))
+      AND trim(COALESCE(named.name, '')) <> ''
+      AND NOT EXISTS (SELECT 1 FROM tasks seen_task JOIN projects seen_project ON seen_project.id = seen_task.project_id
+        WHERE seen_task.org_id = ${agentActions.org_id} AND named.name IN (seen_task.id, seen_project.prefix || '-' || seen_task.number)
+          AND ${visibleTaskSql(userId, taskAliasColumns('seen_task'))}))`;
   return sql`(NOT EXISTS (SELECT 1 FROM tasks action_target_task
       WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${ids('task_id')})
         AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
+    AND ${namedTasksVisible}
     AND NOT EXISTS (SELECT 1 FROM ${notes}
       WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
         AND NOT COALESCE(${legacyNoteVisibleSql(userId)}, false))
