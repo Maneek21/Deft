@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { auditLog, agentActions, agentPlans, messages } from '@deft/db/schema';
 import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { endedModuleProposalParams } from './agent-actions.js';
-import { holdPlan } from './agent-plans.js';
+import { holdPlan, planWithDocumentReferences } from './agent-plans.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { planStepsForHistory, sanitizeAgentBlocksForStorage, sanitizeAgentToolCallsForStorage } from './module-agent-history.js';
@@ -88,30 +88,34 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * the whole plan, not only its steps in this app: they refer to each other, and a read of one app names records of others.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
-  const { rows } = await tx.execute<{ id: string }>(sql`
+  const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
     WITH plan AS MATERIALIZED (SELECT id, steps, concat(steps::text, ' ', context::text) AS words FROM agent_plans
-      WHERE org_id = ${app.org_id} AND (steps::text LIKE '%"module\\_%' OR context::text LIKE '%"module\\_%'))
+      WHERE org_id = ${app.org_id} AND ${which} AND (steps::text LIKE '%"module\\_%' OR steps::text LIKE '%"link\\_record%' OR context::text LIKE '%"module\\_%'))
     SELECT id FROM plan WHERE strpos(words, ${app.id}) > 0
       OR jsonb_path_exists(steps, '$.**.params.module_id ? (@ == $module)', jsonb_build_object('module', ${moduleId}::text))
     UNION SELECT plan.id FROM plan CROSS JOIN LATERAL regexp_matches(plan.words, ${UUID}, 'g') AS named(ids)
-      JOIN module_records record ON record.id = named.ids[1] AND record.org_id = ${app.org_id} AND record.installation_id = ${app.id}`);
+      JOIN module_records record ON record.id = named.ids[1] AND record.org_id = ${app.org_id} AND record.installation_id = ${app.id}`)).rows;
   const conversations = new Set<string>();
-  for (const { id } of rows) {
+  let count = 0;
+  for (const { id } of await using(sql`true`)) {
     // The app then stays deleted as it is, and the next daily run tries again.
     if (!await holdPlan(tx, app.org_id, id)) throw new Error('A plan that used the app is being carried out');
-    const itself = and(eq(agentPlans.id, id), eq(agentPlans.org_id, app.org_id));
+    const itself = and(eq(agentPlans.id, id), eq(agentPlans.org_id, app.org_id))!;
     const [plan] = await tx.select().from(agentPlans).where(itself).for('update');
-    if (!plan) continue;
+    // It may have been edited until it was locked.
+    if (!plan || (await using(itself)).length === 0) continue;
+    count += 1;
     if (plan.conversation_id) conversations.add(plan.conversation_id);
     const ended = plan.status === 'completed' || plan.status === 'failed';
     await tx.update(agentPlans).set({
-      steps: planStepsForHistory(plan.steps),
+      // A plan that ends keeps no literal text of a document either.
+      steps: planStepsForHistory(ended ? plan.steps : planWithDocumentReferences({ steps: plan.steps }, { freeText: true }).steps),
       // What is an object there is a second copy of a step's result.
       ...(plan.context === null ? {} : { context: Object.fromEntries(Object.entries(plan.context as object).filter(([, entry]) => entry === null || typeof entry !== 'object')) }),
       ...(ended ? { updated_at: sql`${agentPlans.updated_at}` } : { status: 'failed' as const, error: PLAN_LOST_ITS_APP_ERROR, updated_at: new Date() }),
     }).where(itself);
   }
-  return { count: rows.length, conversations: [...conversations] };
+  return { count, conversations: [...conversations] };
 }
 
 /**
@@ -123,16 +127,17 @@ async function clearMessages(tx: Tx, app: DeletedApp, ofPlans: string[]): Promis
   const tasks = await tx.select({ id: agentActions.id, conversation_id: agentActions.conversation_id, tool_use_id: agentActions.tool_use_id }).from(agentActions)
     .where(and(eq(agentActions.org_id, app.org_id), eq(agentActions.action, 'create_task'), isNotNull(agentActions.conversation_id), namesItsRecord(app, 'link_record', 'module_record:')));
   const ofTasks = [...new Set(tasks.map((task) => task.conversation_id!))];
+  const names = new Map(tasks.flatMap((task) => task.tool_use_id ? [[task.tool_use_id, 'create_task'] as const] : []));
   const oneOf = (values: string[]) => sql`ANY(${sql.param(values)}::text[])`;
   const find = (which: SQL) => tx.select({ id: messages.id, metadata: messages.metadata }).from(messages).where(and(eq(messages.org_id, app.org_id), which)).for('update');
   const found = [
     // The first condition is that of message_agent_reply_usage_idx, written out.
     ...await find(sql`${messages.metadata} -> 'is_agent_reply' = 'true'::jsonb AND ${messages.space_id} = ${oneOf([...new Set([...ofPlans, ...ofTasks])])}
       AND (${messages.metadata}->'agent_blocks' @> '[{"type":"tool_use","name":"create_plan"}]' OR ${messages.metadata}->'tool_calls' @> '[{"tool":"create_plan"}]')`),
-    // The message after an approval has no words of its own, which is known without reading its metadata.
-    ...await find(sql`${messages.space_id} = ${oneOf(ofTasks)} AND ${messages.content} = '' AND ${messages.metadata}->>'agent_action_id' = ${oneOf(tasks.map((task) => task.id))}`),
+    // The message after an approval has no words of its own, which is known without reading its metadata. Older ones name only the call.
+    ...await find(sql`${messages.space_id} = ${oneOf(ofTasks)} AND ${messages.content} = '' AND (${messages.metadata}->>'agent_action_id' = ${oneOf(tasks.map((task) => task.id))}
+      OR ${messages.metadata} #>> '{agent_blocks,0,tool_use_id}' = ${oneOf([...names.keys()])})`),
   ];
-  const names = new Map(tasks.flatMap((task) => task.tool_use_id ? [[task.tool_use_id, 'create_task'] as const] : []));
   for (const { id, metadata: stored } of found) {
     const metadata = stored as Record<string, any>;
     // One by one: the results of other tools stay as they are.

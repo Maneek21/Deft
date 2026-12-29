@@ -545,6 +545,11 @@ test('the message after an approved task names the linked record by its id only,
     const { content_blocks: blocks } = shown.messages.find(({ id }: any) => id === message.id);
     assert.deepEqual(blocks, message.metadata.agent_blocks);
   }
+  // Still older ones do not name the action.
+  for (const { message, old } of [its, theirs]) {
+    for (const metadata of [message.metadata, old]) delete metadata.agent_action_id;
+    await q('UPDATE messages SET metadata = $2 WHERE id = $1', [message.id, old]);
+  }
   await deleteApp(app);
   await run();
   const after = await messageRow(its.message.id);
@@ -625,6 +630,36 @@ test('an app of an App package is left alone, and so is what it holds', { skip }
     assert.equal(await there(app), true, table);
     assert.equal((await q('SELECT 1 FROM module_records WHERE id = $1', [record])).length, 1);
   }
+});
+
+test('a waiting plan ends without the text of its documents, also one that names the app only by a record; one that let go of the app meanwhile stays', { skip }, async () => {
+  const mark = `mark${randomUUID().slice(0, 8)}`;
+  const app = await install('waiting', 'x');
+  const record = await add(app, fx.orgId, { name: 'One' });
+  const store = async (steps: PlanStep[]) => {
+    const id = randomUUID();
+    await q(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, context) VALUES ($1, $2, $3, 'Waits', $4, '{}')`, [id, fx.orgId, fx.people.owner, JSON.stringify(steps)]);
+    return id;
+  };
+  const note = step('note', 'create_note', { title: `${mark} title`, content: `${mark} text`, visibility: 'org' });
+  const ends = await store([step('call', 'create_task', { title: 'Call them', link_record: record }), note]);
+  const edited = await store([step('call', 'create_task', { title: 'Call them', link_record: record }), note]);
+  await deleteApp(app);
+  await fx.client.query('BEGIN');
+  await q('UPDATE agent_plans SET steps = $2 WHERE id = $1', [edited, JSON.stringify([note])]);
+  const kept = await planRow(edited);
+  const erasing = eraseDeletedApp({ id: app.id, org_id: fx.orgId });
+  const waits = () => bare.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%agent_plans%for update%'`);
+  for (let n = 0; n < 200 && (await waits()).rowCount === 0; n += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal((await waits()).rowCount, 1);
+  await fx.client.query('COMMIT');
+  assert.equal(await erasing, true);
+  assert.deepEqual(await planRow(edited), kept);
+  const ended = await planRow(ends);
+  assert.deepEqual([ended.status, ended.error], ['failed', ENDED]);
+  assert.deepEqual(ended.steps.map(({ id, tool }: PlanStep) => [id, tool]), [['call', 'create_task'], ['note', 'create_note']]);
+  assert.equal(ended.steps[0].params.title, 'Call them');
+  assert.ok(!JSON.stringify(ended).includes(mark));
 });
 
 test('an app that is brought back while the job waits for it stays', { skip }, async () => {
