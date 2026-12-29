@@ -117,15 +117,16 @@ for (const place of ['a channel', 'a thread'] as const) {
       const full = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`m${index}`, `<p>Message ${index}</p>`]));
       for (const tall of [TALL.tall, '<ul><li><p style="font-size:96px;padding:8em;background:white">Plan</p></li></ul>']) {
         const page = await open(place, { ...full, tall }, size);
-        const left = await page.evaluate(() => {
-          const texts = [...document.querySelectorAll('.message-content')];
-          let list = texts.find((text) => text.textContent === 'Plan')!.parentElement!;
-          while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!;
-          const lowest = Math.max(...texts.filter((text) => list.contains(text)).map((text) => text.getBoundingClientRect().bottom));
-          return Math.round(list.scrollHeight - (lowest - list.getBoundingClientRect().top + list.scrollTop));
-        });
-        assert.ok(left < 60, `${left}px under the last message: ${tall}`);
-        await page.close();
+        try {
+          const left = await page.evaluate(() => {
+            const texts = [...document.querySelectorAll('.message-content')];
+            let list = texts.find((text) => text.textContent === 'Plan')!.parentElement!;
+            while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!;
+            const lowest = Math.max(...texts.filter((text) => list.contains(text)).map((text) => text.getBoundingClientRect().bottom));
+            return Math.round(list.scrollHeight - (lowest - list.getBoundingClientRect().top + list.scrollTop));
+          });
+          assert.ok(left < 60, `${left}px under the last message: ${tall}`);
+        } finally { await page.close(); }
       }
     });
 
