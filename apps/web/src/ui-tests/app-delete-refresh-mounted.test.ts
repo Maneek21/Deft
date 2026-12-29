@@ -148,7 +148,7 @@ test('an open list of the app says that it is gone, and leads to Apps', async ()
   await tab.getByText('First', { exact: true }).first().waitFor();
   state.deleted = true;
   await changed(tab);
-  await tab.getByRole('heading', { name: 'This app is not there any more' }).waitFor();
+  await tab.getByRole('heading', { name: 'This app is not here' }).waitFor();
   assert.equal(await tab.getByRole('link', { name: 'Go to Apps' }).getAttribute('href'), '/settings/apps');
   state.deleted = false;
   await changed(tab);
@@ -178,7 +178,7 @@ test('a follow-up that is being written stays too', async () => {
   await tab.getByText('This app is not there any more. Nothing can be saved. What you typed is still here.').waitFor();
   assert.equal(await title.inputValue(), 'Call them on Monday');
   await tab.getByRole('button', { name: 'Cancel' }).click();
-  await tab.getByRole('heading', { name: 'This app is not there any more' }).waitFor();
+  await tab.getByRole('heading', { name: 'This app is not here' }).waitFor();
 });
 
 test('rows that are being imported stay', async () => {
@@ -209,5 +209,5 @@ test('the reminders page says that the app is gone, after an open form is closed
   await changed(tab);
   await tab.getByText('What you chose is still here.').waitFor();
   await tab.getByRole('button', { name: 'Cancel' }).click();
-  await tab.getByRole('heading', { name: 'This app is not there any more' }).waitFor();
+  await tab.getByRole('heading', { name: 'This app is not here' }).waitFor();
 });

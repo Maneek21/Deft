@@ -66,7 +66,7 @@ export function ModuleGoneState() {
     <div role="alert">
       <EmptyState
         icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
-        title="This app is not there any more"
+        title="This app is not here"
         description="An owner or admin may have deleted it. They can bring it back for 30 days in Settings → Apps."
         action={{ label: 'Go to Apps', href: MODULE_SETTINGS_HREF }}
       />
