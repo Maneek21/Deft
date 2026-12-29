@@ -109,6 +109,25 @@ test('a card of an answer that was not given is not made, and the same question 
   await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${project}`);
 });
 
+for (const [name, meanwhile, says] of [
+  ['somebody comes', () => ws.join(room, gus), ['I drafted the action, but I could not create the approval card. Please try again or create it manually.']],
+  ['the asker leaves', () => leaves(mia), []],
+] as Array<[string, () => Promise<unknown>, string[]]>) test(`nothing of the answer is kept when its card could not be saved and ${name}`, options, async () => {
+  const reminder = { action: 'create_reminder', params: { content: 'Send the plan', remind_at: '2030-01-01T09:00:00Z' }, approval_tier: 'quick' };
+  const made = { text: SECRET, assistantBlocks: [{ type: 'text', text: SECRET }], pendingActions: [reminder] };
+  await ws.run(sql.raw(`CREATE OR REPLACE FUNCTION no_card_here() RETURNS trigger AS $$
+    BEGIN IF NEW.org_id = '${ws.orgId}' THEN RAISE EXCEPTION 'no card'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`));
+  await ws.run(sql`CREATE TRIGGER no_card_here BEFORE INSERT ON agent_actions FOR EACH ROW EXECUTE FUNCTION no_card_here()`);
+  try {
+    const { said, kept } = await askWhile(meanwhile, '@Defty remind me on 1 January 2030 at 9am to send the plan', made);
+    assert.deepEqual(said, says);
+    assert.ok(!kept.includes('4,200'), kept);
+  } finally {
+    await ws.run(sql`DROP TRIGGER IF EXISTS no_card_here ON agent_actions`);
+    await ws.run(sql`DROP FUNCTION IF EXISTS no_card_here()`);
+  }
+});
+
 test('what was done at once is not left unsaid when the answer is not given', options, async () => {
   const done = { executedActions: [{ actionId: null, action: 'app_binding_invoke', params: {}, success: true, result: { name: 'Birch' }, readOnly: true }] };
   const { said, kept } = await askWhile(() => ws.join(room, gus), undefined, done);

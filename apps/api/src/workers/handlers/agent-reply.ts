@@ -43,7 +43,6 @@ import {
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
   reconcileProposalTextBlocks,
-  sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
 import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
@@ -2767,15 +2766,17 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const fallback = await db.transaction(async (tx) => {
         const existing = await replyGuard(tx);
         if (existing) return { message: existing, replayed: true };
+        if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
         const [inserted] = await tx.insert(messages).values({
           org_id: orgId,
           space_id: spaceId,
           user_id: agentUserId,
           content: failedApprovalContent,
           parent_id: threadParentId,
+          // Nothing of the answer is kept: it was not given, and the people may have changed since it was written.
           metadata: {
-            ...sanitizeAgentReplyActionMetadata(replyMetadata),
-            pending_actions: undefined,
+            is_agent_reply: true, reply_to_message_id: messageId, model: result.model, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
+            ...(replyDocumentEdits.length > 0 ? { document_edits: replyDocumentEdits } : {}),
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,
