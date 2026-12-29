@@ -61,18 +61,18 @@ test('the dialog says what goes, waits for the name, and the app is gone and can
   assert.equal(await tab.getByText('Recently deleted', { exact: true }).count(), 0, 'nothing to bring back');
   await page.ask();
   await field.waitFor();
-  assert.deepEqual(await dialog.getByRole('list').first().getByRole('listitem').allInnerTexts(), ['12 records', '1 link to a task (the task stays)', '2 reminders']);
+  assert.deepEqual(await dialog.getByRole('list').first().getByRole('listitem').allInnerTexts(), ['12 records', '1 linked task (it stays)', '2 reminders']);
   assert.equal(await press.isDisabled(), true);
   await field.fill('Hiring');
   assert.equal(await press.isDisabled(), true);
   await field.fill(' Hiring pipeline ');
   await press.click();
-  await tab.getByText('“Hiring pipeline” is deleted.').waitFor();
+  await tab.getByText('“Hiring pipeline” is deleted. You can bring it back until Jan 31, 2099.').waitFor();
   assert.deepEqual(page.posts().map((one) => one.body), [{ typed_name: 'Hiring pipeline', active_version_id: 'v1' }]);
   assert.equal(await dialog.count(), 0);
   assert.equal(await tab.getByRole('button', { name: 'Turn off Hiring pipeline' }).count(), 0);
   const list = tab.getByRole('region', { name: /Recently deleted/ });
-  assert.match(await list.innerText(), /Deleted by Bo on Jan 1.*\n+Will be erased on Jan 31, 2099/);
+  assert.match(await list.innerText(), /Deleted by Bo on Jan 1.*\n+You can bring it back until Jan 31, 2099/);
   assert.equal(await tab.getByRole('link', { name: 'Go to Recently deleted' }).getAttribute('href'), '#recently-deleted');
 });
 
@@ -89,6 +89,39 @@ test('two presses in one moment send one request, and Escape does not close it m
   let_go();
   await page.dialog.waitFor({ state: 'detached' });
   assert.equal(page.posts().length, 1);
+});
+
+test('the dialog stays until the list is fresh, and the focus goes where it goes when a card is gone', async () => {
+  let let_go: (() => void) | null = null;
+  let removed = false;
+  const page = await open((sent) => {
+    if (sent.path === DELETE) { removed = true; page.state.modules = page.state.modules.slice(1); return { body: { deleted_app: deletedRow('i-hiring', 'Hiring pipeline') } }; }
+    return removed && sent.path === '/api/modules' ? new Promise((done) => { let_go = () => done({ body: { modules: page.state.modules } }); }) : null;
+  });
+  await page.ask();
+  await page.field.fill('Hiring pipeline');
+  await page.press.click();
+  for (let tries = 0; tries < 250 && !let_go; tries += 1) await page.tab.waitForTimeout(20);
+  await page.tab.waitForTimeout(100);
+  assert.equal(await page.dialog.getByRole('button', { name: 'Deleting…' }).count(), 1);
+  let_go!();
+  await page.dialog.waitFor({ state: 'detached' });
+  await page.tab.getByText('“Hiring pipeline” is deleted.').waitFor();
+  assert.equal(await page.tab.getByRole('button', { name: 'Delete app Hiring pipeline' }).count(), 0);
+  await page.tab.waitForFunction(() => document.activeElement?.textContent === 'Apps');
+});
+
+test('a refresh that fails after a deletion does not keep the dialog open', async () => {
+  let removed = false;
+  const page = await open((sent) => {
+    if (sent.path === DELETE) { removed = true; return { body: { deleted_app: deletedRow('i-hiring', 'Hiring pipeline') } }; }
+    return removed && sent.method === 'GET' ? { status: 500, body: { error: 'x' } } : null;
+  });
+  await page.ask();
+  await page.field.fill('Hiring pipeline');
+  await page.press.click();
+  await page.dialog.waitFor({ state: 'detached' });
+  await page.tab.getByText('“Hiring pipeline” is deleted.').waitFor();
 });
 
 test('the search stays while a word is in it, also when a deletion leaves only four apps', async () => {
@@ -198,6 +231,19 @@ test('an app that cannot be read can only be deleted', async () => {
     : sent.path === '/api/module-installations/i-old/deletion' ? { body: deletion({ app: { id: 'i-old', name: 'Old app', slug: 'old-app', active_version_id: null, enabled: true } }) } : null);
   await page.tab.getByRole('button', { name: 'Delete app old-app' }).click();
   await page.dialog.getByRole('textbox', { name: 'Type “Old app” to delete it' }).waitFor();
+  assert.equal(await page.dialog.getByText(/For a copy/).count(), 0, 'its lists cannot be opened');
+});
+
+test('the dialog says what stays, and how to get a copy of an app that is on or off', async () => {
+  let enabled = true;
+  const page = await open((sent) => sent.path.endsWith('/deletion') ? { body: deletion({ app: { ...deletion().app, enabled } }) } : null);
+  await page.ask();
+  await page.dialog.getByText('What stays: words quoted in messages and documents, the app’s name in old requests of agents, and a record’s title in a task’s history.', { exact: true }).waitFor();
+  await page.dialog.getByText('For a copy, open each list first and choose “Export this list”, up to 10,000 rows each.', { exact: true }).waitFor();
+  await page.dialog.getByRole('button', { name: 'Cancel' }).click();
+  enabled = false;
+  await page.ask();
+  await page.dialog.getByText('For a copy, turn the app on first, open each list and choose “Export this list”, up to 10,000 rows each.', { exact: true }).waitFor();
 });
 
 test('Recently deleted brings an app back, and says when it is still off', async () => {
