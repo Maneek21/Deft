@@ -188,10 +188,10 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
  */
 function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transaction | null {
   const tr = state.tr;
-  // A table chosen as a whole begins where the selection does: look inside it.
-  const from = state.selection.from + (state.selection instanceof NodeSelection ? 1 : 0);
+  // A table chosen as a whole begins where the selection does: look inside it. Else the library goes by its moving end.
+  const at = state.selection instanceof NodeSelection ? state.selection.from + 1 : state.selection.head;
   let forLibrary = false;
-  state.doc.nodesBetween(kept ? 0 : from, kept ? state.doc.content.size : from, (node, at, parent) => {
+  state.doc.nodesBetween(kept ? 0 : at, kept ? state.doc.content.size : at, (node, start, parent) => {
     if (parent === state.doc && kept?.has(node)) return false;
     const problems = (node.type.name === 'table' && TableMap.get(node).problems) || [];
     // Cells that lie over each other are for the library to part: until then some place stays empty, however many are
@@ -200,14 +200,14 @@ function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transacti
     const missing = new Map(problems.flatMap((problem) => (problem.type === 'missing' ? [[problem.row, problem.n]] : [])));
     if (missing.size > 0) node.forEach((row, offset, index) => {
       const cell = missing.has(index) && (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
-      if (cell) tr.insert(tr.mapping.map(at + offset + row.nodeSize), new Array(missing.get(index)!).fill(cell));
+      if (cell) tr.insert(tr.mapping.map(start + offset + row.nodeSize), new Array(missing.get(index)!).fill(cell));
     });
     return true;
   });
   if (!forLibrary || kept) return tr.docChanged ? tr : null;
   // After a change the library does its part by itself, before a use it is asked, each time after the other tables of this
   // block were filled. It may take more than one look. The selection waits for the end: a row can't be chosen halfway.
-  const others = new Set(state.doc.content.content.filter((block) => block !== state.doc.childAfter(from).node));
+  const others = new Set(state.doc.content.content.filter((block) => block !== state.doc.childAfter(at).node));
   for (let look = 0; look < 20; look += 1) {
     const now = EditorState.create({ doc: tr.doc });
     const next = missingCells(now, others) ?? fixTables(now, inPlace(now, now, others));

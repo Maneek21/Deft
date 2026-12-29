@@ -3535,6 +3535,16 @@ test('a table whose rows are not equally long gets the cells it misses before it
     // Cells that lie over each other: the library parts them, with many cells.
     const over = (words: string) => [[`${words}1`, `3x3 ${words}2`], [`3x3 ${words}3`], [`${words}4`]] as const;
     const parted = (words: string) => ([[[1, 2], 20], [[3], 20], [[4], 19]] as const).map(([at, empty]) => [...at.map((n) => `${words}${n}`), ...new Array<string>(empty).fill('')]);
+    // The line above and a part of the table, up to these words.
+    const chooseTo = async (tab: Tab, words: string) => {
+      await tab.getByText('Before', { exact: true }).click();
+      await tab.keyboard.press('Home');
+      await tab.getByText(words, { exact: true }).click({ modifiers: ['Shift'] });
+      await tab.waitForFunction((there: string) => {
+        const { selection } = (document.querySelector('.ProseMirror') as any).editor.state;
+        return selection.$anchor.parent.textContent === 'Before' && selection.$head.parent.textContent === there;
+      }, words);
+    };
     for (const [how, rows, change, left, above = ['Before'], below = []] of [
       ['many cells emptied', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
         await tab.getByText('B1', { exact: true }).click();
@@ -3604,6 +3614,19 @@ test('a table whose rows are not equally long gets the cells it misses before it
         for (const words of ['A1', 'B1', 'C1', 'D1']) await tab.locator('.selectedCell').getByText(words, { exact: true }).waitFor({ timeout: 3_000 });
         assert.equal(await tab.locator('.selectedCell').getByText('A2', { exact: true }).count(), 0);
       }, [['A1', 'B1', 'C1', 'D1', ''], ['A2', 'B2', '', ''], ['', '', 'A3']]],
+      ['a step to the next cell, chosen from the line above it', [['A1', 'B1'], ['A2']], async (tab: Tab) => {
+        await chooseTo(tab, 'A2');
+        await tab.keyboard.press('Tab');
+        await tab.keyboard.type('B2');
+      }, [['A1', 'B1'], ['A2', 'B2']]],
+      ['two cells pasted, chosen from the line above it', [['A1', 'B1', 'C1'], ['A2']], async (tab: Tab) => {
+        await chooseTo(tab, 'B1');
+        await tab.evaluate(() => {
+          const data = new DataTransfer();
+          data.setData('text/html', '<table><tbody><tr><td><p>P1</p></td></tr><tr><td><p>P2</p></td></tr></tbody></table>');
+          document.querySelector('.ProseMirror')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        });
+      }, [['A1', 'P1', 'C1'], ['A2', 'P2', '']]],
       ['a column deleted with its button', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
         await tab.getByText('B1', { exact: true }).click();
         await tab.getByRole('toolbar', { name: 'Table' }).getByRole('button', { name: 'Delete column' }).click();
