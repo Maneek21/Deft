@@ -4324,7 +4324,7 @@ async function executeActionDirectLocked(
       actionId: actionRecord.id,
       success: false,
       result: actionRecord.result,
-      error: options?.agentEmployeeId
+      error: options?.agentEmployeeId || !options?.planId
         ? endedProposal(actionRecord.id, actionRecord.approval_status).error
         : endedReason(actionRecord.error) ?? `Bulk create was ${actionRecord.approval_status}`,
     };

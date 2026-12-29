@@ -411,22 +411,22 @@ async function deftyCardInChat(action: string, args: Record<string, unknown>) {
 
 test('a batch rejected on the web or expired is known by its key, whoever proposed it', options, async () => {
   const mine = await ownConnection();
-  const callers: Array<[string, (args: Record<string, unknown>) => Promise<Asked>, RegExp, RegExp]> = [
+  const callers: Array<[string, (args: Record<string, unknown>) => Promise<Asked>]> = [
     ['an agent employee', async (args) => {
       const answer = await bulk(args);
       return { card: answer.isError ? null : parsed(answer).approval_id, said: said(answer) };
-    }, REJECTED, EXPIRED],
+    }],
     ['Defty', async (args) => {
       const answer = await byDefty('module_record_bulk_create', args);
       return { card: answer.requiresApproval ? answer.actionId : null, said: answer.error ?? '' };
-    }, /^Not these$/, /^Bulk create was expired$/],
+    }],
     ['a person\'s own connection', async (args) => {
       const answer = await mine('module_record_bulk_create', args);
       return { card: answer.isError ? null : parsed(answer).action_id, said: said(answer) };
-    }, /^Not these$/, /^Bulk create was expired$/],
+    }],
   ];
-  for (const [who, ask, rejected, expired] of callers) {
-    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), rejected], [expireCards, expired]] as const) {
+  for (const [who, ask] of callers) {
+    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [expireCards, EXPIRED]] as const) {
       const batch = batchOf('Tess', 'Umar');
       const first = (await ask(batch)).card;
       assert.ok(first, who);
