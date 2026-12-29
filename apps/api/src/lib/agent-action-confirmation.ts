@@ -81,8 +81,11 @@ export function summarizeConfirmedAction(action: ConfirmedAction, reader: Confir
         : ' Linked to the App record.';
       return `Created ${identifier}${title ? `: ${title}` : ''}${subtasks ? ` with ${subtasks} subtasks` : ''}.${linkNote}`;
     }
-    case 'update_task_status':
-      return `${params.task_identifier ?? result.task_identifier ?? 'The task'} is now ${humanize(result.new_status ?? params.new_status)}.`;
+    case 'update_task_status': {
+      const task = params.task_identifier ?? result.task_identifier;
+      const status = humanize(result.new_status ?? params.new_status);
+      return status ? `${task ?? 'The task'} is now ${status}.` : `Changed the status of ${task ?? 'the task'}.`;
+    }
     case 'assign_task':
       return `Assigned ${params.task_identifier ?? 'the task'}${params.assignee_name ? ` to ${params.assignee_name}` : ''}.`;
     case 'comment_on_task':
@@ -90,7 +93,7 @@ export function summarizeConfirmedAction(action: ConfirmedAction, reader: Confir
     case 'set_due_date':
       return `Set ${params.task_identifier ?? 'the task'} due date to ${params.due_date ?? result.due_date ?? 'the requested date'}.`;
     case 'post_message':
-      return `Posted the message in #${String(result.space ?? params.space_name ?? 'the selected space').replace(/^#/, '')}.`;
+      return `Posted the message${result.space ?? params.space_name ? ` in #${String(result.space ?? params.space_name).replace(/^#/, '')}` : ''}.`;
     case 'post_thread_reply':
       return 'Posted the reply in the selected thread.';
     // In a room a page is said without its title, and without its slug, which is the title.
