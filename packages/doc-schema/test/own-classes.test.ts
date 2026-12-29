@@ -9,10 +9,11 @@ const paragraph = (attrs: Record<string, unknown>) => ({
 });
 const code = (language: unknown) => ({ type: 'codeBlock', attrs: { language }, content: [{ type: 'text', text: 'a' }] });
 
-test('a link is drawn without a class from its content, and the stored link keeps what it has', () => {
+test('a link is drawn with the app\'s own class or none, and the stored link keeps what it has', () => {
   const schema = getDocumentSchema();
   const stored = paragraph({ class: 'absolute left-0 top-0' });
   assert.doesNotMatch(jsonToHtml(stored), /class=/);
+  assert.match(jsonToHtml(paragraph({ class: 'left-0 deft-link' })), /class="deft-link"/);
   assert.match(jsonToHtml(stored), /href="https:\/\/example\.com\/"/);
   assert.equal(schema.nodeFromJSON(stored).firstChild?.marks[0].attrs.class, 'absolute left-0 top-0');
 
@@ -20,11 +21,14 @@ test('a link is drawn without a class from its content, and the stored link keep
   assert.equal(imported.content?.[0].content?.[0].marks?.[0].attrs?.class, null);
 });
 
-test('a code block is drawn with its language only when that is one plain name', () => {
-  for (const language of ['ts', 'c++', 'c#', 'objective-c', 'asp.net']) {
+test('a code block is drawn with the first word of its language', () => {
+  for (const language of ['ts', 'c++', 'c#', 'objective-c', 'foo:bar', 'x'.repeat(41)]) {
     assert.ok(jsonToHtml(code(language)).includes(`class="language-${language}"`), language);
   }
-  for (const language of ['ts absolute left-0', 'ts\tabsolute', '', null, ['ts absolute'], 'x'.repeat(41)]) {
+  for (const language of ['ts absolute left-0', 'ts\tabsolute', ' ts absolute', 'ts title="a"']) {
+    assert.ok(jsonToHtml(code(language)).includes('<code class="language-ts">'), language);
+  }
+  for (const language of ['', ' ', null, ['ts absolute']]) {
     assert.doesNotMatch(jsonToHtml(code(language)), /class=/, String(language));
   }
 });

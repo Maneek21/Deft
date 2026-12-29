@@ -182,7 +182,7 @@ const CHAT_STUBS: Record<string, string> = {
   '@/components/confirm-dialog': 'export default () => null;',
   '@/lib/editor/native-mention-extension': 'export const NativeMention = { extend: () => ({}) };',
   '@tiptap/react': 'export const useEditor = () => null; export const EditorContent = () => null;',
-  '@tiptap/starter-kit': 'export default {};',
+  '@deft/doc-schema/own-classes': 'export const StarterKitWithOwnClasses = {}; export const withOwnLinkClass = (link) => link;',
   '@tiptap/extension-link': 'export default {};',
 };
 for (const [file, names] of Object.entries({

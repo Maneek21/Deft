@@ -16,7 +16,7 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
     immediatelyRender: false,
     extensions: [
       StarterKitWithOwnClasses.configure({ heading: false, link: false }),
-      withOwnLinkClass(Link.configure({ openOnClick: false, HTMLAttributes: { class: 'deft-link' } })),
+      withOwnLinkClass(Link.configure({ openOnClick: false })),
       // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
       NativeMention.extend({ addProseMirrorPlugins: () => [] }),
     ],
