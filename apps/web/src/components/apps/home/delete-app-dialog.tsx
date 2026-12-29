@@ -26,10 +26,12 @@ async function ask<T>(request: Promise<Response>, fallback: string): Promise<{ d
 }
 
 /** Asks before an app is deleted for everybody: what goes, what stays, and its name typed by hand. */
-export function DeleteAppDialog({ id, name: shownName, onClose, onDeleted }: {
+export function DeleteAppDialog({ id, name: shownName, unreadable = false, onClose, onDeleted }: {
   id: string;
   /** What the page calls the app, until the server has said its name. */
   name: string;
+  /** Its file cannot be read here, so its lists cannot be opened for a copy. */
+  unreadable?: boolean;
   onClose: () => void;
   onDeleted: (app: DeletedApp) => void;
 }) {
@@ -130,8 +132,8 @@ export function DeleteAppDialog({ id, name: shownName, onClose, onDeleted }: {
           <ul className="list-disc space-y-1 pl-5" style={muted}>
             <li>Links that people remove in the meantime do not come back.</li>
             <li>After you bring it back, agents have no access until an admin gives it again.</li>
-            <li>What stays: words quoted in messages and documents, and a record’s title in a task’s history.</li>
-            <li>For a copy, open each list first and choose “Export this list”, up to 10,000 rows each.</li>
+            <li>What stays: words quoted in messages and documents, the app’s name in old requests of agents, and a record’s title in a task’s history.</li>
+            {!unreadable && <li>For a copy, {deletion?.app.enabled ? 'open each list first' : 'turn the app on first, open each list'} and choose “Export this list”, up to 10,000 rows each.</li>}
           </ul>
           <form id={formId} onSubmit={(event) => void submit(event)}>
             <label className="block font-medium">

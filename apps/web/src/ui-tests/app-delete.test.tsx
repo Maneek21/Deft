@@ -3,7 +3,7 @@ import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AvailableAppTile } from '@/components/apps/home/app-tiles';
 import { isModuleCacheKey } from '@/hooks/use-modules';
-import { broughtBackText, deleteFailureText, deletionLines, eraseText, nameMatches } from '@/lib/deleted-apps';
+import { bringBackUntilText, broughtBackText, deleteFailureText, deletionLines, nameMatches } from '@/lib/deleted-apps';
 import { isModuleGoneError, moduleApiError, modulePageTrouble, ModuleRequestError, normalizeBundledModule, unreadableModules } from '@/lib/modules';
 import { sessionSWRKey, setActiveSessionCacheScope } from '@/lib/session-cache';
 
@@ -11,20 +11,23 @@ const none = { records: 0, archived_records: 0, linked_tasks: 0, links_from_othe
 
 test('only counts that are not zero are said, one and many in their own words', () => {
   assert.deepEqual(deletionLines(none), []);
-  assert.deepEqual(deletionLines({ ...none, records: 1, linked_tasks: 1 }), ['1 record', '1 link to a task (the task stays)']);
+  assert.deepEqual(deletionLines({ ...none, records: 1, linked_tasks: 1 }), ['1 record', '1 linked task (it stays)']);
   assert.deepEqual(deletionLines({ records: 1200, archived_records: 3, linked_tasks: 2, links_from_other_apps: 4, reminders: 2, waiting_requests: 5 }),
-    ['1,200 records', '3 archived records', '2 links to tasks (the tasks stay)', '4 links from other apps', '2 reminders', '5 requests that wait for approval']);
+    ['1,200 records', '3 archived records', '2 linked tasks (they stay)', '4 links from other apps', '2 reminders', '5 requests that wait for approval']);
 });
 
 test('the typed name matches without spaces around it, and in no other way', () => {
   assert.equal(nameMatches('  Hiring pipeline ', 'Hiring pipeline'), true);
   for (const typed of ['', ' ', 'hiring pipeline', 'Hiring']) assert.equal(nameMatches(typed, 'Hiring pipeline'), false, typed);
+  // One letter, or a letter and its accent: the same name.
+  assert.equal(nameMatches('Cafe\u0301', 'Caf\u00e9'), true);
+  assert.equal(nameMatches('Caf\u00e9', 'Cafe\u0301'), true);
 });
 
-test('the erase date is said until it has passed', () => {
+test('the day until which an app can be brought back is said until it has passed', () => {
   const now = Date.parse('2027-01-10T12:00:00Z');
-  assert.equal(eraseText('2027-01-28T10:00:00Z', now), 'Will be erased on Jan 28, 2027');
-  assert.equal(eraseText('2027-01-10T11:59:00Z', now), 'Will be erased soon');
+  assert.equal(bringBackUntilText('2027-01-28T10:00:00Z', now), 'You can bring it back until Jan 28, 2027');
+  assert.equal(bringBackUntilText('2027-01-10T11:59:00Z', now), 'Will be erased soon');
 });
 
 test('an app that is back says whether it is on, and that agents have no access', () => {

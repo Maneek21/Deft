@@ -27,17 +27,18 @@ export function deletionLines(counts: AppDeletion['counts']): string[] {
   return [
     ...line(counts.records, 'record', 'records'),
     ...line(counts.archived_records, 'archived record', 'archived records'),
-    ...line(counts.linked_tasks, 'link to a task (the task stays)', 'links to tasks (the tasks stay)'),
+    ...line(counts.linked_tasks, 'linked task (it stays)', 'linked tasks (they stay)'),
     ...line(counts.links_from_other_apps, 'link from another app', 'links from other apps'),
     ...line(counts.reminders, 'reminder', 'reminders'),
     ...line(counts.waiting_requests, 'request that waits for approval', 'requests that wait for approval'),
   ];
 }
 
-export const nameMatches = (typed: string, name: string) => typed.trim() !== '' && typed.trim() === name.trim();
+export const nameMatches = (typed: string, name: string) => typed.trim() !== '' && typed.trim().normalize('NFC') === name.trim().normalize('NFC');
 
-export function eraseText(eraseOn: string, now = Date.now()): string {
-  return new Date(eraseOn).getTime() <= now ? 'Will be erased soon' : `Will be erased on ${formatFullDate(eraseOn)}`;
+/** The clean-up runs once a day, so the exact day an app is erased is not known. */
+export function bringBackUntilText(eraseOn: string, now = Date.now()): string {
+  return new Date(eraseOn).getTime() <= now ? 'Will be erased soon' : `You can bring it back until ${formatFullDate(eraseOn)}`;
 }
 
 export function broughtBackText(name: string, enabled: boolean): string {

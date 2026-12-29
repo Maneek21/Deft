@@ -27,7 +27,7 @@ import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, appTemplateInstallName, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
 import { fetchModuleCheck, saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
-import { broughtBackText, eraseText, RECENTLY_DELETED_ID, type DeletedApp } from '@/lib/deleted-apps';
+import { bringBackUntilText, broughtBackText, RECENTLY_DELETED_ID, type DeletedApp } from '@/lib/deleted-apps';
 import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
 import { useAuth } from '@/lib/auth-context';
@@ -101,7 +101,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const selectedApp = apps.find((app) => app.id === selectedId);
   const canManage = user?.role === 'owner' || user?.role === 'admin';
   const deletedApps = useDeletedApps(canManage && !selectedId);
-  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
+  const [deleting, setDeleting] = useState<{ id: string; name: string; unreadable?: boolean } | null>(null);
   // The app of an open editor may be deleted by somebody else: what was typed stays on the page.
   const editedRef = useRef<ModuleInstallation | null>(null);
   const editedNow = editingId ? installedModules.modules.find((module) => module.id === editingId) ?? null : null;
@@ -183,9 +183,11 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   };
 
   const appDeleted = async (app: DeletedApp) => {
-    setDeleting(null); setMessage(null);
+    setMessage(null);
+    // The dialog stays until the list is fresh: then the button that opened it is gone, and the focus does not go back to it.
     await refreshModuleCaches().catch(() => undefined);
-    setMessage({ tone: 'success', text: `“${app.name}” is deleted. ${eraseText(app.erase_on)}.`, href: `#${RECENTLY_DELETED_ID}`, hrefLabel: 'Go to Recently deleted' });
+    setDeleting(null);
+    setMessage({ tone: 'success', text: `“${app.name}” is deleted. ${bringBackUntilText(app.erase_on)}.`, href: `#${RECENTLY_DELETED_ID}`, hrefLabel: 'Go to Recently deleted' });
   };
 
   const restoreApp = async (app: { id: string; name: string }) => {
@@ -425,9 +427,9 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               </p>}
               {canManage && unreadableModules(installedModules.data).map(({ id, slug }) => <div key={slug} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
                 <p className="min-w-0 flex-1 basis-48 break-words">&quot;{slug}&quot; can&apos;t be read by this version of Deft. Its records are kept.</p>
-                {id && <button type="button" disabled={busy !== null} onClick={() => setDeleting({ id, name: slug })} className="deft-btn deft-btn-secondary deft-btn-sm text-[var(--danger)]! disabled:text-[var(--outline)]!" aria-label={`Delete app ${slug}`}><Trash2 size={14} aria-hidden /> Delete app</button>}
+                {id && <button type="button" disabled={busy !== null} onClick={() => setDeleting({ id, name: slug, unreadable: true })} className="deft-btn deft-btn-secondary deft-btn-sm text-[var(--danger)]! disabled:text-[var(--outline)]!" aria-label={`Delete app ${slug}`}><Trash2 size={14} aria-hidden /> Delete app</button>}
               </div>)}
-              {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
+              {(home.total > 4 || query.trim() !== '') && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
                 onInstallBundled: (module) => void installBundled(module),
@@ -447,7 +449,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
           <AddressAppsSection canManage={canManage} query={query} />
           </>}
         </>}
-        {deleting && <DeleteAppDialog key={deleting.id} id={deleting.id} name={deleting.name} onClose={() => setDeleting(null)} onDeleted={(app) => void appDeleted(app)} />}
+        {deleting && <DeleteAppDialog key={deleting.id} id={deleting.id} name={deleting.name} unreadable={deleting.unreadable} onClose={() => setDeleting(null)} onDeleted={(app) => void appDeleted(app)} />}
       </div>
     </div>
   </div>;
