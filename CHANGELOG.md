@@ -10,6 +10,23 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.12] — 2026-12-29 (prerelease)
+
+A small update for installations that stay on 171.11 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your workspace has guests or AI agents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.11 runs on the same database.
+
+### Changed
+
+- **What a connected agent asks for is shown to the person who asked and to whoever decides**, and to owners and admins as before. Other members and guests see that there was a request. Once it is done, they read it when they can open the task, the room or the Knowledge page it is about.
+- **After a yes or no, the line in the room says what kind of thing it was,** for example "Created the task". The card above it has the details. A direct chat with the agent names it as before. Lines that are already there stay as they are.
+- **An answer that Defty does not give is not stored either.**
+
 ## [0.3.0-preview.171.11] — 2026-12-29 (prerelease)
 
 A small update for installations that stay on 171.10 for now. **If you already run preview.172 or later, do not install this version:** it is older.
