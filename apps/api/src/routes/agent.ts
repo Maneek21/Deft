@@ -1870,6 +1870,8 @@ async function ownedApprovalResponse(
       metadata: {
         kind: 'tool_result',
         hidden: true,
+        // Who gets its details is asked of the action, as for the results above.
+        agent_action_id: action.id,
         agent_blocks: sanitizeAgentMetadataForStorage(
           { agent_blocks: [toolResultBlock] },
           toolResultNames,
