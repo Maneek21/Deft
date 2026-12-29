@@ -128,6 +128,14 @@ test('an owner or admin may change every setting', options, async () => {
   }
 });
 
+test('a setting that only PUT stores is refused, not taken for saved, and nothing beside it is changed', options, async () => {
+  const id = await agent();
+  const before = await stored(id);
+  const res = await patch(people.owner, id, { name: 'Renamed', project_ids: [], space_ids: null });
+  assert.deepEqual([res.status, res.json], [400, { error: 'PATCH does not change space_ids, project_ids. Send it with PUT.', code: 'VALIDATION_ERROR' }]);
+  assert.deepEqual(await stored(id), before);
+});
+
 test('a check-in that waits ends when the agent gets other projects, other work stays', options, async () => {
   const id = await agent();
   const { agentActions, projects } = api.schema;
