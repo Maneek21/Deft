@@ -145,12 +145,16 @@ test('a 166 database (.163 applied, .162 not) gets .162 once from db:upgrade, an
         const printed = await upgrade(url, [flag]);
         assert.match(printed, /tail migrations: 1 pending/, `${flag} reports one pending migration`);
         assert.ok(printed.includes(`- ${V162}:`), `${flag} names ${V162}`);
+        assert.ok(!printed.includes('Database is current'), `${flag} does not say that the database is current`);
         assert.deepEqual({ ledger: await ledger(client), links: await linkDefinitions(client) }, at166, `${flag} changes nothing`);
       }
 
       // A real upgrade applies .162 once, with the same definitions as a fresh install.
       const printed = await upgrade(url, []);
       assert.ok(printed.includes(`[OK] Applied ${V162}`), 'the upgrade applies .162');
+      const savedUrl = process.env.DATABASE_URL;
+      const current = `[OK] Database is current at ${versions.at(-1)}.`;
+      assert.equal(printed.split('\n').at(-1), current, 'the upgrade ends by naming the version it reached');
       const upgraded = await ledger(client);
       assert.equal(upgraded.filter((row) => row.version === V162).length, 1, '.162 is recorded once');
       assert.equal(upgraded.length, at166.ledger.length + 1, 'nothing else was applied');
@@ -168,5 +172,20 @@ test('a 166 database (.163 applied, .162 not) gets .162 once from db:upgrade, an
       const again = await upgrade(url, []);
       assert.ok(!again.includes('[OK] Applied'), 'the second run applies nothing');
       assert.deepEqual(await ledger(client), upgraded, 'the second run changes no ledger row');
+      assert.equal(again, current, 'a run with nothing to apply says so in one line');
+
+      // A refused upgrade never says that the database is current.
+      await client.query("UPDATE deft_schema_migrations SET checksum = 'changed' WHERE version = $1", [V163]);
+      const said: string[] = [];
+      const log = console.log;
+      console.log = (...parts: unknown[]) => { said.push(parts.map(String).join(' ')); };
+      try {
+        process.env.DATABASE_URL = url;
+        await assert.rejects(runUpgrade([]), /Checksum mismatch/);
+      } finally {
+        console.log = log;
+        if (savedUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = savedUrl;
+      }
+      assert.deepEqual(said, []);
     });
   });
