@@ -33,7 +33,7 @@ Owners and admins can delete an app with **Delete app** on its card in **Setting
 - After 30 days a daily clean-up erases the app with its records. Then nobody can bring it back. Only a whole backup of the server from before that day still holds it, and restoring one takes everything else back to that day too: see [Backups](self-hosting.md#backups).
 - Links that people remove in the meantime don't come back with it. An app that was turned off comes back turned off.
 - After it is back, Defty and agent employees have no access until an owner or admin gives it again.
-- Words quoted in messages and documents stay, together with the sources under an agent's answer, and so do the app's name in old requests of agents and a record's title in a task's history.
+- Words quoted in messages and documents stay, together with the sources under an agent's answer, and so do the app's name in old requests of agents and a record's title in a task's history. For the 30 days, a finished request for a task that is linked to a record also shows the record's title to the person who asked for it.
 
 For a copy, open each list of the app first, then **Tools & saved views**, and choose **Export this list**. Each list is exported by itself, up to 10,000 rows.
 
