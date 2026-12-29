@@ -45,6 +45,11 @@ async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<
   // The id stands alone on its side, so that its index finds the record.
   const recordOf = (key: string, prefix: string) => sql`(starts_with(${agentActions.params}->>${key}, ${prefix}) AND EXISTS (SELECT 1 FROM module_records record
     WHERE record.org_id = ${app.org_id} AND record.installation_id = ${app.id} AND record.id = substr(${agentActions.params}->>${key}, ${prefix.length + 1}::int)))`;
+  // A task made or asked for with a link to a record keeps the record's title beside it. Only that title goes.
+  await tx.execute(sql`UPDATE agent_actions SET params = params - 'link_record_title',
+      result = CASE WHEN result #>> '{linked_record,title}' IS NULL THEN result ELSE result #- '{linked_record,title}' END
+    WHERE ${agentActions.org_id} = ${app.org_id} AND ${agentActions.action} = 'create_task' AND ${recordOf('link_record', 'module_record:')}
+      AND (${agentActions.params} ? 'link_record_title' OR ${agentActions.result} #>> '{linked_record,title}' IS NOT NULL)`);
   const rows = await tx.select().from(agentActions).where(and(
     eq(agentActions.org_id, app.org_id),
     sql`CASE
