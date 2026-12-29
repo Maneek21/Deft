@@ -4,6 +4,7 @@ import {
   type ModuleOperationName,
 } from '@deft/shared/modules';
 import { sanitizeModuleActionParamsForHistory } from './module-service.js';
+import { sanitizeActionResultForReceipt } from './receipt-params.js';
 import {
   durableAgentActionResult,
   durableAgentActionResultFromMetadata,
@@ -95,9 +96,51 @@ export function moduleToolParamsForHistory(tool: unknown, params: unknown): Reco
   return isRecord(params) && Object.keys(params).every((key) => key in safe || key === 'filter_fields') ? params : safe;
 }
 
-/** What a module call answered, without values: a change keeps its ids. */
+/** What a module call answered, without values: a change keeps its ids. A result in that form already stays as it is. */
 export function moduleToolResultForHistory(tool: string, result: unknown): Record<string, unknown> {
+  const kept = durableAgentActionResultFromMetadata(result);
+  if (kept?.operation === tool) return kept;
   return JSON.parse(durableOrRedactedModuleToolResult(tool, result)) as Record<string, unknown>;
+}
+
+/**
+ * The steps of a plan without a value of any app record, also inside a step that makes a plan. A step that is no
+ * module call keeps its params, and its result unless that names app records.
+ */
+export function planStepsForHistory(steps: unknown): unknown {
+  if (!Array.isArray(steps)) return steps;
+  return steps.map((step) => {
+    if (!isRecord(step)) return step;
+    const { tool, params, result } = step;
+    const kept = tool === 'create_plan' ? withPlanStepsForHistory(params) : moduleToolParamsForHistory(tool, params) ?? params;
+    return {
+      ...step,
+      ...(params === undefined ? {} : { params: kept }),
+      ...(result === undefined || result === null ? {} : { result: stepResultForHistory(tool, result) }),
+    };
+  });
+}
+
+function stepResultForHistory(tool: unknown, result: unknown): unknown {
+  if (tool === 'create_task') return sanitizeActionResultForReceipt(tool, result);
+  return isGovernedModuleToolName(tool) || JSON.stringify(result).includes('"module_') ? moduleToolResultForHistory(String(tool), result) : result;
+}
+
+/** The input of a create_plan call, its steps as planStepsForHistory keeps them. */
+function withPlanStepsForHistory(input: unknown): unknown {
+  return isRecord(input) && Array.isArray(input.steps) ? { ...input, steps: planStepsForHistory(input.steps) } : input;
+}
+
+/** The stored result of a create_task call: the linked record by its id, without its title. */
+function createTaskResultForStorage(content: unknown): unknown {
+  if (typeof content !== 'string') return content;
+  try {
+    const result: unknown = JSON.parse(content);
+    const kept = sanitizeActionResultForReceipt('create_task', result);
+    return kept === result ? content : JSON.stringify(kept);
+  } catch {
+    return content;
+  }
 }
 
 function durableOrRedactedModuleToolResult(
@@ -140,6 +183,7 @@ export function sanitizeAgentBlocksForStorage(
       && typeof block.name === 'string'
     ) {
       toolNames.set(block.id, block.name);
+      if (block.name === 'create_plan') return { ...block, input: withPlanStepsForHistory(block.input) };
       if (!isGovernedModuleToolName(block.name)) return block;
       return {
         ...block,
@@ -149,6 +193,7 @@ export function sanitizeAgentBlocksForStorage(
 
     if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
       const operation = toolNames.get(block.tool_use_id);
+      if (operation === 'create_task') return { ...block, content: createTaskResultForStorage(block.content) };
       if (!isGovernedModuleToolName(operation)) return block;
       return {
         ...block,
@@ -162,7 +207,9 @@ export function sanitizeAgentBlocksForStorage(
 export function sanitizeAgentToolCallsForStorage(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   return value.map((call) => {
-    if (!isRecord(call) || !isGovernedModuleToolName(call.tool)) return call;
+    if (!isRecord(call)) return call;
+    if (call.tool === 'create_plan') return { ...call, params: withPlanStepsForHistory(call.params) };
+    if (!isGovernedModuleToolName(call.tool)) return call;
     return {
       ...call,
       params: sanitizeGovernedModuleToolInput(call.tool, call.params),

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  planStepsForHistory,
   sanitizeAgentBlocksForStorage,
   sanitizeAgentMetadataForStorage,
 } from '../src/lib/module-agent-history.js';
@@ -209,4 +210,34 @@ test('module task-link history redacts results and raw retry keys', () => {
     }],
   });
   assert.doesNotMatch(JSON.stringify(metadata), new RegExp(rawKey));
+});
+
+test('a stored create_plan call keeps no values of app records, and a stored create_task result no title of the linked record', () => {
+  const steps = [{ id: 'a', tool: 'module_record_create', params: { module_id: 'test.boats', collection_key: 'boats', data: { name: 'Private name' } } }, { id: 'b', tool: 'create_task', params: { title: 'Call them' } }];
+  const kept = [{ ...steps[0], params: { module_id: 'test.boats', collection_key: 'boats', changed_fields: ['name'] } }, steps[1]];
+  const names = new Map([['toolu_task', 'create_task']]);
+  const result = (content: unknown) => ({ type: 'tool_result', tool_use_id: 'toolu_task', content });
+  const linked = { resource_id: 'module_record:one', title: 'Private name', edge_id: 'e' };
+  const input = [{ type: 'tool_use', id: 'toolu_plan', name: 'create_plan', input: { title: 'Plan', steps } }, result(JSON.stringify({ task_id: 't', linked_record: linked })), result('no JSON'), result('{ "task_id": "t" }')];
+  const before = structuredClone(input);
+  assert.deepEqual(sanitizeAgentBlocksForStorage(input, names), [{ ...input[0], input: { title: 'Plan', steps: kept } },
+    result(JSON.stringify({ task_id: 't', linked_record: { resource_id: 'module_record:one', edge_id: 'e' } })), result('no JSON'), result('{ "task_id": "t" }')]);
+  assert.deepEqual(input, before, 'the running turn keeps its values');
+  assert.deepEqual(sanitizeAgentMetadataForStorage({ tool_calls: [{ tool: 'create_plan', params: { title: 'Plan', steps } }] }), { tool_calls: [{ tool: 'create_plan', params: { title: 'Plan', steps: kept } }] });
+});
+
+test('the steps of a plan as history keeps them hold no value of an app record, and all else word for word', () => {
+  const changed = { status: 'completed', operation: 'module_record_create', resource_id: 'module_record:one', record_id: 'one', installation_id: 'i', module_id: 'test.boats', collection_key: 'boats', revision: 1, archived: false, changed_fields: ['name'], replayed: false };
+  const steps = [
+    { id: 'a', tool: 'module_record_create', params: { module_id: 'test.boats', data: { name: 'Private name' } }, result: changed },
+    { id: 'b', tool: 'other_tool', params: { words: 'kept' }, result: { hits: [{ id: 'module_record:one', title: 'Private name' }] } },
+    { id: 'c', tool: 'other_tool', params: { words: 'kept' }, result: { hits: ['kept'] }, condition: { field: 'x', operator: 'empty' } },
+    { id: 'd', tool: 'create_task', params: { title: 'Kept' }, result: null },
+  ];
+  const once = planStepsForHistory(steps) as any[];
+  assert.doesNotMatch(JSON.stringify(once), /Private name/);
+  assert.deepEqual(once[0].result, changed, 'the ids of what it changed');
+  assert.equal(once[1].result.status, 'module_result_redacted');
+  assert.deepEqual(once.slice(2), steps.slice(2));
+  assert.deepEqual(planStepsForHistory(once), once, 'nothing is lost a second time');
 });

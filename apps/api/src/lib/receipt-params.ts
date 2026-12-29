@@ -173,8 +173,8 @@ function withoutDocumentContent(action: string, paramsValue: unknown, resultValu
   return draftToolInputForStorage(action, paramsValue, documentId);
 }
 
-/** A task made with a link to an app record: the receipt names the record by its id, without its title. */
-function withoutLinkedRecordTitle(action: string, paramsValue: unknown): unknown {
+/** A task made with a link to an app record: a receipt, and a stored message, name the record by its id, without its title. */
+export function withoutLinkedRecordTitle(action: string, paramsValue: unknown): unknown {
   if (action !== 'create_task') return paramsValue;
   const { link_record_title: _title, ...params } = recordValue(paramsValue);
   return params;

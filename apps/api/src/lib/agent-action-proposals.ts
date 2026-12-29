@@ -45,6 +45,7 @@ import {
   sanitizeModuleActionParamsForHistory,
 } from './module-service.js';
 import { sanitizeAgentMetadataForStorage } from './module-agent-history.js';
+import { withoutLinkedRecordTitle } from './receipt-params.js';
 import {
   sanitizeWorkspacePlanImportParams,
   WORKSPACE_PLAN_IMPORT_ACTION,
@@ -148,6 +149,8 @@ function safeActionParamsForMessage(action: string, actionParams: unknown): unkn
   if (action === DOCUMENT_SEND_ACTION) {
     return sanitizeDocumentSendParams(actionParams);
   }
+  // The card reads the title of the linked record from the action.
+  if (action === 'create_task') return withoutLinkedRecordTitle(action, actionParams);
   // M7 (rule C4): an edit's operations and a new document's title and Markdown
   // never reach a message; nor, since fix round 5, a note's or canvas's title
   // and content (draft text: the card reads the action, for its requester).

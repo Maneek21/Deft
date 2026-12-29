@@ -14,6 +14,7 @@ import { logId } from './log-metadata.js';
 
 import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
 import { eq, and, inArray, isNull, sql, type SQL } from 'drizzle-orm';
@@ -32,7 +33,7 @@ import {
   preflightPlanActionInput,
 } from './agent-actions.js';
 import { APPROVAL_INTERRUPTED_ERROR, isInterruptedApproval } from './agent-action-execution-lease.js';
-import { moduleToolParamsForHistory } from './module-agent-history.js';
+import { planStepsForHistory } from './module-agent-history.js';
 import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
@@ -518,14 +519,14 @@ export function createPlanInputForStorage(input: unknown): unknown {
     const step = allowlistedStep(raw, 'caller');
     if (!isPlainRecord(step)) return step;
     const params = typeof step.tool === 'string' && DOCUMENT_STEP_TOOLS.has(step.tool) ? documentStepParamsForStorage(step.tool, step.params)
-      // Nor the values of a record: only the plan itself, which runs with them, has those.
-      : step.tool === 'create_plan' ? createPlanInputForStorage(step.params) : moduleToolParamsForHistory(step.tool, step.params) ?? step.params;
+      : step.tool === 'create_plan' ? createPlanInputForStorage(step.params) : step.params;
     return { ...step, params, ...(touches ? { description: neutralStepDescription(index, step.tool) } : {}) };
   });
   return {
     title: touches ? neutralPlanTitle(input.steps) : (typeof input.title === 'string' ? input.title : ''),
     ...(!touches && typeof input.description === 'string' ? { description: input.description } : {}),
-    steps,
+    // Nor the values of a record: only the plan itself, which runs with them, has those.
+    steps: planStepsForHistory(steps),
   };
 }
 
@@ -870,8 +871,7 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
  */
 export async function pauseGivenUpPlan(orgId: string, planId: string, userId: string): Promise<void> {
   await db.transaction(async (tx) => {
-    const { rows: [lock] } = await tx.execute<{ free: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${planLockKey(orgId, planId)}, 0)) AS free`);
-    if (!lock?.free) return;
+    if (!await holdPlan(tx, orgId, planId)) return;
     await tx.update(agentPlans)
       .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.user_id, userId), inArray(agentPlans.status, ['approved', 'executing']),
@@ -881,6 +881,12 @@ export async function pauseGivenUpPlan(orgId: string, planId: string, userId: st
 
 /** One worker at a time runs a plan, and holds this lock while it does. */
 const planLockKey = (orgId: string, planId: string) => `agent-plan:${orgId}:${planId}`;
+
+/** Takes that lock until the transaction ends. False when a worker has it. */
+export async function holdPlan(tx: CoreDatabaseTransaction, orgId: string, planId: string): Promise<boolean> {
+  const { rows: [lock] } = await tx.execute<{ free: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${planLockKey(orgId, planId)}, 0)) AS free`);
+  return lock?.free === true;
+}
 
 /** The steps of a stored plan that stops, with the one that was under way waiting again. */
 function begunStepsWaitAgainSql() {

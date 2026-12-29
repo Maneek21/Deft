@@ -27,6 +27,8 @@ import {
 } from '../src/lib/module-service.js';
 import { dequeueJob, QUEUE_NAMES } from '../src/lib/queues.js';
 import { replaceResourceRelation } from '../src/lib/resource-relation-service.js';
+import { agentRoutes } from '../src/routes/agent.js';
+import { agentPlanRoutes } from '../src/routes/agent-plans.js';
 import { auditRoutes } from '../src/routes/audit.js';
 import { _processDequeuedJobForTest, _runUpkeepForTest, stopWorkers } from '../src/workers/index.js';
 import { dueDeletedApps, eraseDeletedApp } from '../src/lib/deleted-app-erase.js';
@@ -86,7 +88,7 @@ async function plan(steps: PlanStep[], title = 'A plan', run = true): Promise<{ 
   const id = (made.result as { plan_id: string }).plan_id, message = randomUUID();
   const call = { title, steps };
   await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, updated_at) VALUES ($1, $2, $3, $4, 'Here is the plan', $5, '2026-01-02T03:04:05')`, [message, fx.orgId, talk, fx.people.agentUser,
-    { agent_blocks: [{ type: 'text', text: 'Here is the plan' }, { type: 'tool_use', id: `toolu_${id}`, name: 'create_plan', input: call }], tool_calls: [{ tool: 'create_plan', params: call }], model: 'test' }]);
+    { is_agent_reply: true, agent_blocks: [{ type: 'text', text: 'Here is the plan' }, { type: 'tool_use', id: `toolu_${id}`, name: 'create_plan', input: call }], tool_calls: [{ tool: 'create_plan', params: call }], model: 'test' }]);
   if (run) {
     await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [id]);
     await executePlan(id, fx.orgId, fx.people.owner);
@@ -171,7 +173,7 @@ async function everyRow(): Promise<Map<string, string[]>> {
 
 before(async () => {
   if (skip) return;
-  fx = await setupDrivesFixture('app-erase', { routes: [{ path: '/api/audit', app: auditRoutes }] });
+  fx = await setupDrivesFixture('app-erase', { routes: [{ path: '/api/audit', app: auditRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/agent-plans', app: agentPlanRoutes }] });
   await q(`UPDATE org_members SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [fx.otherOrgId, fx.people.outsider]);
   await q(`UPDATE users SET timezone = 'UTC' WHERE id = ANY($1::text[])`, [Object.values(fx.people)]);
   await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'Defty', 'agent_conversation', $3)`, [talk, fx.orgId, fx.people.owner]);
@@ -249,9 +251,8 @@ test('nothing of an erased app is left but what other places say about it; other
   for (const row of [untitled.wish, untitled.made]) delete row.params.link_record_title;
   delete untitled.made.result.linked_record.title;
 
-  // A plan of Defty with steps in the app, in another app and in Tasks.
+  // A plan of Defty with steps in the app, in another app and in Tasks, and one with the same steps that never used the app.
   await updateModuleInstallation(actorOf(fx.orgId), 'keeper', { agent_access: 'write' });
-  const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
   const planned = await plan([
     step('make', 'module_record_create', { ...inApp, data: { name: `${mark} planned` }, idempotency_key: `${mark}-planned` }),
     step('find', 'module_record_search', { module_id: app.module_id, query: mark }),
@@ -260,6 +261,14 @@ test('nothing of an erased app is left but what other places say about it; other
     step('everywhere', 'module_record_search', { query: 'first' }),
     step('task', 'create_task', { title: `Call ${mark} planned`, project_id: project }),
   ]);
+  const apart = await plan([
+    step('find', 'module_record_search', { module_id: other.module_id, query: 'keptwords' }),
+    step('change', 'module_record_update', { record_id: '$step.find.result.items.0.record_id', expected_revision: 1, patch: { note: 'keptwords plan' }, idempotency_key: 'k' }),
+    step('task', 'create_task', { title: 'Call keptwords', project_id: project }),
+  ], 'Apart', false);
+  await q(`UPDATE agent_plans SET context = $2 WHERE id = $1`, [apart.id, { task: 'x', find: { result: { items: [{ record_id: kept.first, title: 'keptwords first' }] } } }]);
+  await q('UPDATE messages SET space_id = $2 WHERE id = $1', [apart.message, fx.spaces.team]);
+  const apartBefore = [await planRow(apart.id), await messageRow(apart.message)];
   const planBefore = await planRow(planned.id), messageBefore = await messageRow(planned.message);
   assert.equal(planBefore.status, 'completed', JSON.stringify(planBefore));
   assert.match(JSON.stringify(planBefore.context.find), new RegExp(mark));
@@ -287,8 +296,7 @@ test('nothing of an erased app is left but what other places say about it; other
     'agent_actions.after_state', // an agent's history: the ids of what it changed
     'agent_actions.params', // an agent's history: the ids of records
     'agent_actions.result', // an agent's history: the ids of what it changed
-    'agent_plans.context', // a plan's history: the ids of what a step changed, and the title of a task it made
-    'agent_plans.steps', // the same, and the title it gave the task
+    'agent_plans.steps', // a plan's history: the ids of what a step changed, and the title of a task it made
     'audit_log.after_state', // who did what: the ids of the app and its records
     'audit_log.entity_id', // the same
     'audit_log.metadata', // the same
@@ -299,7 +307,7 @@ test('nothing of an erased app is left but what other places say about it; other
     'tasks.title', // the record's title in a task
   ]);
   // Its words, not only its ids, are left where somebody quoted them.
-  assert.deepEqual(await placesWith([mark]), ['action_receipts.action_params_json', 'action_receipts.result_json', 'agent_actions.after_state', 'agent_actions.params', 'agent_plans.context', 'agent_plans.steps',
+  assert.deepEqual(await placesWith([mark]), ['action_receipts.action_params_json', 'action_receipts.result_json', 'agent_actions.after_state', 'agent_actions.params', 'agent_plans.steps',
     'audit_log.after_state', 'documents.title', 'messages.content', 'messages.metadata', 'tasks.title']);
 
   // Of an agent's work that is the title of the task it made, and no value of a record.
@@ -317,26 +325,24 @@ test('nothing of an erased app is left but what other places say about it; other
   }
   assert.deepEqual([...new Set(appeared)], ['agent_actions', 'agent_plans', 'audit_log', 'messages']);
   assert.equal(appeared.filter((table) => table === 'audit_log').length, 1);
-  // The plan: its steps in the app say what was done, not with which words. All else is word for word as it was.
+  // The plan: its steps say what was done, and hold no value of any app record. All else is word for word as it was.
   const planAfter = await planRow(planned.id), messageAfter = await messageRow(planned.message);
-  const itsOwn = ['make', 'find', 'change'];
-  const made = planBefore.context.make.result.record_id;
-  assert.deepEqual(planAfter.steps.filter(({ id }: PlanStep) => itsOwn.includes(id)).map(({ params }: PlanStep) => params), [
-    { ...inApp, changed_fields: ['name'] }, { module_id: app.module_id }, { ...base, record_id: '$step.make.result.record_id', expected_revision: 1, changed_fields: ['note'] }]);
-  assert.equal(planAfter.steps[0].result.record_id, made);
-  assert.equal(planAfter.steps[1].result.status, 'module_result_redacted');
-  for (const id of itsOwn) assert.deepEqual(planAfter.context[id].result, planAfter.steps.find((one: PlanStep) => one.id === id).result);
-  const { steps: _steps, context: _context, ...planRest } = planAfter;
+  const { steps: stepsAfter, context: contextAfter, ...planRest } = planAfter;
   const { steps: stepsBefore, context: contextBefore, ...planRestBefore } = planBefore;
-  assert.deepEqual(planRest, planRestBefore);
-  // A search in all apps keeps what it found in the others.
-  const everywhere = { ...stepsBefore[4], result: { ...stepsBefore[4].result, items: stepsBefore[4].result.items.filter((hit: any) => hit.installation_id !== app.id) } };
-  assert.ok(everywhere.result.items.length > 0);
-  assert.deepEqual(planAfter.steps.slice(3), [stepsBefore[3], everywhere, stepsBefore[5]]);
-  assert.deepEqual(planAfter.context.everywhere.result, everywhere.result);
-  assert.deepEqual([planAfter.context.other, planAfter.context.task], [contextBefore.other, contextBefore.task]);
+  assert.deepEqual(planRest, planRestBefore, 'also its status and the time of its last change');
+  const paramsAfter = [{ ...inApp, changed_fields: ['name'] }, { module_id: app.module_id }, { ...base, record_id: '$step.make.result.record_id', expected_revision: 1, changed_fields: ['note'] },
+    { module_id: other.module_id }, {}, stepsBefore[5].params];
+  assert.deepEqual(stepsAfter.map(({ params }: PlanStep) => params), paramsAfter);
+  assert.equal(stepsAfter[0].result.record_id, stepsBefore[0].result.record_id);
+  for (const at of [1, 3, 4]) assert.equal(stepsAfter[at].result.status, 'module_result_redacted');
+  assert.deepEqual(stepsAfter[5], stepsBefore[5], 'the title it gave its task stays');
+  const frame = ({ params: _params, result: _result, ...rest }: PlanStep) => rest;
+  assert.deepEqual(stepsAfter.map(frame), stepsBefore.map(frame));
+  assert.deepEqual(contextAfter, Object.fromEntries(Object.entries(contextBefore).filter(([, entry]) => typeof entry !== 'object')));
+  assert.doesNotMatch(JSON.stringify([planAfter, messageAfter]).replaceAll(`Call ${mark} planned`, ''), new RegExp(`${mark}|keptwords`));
+  assert.deepEqual([await planRow(apart.id), await messageRow(apart.message)], apartBefore, 'a plan that never used the app');
   const input = messageAfter.metadata.agent_blocks[1].input;
-  assert.deepEqual(input.steps.map(({ params }: PlanStep) => params), planAfter.steps.map(({ params }: PlanStep) => params));
+  assert.deepEqual(input.steps.map(({ params }: PlanStep) => params), paramsAfter);
   assert.deepEqual(messageAfter.metadata.tool_calls[0].params, input);
   const words = (row: any) => ({ ...row, metadata: { ...row.metadata, agent_blocks: row.metadata.agent_blocks.slice(0, 1), tool_calls: null } });
   assert.deepEqual(words(messageAfter), words(messageBefore), 'also the time of its last change');
@@ -376,39 +382,60 @@ test('nothing of an erased app is left but what other places say about it; other
   assert.equal((await install('vendors', 'keeper')).slug, 'vendors');
 });
 
-test('plans that did not run, that make plans and that belong to others: only the steps of the app lose their values', { skip }, async () => {
+const ENDED = 'An app that this plan used was deleted.';
+
+test('a plan that did not run ends without a value of any app record; one of another workspace stays, and nothing is lost a second time', { skip }, async () => {
   const mark = `mark${randomUUID().slice(0, 8)}`;
   const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
   const [record, kept] = [await add(app, fx.orgId, { name: 'One' }), await add(other, fx.orgId, { name: 'Two' })];
   const create = (of: App, id: string) => step(id, 'module_record_create', { module_id: of.module_id, collection_key: 'vendors', expected_manifest_digest: of.manifest_digest, data: { name: `${mark} ${id}` }, idempotency_key: `${mark}-${id}` });
   const patch = (id: string, target: string) => step(id, 'module_record_update', { record_id: target, expected_revision: 1, expected_manifest_digest: 'x', patch: { note: `${mark} ${id}` } });
-  const cleared = ['direct', 'made', 'chained', 'inner'];
-  const waiting = await plan([patch('direct', record), create(app, 'made'), patch('chained', '$step.made.result.record_id'), patch('elsewhere', kept), create(other, 'theirs'), patch('follows', '$step.theirs.result.record_id'),
+  const waiting = await plan([patch('direct', record), create(other, 'theirs'), patch('follows', '$step.theirs.result.record_id'), patch('elsewhere', kept),
     step('link', 'module_record_task_link', { resource_id: `module_record:${record}`, task_identifier: 'E1-1', idempotency_key: `${mark}-link` }),
     step('nested', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), create(other, 'apart')] })], 'Not yet', false);
+  // Only a step inside a step names the app here.
+  const nested = await plan([step('later', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), step('call', 'create_task', { title: 'Call them' })] })], 'Nested', false);
   // Another workspace has an app and a plan with the same names.
   const far = randomUUID();
   await q(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, context) VALUES ($1, $2, $3, 'Far', $4, '{}')`, [far, fx.otherOrgId, fx.people.outsider, JSON.stringify([create(app, 'far')])]);
   const before = await planRow(waiting.id), farBefore = await planRow(far);
   await deleteApp(app);
   await run();
-  const after = await planRow(waiting.id), call = (await messageRow(waiting.message)).metadata.agent_blocks[1].input;
   assert.deepEqual(await planRow(far), farBefore);
-  assert.deepEqual([after.status, after.updated_at], ['draft', before.updated_at]);
+  const after = await planRow(waiting.id), call = (await messageRow(waiting.message)).metadata.agent_blocks[1].input;
+  assert.deepEqual([after.status, after.error], ['failed', ENDED]);
+  assert.ok(after.updated_at > before.updated_at);
   for (const steps of [after.steps, call.steps] as PlanStep[][]) {
-    const text = JSON.stringify(steps);
-    for (const id of cleared) assert.ok(!text.includes(`${mark} ${id}`), id);
-    for (const id of ['elsewhere', 'theirs', 'follows', 'apart']) assert.ok(text.includes(`${mark} ${id}`), id);
-    assert.deepEqual(steps[6]!.params, { resource_id: `module_record:${record}`, task_identifier: 'E1-1' });
+    assert.ok(!JSON.stringify(steps).includes(mark));
+    assert.deepEqual(steps[4]!.params, { resource_id: `module_record:${record}`, task_identifier: 'E1-1' });
+    assert.deepEqual(steps.map(({ id, description }) => [id, description]), before.steps.map(({ id, description }: PlanStep) => [id, description]));
   }
-  // Nothing is lost a second time when the same app is added, deleted and erased again.
+  const inner = (await planRow(nested.id)).steps[0].params;
+  assert.deepEqual([inner.title, inner.steps[0].params.changed_fields, inner.steps[1].params], ['Later', ['name'], { title: 'Call them' }]);
   const again = await install('vendors', 'keeper');
   await deleteApp(again);
   await run();
   assert.deepEqual(await planRow(waiting.id), after);
 });
 
-test('a plan keeps no title of a record that it linked a task to, once the app of the record is erased', { skip }, async () => {
+test('a plan that read another app keeps no title of a record of this one that was linked there', { skip }, async () => {
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  await updateModuleInstallation(actorOf(fx.orgId), 'keeper', { agent_access: 'read' });
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  const [record, kept] = [await add(app, fx.orgId, { name: 'Quillfeather' }), await add(other, fx.orgId, { name: 'Two' })];
+  await links(fx.orgId, [other, kept], [[app, record]]);
+  const made = await plan([step('read', 'module_record_get', { record_id: kept })]);
+  const before = await planRow(made.id);
+  assert.equal(before.status, 'completed', JSON.stringify(before));
+  assert.match(JSON.stringify(before.steps), /Quillfeather/);
+  await deleteApp(app);
+  await run();
+  const after = await planRow(made.id);
+  assert.doesNotMatch(JSON.stringify(after), /Quillfeather/);
+  assert.deepEqual([after.status, after.error, after.updated_at], ['completed', null, before.updated_at]);
+});
+
+test('a plan keeps no title of a record that it linked a task to, and no result whose step was edited away', { skip }, async () => {
   const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
   for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
   const [record, kept] = [await add(app, fx.orgId, { name: 'Quillfeather' }), await add(other, fx.orgId, { name: 'Quillfeather' })];
@@ -416,42 +443,134 @@ test('a plan keeps no title of a record that it linked a task to, once the app o
   const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
   const made = await plan([step('its', 'create_task', { title: 'Call them', project_id: project, link_record: `module_record:${record}` }),
     step('theirs', 'create_task', { title: 'Write to them', project_id: project, link_record: `module_record:${kept}` })]);
-  const before = await planRow(made.id);
+  const read = await plan([step('gone', 'module_record_search', { module_id: app.module_id, query: 'Quillfeather' })]);
+  await q(`UPDATE agent_plans SET status = 'paused', steps = $2 WHERE id = $1`, [read.id, JSON.stringify([step('new', 'create_task', { title: 'Call' })])]);
+  const before = await planRow(made.id), readBefore = await planRow(read.id);
   assert.equal(before.status, 'completed', JSON.stringify(before));
   for (const id of ['its', 'theirs']) assert.equal(before.context[id].result.linked_record.title, 'Quillfeather');
+  assert.match(JSON.stringify(readBefore.context), /Quillfeather/);
   await deleteApp(app);
   await run();
-  const { title: _title, ...linked } = before.context.its.result.linked_record;
-  const result = { ...before.context.its.result, linked_record: linked };
-  assert.deepEqual(await planRow(made.id), { ...before, steps: [{ ...before.steps[0], result }, before.steps[1]], context: { ...before.context, its: { ...before.context.its, result } } });
+  const flat = (context: Record<string, unknown>) => Object.fromEntries(Object.entries(context).filter(([, entry]) => typeof entry !== 'object'));
+  for (const one of before.steps) delete one.result.linked_record.title;
+  assert.deepEqual(await planRow(made.id), { ...before, context: flat(before.context) });
+  const readAfter = await planRow(read.id);
+  assert.deepEqual([readAfter.steps, readAfter.context, readAfter.status, readAfter.error], [readBefore.steps, flat(readBefore.context), 'failed', ENDED]);
 });
 
-test('the sources of an answer lose the titles of the app\'s records, and a call that made no plan its values', { skip }, async () => {
-  const mark = `mark${randomUUID().slice(0, 8)}`;
+test('a paused plan that found a record of the app in all apps ends for good; one that only read a link field to the app goes on', { skip }, async () => {
   const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
-  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'read' });
-  await add(app, fx.orgId, { name: `${mark} one` });
-  await add(other, fx.orgId, { name: `${mark} two` });
-  const { citations } = await executeToolCall('module_record_search', { query: mark }, fx.orgId, fx.people.owner, talk);
-  assert.equal(citations.length, 2);
-  const make = (of: App) => step('make', 'module_record_create', { module_id: of.module_id, collection_key: 'vendors', data: { name: `${mark} refused` } });
-  const old = citations.map(({ ref: _ref, ...source }: any) => source);
-  const answer = async (metadata: Record<string, unknown>) => {
-    const id = randomUUID();
-    await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6)', [id, fx.orgId, fx.spaces.team, fx.people.agentUser, 'Found', { is_agent_reply: true, ...metadata }]);
-    return id;
-  };
-  const [sources, older, call] = [await answer({ citations }), await answer({ citations: old }), await answer({ agent_blocks: [{ type: 'tool_use', id: 'toolu_1', name: 'create_plan', input: { title: 'Plan', steps: [make(app), make(other)] } }] })];
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: 'Quillfeather' });
+  const found = await plan([step('all', 'module_record_search', { query: 'Quillfeather' }), step('call', 'create_task', { title: 'Call them' })], 'Found', false);
+  const { result } = await executeToolCall('module_record_search', { query: 'Quillfeather' }, fx.orgId, fx.people.owner, talk);
+  assert.match(JSON.stringify(result), /Quillfeather/);
+  const field = await plan([step('file', 'module_list', {}), step('call', 'create_task', { title: 'Call them' })], 'Field', false);
+  const file = { modules: [{ module_id: other.module_id, collections: manifest('keeper', 'vendors').collections }] };
+  assert.match(JSON.stringify(file), /"module_id":"test.vendors"/);
+  for (const [id, first] of [[found.id, result], [field.id, file]] as const) await q(`UPDATE agent_plans SET status = 'paused', current_step = 1,
+    steps = jsonb_set(jsonb_set(steps, '{0,status}', '"completed"'), '{0,result}', $2), context = context || jsonb_build_object(steps->0->>'id', jsonb_build_object('result', $2::jsonb)) WHERE id = $1`, [id, JSON.stringify(first)]);
+  const fieldBefore = await planRow(field.id);
   await deleteApp(app);
   await run();
-  const theirs = citations.find(({ title }) => title === `${mark} two`)!, its = citations.find(({ title }) => title === `${mark} one`)!;
-  const now = (await messageRow(sources)).metadata.citations;
-  assert.equal(now.length, 2);
-  assert.deepEqual(now.find(({ id }: any) => id === theirs.id), theirs);
-  assert.deepEqual(now.find(({ id }: any) => id === its.id), { ...its, title: 'vendors' });
-  assert.deepEqual((await messageRow(older)).metadata.citations.map(({ title }: any) => title).sort(), [`${mark} two`, 'record'].sort());
-  const { steps } = (await messageRow(call)).metadata.agent_blocks[0].input;
-  assert.deepEqual(steps, [{ ...make(app), params: { module_id: app.module_id, collection_key: 'vendors', changed_fields: ['name'] } }, make(other)]);
+  assert.deepEqual(await planRow(field.id), fieldBefore);
+  const ended = await planRow(found.id);
+  assert.deepEqual([ended.status, ended.error], ['failed', ENDED]);
+  assert.doesNotMatch(JSON.stringify(ended), /Quillfeather/);
+  for (const act of ['approve', 'resume', 'execute']) {
+    const answer = await fx.request(fx.people.owner, 'POST', `/api/agent-plans/${found.id}/${act}`, {});
+    assert.deepEqual([answer.status, (await answer.json()).code], [400, 'INVALID_STATE'], act);
+  }
+  await executePlan(found.id, fx.orgId, fx.people.owner).catch(() => undefined);
+  assert.deepEqual(await planRow(found.id), ended);
+});
+
+test('an app whose plan is being carried out stays as it is until the next run', { skip }, async () => {
+  const app = await install('vendors', 'keeper');
+  await add(app, fx.orgId, { name: 'Quillfeather' });
+  // One that is free comes with it: what was done to it is undone too.
+  const plans = [await plan([step('a', 'module_record_search', { module_id: app.module_id, query: 'Quillfeather' })], 'Held', false),
+    await plan([step('a', 'module_record_search', { module_id: app.module_id, query: 'Quillfeather' })], 'Free', false)];
+  await deleteApp(app);
+  const before = await everyRow();
+  const key = [`agent-plan:${fx.orgId}:${plans[0]!.id}`];
+  await bare.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', key);
+  try {
+    await assert.rejects(eraseDeletedApp({ id: app.id, org_id: fx.orgId }), /being carried out/);
+    await run();
+    assert.deepEqual(await everyRow(), before);
+  } finally { await bare.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', key); }
+  await run();
+  assert.equal(await there(app), false);
+  for (const { id } of plans) assert.equal((await planRow(id)).status, 'failed');
+});
+
+test('the message after an approved task names the linked record by its id only, and so do run details and the erase for older ones', { skip }, async () => {
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
+  await task(fx.orgId, 'Another task');
+  const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
+  const approved = async (of: App) => {
+    const record = await add(of, fx.orgId, { name: 'Quillfeather' }), call = `toolu_${randomUUID()}`, answer = randomUUID();
+    const params = { title: 'Call them', project_id: project, link_record: `module_record:${record}` };
+    await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, 'A task', $5)`, [answer, fx.orgId, talk, fx.people.agentUser,
+      { is_agent_reply: true, agent_blocks: [{ type: 'tool_use', id: call, name: 'create_task', input: params }] }]);
+    const { actionId } = await executeActionDirect('create_task', params, fx.orgId, fx.people.owner, talk, 'full', { forceApproval: true });
+    await q('UPDATE agent_actions SET tool_use_id = $2, conversation_id = $3, message_id = $4 WHERE id = $1', [actionId, call, talk, answer]);
+    const listed = await fx.request(fx.people.owner, 'GET', '/api/agent/actions/pending');
+    assert.equal(listed.status, 200, await listed.clone().text());
+    const card = ((await listed.json()) as { actions: any[] }).actions.find(({ id }) => id === actionId);
+    assert.equal(card.params.link_record_title, 'Quillfeather', 'the card shows the title');
+    const done = await fx.request(fx.people.owner, 'POST', `/api/agent/actions/${actionId}/approve`, {});
+    assert.equal(done.status, 200);
+    assert.equal(((await done.json()) as any).result.linked_record.title, 'Quillfeather');
+    const [message] = await q(`SELECT * FROM messages WHERE metadata->>'agent_action_id' = $1`, [actionId]);
+    const linked = JSON.parse(message.metadata.agent_blocks[0].content).linked_record;
+    assert.equal(linked.resource_id, params.link_record);
+    assert.ok(!('title' in linked));
+    // As it was stored before.
+    const old = structuredClone(message.metadata);
+    old.agent_blocks[0].content = JSON.stringify({ ...JSON.parse(old.agent_blocks[0].content), linked_record: { ...linked, title: 'Quillfeather' } });
+    await q(`UPDATE messages SET metadata = $2, updated_at = '2026-01-02T03:04:05' WHERE id = $1`, [message.id, old]);
+    return { message, old };
+  };
+  const [its, theirs] = [await approved(app), await approved(other)];
+  // The result of another tool in the same conversation.
+  const search = randomUUID();
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, '', $5)`, [search, fx.orgId, talk, fx.people.owner,
+    { kind: 'tool_result', agent_action_id: 'another', agent_blocks: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: '{"title":"Some words"}' }] }]);
+  const searchBefore = await messageRow(search);
+  const shown = (await (await fx.request(fx.people.owner, 'GET', `/api/agent/conversations/${talk}/trace.json`)).json()) as any;
+  for (const { message } of [its, theirs]) {
+    const { content_blocks: blocks } = shown.messages.find(({ id }: any) => id === message.id);
+    assert.deepEqual(blocks, message.metadata.agent_blocks);
+  }
+  await deleteApp(app);
+  await run();
+  const after = await messageRow(its.message.id);
+  assert.deepEqual(after.metadata, its.message.metadata);
+  assert.equal(after.updated_at.getFullYear(), 2026);
+  assert.deepEqual((await messageRow(theirs.message.id)).metadata, theirs.old, 'a task for a record of another app');
+  assert.deepEqual(await messageRow(search), searchBefore);
+});
+
+test('an answer keeps its sources, and a call that made no plan loses its values where a plan used the app', { skip }, async () => {
+  const mark = `mark${randomUUID().slice(0, 8)}`;
+  const app = await install('vendors', 'keeper');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: `${mark} one` });
+  const { citations } = await executeToolCall('module_record_search', { query: mark }, fx.orgId, fx.people.owner, talk);
+  assert.equal(citations.length, 1);
+  await plan([step('find', 'module_record_search', { module_id: app.module_id, query: mark })], 'A plan', false);
+  const make = step('make', 'module_record_create', { module_id: app.module_id, collection_key: 'vendors', data: { name: `${mark} refused` } });
+  const blocks = [{ type: 'tool_use', id: 'toolu_1', name: 'create_plan', input: { title: 'Plan', steps: [make] } }, { type: 'tool_use', id: 'toolu_2', name: 'module_record_search', input: { query: 'as it was' } }];
+  const id = randomUUID();
+  await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6)', [id, fx.orgId, talk, fx.people.agentUser, 'Found', { is_agent_reply: true, citations, agent_blocks: blocks }]);
+  const before = await messageRow(id);
+  await deleteApp(app);
+  await run();
+  const kept = { ...make, params: { module_id: app.module_id, collection_key: 'vendors', changed_fields: ['name'] } };
+  assert.deepEqual(await messageRow(id), { ...before, metadata: { ...before.metadata, agent_blocks: [{ ...blocks[0], input: { title: 'Plan', steps: [kept] } }, blocks[1]] } });
 });
 
 test('the call of a plan that is refused in chat is stored without values of records', () => {
