@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { bringIntoView, read } from '@/lib/settings-request';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
 import { NamingForm } from '@/components/naming-form';
 import { priorityVisual } from '@/lib/task-visuals';
@@ -71,6 +72,7 @@ type SimpleMember = {
   email: string | null;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
 };
 
 type TeamResource = {
@@ -272,6 +274,20 @@ function Pill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?
   );
 }
 
+/** What a guest gets as lead of a team; nothing to say of anybody else. */
+const guestLeadText = (person: SimpleMember | undefined) =>
+  person?.role === 'guest' ? `${person.name} is a guest. As lead they can change this team and who is in it.` : null;
+
+/** Under a picker that names a lead. */
+function GuestLeadNote({ person }: { person: SimpleMember | undefined }) {
+  const text = guestLeadText(person);
+  return text && (
+    <p role="status" className="col-span-full text-[12px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+      {text}
+    </p>
+  );
+}
+
 function MetricCard({ icon: Icon, label, value, tone = 'neutral' }: { icon: any; label: string; value: number | string; tone?: 'neutral' | 'warning' | 'success' | 'accent' }) {
   const colors = {
     neutral: 'var(--on-surface)',
@@ -328,6 +344,7 @@ export default function TeamsSettingsPage() {
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [guestToLead, setGuestToLead] = useState<SimpleMember | null>(null);
   const [createError, setCreateError] = useState('');
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const [detailFailed, setDetailFailed] = useState<{ refused: boolean } | null>(null);
@@ -740,6 +757,7 @@ export default function TeamsSettingsPage() {
                   ))}
                   {members.length === 0 && membersLookup === 'loading' && <option disabled value="loading">Loading people...</option>}
                 </select>
+                <GuestLeadNote person={members.find((member) => member.id === form.lead_user_id)} />
                 <button
                   type="submit"
                   disabled={creating}
@@ -1046,6 +1064,7 @@ export default function TeamsSettingsPage() {
                             <UserPlus size={12} />
                             Add
                           </button>
+                          {memberForm.role === 'lead' && <GuestLeadNote person={members.find((member) => member.id === memberForm.user_id)} />}
                         </form>
                       )}
                       <div className="space-y-2">
@@ -1063,8 +1082,14 @@ export default function TeamsSettingsPage() {
                                 <select
                                   data-testid={`team-member-role-${member.user_id}`}
                                   value={member.role}
-                                  onChange={(e) => handleMemberRole(member.user_id, e.target.value as (typeof TEAM_ROLES)[number])}
-                                  disabled={workingKey === `role-${member.user_id}`}
+                                  onChange={(e) => {
+                                    const role = e.target.value as (typeof TEAM_ROLES)[number];
+                                    // This picker saves at once, so what a guest gets with it is a question. It waits for the people to know who is one.
+                                    const guest = role === 'lead' ? members.find((person) => person.id === member.user_id && person.role === 'guest') : undefined;
+                                    if (guest) setGuestToLead(guest);
+                                    else void handleMemberRole(member.user_id, role);
+                                  }}
+                                  disabled={workingKey === `role-${member.user_id}` || membersLookup !== 'ok'}
                                   className="deft-input w-auto"
                                 >
                                   {TEAM_ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
@@ -1212,6 +1237,15 @@ export default function TeamsSettingsPage() {
           </section>
         </div>
       </div>
+      {guestToLead && (
+        <ConfirmDialog
+          title={`Make ${guestToLead.name} a lead of this team?`}
+          message={guestLeadText(guestToLead)!}
+          confirmLabel="Make lead"
+          onConfirm={() => { void handleMemberRole(guestToLead.id, 'lead'); setGuestToLead(null); }}
+          onCancel={() => setGuestToLead(null)}
+        />
+      )}
     </div>
   );
 }
