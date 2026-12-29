@@ -149,6 +149,16 @@ test('W2-a6-Y: the default policy still answers a provider failure with the retr
   assert.match(response.text, /did not return a usable response/);
 });
 
+test('an answer that is not given is not stored either: the provider fails after a first step', async () => {
+  nextResponses = [
+    { content: [{ type: 'text', text: 'So far I have found the plan.' }, { type: 'tool_use', id: 'tu-1', name: 'search_messages', input: { query: 'plan' } }], stop_reason: 'tool_use' },
+    new Error('provider down'),
+  ];
+  const response = await runAgentQuery({ ...standupLikeCall });
+  assert.match(response.text, /did not return a usable response/);
+  assert.deepEqual(response.assistantBlocks?.map((block: any) => block.text), [response.text]);
+});
+
 const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
   name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
   annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',

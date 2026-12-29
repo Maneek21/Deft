@@ -16,7 +16,7 @@ import { closeDb } from '../src/lib/db.js';
 import { deftyConversationAudience, taskAudience } from '../src/lib/defty-audience.js';
 import { queueDeftyCreateTaskCapture } from '../src/lib/defty-capture.js';
 import { pollPendingWork, requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
-import { humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { humanApprovalGet, humanApprovalList, humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { executeTaskCreate, taskCreate } from '../src/lib/mcp-tools/writes.js';
@@ -628,14 +628,15 @@ test('an approved task without a project follows the same rule', options, async 
   assert.equal((await tasksMade()).length, 1);
 });
 
-test('an older card made from a chat message goes to its project, also when that was renamed since', options, async () => {
+test('a card made from a chat message names its project to a connected AI app, and goes to it also when it was renamed since', options, async () => {
   const shop = await project('Shop');
   await project('Bakery');
   const room = await ws.room('public', [mia]);
   const content = 'We still have to print the menu';
   const { actionId } = await queueDeftyCreateTaskCapture({ orgId: ws.orgId, sourceUserId: mia, spaceId: room, messageId: await ws.say(room, mia, content), content, title: content, projectName: 'Shop', captureKind: 'task_candidate' });
-  // It kept the name beside the id, once.
-  await ws.run(sql`UPDATE agent_actions SET params = params || '{"project_name": "Shop"}'::jsonb WHERE id = ${actionId!}`);
+  const listed = JSON.parse((await humanApprovalList({}, appContext())).content[0]!.text) as Array<{ id: string; params: Record<string, unknown> }>;
+  const one = JSON.parse((await humanApprovalGet({ action_id: actionId! }, appContext())).content[0]!.text) as { params: Record<string, unknown> };
+  for (const params of [listed.find((row) => row.id === actionId)?.params, one.params]) assert.deepEqual([params?.project_name, params?.project_id], ['Shop', shop]);
   await ws.run(sql`UPDATE projects SET name = 'New shop' WHERE id = ${shop}`);
   await approveAction(actionId!, mia);
   assert.deepEqual((await tasksMade()).map((task) => task.project_id), [shop]);
