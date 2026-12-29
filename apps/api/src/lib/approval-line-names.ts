@@ -1,6 +1,7 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
-import { projects, spaces, tasks } from '@deft/db/schema';
+import { projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import type { db } from './db.js';
+import { DEFTY_EMAIL } from './defty-identity.js';
 import { projectUpdatesVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 
 type Action = { id: string; action: string; params: unknown; result: unknown; approval_status: string; error?: string | null };
@@ -22,6 +23,24 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
 }
 
 /**
+ * Whether the conversation is one person's own, so that nobody else reads the
+ * line: with Defty, or with the agent that proposed all of `actions`. Told by
+ * who is in it. Who wrote the message doesn't tell: Defty also makes proposals
+ * of what one person writes to another.
+ */
+export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, spaceId: string, actions: ReadonlyArray<{ agent_employee_id: string | null }>): Promise<boolean> {
+  const members = await tx.select({
+    person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
+    defty: sql<boolean>`(${users.email} = ${DEFTY_EMAIL})`,
+    // An agent reads through its employees, which can share one account.
+    employees: sql<string[]>`ARRAY(SELECT reader.id FROM agent_employees reader
+      WHERE reader.user_id = ${users.id} AND reader.org_id = ${orgId} AND reader.is_active AND NOT reader.is_deleted)`,
+  }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, spaceId));
+  return members.filter((member) => member.person).length === 1
+    && members.every((member) => member.person || member.defty || member.employees.every((id) => actions.every((row) => row.agent_employee_id === id)));
+}
+
+/**
  * Which of Defty's `actions` the line in a room may say with what they hold:
  * one of a task or a message when everybody who reads the room can open all
  * that it names, and one whose line names nothing. Any other, such as one of
@@ -30,7 +49,7 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
  */
 export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'>, audience: DeftyAudience, actions: readonly Action[]): Promise<Set<string>> {
   if (!audience.shared) return new Set(actions.map(({ id }) => id));
-  const named = actions.map((row) => ({
+  const named = actions.map((row) => ({ ...row, done: row.approval_status === 'approved' && !row.error })).map((row) => ({
     id: row.id,
     action: row.action,
     tasks: namesUnder(TASK_KEYS, row.params, row.result),
@@ -38,9 +57,9 @@ export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'
     rooms: row.action === 'post_message' ? namesUnder(ROOM_KEYS, row.params, row.result) : [],
     // The line says a room by its name (summarizeConfirmedAction), so that has to be the name of the one it was posted in.
     roomSaid: [...namesUnder(['space'], row.result), ...namesUnder(['space_name'], row.params)].slice(0, 1).map((name) => name.replace(/^#/, '')),
-    done: row.approval_status === 'approved' && !row.error,
+    done: row.done,
     // A new task that isn't there: declined, or it failed.
-    unmade: (row.action === 'create_task' || row.action === 'task_create') && namesUnder(TASK_KEYS, row.result).length === 0,
+    unmade: (row.action === 'create_task' || row.action === 'task_create') && (!row.done || namesUnder(TASK_KEYS, row.result).length === 0),
   }));
   const allOpen = async (names: string[], read: (names: string[]) => Promise<Array<{ id: string; key?: string; open: boolean }>>) => {
     const found = names.length > 0 ? await read([...new Set(names)]) : [];
@@ -69,7 +88,7 @@ export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'
   return new Set(named.filter((row) => {
     if (SAID_WITHOUT_NAMES.has(row.action)) return row.done;
     if (row.action === 'post_message') return row.done && row.rooms.length > 0 && [...row.rooms, ...row.roomSaid].every(roomOpen);
-    return SAID_BY_TASK.has(row.action) && !(guests && row.action === 'assign_task') && row.tasks.length + row.projects.length > 0
+    return SAID_BY_TASK.has(row.action) && !(guests && row.action === 'assign_task') && (row.unmade ? row.projects : row.tasks).length > 0
       && row.tasks.every(taskOpen) && row.projects.every(row.unmade ? projectTasksOpen : projectOpen);
   }).map(({ id }) => id));
 }

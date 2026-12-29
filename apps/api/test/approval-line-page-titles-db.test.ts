@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { after, before, mock, test } from 'node:test';
-import { actionsNamedToAll } from '../src/lib/approval-line-names.js';
+import { actionsNamedToAll, isOwnChat } from '../src/lib/approval-line-names.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { deftyConversationAudience } from '../src/lib/defty-audience.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -286,6 +286,9 @@ test('a task that was not made is named only when everybody can open the tasks o
   const tried = (id: string, result: unknown, error: string | null) => ({ id, ...card(id), approval_status: 'approved', result, error });
   assert.deepEqual([...await actionsNamedToAll(db, audience, [
     tried('failed', null, 'It did not work'), tried('made for the guest', { task_id: theirs }, null), tried('without a word of what was made', {}, null),
+    tried('failed with a task to its name', { task_id: theirs }, 'It did not work'),
+    { ...tried('of a task, for no project', null, 'It did not work'), params: { title: word, source_task_id: theirs } },
+    { ...tried('of no task', {}, null), action: 'set_due_date' },
   ])], ['made for the guest']);
   // Theirs to lead: they open every task of it.
   await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [mast, guest]);
@@ -294,7 +297,7 @@ test('a task that was not made is named only when everybody can open the tasks o
 
 test('a direct chat of two people, or with an agent that proposed nothing, is no one\'s own chat; one\'s own message to Defty is', { skip }, async () => {
   const { member, guest, owner, agentUser } = fx.people;
-  const [keel, other] = [randomUUID(), randomUUID()];
+  const [keel, other, second] = [randomUUID(), randomUUID(), randomUUID()];
   await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $3, 'Keel', 'KEL', $4), ($2, $3, 'Oar', 'OAR', $4)`, [keel, other, fx.orgId, owner]);
   const proposals = (word: string) => ['Lay', 'Drop'].flatMap((title) => [
     { action: 'create_task', params: { title: `${title} ${word}`, project_name: 'Keel', resolved_project_id: keel } },
@@ -315,7 +318,23 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
         : ['- Created the task.', '- Created a wiki page.', '- create task.', '- wiki write.'], who);
       if (who === 'a guest') for (const [where, value] of Object.entries(await guestGets(room, source))) assert.ok(!value.includes(word), `${where} gives the guest none of it`);
     }
+    const chat = async (...people: string[]) => (await propose([], 'dm', { people, by: member })).room;
+    const { rows: [{ id: first }] } = await q('SELECT id FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
+    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, room, by.map((agent_employee_id) => ({ agent_employee_id })));
+    const withAgent = await chat(member, agentUser);
+    assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
+    assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
+    assert.equal(await own(await chat(member, guest), first), false, 'two people');
+    assert.equal(await own(await chat(member, guest, deftyId), null), false, 'two people and Defty');
+    assert.equal(await own(await chat(member), null), true, 'nobody else is in it');
+    // Two agents can share one account: the other one reads it too, while it works.
+    await q(`INSERT INTO agent_employees(id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
+      VALUES($1, $2, $3, 'Second', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`, [second, fx.orgId, agentUser, `second-${run}`, owner]);
+    assert.equal(await own(withAgent, first), false, 'another agent of the same account');
+    await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [second]);
+    assert.equal(await own(withAgent, first), true, 'the other one is off');
   } finally {
+    await q('DELETE FROM agent_employees WHERE id = $1', [second]);
     await q('UPDATE agent_employees SET project_ids = $3 WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId, before]);
   }
 });

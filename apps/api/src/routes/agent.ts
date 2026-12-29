@@ -79,7 +79,7 @@ import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { emitOrgTaskEvent, getIO } from '../socket.js';
 import { QUEUED_WORK_ACTIONS } from '../lib/agent-usage.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
-import { actionsNamedToAll } from '../lib/approval-line-names.js';
+import { actionsNamedToAll, isOwnChat } from '../lib/approval-line-names.js';
 import { resolveViewerTimezone } from '../lib/task-dates.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
@@ -220,17 +220,8 @@ async function maybePostApprovalConfirmation(params: {
       row.executed_at === null && !releasedAppActionIds.has(row.id)
     ))) return null;
 
-    // A conversation of one person with Defty or the agent that proposed all of it: nobody else reads the line. Who wrote
-    // the message doesn't tell: Defty also makes proposals of what one person writes to another.
-    const inChat = approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation'
-      ? await tx.select({
-          person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
-          defty: sql<boolean>`(${users.email} = ${DEFTY_EMAIL})`,
-          employees: sql<string[]>`ARRAY(SELECT proposer.id FROM agent_employees proposer WHERE proposer.user_id = ${users.id} AND proposer.org_id = ${params.orgId})`,
-        }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, approvalMessage.space_id))
-      : [];
-    const ownChat = inChat.filter((member) => member.person).length === 1 && inChat.every((member) => member.person || member.defty
-      || siblingActions.every((row) => row.agent_employee_id !== null && member.employees.includes(row.agent_employee_id)));
+    const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
+      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions);
     // What a connected agent asked for is on its card, for those who may read it: a room reads what kind of thing it
     // was. What Defty did is said by its task, project or room only when everybody in the room can open that.
     const ofAgents = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
