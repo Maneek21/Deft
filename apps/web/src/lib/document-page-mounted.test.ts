@@ -2025,6 +2025,80 @@ test('a document asks before it closes while the server has not confirmed a chan
   }
 });
 
+for (const [what, kind, keys, code = 4429] of [
+  ['a document', 'document', ['Typed offline']],
+  ['a document that too many people have open', 'document', ['Typed offline'], 4430],
+  // A cell still open for typing counts too, beside a finished one and on its own.
+  ['two cells of a spreadsheet', 'spreadsheet', ['Typed offline', 'Enter', 'And more']],
+  ['one open cell of a spreadsheet', 'spreadsheet', ['Typed offline']],
+] as const) {
+  test(`what was typed offline in ${what} stays on the screen while live editing is full, and is saved once there is room`, async () => {
+    const browser = await launch();
+    try {
+      const doc = kind === 'document' ? serverDoc('Ship the checkout redesign.').doc : sheetToYDoc(createEmptySnapshot());
+      const words = keys.filter((key) => key !== 'Enter');
+      const saved = () => words.filter((word) => JSON.stringify(kind === 'document' ? yDocToJson(doc) : yDocToSnapshot(doc)).includes(word));
+      let down: boolean | { code: number; reason: string } = false;
+      const { tab, errors, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined, kind }, collab: { mode: 'sync', doc, down: () => down }, ready: null,
+      });
+      const text = tab.locator(kind === 'document' ? '.ProseMirror' : '[role="grid"]');
+      await text.waitFor();
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      if (kind === 'document') await text.getByText('Ship the checkout redesign.').click();
+      else await text.getByRole('gridcell').first().click();
+      for (const key of keys) await (key === 'Enter' ? tab.keyboard.press(key) : tab.keyboard.type(key));
+      down = { code, reason: code === 4430 ? 'crowded' : 'busy' };
+      const notice = tab.getByText(`${code === 4430 ? 'Too many people have this document open' : 'Live editing is full'} right now. Your latest changes are not saved yet: keep this tab open. It tries again every 15 seconds.`);
+      const refused = sockets.length;
+      await notice.waitFor({ timeout: 40_000 });
+      assert.ok(sockets.length <= refused + 1, 'said at the first refusal');
+      for (const word of words) await text.getByText(word).first().waitFor({ timeout: 3_000 });
+      assert.deepEqual(saved(), []);
+      assert.equal(await asksBeforeClosing(tab), true, 'closing the tab asks');
+      // Nothing more goes in until there is room: neither text nor a title.
+      if (kind === 'document') assert.equal(await text.getAttribute('contenteditable'), 'false');
+      assert.equal(await tab.getByRole('textbox', { name: /title/i }).count(), 0);
+      down = false;
+      await notice.waitFor({ state: 'detached', timeout: 40_000 });
+      await eventually(() => saved().length === words.length, 'all of it is saved');
+      for (const word of words) await text.getByText(word).first().waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+test('access that ends while live editing is full ends the page, also with words on it that wait', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down: boolean | { code: number; reason: string } = false;
+    let lost = false;
+    const { tab, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down }, ready: 'Ship the checkout redesign.',
+      content: () => (lost ? { status: 403, body: { error: 'Document not found', code: 'NOT_FOUND' } } : { status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+    });
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.type('Typed offline');
+    down = { code: 4429, reason: 'busy' };
+    await tab.getByText(/Your latest changes are not saved yet/).waitFor({ timeout: 40_000 });
+    lost = true;
+    await tab.getByText('You don\'t have access to this document').waitFor({ timeout: 20_000 });
+    assert.equal(await tab.locator('.ProseMirror').count(), 0, 'no document body');
+    assert.equal(await tab.getByText('Typed offline').count(), 0, 'nothing of the text');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a document somebody can only read never asks before it closes, and says nothing of changes', async () => {
   const browser = await launch();
   try {
