@@ -679,7 +679,7 @@ const SETTINGS = '/settings/apps';
 
 test('an owner sets it up: the address, what to type, a check, and then it is there for everybody', async (t) => {
   const { page, state, errors } = await open(t, { at: SETTINGS, role: 'owner', rows: [], state: { api: 'https://api.team.example' } });
-  assert.match(await card(page).innerText(), /Email\n+Not added yet\n+Your inbox next to your work, on a server of your own\./);
+  assert.match(await card(page).innerText(), /Email\n+Not added yet\n+Preview\. Your inbox next to your work, on a server of your own\./);
   assert.equal(await row(page).count(), 0);
   await card(page).getByRole('button', { name: 'Set up Email' }).click();
   const field = dialog(page).getByLabel('Where will Email be?');

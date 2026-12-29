@@ -13,6 +13,7 @@ import { getOrgAIConfig } from './org-ai-config.js';
 import { REST_BY_NOBODY_COPY } from './agent-approval-copy.js';
 import { asksWhichProject, isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
+import { placesGuestsRead } from './approval-guest-readers.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleProjectSql } from './project-visibility.js';
@@ -246,7 +247,7 @@ export function reconcileProposalTextBlocks(metadata: Record<string, any>, conte
   }) };
 }
 
-const REMINDER_NOT_PREPARED = 'The reminder for the app could not be prepared.';
+const REMINDER_NOT_PREPARED = 'The reminder could not be prepared.';
 
 export async function persistAgentReplyWithActions(params: PersistReplyWithActionsParams) {
   const preparedPendingActions: ProposedAgentAction[] = [];
@@ -497,6 +498,9 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     }
 
     const duplicateOnly = readyActions.length > 0 && novelActions.length === 0 && duplicateActions.length > 0;
+    // Why a reminder was refused can tell what an app holds or who has a name: a guest who reads the room gets one sentence that tells neither.
+    const refusalsSaid = refusals.length > 0 && (await placesGuestsRead(params.orgId, [{ kind: 'space', id: params.spaceId }], tx)).size > 0
+      ? [REMINDER_NOT_PREPARED] : [...new Set(refusals)];
     // What the reply says of steps that were not carried out or have no card stays when its text is replaced.
     const stepsLeft = [params.stepNotMade, splitStepsNote(params.content)[1]].filter(Boolean).join('\n\n');
     const messageContent = rejectedModuleActions.length > 0 && readyActions.length === 0
@@ -504,14 +508,14 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       : duplicateOnly
       ? withStepsNote(duplicateActions.every((action) => action.approval_status === 'approved')
         ? 'This request was already approved and completed.'
-        : 'I already drafted this request. Use the existing approval card to review it.', [...new Set(refusals), stepsLeft].filter(Boolean).join('\n\n'))
+        : 'I already drafted this request. Use the existing approval card to review it.', [...refusalsSaid, stepsLeft].filter(Boolean).join('\n\n'))
       : params.content;
     const messageMetadata = {
       ...sanitizeAgentReplyActionMetadata(params.metadata),
       duplicate_action_ids: duplicateActions.length > 0 ? duplicateActions.map((action) => action.id) : undefined,
       rejected_module_actions: rejectedModuleActions.length > 0 ? rejectedModuleActions : undefined,
       rejected_action_proposals: rejectedOtherActions.length > 0 ? rejectedOtherActions : undefined,
-      ...(refusals.length > 0 ? { proposal_preparation_warnings: [...(Array.isArray(params.metadata.proposal_preparation_warnings) ? params.metadata.proposal_preparation_warnings : []), ...new Set(refusals)] } : {}),
+      ...(refusals.length > 0 ? { proposal_preparation_warnings: [...(Array.isArray(params.metadata.proposal_preparation_warnings) ? params.metadata.proposal_preparation_warnings : []), ...refusalsSaid] } : {}),
     };
     const [agentMessage] = await tx
       .insert(messages)

@@ -3,7 +3,7 @@
 Some apps are a program of their own, with a small server beside Deft. Deft can
 show such an app inside, next to your chat and tasks. There is one so far:
 
-- **Email**: your inbox next to your work. How to run it stands in
+- **Email**, still a preview: your inbox next to your work. How to run it stands in
   [Email's own guide](https://github.com/Maneek21/deft-email/blob/main/mail/README.md).
 
 This is only for a Deft that you run yourself. It needs no setting on the server and

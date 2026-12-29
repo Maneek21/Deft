@@ -37,7 +37,7 @@ export const ADDRESS_APPS: readonly AddressApp[] = [
   {
     id: 'email',
     name: 'Email',
-    about: 'Your inbox next to your work, on a server of your own.',
+    about: 'Preview. Your inbox next to your work, on a server of your own.',
     guide: EMAIL_GUIDE,
     icon: 'mail',
     start: {
