@@ -13,9 +13,10 @@ let reminders = '';
 const HEAR = `import { getSocket } from '@/lib/socket';
 import { useModuleRealtime, useInstalledModules } from '@/hooks/use-modules';
 window.hear = (event, payload) => {
-  const socket = getSocket(localStorage.getItem('deft-access-token'));
-  // There is no server here: the test alone says when the connection is lost and back.
-  socket.io.reconnection(false);
+  const socket = window.heard ??= getSocket(localStorage.getItem('deft-access-token'));
+  // There is no server here: its own attempts end, and the test alone says when the connection is lost and back.
+  socket.connect = () => socket;
+  socket.disconnect();
   socket.listeners(event).forEach((listener) => listener(payload));
 };
 // The sidebar, which is beside every page: the apps by name, and one listener for all of them.
@@ -49,6 +50,8 @@ const server = (state: { deleted: boolean }) => ({ path }: Sent) => {
   if (state.deleted && path.startsWith('/api/modules/clients')) return GONE;
   if (path === '/api/modules/invoices') return { body: { module: invoices } };
   if (path === '/api/modules/clients') return { body: { module: clients } };
+  // Without an answer the page would ask again by itself.
+  if (path === '/api/modules/invoices/saved-views') return { body: { views: [] } };
   if (/\/resource-relations\/company$/.test(path)) return { body: { relation: { revision: 1, items: [state.deleted ? { state: 'unavailable', ref } : { state: 'available', ref, resource: { schema_version: 'deft.resource_safe_projection.v1', ref, label: 'Acme', href: '/modules/clients/rows/c1' } }] } } };
   if (/\/records(\/query)?$/.test(path)) return { body: { records: [{ id: 'r1', collection_key: 'rows', revision: 1, data: { title: state.deleted ? 'First, alone' : 'First' } }], next_cursor: null } };
   if (/\/records\/r1$/.test(path)) return { body: { record: { id: 'r1', resource_id: 'module_record:r1', collection_key: 'rows', revision: 1, data: { title: 'First' } } } };
@@ -127,7 +130,11 @@ for (const [how, happens] of [['a lost connection', reconnected], ['a page that 
     ]);
     await list.tab.getByText('First', { exact: true }).first().waitFor();
     await box.tab.getByText('Add a client?').waitFor();
-    await list.tab.waitForTimeout(1_000);
+    // The pages are done with opening once neither has asked for anything for a second.
+    for (let had = -1; had !== list.sent.length + box.sent.length;) {
+      had = list.sent.length + box.sent.length;
+      await list.tab.waitForTimeout(1_000);
+    }
     const [before, boxBefore] = [list.sent.length, box.sent.length];
     await Promise.all([happens(list.tab), happens(box.tab)]);
     // Longer than the time that such reads are spread over.
