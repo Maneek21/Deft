@@ -1291,7 +1291,8 @@ to work.
 
 The daily clean-up erases deleted apps whose 30 days are over, but never in the first hour
 after the server started. If you restored an old backup to get an app back, bring the app
-back within that hour. While the server is started paused, nothing is erased.
+back within that hour. While the server is started paused, no app is erased, but you can't
+bring one back either: the hour begins when you start it without `DEFT_PAUSED_START`.
 
 To restore:
 

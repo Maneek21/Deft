@@ -10,6 +10,53 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.176] — 2026-12-30 (prerelease)
+
+Owners and admins can delete an app, and documents open and close more reliably.
+**If your team works with many documents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 175 there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
+- **To go back to 175,** start it again with the same database. A deleted app stays hidden there and is not erased, and installing the same app again fails. Its 30 days go on counting. If they are over when you start 176 again, bring the app back within the first hour.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Delete an app.** In **Settings → Apps** an owner or admin chooses **Delete app** and types the app's name. The question before it says what goes with the app (its records, links, reminders and waiting requests) and what stays. The app is gone at once from the menu, the search, tasks, the Inbox and what agents can use. A link to it in another app says "Not available".
+- **Recently deleted** in **Settings → Apps** brings an app back for 30 days, with its records, views, reminders and the links that nobody removed meanwhile. An app that was off comes back off. Defty and agent employees have no access to it until an owner or admin gives it again.
+- **Waiting requests to change the app's records, reminders or links are closed and stay closed.** A request for a new task that names a record of the app can still be approved. While the app is gone, the task is made without the link.
+- **After 30 days the app is erased.** Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. What people or agents quoted in messages, documents, notes or the title and description of a plan stays, and so do the title of a record in a task's history and the history of who did what. The clean-up never erases an app in the first hour after a start of the server.
+- An app can't be deleted if it belongs to an App package, or if it has a public form or answers from one. The page says why.
+- **Want a copy of the records?** Export each list before you delete the app. Archived records are not in that file, so bring back the ones you want to keep first. See [Delete an app](docs/modules-and-apps.md#delete-an-app).
+
+### Changed
+
+- **After a yes or no to something Defty proposed, the line in a room names a task, a project or a room only when everybody there can open it.** Otherwise it says what kind of thing it was. In your own chat with Defty it names it as before.
+- **A request that is about a room, or a message in it, is read only by those who can read that room,** by the person who asked and by whoever decides.
+- Turning an app off also closes waiting requests that link one of its records to a task, or take such a link away.
+- The receipt of a new task that is linked to a record of an app no longer has the record's title.
+- Stopping an agent plan that has already ended is refused.
+- An agent that is given only some projects can import a plan from a file only for those.
+- If you manage agents through the API: `PATCH /api/agent-employees/:id` refuses the settings that only `PUT` stores, such as `project_ids`, and says so.
+
+### Fixed
+
+- **Deft goes on trying until a document that nobody has open has left the server's memory.** If some stayed, a page could say "Busy, try again" until Deft was restarted.
+- **A document also opens when a block holds a value that Deft can't use,** for example after an import or an edit by a connected agent. The block then has the usual setting. Words outside a block get a paragraph of their own, and what is neither a block nor text is left out. A table that is mostly gaps opens with its merged cells apart, or with one cell in each row.
+- **If the text of a document can't be shown, its page stays open,** with the title. Members who can edit it can go back to an earlier version in **History**. Guests can't open History.
+- **Exporting a document as Markdown says so when it is too large,** also when that is because of very many levels or very long runs of blanks.
+- **When somebody who is new in the workspace opens a room with many unread mentions, Deft has less to do.** The same goes for the list an AI agent reads of its own mentions.
+- **A list of messages ends with its last message,** without an empty stretch below it.
+
+### Known limits
+
+- **A table whose rows are not equally long:** if you choose cells across the gap and press Delete, the first row can lose its words. Use Undo straight away to get them back.
+- **A table inside a cell of another table:** when you delete the last column or row of the inner one, the outer table can go instead. Use Undo straight away to get it back.
+- If you say no to a new priority or label for a task, the line in the room doesn't name the task. The card does.
+- The other known limits of 175 below still apply.
+
 ## [0.3.0-preview.175] — 2026-12-29 (prerelease)
 
 You choose which projects an agent works in, you see which guests lead something, and what an agent asks for is shown to the people it is meant for.

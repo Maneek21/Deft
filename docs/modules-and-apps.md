@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.175.
+For Deft v0.3.0-preview.176.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -26,16 +26,16 @@ An installed app can be turned off, which hides it and keeps its records, or [de
 
 ## Delete an app
 
-Owners and admins can delete an app with **Delete app** on its card in **Settings → Apps**. They type its name to confirm. An app that this version of Deft can't read can be deleted there too. An app that belongs to an App package can't be deleted by itself.
+Owners and admins can delete an app with **Delete app** on its card in **Settings → Apps**. They type its name to confirm. An app that this version of Deft can't read can be deleted there too. An app can't be deleted if it belongs to an App package, or if it has a public form or answers from one. You can turn off the whole package, or the app with the form, instead.
 
-- The app is gone for everybody at once, with its records, its links to tasks and other apps, its reminders and the requests that wait for approval. The linked tasks stay.
+- The app is gone for everybody at once, with its records, its links to tasks and other apps, its reminders and the waiting requests to change any of these. The linked tasks stay. A waiting request for a new task that names a record of the app can still be approved; while the app is gone, the task is made without the link.
 - For 30 days an owner or admin can bring it back with **Bring back** under **Recently deleted** on the same page. Until it is erased, its id and slug stay taken.
-- After 30 days a daily clean-up erases the app with its records. Then nobody can bring it back. Only a whole backup of the server from before that day still holds it, and restoring one takes everything else back to that day too: see [Backups](self-hosting.md#backups).
+- After 30 days a daily clean-up erases the app with its records. Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. Words from a record can stay in the title, description or error text of a plan. Nobody can bring the app back after that. Only a whole backup of the server from before the clean-up still holds it. Restore that into a separate copy of Deft: in your live workspace it would take everything else back to that day too. See [Backups](self-hosting.md#backups).
 - Links that people remove in the meantime don't come back with it. An app that was turned off comes back turned off.
 - After it is back, Defty and agent employees have no access until an owner or admin gives it again.
-- Words quoted in messages and documents stay, together with the sources under an agent's answer, and so do the app's name in old requests of agents and a record's title in a task's history. For the 30 days, a finished request for a task that is linked to a record also shows the record's title to everybody who can read that request, such as the person who asked for it.
+- Words quoted in messages and documents stay, together with the sources under an agent's answer, and so do the app's name in old requests of agents and a record's title in a task's history. For the 30 days, a finished request for a task that is linked to a record also shows the record's title to everybody who can read that request, such as the person who asked for it. A receipt from before preview.176 still has that title in the database after the clean-up; Deft doesn't show it.
 
-For a copy, open each list of the app first, then **Tools & saved views**, and choose **Export this list**. Each list is exported by itself, up to 10,000 rows.
+For a copy of the records, open each list of the app before you delete it, clear its search and filters, then open **Tools & saved views** and choose **Export this list**. Archived records are not in it: bring back the ones you want to keep first. Each list is exported by itself, up to 10,000 rows; use filters to export a longer one in parts. These files hold the records, not the app itself. An app that is turned off has to be turned on for this.
 
 ## App packages at this release
 

@@ -1,6 +1,6 @@
 # Build your first app
 
-For Deft v0.3.0-preview.175.
+For Deft v0.3.0-preview.176.
 
 ## Before you start
 
@@ -62,7 +62,7 @@ A personal MCP connection acts as you, so it doesn't use this setting. It needs 
 
 ## 6. Turn off or delete
 
-**Turn off** on an app's card hides it and keeps every record; **Turn on** brings it back. **Delete app** removes the app with its records for everybody; an owner or admin can bring it back for 30 days ([Delete an app](../modules-and-apps.md#delete-an-app)). The id and slug of an app that is turned off, or that can still be brought back, stay taken. Names that belong to apps that ship with Deft, such as `contacts` or ids starting `com.deft.` or `io.deft.`, can't be used.
+**Turn off** on an app's card hides it and keeps every record; **Turn on** brings it back. **Delete app** removes the app with its records for everybody; an owner or admin can bring it back for 30 days, then it is erased for good ([Delete an app](../modules-and-apps.md#delete-an-app)). The id and slug of an app that is turned off, or that can still be brought back, stay taken. Names that belong to apps that ship with Deft, such as `contacts` or ids starting `com.deft.` or `io.deft.`, can't be used.
 
 ## Self-hosted: build the file from the Deft source
 
