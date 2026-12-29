@@ -50,6 +50,7 @@ import {
   humanSearch,
   humanTaskCreate,
   humanTaskGet,
+  humanTeamGet,
   type HumanToolContext,
 } from '../src/lib/mcp-tools/human.js';
 
@@ -668,9 +669,9 @@ test('the description of a project goes with its updates: a guest who only has a
   for (const p of [P.linked, P.led]) assert.deepEqual(await descriptions(guest, 'guest', p), every(words(p)), `${p.key}, the guest`);
   assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(null), 'only a task, the guest');
   for (const p of CONNECTED) assert.deepEqual(await descriptions(member, 'member', p), every(words(p)), `${p.key}, a member`);
-  // A team that lists the project names it to the guest.
+  // A team that lists the project names it to the guest, also in a connected AI app.
   await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, 'tasked')`, [org, teamId, P.tasked.id]);
-  const [team, teamOfMember] = [(await call(guest, `/api/teams/${teamId}`)).text, (await call(member, `/api/teams/${teamId}`)).text];
+  const [team, teamOfMember] = [text(await humanTeamGet({ team_id: teamId }, mcp(guest))), text(await humanTeamGet({ team_id: teamId }, mcp(member)))];
   await c.query('DELETE FROM team_resources WHERE team_id = $1 AND resource_id = $2', [teamId, P.tasked.id]);
   assert.deepEqual([team.includes(nameOf(P.tasked)), team.includes(words(P.tasked)), team.includes(words(P.linked))], [true, false, true], 'the team, the guest');
   assert.ok(teamOfMember.includes(words(P.tasked)), 'the team, a member');

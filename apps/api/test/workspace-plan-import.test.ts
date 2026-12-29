@@ -11,6 +11,7 @@ import {
   compileMessageWorkspacePlanImport,
   parseWorkspacePlanTable,
   parseWorkspacePlanXlsx,
+  sanitizeWorkspacePlanImportParams,
   WORKSPACE_PLAN_IMPORT_ACTION,
 } from '../src/lib/workspace-plan-import.js';
 
@@ -300,6 +301,31 @@ test('a plan that names one of two projects of one name says so, also when the a
   } finally {
     await content(before);
     await withClient((client) => client.query('DELETE FROM projects WHERE id = $1', [other]));
+  }
+});
+
+test('a plan for a project that exists says of it only what the file says', async () => {
+  const run = (text: string, values: unknown[]) => withClient((client) => client.query(text, values));
+  const before = (await withClient((client) => client.query<{ content: string }>('SELECT content FROM attachment_derivatives WHERE file_id = $1', [fileId]))).rows[0]!.content;
+  const told = async (content: string) => {
+    await run('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, content]);
+    const draft = await compileMessageWorkspacePlanImport({
+      orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
+    });
+    assert.equal(draft?.clarification, undefined);
+    const { params } = draft!.actions[0]!;
+    const [project] = params.projects as Array<{ id: string; create_project: boolean; description: string | null }>;
+    assert.deepEqual([project!.id, project!.create_project], [existingProjectId, false]);
+    assert.ok(!JSON.stringify([params, sanitizeWorkspacePlanImportParams(params)]).includes('What the project is about'));
+    return project!.description;
+  };
+  await run('UPDATE projects SET description = $2 WHERE id = $1', [existingProjectId, 'What the project is about']);
+  try {
+    assert.equal(await told('Project,Project Prefix,Task\nExisting Plan,EX,Audit launch plan'), null);
+    assert.equal(await told('Project,Project Prefix,Project Description,Task\nExisting Plan,EX,Words of the file,Audit launch plan'), 'Words of the file');
+  } finally {
+    await run('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, before]);
+    await run('UPDATE projects SET description = NULL WHERE id = $1', [existingProjectId]);
   }
 });
 

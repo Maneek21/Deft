@@ -130,9 +130,6 @@ projectRoutes.get('/', async (c) => {
   }
 });
 
-// GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
-// recovery window. Surfaced in Settings to let users restore before the row
-// is hard-purged (purge is a separate cron, out of scope for task 5.8).
 /** Every column of a project of the reader's workspace, with the description as they are told it. */
 const toldProjectColumns = (user: { id: string; org_id: string }) => ({ ...getTableColumns(projects), description: toldProjectDescriptionSql(user.id, user.org_id) });
 
@@ -146,6 +143,9 @@ async function toldProjects<T extends { lead_id: string | null }>(viewer: People
   return rows.map((row) => ({ ...row, task_counter: null, lead_id: row.lead_id && (!seen || seen.has(row.lead_id)) ? row.lead_id : null }));
 }
 
+// GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
+// recovery window. Surfaced in Settings to let users restore before the row
+// is hard-purged (purge is a separate cron, out of scope for task 5.8).
 projectRoutes.get('/recently-deleted', async (c) => {
   try {
     const user = c.get('user');
