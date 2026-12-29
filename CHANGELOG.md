@@ -25,7 +25,7 @@ This is a core release with no Hermes compatibility claim.
 ### Fixed
 
 - **A document that nobody has open leaves the server's memory every time.** Before, some stayed, and after many opened documents the page could say "Busy, try again" and show only a copy to read, until Deft was restarted. When the server is full now, the document that was closed longest ago is saved and makes room.
-- **Opening a busy room stays quick in a new workspace,** also when many people open it at the same moment with many unread mentions.
+- **Opening a busy room stays quick in a new workspace,** also when many people open it at the same moment with many unread mentions. The list an AI agent reads of its own mentions stays quick too.
 
 ## [0.3.0-preview.171.12] — 2026-12-29 (prerelease)
 
