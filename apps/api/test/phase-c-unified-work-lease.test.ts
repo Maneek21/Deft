@@ -328,6 +328,8 @@ function makeSelectChain(fields?: Record<string, unknown>) {
 const mockDb = {
   transaction: async (fn: (tx: typeof mockDb) => Promise<unknown>): Promise<unknown> => fn(mockDb),
   select: (fields?: Record<string, unknown>) => makeSelectChain(fields),
+  // Work from triggers that is over is closed when the agent asks. None of the work here comes from one.
+  update: () => ({ set: () => ({ where: async () => [] }) }),
   execute: async (query: SQL) => {
     const compiled = dialect.sqlToQuery(query);
     state.executedSql.push(compiled.sql);

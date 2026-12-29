@@ -48,6 +48,10 @@ export type RoomReads = Readonly<{
   /** Every request in hand the call may be for: `request` alone when it is unambiguous. */
   requests?: readonly RequestPlace[];
   requesterIds?: string[];
+  /** Those of them who asked the agent themselves, so whose work it gives. Whoever wrote a message a trigger passed on did not. */
+  askedBy?: string[];
+  /** Only work that a trigger started is in hand: nobody waits for an answer in one place. */
+  unasked?: boolean;
   /** Set for a member's personal agent: its owner is one of the readers, always. */
   personal?: { userId: string; ownerId: string | null };
   /** Every read is held to these readers. */

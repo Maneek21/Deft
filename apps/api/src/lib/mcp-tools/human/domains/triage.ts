@@ -202,6 +202,8 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       JOIN projects p ON p.id = t.project_id AND p.org_id = ${ctx.org_id}
       WHERE t.org_id = ${ctx.org_id}
         AND t.is_deleted = false
+        AND p.is_deleted = false
+        AND p.is_archived = false
         AND t.assignee_id = ${ctx.user_id}
         AND t.status NOT IN ('done', 'cancelled')
       ORDER BY

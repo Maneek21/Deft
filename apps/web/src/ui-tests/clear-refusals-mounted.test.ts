@@ -612,3 +612,21 @@ test('Teams: a refused change is brought into view with the server’s sentence'
   await seen(tab, 'The last lead cannot leave.');
   await tab.close();
 });
+
+test('Teams: the line under the name says who leads it, every one of them', async () => {
+  const person = (id: string, name: string, role: string) => ({ id: `tm-${id}`, user_id: id, name, email: null, title: null, kind: 'human', role, avatar_url: null });
+  const team = { id: 't1', name: 'Press', handle: 'press', type: 'function', description: null, visibility: 'org', is_archived: false, member_count: 3, resource_count: 0, lead_user_id: null, current_user_role: null };
+  const ana = { id: 'p1', name: 'Ana', email: null, avatar_url: null };
+  for (const [lead, members, line] of [
+    [null, [person('p1', 'Ana', 'member')], '#press - Lead: No lead yet'],
+    [ana, [person('p1', 'Ana', 'lead'), person('p2', 'Ben', 'member')], '#press - Lead: Ana'],
+    [ana, [person('p2', 'Ben', 'lead'), person('p1', 'Ana', 'lead')], '#press - Leads: Ana, Ben'],
+    [null, [person('p1', 'Ana', 'member'), person('p2', 'Ben', 'lead')], '#press - Lead: Ben'],
+  ] as const) {
+    const shown = { ...team, lead_user_id: lead?.id ?? null };
+    const { tab } = await mount('settings/teams', 'admin', ({ path: at }) => at === '/api/teams' ? [shown]
+      : at === '/api/teams/t1' ? { team: shown, lead, members, resources: [], summary: { member_count: members.length, agent_count: 0 } } : undefined);
+    await tab.getByText(line, { exact: true }).waitFor();
+    await tab.close();
+  }
+});

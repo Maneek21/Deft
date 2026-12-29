@@ -11,7 +11,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { agentOwnership, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql, acceptedUntil, expiredAcceptedEventSql } from './agent-work-lease.js';
-import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, openQuestion } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, openQuestion, questionToAnswer } from './agent-daily-limit.js';
 import { db } from './db.js';
 import type { ToolContext } from './mcp-tools/types.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
@@ -258,15 +258,21 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
   return state;
 }
 
-/** A manual post can be linked to a question by the request guard. Only
- * unbound posts fall back to a manual claim, then the oldest waiting question. */
+/**
+ * A manual post can name the question it answers, or the call names its request. Only a post that names neither falls
+ * back to a manual claim, then the oldest waiting question. A request the guard has inferred is not named: it is the
+ * newest question, maybe one the agent has not seen. Nor is a question the agent was never given answered by such a
+ * post when it was given another one in the same place within the hour: the post is about that one.
+ */
 export async function recordManualAnswer(
-  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>, messageId: string, source?: string | null,
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'channel_event_inferred'>, messageId: string, source?: string | null,
 ) {
-  const { org_id: orgId, employee_id: employeeId, channel_event_id: eventId } = ctx;
+  const { org_id: orgId, employee_id: employeeId } = ctx;
+  const eventId = ctx.channel_event_inferred ? undefined : ctx.channel_event_id;
+  const named = Boolean(eventId) || typeof source === 'string';
   try {
     const { rows } = await db.execute<{ id: string }>(sql`UPDATE agent_channel_events SET
-      payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
+      payload = (payload - 'manual_answer_guessed') || ${JSON.stringify({ manual_answer_id: messageId, ...(named ? {} : { manual_answer_guessed: true }) })}::jsonb
       WHERE id = (SELECT e.id FROM agent_channel_events e
         JOIN messages answer ON answer.id = ${messageId} AND answer.org_id = e.org_id AND answer.space_id = e.space_id
           AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND NOT answer.is_deleted
@@ -275,10 +281,14 @@ export async function recordManualAnswer(
           AND NOT question.is_deleted AND answer.created_at > question.created_at
         LEFT JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
         WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
-          AND ${openQuestion} AND NOT ${acceptedAutonomousEventSql('e')}
+          AND ${named ? questionToAnswer : openQuestion} AND NOT ${acceptedAutonomousEventSql('e')}
           AND (e.claim_owner LIKE 'mcp-manual:%' OR e.claim_token IS NULL OR e.lease_expires_at <= now())
           ${eventId ? sql`AND e.id = ${eventId}` : sql``}
           ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
+          ${named ? sql`` : sql`AND (e.delivery_count > 0 OR NOT EXISTS (SELECT 1 FROM agent_channel_events given
+            WHERE given.org_id = e.org_id AND given.agent_employee_id = e.agent_employee_id AND given.kind = 'message.created' AND given.id <> e.id
+              AND given.space_id = e.space_id AND given.thread_id IS NOT DISTINCT FROM e.thread_id
+              AND given.delivery_count > 0 AND coalesce(given.claimed_at, given.delivered_at) > now() - interval '1 hour'))`}
         ORDER BY (e.claim_owner LIKE 'mcp-manual:%') DESC NULLS LAST, e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
     if (rows[0]) await refreshDeliveryLine(rows[0].id);
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }

@@ -815,11 +815,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // The box is gone, so the keyboard goes back to the reply's "…", unless it has moved on.
+  // The box is gone, so the keyboard goes back to the reply's "…", unless it has moved on. Looked for in the whole page:
+  // the thread can have been closed and opened again while its save was on its way.
   const focusMenuButton = (id: string) => {
     requestAnimationFrame(() => {
       if (document.activeElement !== document.body) return;
-      listRef.current?.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(id)}"] [data-reply-more]`)?.focus({ preventScroll: true });
+      document.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(id)}"] [data-reply-more]`)?.focus({ preventScroll: true });
     });
   };
   const endEdit = (id: string) => {

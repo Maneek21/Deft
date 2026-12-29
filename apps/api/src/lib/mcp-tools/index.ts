@@ -658,7 +658,8 @@ export const toolSchemas: ToolSchema[] = [
         ...CALLER_SLUG_PROP,
         title: { type: 'string' },
         description: { type: 'string' },
-        project_id: { type: 'string' },
+        project_id: { type: 'string', description: 'The project the task goes to. Needed when you can add tasks to more than one.' },
+        project_name: { type: 'string', description: 'The exact name of that project, when you do not have its id.' },
         space_id: { type: 'string' },
         assignee_id: { type: 'string' },
         assignee_name: {

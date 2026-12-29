@@ -667,19 +667,19 @@ test('a failed proposal is repeated by who is told it, unless its page got its r
   const whole = await seed({ row: { created_via: 'manual' }, rule: everything });
   const unavailable = '409 RETRY_UNAVAILABLE';
   await t.test('made before the page had its readers', async () => {
-    for (const [user, answer] of [[ana, unavailable], [olga, '404 NOT_FOUND'], [ada, '404 NOT_FOUND'], [ben, '404 NOT_FOUND'], [gus, '404 NOT_FOUND']] as const) {
+    for (const [user, answer] of [[ana, unavailable], [olga, '404 NOT_FOUND'], [ada, '404 NOT_FOUND'], [ben, '404 NOT_FOUND'], [gus, '403 FORBIDDEN']] as const) {
       const id = await failed({ page, day: 1 });
       assert.equal(await retry(user, id), answer);
       assert.equal(await told(olga, id), false);
     }
   });
   await t.test('made since, or for a page of the workspace', async () => {
-    for (const [of, at] of [[page, 3.5], [whole, 1]] as const) for (const [user, answer] of [[ana, 200], [olga, 200], [ada, 200], [ben, '404 NOT_FOUND'], [gus, '404 NOT_FOUND']] as const) {
+    for (const [of, at] of [[page, 3.5], [whole, 1]] as const) for (const [user, answer] of [[ana, 200], [olga, 200], [ada, 200], [ben, '404 NOT_FOUND'], [gus, '403 FORBIDDEN']] as const) {
       assert.equal(await retry(user, await failed({ page: of, day: at })), answer);
     }
   });
   await t.test('for a task', async () => {
-    for (const [user, answer] of [[ana, 200], [olga, 200], [ada, 200], [ben, '404 NOT_FOUND'], [gus, '404 NOT_FOUND']] as const) {
+    for (const [user, answer] of [[ana, 200], [olga, 200], [ada, 200], [ben, '404 NOT_FOUND'], [gus, '403 FORBIDDEN']] as const) {
       assert.equal(await retry(user, await failed({ action: 'task_create', params: { title: 'Words' }, day: 1 })), answer);
     }
   });
@@ -693,7 +693,11 @@ test('a failed proposal is repeated by who is told it, unless its page got its r
     await q('UPDATE work_intents SET metadata=metadata || $2::jsonb WHERE id=$1', [circle, JSON.stringify({ retry_of_work_intent_id: circle })]);
     assert.equal(await retry(ana, circle), 200, 'one that names itself');
   });
-  await t.test('one that is not there', async () => assert.equal(await retry(ana, randomUUID()), '404 NOT_FOUND'));
+  await t.test('one that is not there', async () => {
+    assert.equal(await retry(ana, randomUUID()), '404 NOT_FOUND');
+    // A guest is answered before anything is looked up: the same words as for one that is there.
+    assert.equal(await retry(gus, randomUUID()), '403 FORBIDDEN');
+  });
 });
 
 test('an entry without a time is not told once a page it names has a start', { skip }, async () => {

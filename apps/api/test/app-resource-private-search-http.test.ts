@@ -193,7 +193,7 @@ test('search final owner authority denies gate withdrawal after actual SID wait 
   let locked!:()=>void,release!:()=>void;const acquired=new Promise<void>(r=>locked=r),hold=new Promise<void>(r=>release=r);
   const blocker=h.db.transaction(async tx=>{await tx.execute(h.sql`SELECT id FROM web_sessions WHERE id=${sid} FOR UPDATE`);locked();await hold;});await acquired;
   const pending=h.call(`/read/bindings/${h.binding_id}/search`,undefined,'POST',request('Private HTTP record'));
-  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-experience-exposure' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('search did not actually wait on SID');}
+  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-private-search' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('search did not actually wait on SID');}
   process.env.DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED='false';release();await blocker;
   assert.equal((await pending).status,404);process.env.DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED='true';
   let locked2!:()=>void,release2!:()=>void;const acquired2=new Promise<void>(r=>locked2=r),hold2=new Promise<void>(r=>release2=r);
@@ -221,9 +221,10 @@ test('search aborted while waiting settles rollback and expired signedcursor nev
   let lock!:()=>void,release!:()=>void;const ready=new Promise<void>(r=>lock=r),hold=new Promise<void>(r=>release=r);
   const blocker=h.db.transaction(async tx=>{await tx.execute(h.sql`SELECT id FROM web_sessions WHERE id=${auth.web_session.sid} FOR UPDATE`);lock();await hold;});await ready;
   const pending=service.searchOwnerPrivateResources({kind:'human',org_id:h.org_id,user_id:h.owner_user_id},{resource_binding_id:h.binding_id,...request('Private HTTP record')},auth.web_session.sid,controller.signal);
-  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-experience-exposure' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('actual search abort SID wait missing');}
-  const rejected=assert.rejects(pending,{name:'AbortError'});controller.abort();release();await blocker;await rejected;
-  const active=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-experience-exposure' AND state='idle in transaction'`);assert.equal(active.rows[0]!.n,0);
+  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-private-search' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('actual search abort SID wait missing');}
+  // The search pool closes its connection on abort, so the rejection names the closed client.
+  const rejected=assert.rejects(pending,(error:Error)=>/Client was closed/.test(String((error.cause as Error|undefined)?.message)));controller.abort();release();await blocker;await rejected;
+  const active=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-private-search' AND state='idle in transaction'`);assert.equal(active.rows[0]!.n,0);
   const path=`/read/bindings/${h.binding_id}/search`,p=await h.call(path,undefined,'POST',request('Private HTTP record'));assert.equal(p.status,200);
   const opened=cursor.openPrivateSearchCursor(h.runtime.keys,p.body.next_cursor);
   const expired=cursor.sealPrivateSearchCursor(h.runtime.keys,{after:opened.after,identity_scope:opened.identity_scope,checkpoint_scope:opened.checkpoint_scope,query_fields_scope:opened.query_fields_scope,expires_at:Date.now()-1});
@@ -244,17 +245,17 @@ test('search scope and snippets remain exactowner only across org agent credenti
   let lock!:()=>void;const ready=new Promise<void>(r=>lock=r),hold=new Promise<void>(r=>release=r);
   const blocker=h.db.transaction(async tx=>{await tx.execute(h.sql`SELECT id FROM web_sessions WHERE id=${sid} FOR UPDATE`);lock();await hold;await tx.update(h.schema.webSessions).set({revoked_at:new Date()}).where(h.eq(h.schema.webSessions.id,sid));});await ready;
   const pending=h.call(path,undefined,'POST',request('Private'));
-  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-experience-exposure' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('retirement did not wait on exactSID');}
+  for(let i=0;i<100;i++){const r=await h.db.execute(h.sql<{n:number}>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='deft-private-search' AND wait_event_type='Lock' AND query LIKE '%web_sessions%'`);if(r.rows[0]!.n>0)break;await new Promise(r=>setTimeout(r,5));if(i===99)assert.fail('retirement did not wait on exactSID');}
   release();await blocker;const denied=await pending;assert.equal(denied.status,401);assert.deepEqual(Object.keys(denied.body).sort(),['code','error']);
  }finally{release();await h.close();}
 });
-test('bounded exposure search factory closes a dropped established BEGIN response at deadline', {skip:!safe,timeout:5000},async()=>{
+test('bounded private search factory closes a dropped established BEGIN response at deadline', {skip:!safe,timeout:5000},async()=>{
  const net=await import('node:net');let connection:import('node:net').Socket|undefined,ready=false,closed=false;
   const completed=(command:string)=>{const text=Buffer.from(command+'\0'),size=Buffer.alloc(4);size.writeInt32BE(text.length+4);return Buffer.concat([Buffer.from('C'),size,text,Buffer.from([90,0,0,0,5,73])]);};let drain=false;
  const fake=net.createServer(socket=>{connection=socket;socket.on('close',()=>closed=true);socket.once('data',()=>{socket.write(Buffer.from([82,0,0,0,8,0,0,0,0,90,0,0,0,5,73]));ready=true;socket.on('data',data=>{if(data[0]===88)socket.end();else if(drain)socket.write(completed('ROLLBACK'));});});});
  await new Promise<void>(r=>fake.listen(0,'127.0.0.1',r));const port=(fake.address() as import('node:net').AddressInfo).port;
- const {createExperienceExposureDatabase}=await import('../src/lib/app-experience-exposure-db.js');const database=createExperienceExposureDatabase(`postgresql://synthetic@127.0.0.1:${port}/synthetic`);
- let settled=false;const pending=database.transaction(async()=>1,undefined,performance.now()+150).catch(()=>{settled=true;});
+ const {createBoundedAppRunDatabase}=await import('../src/lib/app-run-bounded-db.js');const database=createBoundedAppRunDatabase(`postgresql://synthetic@127.0.0.1:${port}/synthetic`,{max:1,application_name:'deft-private-search'});
+ let settled=false;const pending=database.transaction(async()=>1,new AbortController().signal,performance.now()+150).catch(()=>{settled=true;});
  try{await new Promise(r=>setTimeout(r,450));assert.ok(ready);assert.equal(settled,true,'dropped established response must settle by operation deadline');assert.equal(closed,true,'socket must be discarded');}
  finally{drain=true;if(!settled)connection?.write(completed('BEGIN'));await pending;await database.close();connection?.destroy();await new Promise<void>(r=>fake.close(()=>r()));}
 });

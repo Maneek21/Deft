@@ -27,10 +27,11 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
 - **The card for a change to an app record says what it is about**: the app, the title of the record, people and linked records by name, and the old value beside the new one, also for a field that is cleared and for a long text. It says "asked by" only when somebody really asked.
 - **An agent counts records in one small call**, and learns the workspace's time zone and today's date with its list of apps.
-- **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer with your reason, and you get no second card.
+- **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer, and you get no second card.
 - **A new key made on an agent's Developer page keeps every right the agent has.** Until now it kept only the rights to documents.
 - The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
-- **With an OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
+- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
+- **A time zone field looks like the list it is:** it has an arrow, and the list opens over the page. For a new person it starts with the time zone of their browser.
 
 ### Fixed
 

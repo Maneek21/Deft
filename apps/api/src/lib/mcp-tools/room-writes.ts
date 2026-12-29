@@ -63,7 +63,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     for (const row of [args, patch, ...subtasks.map(fields)]) {
       const assignee = id(row.assignee_id) || id(row.assignee_name);
       if (!assignee) continue;
-      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience, askedBy: room.requesterIds, keeps: current?.assignee_id });
+      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience, askedBy: room.askedBy, keeps: current?.assignee_id });
       if (!resolved.ok) return resolved.refusal ?? (resolved.ambiguous
         ? `Who should I assign this to? ${resolved.matches.map(match => match.name).join(', ')}`
         : 'Assignee not found');
@@ -112,7 +112,9 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
   if (thread && !(await canReadMessage(thread, ctx))) return 'Thread not found';
   const recipient = id(target.user_id ?? args.user_id);
   if (recipient && (tool === 'send_message' || tool === 'document_send')
-    && (!audience.readerIds.length || audience.readerIds.some(reader => reader !== recipient && reader !== audience.askerId))) {
+    && (!audience.readerIds.length || audience.readerIds.some(reader => reader !== recipient && reader !== audience.askerId))
+    // A task that waits for somebody is a reason to write to them, if they can open it.
+    && !(room.unasked && audience.readerIds.includes(recipient))) {
     return 'I can reply here or write to them from a direct message with my owner.';
   }
   return null;

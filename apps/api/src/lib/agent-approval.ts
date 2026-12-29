@@ -349,16 +349,19 @@ export function getApprovalTier(action: string, approvalTierOverride?: ApprovalT
   return approvalTierOverride ?? TOOL_APPROVAL_TIERS[action] ?? 'full';
 }
 
-/** What the same call with the same key hears of a proposal that was rejected or expired, instead of a second card. */
-export function endedProposal(actionId: string, status: 'rejected' | 'expired', reason: string | null) {
+/**
+ * What the same call with the same key hears of a proposal that was rejected or expired, instead of a second card.
+ * Not why: what a person wrote, or what stood in the way, is for those who read the place it was asked in, and this
+ * answer may be read in another.
+ */
+export function endedProposal(actionId: string, status: 'rejected' | 'expired') {
   return {
     error: status === 'rejected'
-      ? `A person rejected this change${reason ? `: ${reason}` : '.'} Nothing was changed. Propose it again only when they ask for it, with a new idempotency_key.`
-      : `Nobody approved this change in time, or it no longer could be made${reason ? `: ${reason}` : '.'} Nothing was changed. To propose it again, read the record first and use a new idempotency_key.`,
+      ? `A person rejected this change. Nothing was changed. Propose it again only when they ask for it, with a new idempotency_key.`
+      : `Nobody approved this change in time, or it no longer could be made. Nothing was changed. To propose it again, read the record first and use a new idempotency_key.`,
     code: status === 'rejected' ? 'PROPOSAL_REJECTED' : 'PROPOSAL_EXPIRED',
     status,
     approval_id: actionId,
-    ...(reason ? { reason } : {}),
   };
 }
 

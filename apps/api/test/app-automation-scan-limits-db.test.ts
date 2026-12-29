@@ -4,7 +4,7 @@ import { after, test } from 'node:test';
 import pg from 'pg';
 import { mcpClientManager } from '@deft/mcp';
 import { sql } from 'drizzle-orm';
-import { createAppAutomationScanDatabase } from '../src/lib/app-automation-scan-db.js';
+import { APP_AUTOMATION_SCAN_DB_LIMITS, createAppAutomationScanDatabase } from '../src/lib/app-automation-scan-db.js';
 import { persistAppAutomationFire } from '../src/lib/app-automation-definition-service.js';
 import { claimAppAutomationFireWithExecutor } from '../src/lib/app-automation-repository.js';
 import { runAppAutomationScan } from '../src/lib/app-automation-runtime.js';
@@ -185,13 +185,13 @@ test('A05 scanner saturation bounds acquisition while unrelated database work pr
   const ordinary = new pg.Client({ connectionString: url });
   await ordinary.connect();
   let entered = 0;
-  let bothEntered!: () => void;
-  const occupied = new Promise<void>(resolve => { bothEntered = resolve; });
+  let allEntered!: () => void;
+  const occupied = new Promise<void>(resolve => { allEntered = resolve; });
   const occupy = () => scanner.transaction(async tx => {
-    if (++entered === 2) bothEntered();
+    if (++entered === APP_AUTOMATION_SCAN_DB_LIMITS.connections) allEntered();
     await tx.execute(sql`SELECT pg_sleep(1.8)`);
   });
-  const holders = [occupy(), occupy()];
+  const holders = Array.from({ length: APP_AUTOMATION_SCAN_DB_LIMITS.connections }, occupy);
   try {
     await occupied;
     const start = performance.now();

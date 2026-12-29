@@ -440,6 +440,10 @@ test('reviewed v3 Runtime channel preserves fencing, replay, revocation and unkn
     assert.ok(status.drain.run_state_counts.unknown_outcome >= 2);
     assert.ok(status.sessions.every((item) => item.revoked));
     await assert.rejects(management.issueRuntimeOperatorSession(owner, binding.binding_id));
+    // The operator of a runtime who is made a guest reads nothing of it any more.
+    await db.update(schema.orgMembers).set({ role: 'guest' }).where(and(eq(schema.orgMembers.org_id, orgId), eq(schema.orgMembers.user_id, userId)));
+    await assert.rejects(management.inspectRuntimeBinding(owner, binding.binding_id),
+      (error: unknown) => (error as { code?: string }).code === 'APP_ACCESS_DENIED');
   } finally {
     await runtimeModule.shutdownAppRunRuntime();
     await closeDb();

@@ -1,5 +1,7 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { agentEmployees, orgMembers } from '@deft/db/schema';
 import { agentPolicyCteAllowsSql, agentPolicyCteSql } from './agent-channel-authority.js';
+import { POST_MESSAGES_ONLY_MARKER } from './agent-posting-only.js';
 import type { PeopleViewer } from './people-visibility.js';
 
 // Seeing an agent in a room does not grant access to its activity. Check
@@ -8,6 +10,16 @@ export function agentDiagnosticsVisibleSql(orgId: string, userId: string) {
   return sql<boolean>`exists (
     select 1 from (${agentPolicyCteSql(sql`${orgId}`, sql`agent_employees.id`)}) visible_agent
     where ${agentPolicyCteAllowsSql('visible_agent', sql`${userId}`)})`;
+}
+
+/** On agent_employees: whether `userId` is told how much an agent does, as on its page. The agent itself is told its own. */
+export function agentUsageShownSql(orgId: string, userId: string, agentEmployeeId?: string) {
+  return sql<boolean>`(${or(
+    agentEmployeeId ? eq(agentEmployees.id, agentEmployeeId) : undefined,
+    sql`exists (select 1 from ${orgMembers} where ${and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId),
+      eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin']))})`,
+    agentDiagnosticsVisibleSql(orgId, userId),
+  )})`;
 }
 
 const diagnostics = [
@@ -47,6 +59,8 @@ export function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T
   if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
   const told = Object.fromEntries(TOLD_TO_GUESTS.filter((field) => field in all).map((field) => [field, all[field]]));
   if (profile) told.access_profile = Object.fromEntries(Object.entries(profile).filter(([field]) => PROFILE_TOLD_TO_GUESTS.includes(field)));
+  // Whether it only posts; the names of its other tools are part of its setup.
+  if (Array.isArray(told.disabled_tools)) told.disabled_tools = told.disabled_tools.filter((tool) => tool === POST_MESSAGES_ONLY_MARKER);
   // One time for all contact: which one it was says what it did.
   if ('last_mcp_call_at' in told) {
     const times = CONTACTS.flatMap((field) => (all[field] ? [new Date(all[field] as string | Date).getTime()] : []));

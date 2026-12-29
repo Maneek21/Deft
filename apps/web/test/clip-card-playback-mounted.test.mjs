@@ -34,7 +34,11 @@ async function cardScript() {
     plugins: [{ name: 'clip-audio-api', setup(b) {
       b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({ path: 'api', namespace: 'stub' }));
       b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ loader: 'ts', contents:
-        `export const api = { get: async () => ({ ok: true, status: 200, json: async () => ({}),
+        `export const isSameWebSession = () => true;
+        export const hasStoredSessionChanged = () => false;
+        export const readStoredAccessToken = () => null;
+        export const readStoredRefreshToken = () => null;
+        export const api = { getAccessToken: () => null, get: async () => ({ ok: true, status: 200, json: async () => ({}),
           blob: async () => new Blob([new Uint8Array(64)], { type: 'audio/webm' }) }) };` }));
     } }],
     alias: { '@': path.join(web, 'src') },
