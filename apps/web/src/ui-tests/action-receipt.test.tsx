@@ -97,6 +97,10 @@ test('the card turns into the receipt, keeps the words of a suggested edit, and 
   assert.match(card(edit), /^Suggested edit accepted\. Nadia approved, /);
   const direct = { ...edit, receipt: receipt({ can_undo: false, approved_by_name: null, ran_without_approval: true }) };
   assert.match(card(direct), /^Defty changed a document\. Ran without approval, /);
+  // Who does not get the content is not told how much of an edit was accepted, nor what became of a decision.
+  const hidden = { params: { redacted: true }, result: { redacted: true }, target: null, content_redacted: true, receipt: receipt({ can_undo: false }) } as unknown as Partial<AgentAction>;
+  assert.match(card(posted({ action: 'edit_document', ...hidden })), /^Suggested edit reviewed\. Nadia approved, /);
+  assert.match(card(posted({ action: 'external_decision', proposer: 'employee', employee_name: 'Forge', source: 'external_decision', ...hidden })), new RegExp(`^Forge asked for a decision\\. Nadia approved, ${TIME}\\.$`, 'i'));
   assert.match(card(posted({ error: 'The channel is archived.', receipt: null })), /did not complete.*The channel is archived\./, 'a failure is not a receipt');
 });
 

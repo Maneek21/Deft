@@ -1324,7 +1324,9 @@ test('the final rejected decision posts one settled-group confirmation', async (
   assert.equal(mixedConfirmation.rowCount, 1);
   assert.match(mixedConfirmation.rows[0].content, /Created /);
   assert.match(mixedConfirmation.rows[0].content, /rejected 1 proposed action/i);
-  assert.match(mixedConfirmation.rows[0].content, new RegExp(`${mixedLabel} second`));
+  // The room reads what kind of thing it was; its title is on the card.
+  assert.match(mixedConfirmation.rows[0].content, /\n- task create\.$/);
+  assert.doesNotMatch(mixedConfirmation.rows[0].content, new RegExp(mixedLabel));
   assert.deepEqual(
     mixedConfirmation.rows[0].metadata.confirmed_action_ids,
     [mixed.actionIds[0]],

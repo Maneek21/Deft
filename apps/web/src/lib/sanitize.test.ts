@@ -383,6 +383,20 @@ test('task previews keep editor classes only and never let imported styles hide 
   assert.match(task.textContent ?? '', /OneTwoThree/);
 });
 
+test('messages keep the text classes the app writes and no layout classes, in both of their modes', () => {
+  const html = '<p>hello team</p><div class="fixed inset-0 z-[9999] flex bg-[var(--background)]">'
+    + '<a class="fixed inset-0 z-[9999] underline" href="https://pages.test/x">open</a></div>'
+    + '<p class="hidden">One</p><p class="absolute -top-10 w-screen h-screen opacity-0 pointer-events-none sr-only">Two</p>'
+    + '<blockquote class="deft-quote fixed">Three</blockquote><pre class="deft-code-block"><code class="deft-inline-code sticky">Four</code></pre>'
+    + '<span class="px-1 py-0.5 rounded text-[13px] font-medium">@Riley</span>';
+  for (const mode of [undefined, 'own-pictures'] as const) {
+    const root = parse(sanitizeHtml(html, win, mode));
+    assert.deepEqual(Array.from(root.querySelectorAll('[class]'), node => (node as Element).getAttribute('class')),
+      ['underline', 'deft-quote', 'deft-code-block', 'deft-inline-code', 'px-1 py-0.5 rounded text-[13px] font-medium']);
+    assert.match(root.textContent ?? '', /openOneTwoThreeFour@Riley/);
+  }
+});
+
 /** A description as Google Docs writes it: all of it in one `<b>` that is not bold, each look on its own span. */
 const GOOGLE_DOCS = '<b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr" style="line-height:1.38;margin-top:0pt;">'
   + '<span style="font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:400;font-style:normal;text-decoration:none;white-space:pre-wrap;">Plain </span>'

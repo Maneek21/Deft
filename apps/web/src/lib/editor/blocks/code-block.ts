@@ -7,11 +7,12 @@
  */
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { createLowlight, common } from 'lowlight';
+import { withPlainLanguage } from '@deft/doc-schema/own-classes';
 
 const lowlight = createLowlight(common);
 
-export const CodeBlock = CodeBlockLowlight.configure({
+export const CodeBlock = withPlainLanguage(CodeBlockLowlight.configure({
   lowlight,
   HTMLAttributes: { class: 'deft-code-block' },
   defaultLanguage: 'plaintext',
-});
+}));

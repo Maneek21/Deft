@@ -829,6 +829,8 @@ export const stricterLevel = (one: ApprovalReviewLevel, other: ApprovalReviewLev
 
 /** What was done, in one line that starts with who did it ("Defty posted in #beacon-2-launch"), without a full stop. */
 export function agentActionDone(action: AgentActionForPresentation & { result?: unknown }, directory?: MessageDirectory): string {
+  // What came of a decision is on its own card (external-decision-ui.ts); the line says that there was one.
+  if (action.action === 'external_decision') return agentActionDismissed(action, directory);
   const who = whoAsks(action);
   const [wants] = requestWords(action, directory);
   const title = truncateApprovalText(getStringParam(action.params, ['title']), 80);
