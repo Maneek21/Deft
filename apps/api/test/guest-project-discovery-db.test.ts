@@ -647,6 +647,46 @@ test('member-scope export: a guest exports only connected projects; a member exp
   for (const p of [P.secret, P.secretEmpty, P.secretArchived]) assert.ok(forMember.includes(p.id), p.key);
 });
 
+/** The description each of these places gives a person of a project, `undefined` where the project is not there. */
+async function descriptions(person: string, role: 'member' | 'guest', p: ProjectRow) {
+  const list = (await call(person, '/api/projects')).body as Array<{ id: string; description: string | null }>;
+  const exported = await db.execute(DATASETS.find((entry) => entry.path === 'data/projects.jsonl')!
+    .query({ orgId: org, scope: { kind: 'member', user_id: person, role } }));
+  return {
+    list: list.find((row) => row.id === p.id)?.description,
+    one: (await call(person, `/api/projects/${p.id}`)).body.description,
+    'nothing changed': (await call(person, `/api/projects/${p.id}`, { method: 'PATCH', body: {} })).body.description,
+    'the same lead': (await call(person, `/api/projects/${p.id}`, { method: 'PATCH', body: { lead_id: p.lead ?? null } })).body.description,
+    'a connected AI app': JSON.parse(text(await humanProjectGet({ project_id: p.id }, mcp(person)))).project.description,
+    export: ((exported as any).rows as Array<{ id: string; description: string | null }>).find((row) => row.id === p.id)?.description,
+  };
+}
+
+test('the description of a project goes with its updates: a guest who only has a task there does not read it', async () => {
+  const every = (value: string | null) => ({ list: value, one: value, 'nothing changed': value, 'the same lead': value, 'a connected AI app': value, export: value });
+  const words = (p: ProjectRow) => `${nameOf(p)} description`;
+  for (const p of [P.linked, P.led]) assert.deepEqual(await descriptions(guest, 'guest', p), every(words(p)), `${p.key}, the guest`);
+  assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(null), 'only a task, the guest');
+  for (const p of CONNECTED) assert.deepEqual(await descriptions(member, 'member', p), every(words(p)), `${p.key}, a member`);
+  // A team that lists the project names it to the guest.
+  await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, 'tasked')`, [org, teamId, P.tasked.id]);
+  const [team, teamOfMember] = [(await call(guest, `/api/teams/${teamId}`)).text, (await call(member, `/api/teams/${teamId}`)).text];
+  await c.query('DELETE FROM team_resources WHERE team_id = $1 AND resource_id = $2', [teamId, P.tasked.id]);
+  assert.deepEqual([team.includes(nameOf(P.tasked)), team.includes(words(P.tasked)), team.includes(words(P.linked))], [true, false, true], 'the team, the guest');
+  assert.ok(teamOfMember.includes(words(P.tasked)), 'the team, a member');
+  // The project is linked to a room of the guest, and then no longer.
+  await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [P.tasked.id, guestRoom]);
+  assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(words(P.tasked)), 'in a linked room');
+  await c.query('DELETE FROM project_spaces WHERE project_id = $1', [P.tasked.id]);
+  assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(null), 'no longer linked, still on the task');
+  await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, guest]);
+  try {
+    assert.deepEqual(await descriptions(guest, 'member', P.tasked), every(words(P.tasked)), 'made a member');
+  } finally {
+    await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, guest]);
+  }
+});
+
 // ── Controls and the sweep ────────────────────────────────────────────────
 
 test('control: a guest still sees the project of their own visible task', async () => {

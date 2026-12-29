@@ -1,5 +1,6 @@
-// Which projects a caller may see: a project's name, prefix, description,
-// icon, colour, lead and counts.
+// Which projects a caller may see: a project's name, prefix, icon, colour,
+// lead and counts. Its description goes with its updates
+// (`toldProjectDescriptionSql`).
 //
 // Owners, admins, members and agents see every project of their workspace,
 // as before. A guest sees a project only when it is connected to something
@@ -105,6 +106,17 @@ export function readsProjectUpdatesSql(userId: string | SQLWrapper, project: Pro
  */
 export function readsListedProjectUpdatesSql(userId: string, orgId: string, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL<boolean> {
   return sql<boolean>`(CASE WHEN ${fullWorkspaceViewSql(userId, sql`${orgId}`)} THEN true ELSE ${guestOwnProjectSql(userId, project)} END)`;
+}
+
+/**
+ * What the project's description says to `userId`: told like its updates
+ * (`readsProjectUpdatesSql`), so NULL for a guest who sees the project only
+ * through a task of it. For a query that itself says the project's org_id is
+ * `orgId`, and names `projects` as `alias`.
+ */
+export function toldProjectDescriptionSql(userId: string, orgId: string, alias = 'projects'): SQL<string | null> {
+  const project = projectAliasColumns(alias);
+  return sql<string | null>`(CASE WHEN ${readsListedProjectUpdatesSql(userId, orgId, project)} THEN ${sql.raw(`${alias}.description`)} END)`;
 }
 
 /**
