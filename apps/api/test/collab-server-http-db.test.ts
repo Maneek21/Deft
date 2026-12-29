@@ -1068,8 +1068,11 @@ test('a failed store retries and the document stays loaded', { skip: !url && SKI
   assert.ok(collabStateForTest().loadedDocumentIds.includes(doc), 'stays loaded after the failure');
   assert.ok(!(await stored(doc)).content_text.includes('Stored on retry'));
   await drop();
-  await pollUntil(async () => (await stored(doc)).content_text.includes('Stored on retry'), 'the retry stored it', 10_000);
+  await pollUntil(async () => storedStateText(await stored(doc)).includes('Stored on retry'), 'the retry stored it', 10_000);
   await pollUntil(() => !collabStateForTest().loadedDocumentIds.includes(doc), 'it unloads after the successful store', 5_000);
+  // A try whose first write still failed stores the words without their plain copy: that follows as somebody opens it.
+  await open(t, doc, fx!.people.member);
+  await pollUntil(async () => (await stored(doc)).content_text.includes('Stored on retry'), 'its text is stored too', 10_000);
 });
 
 const isLoaded = (documentId: string) => collabStateForTest().loadedDocumentIds.includes(documentId);

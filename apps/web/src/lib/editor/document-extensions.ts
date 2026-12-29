@@ -23,8 +23,8 @@
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
 import { Fragment, type Node as PmNode } from '@tiptap/pm/model';
-import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
-import { CellSelection, TableMap } from '@tiptap/pm/tables';
+import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { CellSelection, TableMap, fixTables } from '@tiptap/pm/tables';
 import type { EditorView } from '@tiptap/pm/view';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
@@ -139,34 +139,35 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  * appends to a document is kept only after a change this person made.
  */
 function onlyAfterOwnChange(extension: AnyExtension, isLive = true): AnyExtension {
+  const isOwn = (transactions: readonly Transaction[]) => isLive && transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr));
+  // Before the library's own repair, which may put a missing cell first in its row. By itself: the library goes on from it.
+  const even = extension.name !== 'table' ? [] : [new Plugin({
+    appendTransaction: (transactions, oldState, newState) => (isOwn(transactions) ? missingCells(newState, new Set(oldState.doc.content.content)) : null),
+  })];
   return (extension as Extension).extend({
     addProseMirrorPlugins() {
-      return (this.parent?.() ?? []).map((plugin) => {
+      return [...even, ...(this.parent?.() ?? []).map((plugin) => {
         const append = plugin.spec.appendTransaction;
         if (!append) return plugin;
         return new Plugin({
           ...plugin.spec,
           appendTransaction(transactions, oldState, newState) {
-            const own = isLive && transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr));
-            // Before the library's own repair, which may put a missing cell first in its row.
-            const even = own && extension.name === 'table' ? missingCells(newState, new Set(oldState.doc.content.content)) : null;
-            if (even) return even;
+            const own = isOwn(transactions);
             // After somebody else's change it sees none: to look for a table's missing cells takes long in an odd one.
             const added = append.call(this, transactions, own ? inPlace(oldState, newState) : newState, newState);
             return added?.docChanged && !own ? null : added;
           },
         });
-      });
+      })];
     },
   });
 }
 
 /**
- * `before`, with its unchanged blocks where `state` has them. The table library compares by place, and takes a block that
- * moved by more than two for a changed one.
+ * `before`, with its unchanged blocks (`kept`) where `state` has them. The table library compares by place, and takes a
+ * block that moved by more than two for a changed one.
  */
-function inPlace(before: EditorState, state: EditorState): EditorState {
-  const kept = new Set(before.doc.content.content);
+function inPlace(before: EditorState, state: EditorState, kept: ReadonlySet<PmNode> = new Set(before.doc.content.content)): EditorState {
   const blocks = state.doc.content.content.map((block) => (kept.has(block) ? block : block.copy(Fragment.empty)));
   return Object.create(before, { doc: { value: state.doc.copy(Fragment.from(blocks)) } }) as EditorState;
 }
@@ -185,14 +186,16 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
  * is missing, the library takes the whole first row for it. Each goes to the end of its row, so that every cell stays in
  * its column.
  */
-function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transaction | null {
+function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>, looks = 10): Transaction | null {
   const tr = state.tr;
-  const { from } = state.selection;
+  // A table chosen as a whole begins where the selection does: look inside it.
+  const from = state.selection.from + (state.selection instanceof NodeSelection ? 1 : 0);
+  let overEachOther = false;
   state.doc.nodesBetween(kept ? 0 : from, kept ? state.doc.content.size : from, (node, at, parent) => {
     if (parent === state.doc && kept?.has(node)) return false;
     const problems = (node.type.name === 'table' && TableMap.get(node).problems) || [];
     // Cells that lie over each other are for the library to part: until then some place stays empty, however many are added.
-    if (kept && problems.some((problem) => problem.type === 'collision')) return true;
+    if (problems.some((problem) => problem.type === 'collision')) return overEachOther = true;
     const missing = new Map(problems.flatMap((problem) => (problem.type === 'missing' ? [[problem.row, problem.n]] : [])));
     if (missing.size > 0) node.forEach((row, offset, index) => {
       const cell = missing.has(index) && (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
@@ -200,7 +203,13 @@ function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transacti
     });
     return true;
   });
-  return tr.docChanged ? tr : null;
+  if (!overEachOther || kept) return tr.docChanged ? tr : null;
+  // After a change the library does so by itself, before a use it is asked. It may take more than one look.
+  const around = state.doc.childAfter(from).node;
+  const parted = fixTables(state, inPlace(state, state, new Set(state.doc.content.content.filter((block) => block !== around))));
+  const rest = parted && looks > 1 ? missingCells(EditorState.create({ doc: parted.doc, selection: parted.selection }), undefined, looks - 1) : null;
+  for (const step of rest?.steps ?? []) parted!.step(step);
+  return parted ?? null;
 }
 export function addMissingCells(view: EditorView): boolean {
   const added = view.editable ? missingCells(view.state) : null;
@@ -210,7 +219,8 @@ export function addMissingCells(view: EditorView): boolean {
 
 /**
  * A table that onlyAfterOwnChange left uneven gets its missing cells before this person uses it: ahead of the keys that
- * go from cell to cell, a paste, and a choice of cells. Not ahead of every key: Undo would take back only those cells.
+ * go from cell to cell, a paste, and a choice of cells, or of the table, which the library then turns into one of cells.
+ * Not ahead of every key: Undo would take back only those cells.
  */
 const EvenTableBeforeUse = Extension.create({
   name: 'evenTableBeforeUse',
@@ -218,8 +228,9 @@ const EvenTableBeforeUse = Extension.create({
   addProseMirrorPlugins() {
     return [new Plugin({
       props: { handleKeyDown: (view, event) => /^(Tab|Arrow)/.test(event.key) && addMissingCells(view), handlePaste: addMissingCells },
-      appendTransaction: (transactions, _oldState, state) => (state.selection instanceof CellSelection && this.editor.isEditable
-        && !transactions.some(isChangeOrigin) ? missingCells(state) : null),
+      appendTransaction: (transactions, _oldState, state) => (this.editor.isEditable && !transactions.some(isChangeOrigin)
+        && (state.selection instanceof CellSelection || (state.selection instanceof NodeSelection && state.selection.node.type.spec.tableRole))
+        ? missingCells(state) : null),
     })];
   },
 });
