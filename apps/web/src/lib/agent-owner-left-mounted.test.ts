@@ -136,6 +136,35 @@ test('the agents list says that an agent’s owner has left, with Take over and 
   }
 });
 
+test('somebody who left and a team that was archived do not keep the choice of who can use an agent from being saved', async () => {
+  const page = await bundle('src/app/(app)/settings/agent-employees/[id]/access/page.tsx');
+  const browser = await launch();
+  try {
+    const chosen = { preset: 'team', allowed_user_ids: ['left', 'mei-id'], allowed_team_ids: ['archived', 'print'] };
+    const profile = { ...chosen, owner_user_id: 'viewer', owner_name: 'Viewer', pickup_mode: 'listener', legacy_broad_project_access: false, last_verified_at: null, invoke_summary: '', resource_summary: '' };
+    const { tab, calls } = await mount(browser, page, 'admin', { id: 'robin' }, ({ method, path: at, body }) => {
+      if (method === 'PUT' && at === '/api/agent-employees/robin/access-preset') {
+        const snapshot = (of: typeof chosen) => ({ ...of, project_ids: null, space_ids: null, legacy_broad_project_access: false });
+        return { dry_run: true, preview: { current: snapshot(chosen), proposed: snapshot(body), warnings: [], changes_broad_project_access: false } };
+      }
+      if (at === '/api/agent-employees/robin') return agent('robin', 'Robin', { disabled_tools: [], space_ids: [], access_profile: profile });
+      if (at === '/api/members') return [{ id: 'viewer', name: 'Viewer', email: 'v@example.test', kind: 'human', role: 'admin' }, { id: 'mei-id', name: 'Mei Tan', email: 'mei@example.test', kind: 'human', role: 'member' }, { id: 'jonas-id', name: 'Jonas Weber', email: 'jonas@example.test', kind: 'human', role: 'member' }];
+      if (at === '/api/teams') return [{ id: 'print', name: 'Print room', handle: 'print', member_count: 2 }];
+      if (at.startsWith('/api/')) return [];
+      return undefined;
+    });
+    await tab.getByText('People (1)').waitFor();
+    await tab.getByText('Teams (1)').waitFor();
+    await tab.getByRole('checkbox', { name: /Jonas Weber/ }).check({ force: true });
+    await tab.getByRole('button', { name: 'Preview changes' }).click();
+    await tab.locator('[data-access-preset-preview]').waitFor();
+    const { allowed_user_ids: people, allowed_team_ids: teams } = calls.at(-1)!.body;
+    assert.deepEqual([[...people].sort(), teams], [['jonas-id', 'mei-id'], ['print']]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('the access page says it too, pauses the agent, and says how many waiting requests a change will stop', async () => {
   const page = await bundle('src/app/(app)/settings/agent-employees/[id]/access/page.tsx');
   const browser = await launch();

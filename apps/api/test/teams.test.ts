@@ -331,6 +331,39 @@ describe('Loop 3 teams API', () => {
     assert.ok(detailBody.members.some((row) => row.user_id === TARGET_ID && row.role === 'lead'));
   });
 
+  test('a lead who is replaced, or taken out of the lead, stays as a member; whoever else leads the team keeps that', async () => {
+    const created = await authed('/api/teams', ADMIN_ID, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Handover Team', handle: `handover-${RUN_ID.slice(0, 8)}`, lead_user_id: LEAD_ID, member_ids: [MEMBER_ID] }),
+    });
+    assert.equal(created.status, 201);
+    const { id } = await created.json() as { id: string };
+    const save = (userId: string, body: object) => authed(`/api/teams/${id}`, userId, { method: 'PATCH', body: JSON.stringify(body) });
+    const roles = async () => {
+      const { rows } = await withClient((c) => c.query<{ user_id: string; role: string }>('SELECT user_id, role FROM team_members WHERE team_id = $1', [id]));
+      return Object.fromEntries(rows.map((row) => [row.user_id, row.role]));
+    };
+
+    // The same person again, or another setting: nothing changes.
+    assert.equal((await save(LEAD_ID, { lead_user_id: LEAD_ID, description: 'Doors at nine.' })).status, 200);
+    assert.deepEqual(await roles(), { [LEAD_ID]: 'lead', [MEMBER_ID]: 'member' });
+
+    // A second person leads it as well, by their role.
+    assert.equal((await authed(`/api/teams/${id}/members/${MEMBER_ID}`, LEAD_ID, { method: 'PATCH', body: JSON.stringify({ role: 'lead' }) })).status, 200);
+    assert.deepEqual(await roles(), { [LEAD_ID]: 'lead', [MEMBER_ID]: 'lead' });
+
+    // The named lead (the second one, since then) is replaced: they stay as a member, and the first one still leads.
+    assert.equal((await save(ADMIN_ID, { lead_user_id: TARGET_ID })).status, 200);
+    assert.deepEqual(await roles(), { [LEAD_ID]: 'lead', [MEMBER_ID]: 'member', [TARGET_ID]: 'lead' });
+    assert.equal((await save(MEMBER_ID, { name: 'Mine still' })).status, 403);
+    assert.equal((await save(LEAD_ID, { name: 'Handover' })).status, 200);
+
+    // Nobody is named instead.
+    assert.equal((await save(ADMIN_ID, { lead_user_id: null })).status, 200);
+    assert.deepEqual(await roles(), { [LEAD_ID]: 'lead', [MEMBER_ID]: 'member', [TARGET_ID]: 'member' });
+    assert.equal((await save(TARGET_ID, { name: 'Mine still' })).status, 403);
+  });
+
   test('a change to one team setting leaves the other settings alone', async () => {
     const created = await authed('/api/teams', ADMIN_ID, {
       method: 'POST',
@@ -373,21 +406,22 @@ describe('Loop 3 teams API', () => {
     for (const still of [ADMIN_ID, LEAD_ID, MEMBER_ID]) assert.deepEqual(await seenBy(still), [200, true]);
   });
 
+  // From here on the team is led by the person it was handed to above.
   test('resource links are org-scoped and idempotent', async () => {
-    const crossOrg = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
+    const crossOrg = await authed(`/api/teams/${TEAM_ID}/resources`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ resource_type: 'project', resource_id: OTHER_PROJECT_ID }),
     });
     assert.equal(crossOrg.status, 400);
     assert.equal((await crossOrg.json() as { code: string }).code, 'INVALID_RESOURCE');
 
-    const ok = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
+    const ok = await authed(`/api/teams/${TEAM_ID}/resources`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ resource_type: 'project', resource_id: PROJECT_ID, label: 'Launch project' }),
     });
     assert.equal(ok.status, 201);
 
-    const duplicate = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
+    const duplicate = await authed(`/api/teams/${TEAM_ID}/resources`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ resource_type: 'project', resource_id: PROJECT_ID, label: 'Launch project' }),
     });
@@ -401,7 +435,7 @@ describe('Loop 3 teams API', () => {
   });
 
   test('resource links can be detached without deleting the linked resource', async () => {
-    const detached = await authed(`/api/teams/${TEAM_ID}/resources/project/${PROJECT_ID}`, LEAD_ID, { method: 'DELETE' });
+    const detached = await authed(`/api/teams/${TEAM_ID}/resources/project/${PROJECT_ID}`, TARGET_ID, { method: 'DELETE' });
     assert.equal(detached.status, 200);
     assert.equal((await detached.json() as { success: boolean }).success, true);
 
@@ -410,7 +444,7 @@ describe('Loop 3 teams API', () => {
     assert.equal(detailBody.resources.some((row) => row.resource_id === PROJECT_ID), false);
     assert.equal(detailBody.summary.resources_by_type.project ?? 0, 0);
 
-    const relink = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
+    const relink = await authed(`/api/teams/${TEAM_ID}/resources`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ resource_type: 'project', resource_id: PROJECT_ID, label: 'Launch project' }),
     });
@@ -418,14 +452,14 @@ describe('Loop 3 teams API', () => {
   });
 
   test('a document is a known resource type but cannot be linked yet', async () => {
-    const linked = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
+    const linked = await authed(`/api/teams/${TEAM_ID}/resources`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ resource_type: 'document', resource_id: crypto.randomUUID() }),
     });
     assert.equal(linked.status, 400);
     assert.equal((await linked.json() as { code: string }).code, 'INVALID_RESOURCE');
 
-    const detached = await authed(`/api/teams/${TEAM_ID}/resources/document/${crypto.randomUUID()}`, LEAD_ID, { method: 'DELETE' });
+    const detached = await authed(`/api/teams/${TEAM_ID}/resources/document/${crypto.randomUUID()}`, TARGET_ID, { method: 'DELETE' });
     assert.equal(detached.status, 404);
   });
 
@@ -447,7 +481,7 @@ describe('Loop 3 teams API', () => {
   });
 
   test('dashboard route returns team attention, workload, and context cards', async () => {
-    const addAgent = await authed(`/api/teams/${TEAM_ID}/members`, LEAD_ID, {
+    const addAgent = await authed(`/api/teams/${TEAM_ID}/members`, TARGET_ID, {
       method: 'POST',
       body: JSON.stringify({ user_id: AGENT_USER_ID, role: 'viewer' }),
     });
@@ -479,7 +513,7 @@ describe('Loop 3 teams API', () => {
   });
 
   test('archives teams without deleting memberships or resources', async () => {
-    const res = await authed(`/api/teams/${TEAM_ID}/archive`, LEAD_ID, { method: 'POST' });
+    const res = await authed(`/api/teams/${TEAM_ID}/archive`, TARGET_ID, { method: 'POST' });
     const body = await res.json() as { is_archived: boolean };
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.equal(body.is_archived, true);

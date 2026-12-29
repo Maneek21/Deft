@@ -313,6 +313,8 @@ type Props = {
   /** False when they may not add a task to this one's project: no copy and no subtask. */
   canAddTasks?: boolean;
   onDelete?: (taskId: string) => void;
+  /** Whether the page that shows this task is the one deleting it: that page says so itself. */
+  deletedHere?: (taskId: string) => boolean;
   onTaskNavigate?: (taskId: string) => void;
 };
 
@@ -831,9 +833,11 @@ const WORK_RECORD_HANDOFF_UI_ENABLED = process.env.NEXT_PUBLIC_FEATURE_WORK_RECO
 function TaskWorkRecordHandoffSection({
   taskId,
   currentUserId,
+  isGuest,
 }: {
   taskId: string;
   currentUserId?: string | null;
+  isGuest: boolean;
 }) {
   const [records, setRecords] = useState<ApiWorkRecord[]>([]);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
@@ -952,13 +956,15 @@ function TaskWorkRecordHandoffSection({
         const isRecordBusy = busyRecordId === record.work_record_id;
         const recordError =
           actionError?.recordId === record.work_record_id ? actionError.message : null;
+        // A guest acts only on work they hold themselves.
+        const mayAct = Boolean(currentUserId) && (!isGuest || (record.owner_kind === 'human' && record.owner_id === currentUserId));
         return (
           <div key={record.work_record_id} className="space-y-1.5">
             <WorkRecordHandoffPanel
               record={workRecordHandoffModelFromApi(record)}
               busy={isRecordBusy}
-              onTakeover={currentUserId ? () => { void handleTakeover(record); } : undefined}
-              onReconcileOp={(opId, state) => { void handleReconcileOp(record, opId, state); }}
+              onTakeover={mayAct ? () => { void handleTakeover(record); } : undefined}
+              onReconcileOp={mayAct ? (opId, state) => { void handleReconcileOp(record, opId, state); } : undefined}
             />
             {recordError && (
               <p
@@ -985,7 +991,7 @@ function CommentText({ content, byAgent }: { content: string; byAgent: boolean }
   return <div className="mt-0.5">{byAgent && !isRichText(content) ? <AgentCommentText content={content} asWritten={text} /> : text}</div>;
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, deletedHere, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -1209,6 +1215,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Only the newest search fills the list or ends the searching.
+  const depSearch = useRef(0);
   const loadTaskRef = useRef<(background?: boolean) => Promise<boolean>>(async () => false);
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
@@ -1233,7 +1241,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (task?.id !== taskId) return;
     setTask(null);
     if (newComment.trim() || unsavedDescription()) return;
-    toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
+    // Who deletes the task here is told so by the page they delete it from.
+    if (!deletedHere?.(taskId)) toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
     onClose();
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
@@ -1394,11 +1403,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setReferences([]);
     setModuleReferenceCount(null);
     setActivity([]);
+    setTaskTags([]);
   }, [taskId]);
 
   // In the background a part that is shown stays as it is until the answer is there, also when it fails. A read that a
   // later one has replaced changes nothing.
   const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false, isLatest: () => boolean = () => true) => {
+    // Called late for a task that was left: the open one stays as it is.
+    if (activeTaskId.current !== taskId) return;
     const settle = (state: 'loading' | 'ready' | 'error') => setSections((current) => (background && current[section] === 'ready' ? current : { ...current, [section]: state }));
     settle('loading');
     try {
@@ -1497,19 +1509,25 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [taskId]);
 
   // Load tags for this task
+  /** Only the newest read of the tags counts. */
+  const tagRead = useRef(0);
   const loadTaskTags = useCallback(async () => {
+    const read = ++tagRead.current;
     const res = await api.get(`/api/tags/entity/task/${taskId}`);
     if (res.ok) {
-      setTaskTags(await res.json());
+      const tags = await res.json();
+      if (read === tagRead.current) setTaskTags(tags);
     }
   }, [taskId]);
 
   useEffect(() => {
     loadTaskTags();
+    return () => { tagRead.current += 1; };
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback((background = true) => {
+  const loadAttachments = useCallback(async (background = true) => {
+    if (activeTaskId.current !== taskId) return;
     const read = { arrived: new Set<string>() };
     attachmentRead.current = read;
     return readSection('attachments', (rows: TaskAttachment[]) => {
@@ -1517,7 +1535,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       // A file that arrived while the list was read is not lost from it.
       setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
     }, background, () => attachmentRead.current === read);
-  }, [readSection]);
+  }, [readSection, taskId]);
 
   useEffect(() => {
     void loadAttachments(false);
@@ -1550,7 +1568,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   // Load dependencies
-  const loadDependencies = useCallback(() => readSection('dependencies', setDependencies), [readSection]);
+  /** Only the newest read of them counts. */
+  const dependencyRead = useRef(0);
+  const loadDependencies = useCallback(() => {
+    const read = ++dependencyRead.current;
+    return readSection('dependencies', setDependencies, false, () => read === dependencyRead.current);
+  }, [readSection]);
 
   useEffect(() => {
     loadDependencies();
@@ -1670,12 +1693,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const res = await api.post(`/api/projects/${task.project_id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
       if (res.ok) {
         intent.acknowledgeSuccess(intentKey);
+        withdrawToast(`subtask-add:${taskId}`);
         setNewSubtaskTitle('');
         setAddingSubtask(false);
         loadTask(); // Reload to get updated subtasks
-      } else toast({ message: `The subtask was not added. ${taskRefusalText(res.status, await res.json().catch(() => null))}`, tone: 'error', once: 'subtask-add' });
+      } else toast({ message: `The subtask was not added. ${taskRefusalText(res.status, await res.json().catch(() => null))}`, tone: 'error', once: `subtask-add:${taskId}` });
     } catch {
-      toast({ message: 'The subtask was not added. Check your connection and try again.', tone: 'error', once: 'subtask-add' });
+      toast({ message: 'The subtask was not added. Check your connection and try again.', tone: 'error', once: `subtask-add:${taskId}` });
     } finally {
       setCreatingSubtask(false);
     }
@@ -1708,10 +1732,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   // Dependency handlers
   const handleDepSearch = (query: string) => {
+    const search = ++depSearch.current;
     setDepSearchQuery(query);
     clearTimeout(depSearchDebounce.current);
     if (query.trim().length < 2) {
       setDepSearchResults([]);
+      setSearchingDeps(false);
       return;
     }
     depSearchDebounce.current = setTimeout(async () => {
@@ -1719,6 +1745,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(query.trim())}`);
       if (res.ok) {
         const results: SearchResult[] = await res.json();
+        if (search !== depSearch.current) return;
         // Filter out current task and already-linked tasks
         const existingIds = new Set([
           ...dependencies.blocks.map((d) => d.task_id),
@@ -1728,28 +1755,37 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         ]);
         setDepSearchResults(results.filter((r) => !existingIds.has(r.id)));
       }
-      setSearchingDeps(false);
+      if (search === depSearch.current) setSearchingDeps(false);
     }, 300);
   };
+  // Another task, or the panel closed: a search for the last one ends, and its words go with it.
+  useEffect(() => () => handleDepSearch(''), [taskId]);
 
   const handleAddDependency = async (targetTaskId: string) => {
+    const search = depSearch.current;
     const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/dependencies`, {
       target_task_id: targetTaskId,
       type: depType,
     }));
     if (answer.ok) {
-      setAddingDependency(false);
-      setDepSearchQuery('');
-      setDepSearchResults([]);
+      withdrawToast(`dependency:${taskId}:${targetTaskId}`);
+      if (!isOpen(taskId)) return;
+      // A search begun since the press stays.
+      if (search === depSearch.current) {
+        setAddingDependency(false);
+        handleDepSearch('');
+      }
       loadDependencies();
-    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: 'dependency' });
+    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: `dependency:${taskId}:${targetTaskId}` });
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
     if (answer.ok) {
+      withdrawToast(`dependency:${relationshipId}`);
+      if (!isOpen(taskId)) return;
       loadDependencies();
-    } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: 'dependency' });
+    } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: `dependency:${relationshipId}` });
   };
 
   // Load agent employees. The plain list does not say what waits for approval; the side menu's does.
@@ -2413,7 +2449,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   entityType="task"
                   entityId={taskId}
                   appliedTags={taskTags}
-                  onTagsChange={setTaskTags}
+                  onTagsChange={(change) => {
+                    if (activeTaskId.current !== taskId) return;
+                    setTaskTags(change);
+                    // The list may not have arrived yet, or lack tags of others: they are read again.
+                    void loadTaskTags();
+                  }}
                 />
               </>
             )}
@@ -2577,7 +2618,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
           })()}
 
           {WORK_RECORD_HANDOFF_UI_ENABLED && (
-            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} isGuest={isGuest} />
           )}
 
           {/* Task 6.1 — tab navigation strip */}
@@ -2935,8 +2976,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       if (e.key === 'Escape') {
                         e.stopPropagation();
                         setAddingDependency(false);
-                        setDepSearchQuery('');
-                        setDepSearchResults([]);
+                        handleDepSearch('');
                       }
                     }}
                     aria-label="Search tasks by title or ID"
@@ -2971,7 +3011,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 )}
 
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={() => { setAddingDependency(false); setDepSearchQuery(''); setDepSearchResults([]); }} className="deft-btn deft-btn-ghost deft-btn-sm">
+                  <button type="button" onClick={() => { setAddingDependency(false); handleDepSearch(''); }} className="deft-btn deft-btn-ghost deft-btn-sm">
                     Cancel
                   </button>
                 </div>

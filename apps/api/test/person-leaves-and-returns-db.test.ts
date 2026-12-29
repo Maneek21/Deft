@@ -40,10 +40,10 @@ after(async () => {
   await closeDb();
 });
 
-async function request(method: string, path: string, body: object = {}) {
+async function request(method: string, path: string, body: object = {}, by = { id: owner, role: 'owner' }) {
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { id: owner, email: `${owner}@test.invalid`, sid: randomUUID(), org_id: ws.orgId, role: 'owner' });
+    c.set('user', { id: by.id, email: `${by.id}@test.invalid`, sid: randomUUID(), org_id: ws.orgId, role: by.role });
     await next();
   });
   app.route('/members', memberRoutes).route('/search', searchRoutes).route('/spaces', spaceRoutes);
@@ -190,7 +190,15 @@ test('someone invited back who still has a password is active at once, with no i
   for (const [method, path] of [['POST', `/members/invites/${inviteId}/reissue`], ['DELETE', `/members/invites/${inviteId}`]] as const) {
     const refused = await request(method, path);
     assert.deepEqual([refused.status, refused.body.code], [409, 'INVITE_ACCEPTED']);
+    if (method === 'DELETE') assert.match(refused.body.error, /in the workspace already.*in People and remove them/);
   }
+
+  // An admin is not sent to remove somebody only the owner can remove.
+  const admin = { id: await ws.person('Ada', 'admin'), role: 'admin' };
+  await ws.run(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  const [invite, removal] = [await request('DELETE', `/members/invites/${inviteId}`, {}, admin), await request('DELETE', `/members/${person}`, {}, admin)];
+  assert.deepEqual([invite.status, invite.body.code], [403, 'FORBIDDEN']);
+  assert.deepEqual([removal.status, removal.body.error], [403, invite.body.error], 'the same answer as under People');
 });
 
 test('someone invited back who can not sign in yet still has a pending invite, which can be withdrawn', options, async () => {

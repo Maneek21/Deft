@@ -76,6 +76,7 @@ import {
 import type { ToolContext, ToolResult } from './mcp-tools/types.js';
 import type { TrustLevel } from './agent-approval.js';
 import {
+  approvedMessageChat,
   executeTaskCreate,
   executeTaskUpdate,
   executeMessagePost,
@@ -179,11 +180,13 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
 import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { mayChangeRecords, NO_RECORD_CHANGES } from './agent-document-access.js';
 import { deliveryLine } from './agent-delivery-line.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
   MODULE_OPERATION_NAMES,
@@ -201,6 +204,7 @@ import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, type Sou
 import { canonicalDeftyActionSql, isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { terminalModuleActionParams as sharedTerminalModuleActionParams } from './module-action-terminalization.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
+import { againAfterDeadlock } from './deadlock.js';
 import {
   wikiProposalRefusal,
   wikiProposalRefusalCode,
@@ -275,6 +279,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       ))
       .limit(1);
     if (!employee || employee.runtime_kind === 'defty_system') return;
+    const employeeId = row.agent_employee_id;
 
     const params = recordValue(row.params);
     const taskId = typeof params.task_id === 'string' && params.task_id.trim()
@@ -316,9 +321,10 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       threadId = sourceMessage?.id ?? null;
     }
 
-    await publishAgentChannelEvent({
+    // The decision stands already. When the database stops this step for another one, the agent must still hear of it.
+    await againAfterDeadlock(() => publishAgentChannelEvent({
       orgId: row.org_id,
-      employeeId: row.agent_employee_id,
+      employeeId,
       kind: 'approval.resolved',
       sourceKind,
       sourceId,
@@ -339,7 +345,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
             : 'pending',
         reason: row.error ?? null,
       },
-    });
+    }));
   } catch (error) {
     console.error(`[agent-approval-resolver] failed to publish resolution for ${logId(actionId)}:`);
   }
@@ -405,13 +411,11 @@ function terminalModuleActionParams(
         : 'archive',
     params,
   );
-  if (!ctx) return { ...sanitized, input_digest: inputDigest };
-  const actor = employeeModuleActor({
-    orgId: ctx.org_id,
-    employeeId: ctx.employee_id,
-    trustLevel: ctx.trust_level,
-    source: 'mcp',
-  });
+  // The key's digest too, so the employee's same call finds how its proposal ended. The trust level is not part of it.
+  const orgId = ctx?.org_id ?? identity?.orgId;
+  const employeeId = ctx?.employee_id ?? identity?.agentEmployeeId;
+  if (!orgId || !employeeId) return { ...sanitized, input_digest: inputDigest };
+  const actor = employeeModuleActor({ orgId, employeeId, trustLevel: ctx?.trust_level ?? 'conservative', source: 'mcp' });
   return {
     ...sanitized,
     idempotency_digest: moduleIdempotencyDigest(actor, params.idempotency_key),
@@ -1090,6 +1094,13 @@ export async function approvalEmployeeContext(
     const manager = owner_only ? 'the workspace owner' : 'an owner or admin';
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask ${manager} to turn it on.`);
   }
+  // A step of a plan is work its maker gave to this agent.
+  if (row.plan_id && !await personMayGiveAgentWork(row.org_id, row.user_id, row.agent_employee_id)) {
+    return refuse('FORBIDDEN', `${emp.name} no longer takes work from the person who made this plan.`);
+  }
+  if (isModule && !await mayChangeRecords(db, row.org_id, emp.id)) {
+    return refuse('FORBIDDEN', NO_RECORD_CHANGES);
+  }
   return ctx;
 }
 
@@ -1212,7 +1223,7 @@ async function dispatchAction(
         parent_id?: string | null;
       };
       const target = (p.target ?? {}) as Partial<{ space_id: string }>;
-      const spaceId =
+      let spaceId =
         p.resolved_space_id ??
         target.space_id;
       if (!spaceId) {
@@ -1223,6 +1234,11 @@ async function dispatchAction(
           }],
           isError: true,
         };
+      }
+      if (p.resolved_space_id) {
+        const chat = await approvedMessageChat(normalized.params, p.resolved_space_id, ctx);
+        if ('refusal' in chat) return { content: [{ type: 'text', text: chat.refusal }], isError: true };
+        spaceId = chat.spaceId;
       }
       return executeSendMessage(
         {
@@ -1770,7 +1786,9 @@ async function approveActionLocked(
   let caughtError: Error | null = null;
   let personalRefusal: string | null = null;
   try {
-    const actionParams = (row.params ?? {}) as Record<string, unknown>;
+    let actionParams = (row.params ?? {}) as Record<string, unknown>;
+    // A card made from a chat message took its name and its id from one project, which may have another name by now.
+    if (row.source === CAPTURE_ACTION_SOURCE && actionParams.project_id) actionParams = { ...actionParams, project_name: undefined };
     const sourceReaderUserId = captureSourceUserId(row);
     if (!await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)
       || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
@@ -2285,7 +2303,8 @@ async function rejectActionOnce(
       [TERMINAL_ATTENTION_RESOLUTION]: 'rejected',
     }
     : isModuleTaskLink
-      ? sanitizeModuleTaskLinkActionParamsForHistory(row.params)
+      // With the digests of its key and content, so the same call hears that it was rejected.
+      ? terminalModuleActionParams(row.action, row.params, null, { orgId: row.org_id, userId: row.user_id, agentEmployeeId: row.agent_employee_id })
       : null;
   const rejectedExternalResult = row.action === EXTERNAL_DECISION_ACTION
     ? (() => {

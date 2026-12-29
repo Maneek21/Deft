@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
+import { withdrawToast } from '@/components/toast';
 
 /** `status_expires_at` is when it ends; left out or null, it does not. */
 export type OwnStatus = { status_emoji: string | null; status_text: string | null; status_expires_at?: string | null };
@@ -33,11 +34,13 @@ export function useOwnStatus() {
   const session = useRef(sessionCacheScope);
   session.current = sessionCacheScope;
 
-  /** A live event says this is the status now. */
-  const confirmStatus = useCallback((status: OwnStatus) => {
+  /** A live event says this is the status now. `saved`: somebody chose it, so it did not just run out. */
+  const confirmStatus = useCallback((status: OwnStatus, saved = true) => {
     // After the page has gone, this still holds the last person it showed.
     if (getActiveSessionCacheScope() !== session.current) return;
     heard += 1;
+    // Saved here, in chat, in the settings or in another tab: that an earlier one was not saved is past.
+    if (saved) withdrawToast('own-status');
     const current = latest.current;
     if (!current || same(current, status)) return;
     const next = { ...current, status_emoji: status.status_emoji, status_text: status.status_text, status_expires_at: status.status_expires_at ?? null };
@@ -47,8 +50,7 @@ export function useOwnStatus() {
 
   /**
    * Saves a status with `write`, which answers what is now saved, or throws when the server refuses or cannot be
-   * reached: then this throws too, and nothing has changed here.
-   */
+   * reached: then this throws too, and nothing has changed here.   */
   const saveStatus = useCallback(async (write: () => Promise<OwnStatus>) => {
     const [before, scope] = [heard, getActiveSessionCacheScope()];
     const status = await write();
@@ -73,7 +75,7 @@ export function useOwnStatusEnd(ended: () => void) {
       clearTimeout(timer);
       const left = end - Date.now();
       if (left <= 0) {
-        confirmStatus(NO_STATUS);
+        confirmStatus(NO_STATUS, false);
         told.current();
       }
       // At least once a minute: a long wait does not count the time asleep.

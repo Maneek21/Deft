@@ -1,5 +1,5 @@
 import { logNumber } from './log-metadata.js';
-import { NATIVE_MENTION_AGENT_GUIDANCE, NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { NATIVE_MENTION_PERSON_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { nativeMentionsEnabled } from './native-mentions.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
@@ -157,9 +157,16 @@ export function formatDeftyChatReadResult(name: string, result: unknown): unknow
   return visible;
 }
 
+/** A saved plan has no screen, so nobody could read or approve one: in chat a plan is written in the answer. */
 export function isDeftyChatReadAllowed(name: string): boolean {
-  return name !== 'search_blockers' && name !== 'prep_oneone';
+  return name !== 'search_blockers' && name !== 'prep_oneone' && name !== 'create_plan';
 }
+
+/** What the model hears when it asks for a saved plan all the same, as an earlier conversation did. */
+export const PLAN_IN_WORDS = {
+  code: 'PLAN_NOT_SAVED',
+  error: 'Plans are not saved from this chat. Write the plan in your answer, step by step, and propose only the changes that were asked for. This is not a failure, so do not report one.',
+} as const;
 
 type ConversationMessage = {
   role: string;
@@ -598,7 +605,7 @@ export async function runAgentQuery(params: {
   if (noTools) {
     systemPrompt += '\nNo tools are available in this run, including any named above. Answer from the supplied evidence and do not request a tool call.';
   } else {
-    if (offersAll(...NATIVE_MENTION_AGENT_TOOL_SCHEMAS.map((tool) => tool.name))) systemPrompt += '\n\n' + NATIVE_MENTION_AGENT_GUIDANCE;
+    if (offersAll(...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map((tool) => tool.name))) systemPrompt += '\n\n' + NATIVE_MENTION_PERSON_GUIDANCE;
     systemPrompt += '\nTool responses include result and sources; a search result that carries its own url is not repeated in sources. Use the exact local URLs in url or sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
     if (offersAll('module_schema_get', 'module_record_incoming', 'module_record_latest_related')) {
       systemPrompt += ' Inspect the module schema, use module_record_incoming for incoming relations and module_record_latest_related for declared latest summaries.';
@@ -887,6 +894,7 @@ export async function runAgentQuery(params: {
       aiKeyRefused = isAiKeyRefusal(reasonProvider.provider, err)
         && await noteRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey);
       finalText = aiKeyRefused ? aiKeyRefusedReply(reasonProvider.provider as KeyedAiProvider) : 'I could not complete this lookup because the AI provider did not return a usable response. Please retry. This failure does not mean the requested records are missing.';
+      lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
       break;
     }
 
@@ -1020,6 +1028,12 @@ export async function runAgentQuery(params: {
       if (response.unreadable_calls?.includes(tool.id)) {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_NOT_READABLE',
           error: 'The input of this call was not a complete JSON object, so nothing was done. Make it again.' }) });
+        continue;
+      }
+      if (mode === 'chat_mention' && tool.name === 'create_plan') {
+        // Not a lookup that failed: nothing is tried, and the conversation keeps the size of its texts only.
+        tool.input = createPlanInputForStorage(tool.input) as typeof tool.input;
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(PLAN_IN_WORDS) });
         continue;
       }
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {

@@ -137,6 +137,18 @@ test('POST /:id/clone duplicates the employee with a fresh slug + copies skills'
   assert.equal(skillRows[0]!.skill_id, skillId);
 });
 
+test('POST /:id/clone keeps the copy to the projects of its source', async () => {
+  for (const project_ids of [['a project', 'another project'], null]) {
+    await db.update(agentEmployees).set({ project_ids }).where(eq(agentEmployees.id, sourceEmployeeId));
+    const res = await fetchApp(`/api/agent-employees/${sourceEmployeeId}/clone`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(res.status, 201);
+    const { employee } = await res.json() as any;
+    cloneIds.push(employee.id);
+    const [copy] = await db.select({ project_ids: agentEmployees.project_ids }).from(agentEmployees).where(eq(agentEmployees.id, employee.id));
+    assert.deepEqual(copy!.project_ids, project_ids);
+  }
+});
+
 test('POST /:id/clone disambiguates slug on repeat', async () => {
   const r1 = await fetchApp(`/api/agent-employees/${sourceEmployeeId}/clone`, {
     method: 'POST',

@@ -117,10 +117,10 @@ test('E08 trust copy scopes trust to approved plans and keeps chat out', () => {
   const html = render();
   assert.ok(html.includes(escapeHtml(TRUST_SCOPE_NOTE)));
   assert.ok(html.includes(escapeHtml(TRUST_CHAT_NOTE)));
-  assert.match(TRUST_SCOPE_NOTE, /plans Defty runs after you approve them/);
+  assert.match(TRUST_SCOPE_NOTE, /plans that are approved and started through the API/);
   assert.match(TRUST_CHAT_NOTE, /Chat does not use this level/);
   assert.match(TRUST_CHAT_NOTE, /Defty proposes tasks, messages and similar changes for your approval/);
-  assert.match(TRUST_CHAT_NOTE, /saving a memory, drafting a plan for your review, or cancelling its own unsent app work/);
+  assert.match(TRUST_CHAT_NOTE, /saving a memory or cancelling its own unsent app work/);
   assert.ok(!html.includes('All actions auto-execute except external writes'));
 });
 
@@ -208,7 +208,7 @@ test('E08-R3: copy makes no universal approval promise', () => {
 
 test('E08-R3: plan dependency direction', () => {
   assert.match(TRUST_SCOPE_NOTE, /a change that later steps depend on can run on its own or needs its own approval/);
-  assert.match(TRUST_SCOPE_NOTE, /Steps of a plan you approved run under that approval/);
+  assert.match(TRUST_SCOPE_NOTE, /Steps of such a plan run under that approval/);
   assert.match(TRUST_SCOPE_NOTE, /except a step classed as destructive, which always needs its own approval/);
   assert.match(TRUST_SCOPE_NOTE, /when it retries a failed step/);
   assert.doesNotMatch(TRUST_SCOPE_NOTE, /uses an earlier step's result/);

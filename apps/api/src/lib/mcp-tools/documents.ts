@@ -62,9 +62,9 @@
 //   asker's words count only from a message within those 24 hours, and the
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
-import { conversationRetry, workSourceVisibleSql } from './room-reads.js';
+import { conversationRetry, triggerFromPlaceOfSql, workSourceVisibleSql } from './room-reads.js';
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees, messages, taskComments } from '@deft/db/schema';
 import { documentCommentReplies, documentComments } from '@deft/db/documents';
 import { db } from '../db.js';
@@ -93,6 +93,9 @@ import {
   acceptedAutonomousEventSql,
   ACTIVE_LEASE_EVENT_STATUSES,
   expiredAcceptedEventSql,
+  triggerHandedOutSql,
+  triggerInHandSql,
+  triggerWithoutPlaceSql,
 } from '../agent-work-lease.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
@@ -157,6 +160,9 @@ const agentScopeError = (scope: string) => errorResult(scope === 'write:workspac
 const DOCUMENT_NOT_FOUND = { code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' } as const;
 /** What an agent reads instead, the same whether the document exists or not, so it can tell the person who asked what to do. */
 export const AGENT_NEEDS_SHARE_COPY = 'Document not found. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. If someone asked you about this document, tell them to share it with you, then to ask again.';
+
+/** The same for a search that finds nothing: always, so it says nothing about what there is. */
+export const AGENT_SEARCH_EMPTY_COPY = 'Nothing found. An agent finds only documents that are shared with the agent itself or with its rooms, or that are in its drives, even when everyone in the workspace can open them. If someone asked you about a document, tell them it may have to be shared with you first, or that not everyone in this conversation can open it.';
 
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
@@ -513,8 +519,14 @@ function employeeRead(tool: DocumentReadToolName) {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
     const answer = await readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
-    return answer.isError && answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
-      ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
+    if (answer.isError) {
+      return answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
+        ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
+    }
+    if (tool !== 'document_search') return answer;
+    const found: unknown = JSON.parse(answer.content[0]!.text);
+    return isRecord(found) && Array.isArray(found.documents) && found.documents.length === 0
+      ? textResult({ ...found, note: AGENT_SEARCH_EMPTY_COPY }) : answer;
   };
 }
 
@@ -1148,11 +1160,11 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
 }
 
 /** M8 consult O-F1 (c): what work_item_close answers for an id that isn't one of the calling employee's work items. */
-const WORK_ITEM_NOT_FOUND = { error: 'No chat mention or task assignment of yours has this id', code: 'WORK_ITEM_NOT_FOUND' };
+const WORK_ITEM_NOT_FOUND = { error: 'No chat mention, task assignment or trigger of yours has this id', code: 'WORK_ITEM_NOT_FOUND' };
 
 /**
  * work_item_close (M8 consult O-F1 c): the calling employee closes its own
- * chat mention or task assignment once it has finished it, settled as the
+ * chat mention, task assignment or trigger once it has finished it, settled as the
  * Agent Channel settles one (approved and executed, work_outcome
  * `completed`), so it authorizes no more edits. Only that employee's own
  * work item; any other id, another employee's item or an action that isn't
@@ -1166,10 +1178,12 @@ export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Pr
   if (!ID_SHAPE.test(workItemId)) return failure(WORK_ITEM_NOT_FOUND);
   const namedId = namedEventIdOf(ctx);
   const own = and(
-    workSourceVisibleSql(ctx),
+    // A trigger the agent was given ends whoever else reads now, also when its task is gone. One that names no task and no room holds nothing.
+    or(workSourceVisibleSql(ctx), triggerWithoutPlaceSql, triggerHandedOutSql),
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
-    inArray(agentActions.action, [...WORK_ITEM_ACTIONS]),
-    ...(namedId ? [actionBelongsToNamedEventSql(namedId)] : []),
+    inArray(agentActions.action, [...WORK_ITEM_ACTIONS, 'trigger_dispatch']),
+    // A call for one request ends no work that another one may be doing elsewhere.
+    ...(namedId ? [or(actionBelongsToNamedEventSql(namedId), triggerFromPlaceOfSql(namedId), sharedAudience(ctx.room?.audience) ? undefined : triggerWithoutPlaceSql)] : []),
   );
   const now = new Date();
   const [closed] = await db.update(agentActions).set({
@@ -1177,6 +1191,8 @@ export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Pr
     result: { work_outcome: 'completed', closed_by: 'work_item_close' },
   }).where(and(own, eq(agentActions.approval_status, 'pending'))).returning({ id: agentActions.id });
   if (closed) return textResult({ closed: true, work_item_id: workItemId });
+  // The clean-up of old work ended the row first: with its time gone it is out of the agent's hands as well.
+  await db.update(agentActions).set({ before_state: null, updated_at: now }).where(and(own, triggerInHandSql));
   const [settled] = await db.select({ id: agentActions.id }).from(agentActions).where(own).limit(1);
   return settled ? textResult({ closed: true, work_item_id: workItemId, already_closed: true }) : failure(WORK_ITEM_NOT_FOUND);
 }
@@ -1185,10 +1201,10 @@ export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Pr
 export function workItemCloseSchema(callerSlug: Record<string, unknown>): { name: string; description: string; inputSchema: Record<string, unknown> } {
   return {
     name: 'work_item_close',
-    description: 'Close one of your pending chat mentions or task assignments (its work item id, from fetch_unread) once you have finished it. A closed work item authorizes no more document edits, so make your document edits before you close it and before your final reply. Closing one already closed answers the same.',
+    description: 'Close one of your pending chat mentions, task assignments or triggers (its work item id, from fetch_unread) once you have finished it, after your last message or comment about it. A closed work item authorizes no more document edits, so make your document edits before you close it and before your final reply. Closing one already closed answers the same.',
     inputSchema: {
       type: 'object',
-      properties: { ...callerSlug, work_item_id: { type: 'string', description: 'The chat mention or task assignment (agent action id) you finished.' } },
+      properties: { ...callerSlug, work_item_id: { type: 'string', description: 'The chat mention, task assignment or trigger (agent action id) you finished.' } },
       required: [...Object.keys(callerSlug), 'work_item_id'],
     },
   };

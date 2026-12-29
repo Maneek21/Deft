@@ -2,7 +2,8 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AppWindow, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AppWindow, Bell, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
+import { hasRemindersPage, remindersHref } from '@/lib/app-date-reminders';
 import { ModuleIcon } from '@/components/modules/module-primitives';
 import { statusVisual } from '@/lib/task-visuals';
 import type { AppInstallation } from '@/lib/apps';
@@ -37,7 +38,7 @@ export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode
   );
 }
 
-function TileShell({ children }: { children: ReactNode }) {
+export function TileShell({ children }: { children: ReactNode }) {
   return (
     <article className="deft-soft-card flex min-w-0 flex-col p-4">
       {children}
@@ -45,7 +46,7 @@ function TileShell({ children }: { children: ReactNode }) {
   );
 }
 
-function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: string; status?: ReactNode; meta: string }) {
+export function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: string; status?: ReactNode; meta: string }) {
   return (
     <div className="flex items-start gap-3">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
@@ -62,7 +63,7 @@ function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: stri
   );
 }
 
-function Description({ text }: { text: string | null }) {
+export function Description({ text }: { text: string | null }) {
   return (
     <p className="mt-3 line-clamp-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
       {text ?? 'Records, fields and views for your workspace.'}
@@ -100,6 +101,16 @@ export function AgentAccessPicker({ module, label, disabled, onChange }: { modul
         <option value="write">Read and write</option>
       </select>
     </label>
+  );
+}
+
+/** To the reminders of an app whose records have a date, or had one. */
+export function RemindersLink({ module, label = 'Reminders' }: { module: ModuleInstallation; label?: string }) {
+  if (!hasRemindersPage(module)) return null;
+  return (
+    <Link href={remindersHref(module.slug)} className="mt-1.5 inline-flex min-h-11 items-center gap-2 self-start text-[0.75rem] font-medium [overflow-wrap:anywhere] md:min-h-8 md:pointer-coarse:min-h-11!" style={{ color: 'var(--primary)' }} aria-label={`Reminders for ${module.manifest.name || module.slug}`}>
+      <Bell size={14} className="shrink-0" aria-hidden /> {label}
+    </Link>
   );
 }
 
@@ -146,6 +157,7 @@ export function ModuleAppTile({
       />
       <Description text={module.manifest.description} />
       {canManage && <div className="mt-3"><AgentAccessPicker module={module} label="Defty and agents" disabled={disabled} onChange={onAgentAccess} /></div>}
+      {canManage && <RemindersLink module={module} />}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
         {module.enabled ? (
           <Link href={`/modules/${encodeURIComponent(module.slug)}`} className={`${quiet} flex-1`}>

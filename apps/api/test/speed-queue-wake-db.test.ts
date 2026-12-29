@@ -2068,7 +2068,8 @@ function recordingWaker(queues: string[]) {
   });
   const stop = waker.stop.bind(waker);
   waker.stop = async () => { await stop(); await probes.drain(); };
-  return { waker, polls };
+  /** Every probe so far has answered: one still under way could see a reply written now as not due yet, and ask for a check of its own. */
+  return { waker, polls, settled: () => probes.drain() };
 }
 
 /** The reports of `queue` since `seen` (an index into reports). */
@@ -2423,13 +2424,16 @@ test('release: a finished reply wakes the reply waiting for its space at once, w
   const org = randomUUID();
   const space = randomUUID();
   t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
-  const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
+  const { waker, polls, settled } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
   waker.start();
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await settled();
     await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
     const first = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
     assert.ok(first);
+    await eventually(() => polls.some((poll) => poll.reason === 'notify'), 'the first enqueue notice polled');
+    await settled();
     await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
     assert.equal(await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org }), null, 'the second waits for the space');
     await eventually(() => polls.filter((poll) => poll.reason === 'notify').length >= 2, 'both enqueue notices polled');
@@ -2456,13 +2460,16 @@ test('release: a finished reply wakes the reply waiting for its space at once, w
 test('release: a reply finished with no reply waiting sends nothing and polls nothing', async (t) => {
   const org = randomUUID();
   t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
-  const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
+  const { waker, polls, settled } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
   waker.start();
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await settled();
     await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: randomUUID(), orgId: org });
     const reply = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
     assert.ok(reply);
+    await eventually(() => polls.some((poll) => poll.reason === 'notify'), 'its own enqueue notice polled');
+    await settled();
     await settleNotices();
     const seenPolls = polls.length;
     const seenNotices = allNotices.length;
@@ -2653,6 +2660,7 @@ test('settlement race, holder commits last: a waiter committed after the settlin
   let settling: ReturnType<typeof heldTransaction> | null = null;
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await background.drain(); // the first polls, or one of them could see the waiter as due in a moment and set a check of its own
     const holder = await insertReply(org, space, 'running', 30_000);
     // Transaction 1: the holder's completion runs (its snapshot: no waiter), uncommitted.
     settling = heldTransaction(async (tx) => {
@@ -2693,6 +2701,7 @@ test('settlement race, holder commits first: the waiter\'s own notice claims it 
   let waiter: ReturnType<typeof heldTransaction> | null = null;
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await background.drain(); // the first polls, or one of them could claim a reply written below
     const holder = await insertReply(org, space, 'running', 30_000);
     // Transaction 1: the waiter, uncommitted; it saw the holder running.
     waiter = heldTransaction(async (tx) => {
@@ -2834,6 +2843,7 @@ test('settlement race, no hint: a waiter written while its holder was still pend
   waker.start();
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await background.drain(); // the first polls, or one of them could claim a reply written below
     const holder = await insertReply(org, space, 'pending');
     // Transaction 1: the waiter, while H is still pending (no hint: no running holder).
     waiter = heldTransaction(async (tx) => {

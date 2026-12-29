@@ -40,6 +40,7 @@ import { bringIntoView, read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { selectionInList } from '@/lib/people-selection';
 import { memberIdentityLine } from '@/lib/member-identity';
+import { zoneText } from '@/lib/time-zones';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -150,6 +151,7 @@ type OffboardingPreview = {
   /** The general room they are in: they leave it when they become a guest. */
   leaves_as_guest?: string | null;
   stops_leading_teams?: { names: string[]; count: number };
+  stops_leading_projects?: { names: string[]; count: number };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -221,10 +223,10 @@ function someNamed(kind: 'project' | 'team', all: string[], total: number): stri
   return `${kind}${names.length + more === 1 ? '' : 's'} ${list}`;
 }
 
-function becomingGuestText({ leaves_as_guest: room, stops_leading_teams: teams, needs_reassignment: { led_projects }, counts }: OffboardingPreview): string {
+function becomingGuestText({ leaves_as_guest: room, stops_leading_teams: teams, stops_leading_projects: projects }: OffboardingPreview): string {
   return [
     room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.',
-    led_projects.length ? `The ${someNamed('project', led_projects.map(({ name }) => name), counts.led_projects)} will have no lead.` : '',
+    projects?.names.length ? `The ${someNamed('project', projects.names, projects.count)} will have no lead.` : '',
     // A team can have more than one lead.
     teams?.names.length ? `They stop leading the ${someNamed('team', teams.names, teams.count)}.` : '',
   ].filter(Boolean).join(' ');
@@ -1299,7 +1301,7 @@ export default function MembersPage() {
 
                 <div className="flex flex-wrap gap-1.5">
                   {detail.member.expertise_tags.map((tag) => <Pill key={tag}>{tag}</Pill>)}
-                  {detail.member.timezone && <Pill>{detail.member.timezone}</Pill>}
+                  {detail.member.timezone && <Pill>{zoneText(detail.member.timezone)}</Pill>}
                   {detail.member.status_text && <Pill>{detail.member.status_emoji} {detail.member.status_text}</Pill>}
                 </div>
 

@@ -1,0 +1,55 @@
+{
+  "starter": "customer-feedback",
+  "tasks": [{ "record": "Reports are hard to read", "title": "Cut the monthly report to one page" }],
+  "questions": [
+    {
+      "question": "Who still waits for an answer we promised by now?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "feedback",
+          "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "date_relative", "value": "past" }]
+        }
+      },
+      "expected": ["The monthly report is too long"]
+    },
+    {
+      "question": "What came in that nobody has looked at yet, the oldest first?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "feedback",
+          "filters": [{ "field": "state", "operator": "eq", "value": "new" }],
+          "sort": { "field": "said_on", "direction": "asc" }
+        }
+      },
+      "expected": ["Could you run our ads too?", "Send one page, not twelve"]
+    },
+    {
+      "question": "Who is behind \"Reports are hard to read\"?",
+      "read": {
+        "operation": "module_record_incoming",
+        "record": "Reports are hard to read",
+        "input": { "collection_key": "feedback", "field_key": "theme_id" }
+      },
+      "expected": ["The monthly report is too long", "I cannot see what changed this month", "Send one page, not twelve"]
+    },
+    {
+      "question": "Which problems did we hear in the last 14 days, the newest first?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "feedback",
+          "filters": [{ "field": "kind", "operator": "eq", "value": "problem" }, { "field": "said_on", "operator": "gte", "value": "today-13" }],
+          "sort": { "field": "said_on", "direction": "desc" }
+        }
+      },
+      "expected": ["I cannot see what changed this month", "The monthly report is too long"]
+    },
+    {
+      "question": "What are we doing about the reports?",
+      "read": { "operation": "module_record_task_links", "record": "Reports are hard to read", "input": {} },
+      "expected": ["Cut the monthly report to one page"]
+    }
+  ]
+}

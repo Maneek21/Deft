@@ -475,6 +475,26 @@ test('MCP project_list / project_get / resolve_project / resolve_targets: a gues
   } finally { await lead(null); }
 });
 
+test('a project says who leads it only to those who may know them, and never a hidden id', async () => {
+  const answers = async (viewer: string, p: ProjectRow) => {
+    const listed = (await call(viewer, '/api/projects')).body as Array<{ id: string; lead_id: string | null }>;
+    const rows = [listed.find((row) => row.id === p.id), (await call(viewer, `/api/projects/${p.id}`)).body, (await call(viewer, `/api/projects/${p.id}`, { method: 'PATCH', body: {} })).body];
+    const tools = [await humanProjectList({ limit: 100 }, mcp(viewer)), await humanProjectGet({ project_id: p.id }, mcp(viewer)),
+      await humanResolveProject({ query: nameOf(p) }, mcp(viewer)), await humanResolveTargets({ projects: [nameOf(p)] }, mcp(viewer))].map(text);
+    return { web: rows.map((row) => row!.lead_id), counters: rows.map((row) => row!.task_counter === null), tools };
+  };
+  try {
+    for (const [lead, guestKnows] of [[owner, false], [member, true]] as const) {
+      await c.query('UPDATE projects SET lead_id = $1 WHERE id = $2', [lead, P.linked.id]);
+      const [guests, members] = [await answers(guest, P.linked), await answers(member, P.linked)];
+      assert.deepEqual(guests.web, Array(3).fill(guestKnows ? lead : null));
+      assert.deepEqual([guests.counters, members.counters], [[true, true, true], [false, false, false]]);
+      assert.deepEqual(members.web, [lead, lead, lead]);
+      assert.deepEqual([guests.tools.map((answer) => answer.includes(lead)), members.tools.map((answer) => answer.includes(lead))], [Array(4).fill(guestKnows), Array(4).fill(true)]);
+    }
+  } finally { await c.query('UPDATE projects SET lead_id = NULL WHERE id = $1', [P.linked.id]); }
+});
+
 test('MCP project_get / project_progress: unconnected is "not found" like a missing id; connected reads', async () => {
   const missingGet = await humanProjectGet({ project_id: randomUUID() }, mcp(guest));
   for (const p of UNCONNECTED) {
@@ -576,10 +596,12 @@ test('a guest adds tasks only in a project shared with one of their rooms or one
     assert.deepEqual(await added(), []);
     assert.equal(await counter(), before, 'no task number was taken');
 
-    // Naming no project picks one they may add to, never the one they only see.
-    const picked = await humanTaskCreate({ title } as never, mcp(guest, true));
-    assert.notEqual(picked.isError, true, text(picked));
-    assert.ok((await added()).every((row) => row.project_id !== P.tasked.id));
+    // Naming no project lists those they may add to, never the one they only see.
+    const asked = await humanTaskCreate({ title } as never, mcp(guest, true));
+    assert.equal(asked.isError, true, text(asked));
+    for (const project of [P.linked, P.led]) assert.ok(text(asked).includes(project.id), text(asked));
+    assert.ok(!text(asked).includes(P.tasked.id) && !text(asked).includes(P.secret.id), text(asked));
+    assert.deepEqual(await added(), []);
     for (const project of [P.linked.id, P.led.id]) {
       for (const [way, run] of ways(project)) assert.equal((await run()).status, 201, `${way} where the guest may`);
       assert.notEqual((await humanTaskCreate({ title, project_id: project } as never, mcp(guest, true))).isError, true);

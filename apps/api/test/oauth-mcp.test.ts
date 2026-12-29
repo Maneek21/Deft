@@ -654,6 +654,15 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     attention.assigned_tasks.some((task: any) => task.id === TASK_ID),
     'attention_digest should surface assigned open tasks',
   );
+  for (const gone of ['is_deleted', 'is_archived']) {
+    await withClient((client) => client.query(`UPDATE projects SET ${gone} = true WHERE id = $1`, [PROJECT_ID]));
+    try {
+      const again = (await (await jsonPost('/api/mcp/v1', { jsonrpc: '2.0', id: 283, method: 'tools/call', params: { name: 'attention_digest', arguments: { limit: 10 } } }, token.access_token)).json()) as any;
+      assert.equal(JSON.parse(again.result.content[0].text).assigned_tasks.some((task: any) => task.id === TASK_ID), false, gone);
+    } finally {
+      await withClient((client) => client.query(`UPDATE projects SET ${gone} = false WHERE id = $1`, [PROJECT_ID]));
+    }
+  }
 
   const recentMessagesRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
@@ -1206,20 +1215,28 @@ test('OAuth human MCP read tools match user-scoped wiki task and calendar visibi
   assert.ok(ambiguousMember.candidates.some((member: any) => member.id === USER_ID));
   assert.ok(ambiguousMember.candidates.some((member: any) => member.id === OTHER_USER_ID));
 
-  const resolvedProject = await callTool(primaryToken.access_token, 1314, 'resolve_project', { query: 'OAuth MCP Demo', limit: 5 });
+  const resolvedProject = await callTool(primaryToken.access_token, 1314, 'resolve_project', { query: 'oauth mcp demo project', limit: 5 });
   assert.equal(resolvedProject.status, 'resolved');
   assert.equal(resolvedProject.selected.id, PROJECT_ID);
+
+  // The beginning of a name is not a project yet: the person says whether this one is meant.
+  const similarProject = await callTool(primaryToken.access_token, 1316, 'resolve_project', { query: 'OAuth MCP Demo', limit: 5 });
+  assert.equal(similarProject.status, 'ambiguous');
+  assert.equal(similarProject.selected, null);
+  assert.equal(similarProject.needs_confirmation, true);
+  assert.equal(similarProject.candidates[0].id, PROJECT_ID);
 
   const resolvedTargets = await callTool(primaryToken.access_token, 1315, 'resolve_targets', {
     spaces: ['oauth mcp public'],
     members: ['OAuth MCP Other'],
-    projects: ['OAuth MCP Demo'],
+    projects: ['OAuth MCP Demo Project', 'OAuth MCP Demo'],
     limit: 5,
   });
   assert.equal(resolvedTargets.spaces['oauth mcp public'].status, 'resolved');
   assert.equal(resolvedTargets.spaces['oauth mcp public'].selected.id, SPACE_ID);
   assert.equal(resolvedTargets.members['OAuth MCP Other'].selected.id, OTHER_USER_ID);
-  assert.equal(resolvedTargets.projects['OAuth MCP Demo'].selected.id, PROJECT_ID);
+  assert.equal(resolvedTargets.projects['OAuth MCP Demo Project'].selected.id, PROJECT_ID);
+  assert.equal(resolvedTargets.projects['OAuth MCP Demo'].selected, null);
 
   const projectProgress = await callTool(primaryToken.access_token, 132, 'project_progress', { project_identifier: 'OMCP' });
   assert.equal(projectProgress.project.id, PROJECT_ID);

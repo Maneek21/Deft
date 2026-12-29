@@ -1,0 +1,458 @@
+/**
+ * What an AI agent hears when it works in the apps: filters, totals, pages, order, refusals and closed apps
+ * (lib/module-service.ts), how a proposal ended (lib/mcp-tools/modules.ts), and the log of a person's own keys
+ * (lib/mcp-tools/human/domains/triage.ts). What the person who reviews its change is told is in
+ * approval-record-facts-db.test.ts.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { sql } from 'drizzle-orm';
+import type { DeftModuleManifest, ModuleRecordQueryRequest } from '@deft/shared/modules';
+import { closeDb } from '../src/lib/db.js';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { NO_RECORD_CHANGES } from '../src/lib/agent-document-access.js';
+import { approveAction, rejectAction } from '../src/lib/agent-approval-resolver.js';
+import { terminalizePendingModuleActions } from '../src/lib/module-action-terminalization.js';
+import { humanActivityQuery } from '../src/lib/mcp-tools/human.js';
+import { MODULE_MCP_READ_TOOLS, MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
+import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
+import { MODULE_OPERATION_DESCRIPTIONS } from '../src/lib/module-tool-descriptions.js';
+import { createModuleRecord, employeeModuleActor, humanModuleActor, installModuleFromManifest, queryModuleRecords, updateModuleInstallation, updateModuleRecord } from '../src/lib/module-service.js';
+import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
+import { dropAppRecords } from './fixtures/app-records.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+const STAGES = Array.from({ length: 14 }, (_, index) => `stage_${index + 1}`);
+const MANIFEST = {
+  schema_version: '1', id: 'workspace.hiring', slug: 'hiring', version: '1.0.0', name: 'Hiring',
+  collections: [{
+    key: 'candidates', name: 'Candidates', singular_name: 'Candidate',
+    fields: [
+      { key: 'name', label: 'Name', type: 'text', required: true },
+      { key: 'note', label: 'Note', type: 'text', required: false },
+      { key: 'next_on', label: 'Next step', type: 'date', required: false },
+      { key: 'stage', label: 'Stage', type: 'single_select', required: false, options: STAGES.map((value) => ({ value, label: value })) },
+      { key: 'owner', label: 'Owner', type: 'member', required: false },
+      { key: 'panel', label: 'Panel', type: 'member', required: false, multiple: true },
+      { key: 'role', label: 'Role', type: 'relation', target_collection: 'roles', required: false },
+    ],
+    search: { title_field: 'name', subtitle_fields: [], fields: ['name'] },
+  }, {
+    key: 'roles', name: 'Roles', singular_name: 'Role',
+    fields: [{ key: 'name', label: 'Name', type: 'text', required: true }],
+    search: { title_field: 'name', subtitle_fields: [], fields: ['name'] },
+  }],
+} as unknown as DeftModuleManifest;
+
+let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
+let owner: ReturnType<typeof humanModuleActor>;
+let ownerId = '', priya = '', former = '', digest = '', roleId = '';
+let agent: { id: string; userId: string; name: string };
+const ids: Record<string, string> = {};
+
+const said = (result: ToolResult) => result.content[0]!.text;
+const parsed = (result: ToolResult) => JSON.parse(said(result)) as Record<string, any>;
+const context = (extra: Partial<ToolContext> = {}): ToolContext => ({
+  org_id: ws.orgId, employee_id: agent.id, employee_slug: `${agent.name.toLowerCase()}-${agent.id}`, trust_level: 'conservative', ...extra,
+});
+const read = (tool: string, args: Record<string, unknown> = {}) => MODULE_MCP_READ_TOOLS[tool]!(args, context());
+const write = (tool: string, args: Record<string, unknown>, extra: Partial<ToolContext> = {}) => MODULE_MCP_WRITE_TOOLS[tool]!(args, context(extra));
+const query = (args: Partial<ModuleRecordQueryRequest> = {}) => read('module_record_query', { module_id: MANIFEST.id, collection_key: 'candidates', ...args });
+const names = (result: ToolResult) => (assert.ok(!result.isError, said(result)), parsed(result).items as Array<{ data: { name: string } }>).map((item) => item.data.name);
+
+async function record(collection: string, data: Record<string, unknown>, relations: Record<string, string[]> = {}) {
+  return (await createModuleRecord(owner, {
+    module_id: MANIFEST.id, collection_key: collection, data: data as never, relations, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  })).mutation.record_id;
+}
+
+before(async () => {
+  if (options.skip) return;
+  ws = await createAgentAccessWorkspace('Hiring answers');
+  ownerId = await ws.person('Olive Owner', 'owner');
+  priya = await ws.person('Priya Nair');
+  former = await ws.person('Fay Former');
+  agent = await ws.agent('Otto', ownerId);
+  await agentMayChangeRecords(ws.orgId, agent.id);
+  await ws.run(sql`UPDATE agent_employees SET trust_level = 'conservative' WHERE id = ${agent.id}`);
+  owner = humanModuleActor({ orgId: ws.orgId, userId: ownerId, role: 'owner', source: 'rest' });
+  digest = (await installModuleFromManifest(owner, MANIFEST, { source: 'sideloaded' })).manifest_digest;
+  await updateModuleInstallation(owner, 'hiring', { agent_access: 'write' });
+  roleId = await record('roles', { name: 'Designer' });
+  ids.ana = await record('candidates', { name: 'Ana', owner: priya, next_on: '2026-12-30', stage: 'stage_1', note: 'b' }, { role: [roleId] });
+  ids.ben = await record('candidates', { name: 'Ben', owner: former, next_on: '2026-12-10', stage: 'stage_2', note: '' });
+  ids.cleo = await record('candidates', { name: 'Cleo', panel: [priya], stage: 'stage_1', note: 'a' });
+  ids.dan = await record('candidates', { name: 'Dan', next_on: '2026-12-20' });
+  await ws.run(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${former}`);
+});
+
+after(async () => {
+  if (ws) {
+    await ws.run(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
+    await dropAppRecords(ws);
+    await ws.drop();
+  }
+  await closeDb();
+});
+
+test('a person filter with a name is refused, not answered with "none"', options, async () => {
+  for (const [filter, name] of [
+    [{ field: 'owner', operator: 'eq', value: 'Priya' }, 'Priya'],
+    [{ field: 'owner', operator: 'neq', value: 'Priya Nair' }, 'Priya Nair'],
+    [{ field: 'owner', operator: 'in', value: [priya, 'Priya'] }, 'Priya'],
+    [{ field: 'panel', operator: 'contains', value: 'Priya' }, 'Priya'],
+    [{ field: 'panel', operator: 'eq', value: ['Priya'] }, 'Priya'],
+  ] as const) {
+    const answer = await query({ filters: [filter] as never });
+    assert.equal(answer.isError, true, JSON.stringify(filter));
+    assert.equal(parsed(answer).error, `${name} is not a member id; take it from member_list`);
+  }
+  // Somebody of another workspace is nobody here, in the same words.
+  const stranger = randomUUID();
+  assert.equal(parsed(await query({ filters: [{ field: 'owner', operator: 'eq', value: stranger }] })).error, `${stranger} is not a member id; take it from member_list`);
+  assert.deepEqual(names(await query({ filters: [{ field: 'owner', operator: 'eq', value: priya }] })), ['Ana']);
+  assert.deepEqual(names(await query({ filters: [{ field: 'panel', operator: 'contains', value: priya }] })), ['Cleo']);
+  assert.deepEqual(names(await query({ filters: [{ field: 'panel', operator: 'in', value: [priya, ownerId] }] })), ['Cleo'], 'a field that holds several people');
+  assert.deepEqual(names(await query({ filters: [{ field: 'owner', operator: 'eq', value: former }] })), ['Ben'], 'records may name somebody who left');
+  assert.deepEqual(names(await query({ filters: [{ field: 'owner', operator: 'in', value: [ownerId] }] })), [], 'a member with no record is a true "none"');
+  // The page and saved lists stay as they are.
+  const page = await queryModuleRecords(owner, { module_id: MANIFEST.id, collection_key: 'candidates', filters: [{ field: 'owner', operator: 'eq', value: 'Priya' }], limit: 25 });
+  assert.deepEqual([page.records.length, 'total' in page], [0, false]);
+});
+
+test('total counts the records that fit, on any page, with a search and filters', options, async () => {
+  const first = parsed(await query({ limit: 1 }));
+  assert.deepEqual([first.total, first.items.length], [4, 1]);
+  assert.equal(parsed(await query({ limit: 1, cursor: first.next_cursor })).total, 4);
+  assert.equal(parsed(await query({ limit: 1, filters: [{ field: 'stage', operator: 'eq', value: 'stage_1' }] })).total, 2);
+  assert.equal(parsed(await query({ limit: 1, search: 'Cleo', filters: [{ field: 'stage', operator: 'eq', value: 'stage_1' }] })).total, 1);
+  assert.equal(parsed(await query({ filters: [{ field: 'stage', operator: 'eq', value: 'stage_9' }] })).total, 0);
+  assert.match(MODULE_OPERATION_DESCRIPTIONS.module_record_query, /"how many", send limit 1 and read total/);
+});
+
+test('without an order, an edit between two pages loses no record and repeats none', options, async () => {
+  const first = parsed(await query({ limit: 2 }));
+  assert.deepEqual(first.items.map((item: any) => item.data.name), ['Dan', 'Cleo'], 'newest created first');
+  await updateModuleRecord(owner, { record_id: ids.ana!, patch: { note: 'edited' }, unset_fields: [], relations: {}, expected_revision: 1, expected_manifest_digest: digest });
+  const second = parsed(await query({ limit: 2, cursor: first.next_cursor }));
+  assert.deepEqual(second.items.map((item: any) => item.data.name), ['Ben', 'Ana']);
+  const page = await queryModuleRecords(owner, { module_id: MANIFEST.id, collection_key: 'candidates', filters: [], limit: 25 });
+  assert.equal(page.records[0]!.data.name, 'Ana', 'the page of the app still begins with the last change');
+});
+
+test('empty values come last in both directions, on the page and for agents', options, async () => {
+  for (const [field, asc, desc] of [
+    ['next_on', ['Ben', 'Dan', 'Ana', 'Cleo'], ['Ana', 'Dan', 'Ben', 'Cleo']],
+    // Ben's note is an empty text, Dan has none.
+    ['note', ['Cleo', 'Ana'], ['Ana', 'Cleo']],
+  ] as const) {
+    for (const [direction, expected] of [['asc', asc], ['desc', desc]] as const) {
+      const input = { module_id: MANIFEST.id, collection_key: 'candidates', filters: [], limit: 25, sort: { field, direction } };
+      const page = (await queryModuleRecords(owner, input)).records.map((item) => item.data.name);
+      assert.deepEqual(page.slice(0, expected.length), expected, `${field} ${direction}`);
+      assert.deepEqual(names(await query({ sort: { field, direction } })), page, 'the same for an agent');
+    }
+  }
+});
+
+test('a refusal says what to send instead', options, async () => {
+  const create = (data: Record<string, unknown>) => write('module_record_create', {
+    module_id: MANIFEST.id, collection_key: 'candidates', data, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  });
+  const allowed = STAGES.slice(0, 12).join(', ');
+  const choice = said(await create({ name: 'Eve', stage: 'Stage 1' }));
+  assert.ok(choice.includes(`${allowed} and 2 more`), choice);
+  assert.ok(!choice.includes('stage_13'), '12 at most');
+  assert.ok(said(await query({ filters: [{ field: 'stage', operator: 'eq', value: 'Stage 1' }] })).includes(allowed));
+  assert.ok(said(await query({ filters: [{ field: 'stage', operator: 'in', value: ['Stage 1'] }] })).includes(allowed));
+  const update = (patch: Record<string, unknown>) => write('module_record_update', {
+    record_id: ids.dan, patch, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  });
+  assert.match(said(await update({ stage: null })), /unset_fields/);
+  assert.match(said(await create({ name: 'Eve', role: roleId })), /input relations/);
+  for (const name of ['Priya', 'Priya Nair']) {
+    assert.match(said(await create({ name: 'Eve', owner: name })), /member id from member_list/i, `new record: ${name}`);
+    assert.match(said(await update({ owner: name })), /member id from member_list/i, `change: ${name}`);
+  }
+  assert.match(said(await query({ filters: [{ field: 'role', operator: 'eq', value: roleId }] })), /module_record_incoming/);
+  // A person on the page is not told of an agent's tool.
+  await assert.rejects(createModuleRecord(owner, {
+    module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Eve', owner: 'Priya' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  }), (error: Error) => /isn't in this workspace/.test(error.message) && !/member_list/.test(error.message));
+  // Neither when the value cannot be an id at all.
+  await assert.rejects(createModuleRecord(owner, {
+    module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Eve', owner: 'Priya Nair' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  }), (error: Error & { details?: unknown }) => {
+    const told = JSON.stringify(error.details);
+    return /Must be a member ID, not a name/.test(told) && !/member_list/.test(told);
+  });
+});
+
+test('module_list gives the time zone of the workspace and the day it is there', options, async () => {
+  for (const zone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+    await ws.run(sql`UPDATE orgs SET timezone = ${zone} WHERE id = ${ws.orgId}`);
+    const day = () => new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date());
+    const dayBefore = day();
+    const listed = parsed(await read('module_list'));
+    assert.equal(listed.time_zone, zone);
+    assert.ok([dayBefore, day()].includes(listed.today), `${listed.today} in ${zone}`);
+  }
+  await ws.run(sql`UPDATE orgs SET timezone = 'UTC' WHERE id = ${ws.orgId}`);
+  assert.match(MODULE_OPERATION_DESCRIPTIONS.module_record_query, /member id from member_list with eq or in/);
+  assert.match(MODULE_OPERATION_DESCRIPTIONS.module_record_query, /neq leaves out records where the field is empty/);
+  assert.match(MODULE_OPERATION_DESCRIPTIONS.module_record_query, /Times are in UTC/);
+});
+
+/** All that is said of a proposal that ended: not what the person wrote, nor what stood in the way. */
+const REJECTED = /^A person rejected this change\. Nothing was changed\. Propose it again only when they ask for it, with a new idempotency_key\.$/;
+const EXPIRED = /^Nobody approved this change in time, or it no longer could be made\. Nothing was changed\. To propose it again, read the record first and use a new idempotency_key\.$/;
+
+test('the same call with the same key hears that its proposal was rejected or expired, and makes no second card', options, async () => {
+  const cards = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM agent_actions WHERE org_id = ${ws.orgId}`)).rows[0]!.n);
+  const archive = { record_id: ids.dan, expected_revision: 1, expected_manifest_digest: digest };
+  for (const [tool, args, changed] of [
+    ['module_record_create', { module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Fred' }, expected_manifest_digest: digest },
+      { module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Frida' }, expected_manifest_digest: digest }],
+    ['module_record_update', { ...archive, patch: { note: 'x' } }, { ...archive, patch: { note: 'y' } }],
+    ['module_record_archive', archive, null],
+  ] as const) {
+    const key = randomUUID();
+    const queued = parsed(await write(tool, { ...args, idempotency_key: key }));
+    assert.equal(queued.status, 'queued_for_approval', tool);
+    assert.match(queued.message, /same call with the same idempotency_key tells how it ended/);
+    assert.equal(parsed(await write(tool, { ...args, idempotency_key: key })).approval_id, queued.approval_id, 'still the one card');
+    assert.equal((await rejectAction(queued.approval_id, ownerId, 'We keep it as it is')).status, 'rejected');
+    const count = await cards();
+    // With a trust level that runs it at once, too: a person has already said no.
+    for (const trust_level of ['conservative', 'autonomous'] as const) {
+      const again = await write(tool, { ...args, idempotency_key: key }, { trust_level });
+      assert.equal(again.isError, true, said(again));
+      const answer = parsed(again);
+      assert.deepEqual([answer.code, answer.status, answer.approval_id, 'reason' in answer], ['PROPOSAL_REJECTED', 'rejected', queued.approval_id, false], tool);
+      assert.doesNotMatch(said(again), /We keep it/, 'what the person wrote stays where it was asked');
+    }
+    assert.equal(await cards(), count, `${tool}: no second card`);
+    if (changed) {
+      const other = parsed(await write(tool, { ...changed, idempotency_key: key }));
+      assert.equal(other.status, 'queued_for_approval', 'other content is a new proposal');
+      await rejectAction(other.approval_id, ownerId);
+      const first = parsed(await write(tool, { ...args, idempotency_key: key }));
+      assert.equal(first.approval_id, queued.approval_id, 'the first one is still known behind the second');
+      assert.equal(parsed(await write(tool, { ...changed, idempotency_key: key })).approval_id, other.approval_id);
+    }
+    const fresh = parsed(await write(tool, { ...args, idempotency_key: randomUUID() }));
+    assert.equal(fresh.status, 'queued_for_approval', 'a new key is a new proposal');
+  }
+  const batch = { module_id: MANIFEST.id, collection_key: 'candidates', rows: [{ data: { name: 'Gus' } }], expected_manifest_digest: digest, idempotency_key: randomUUID() };
+  await rejectAction(parsed(await write('module_record_bulk_create', batch)).approval_id, ownerId, 'Too many');
+  assert.match(said(await write('module_record_bulk_create', batch)), REJECTED);
+  const key = randomUUID();
+  const args = { ...archive, patch: { note: 'late' }, idempotency_key: key };
+  const waiting = parsed(await write('module_record_update', args));
+  await terminalizePendingModuleActions({ orgId: ws.orgId, reason: 'Nobody decided in time', attentionResolution: 'expired' });
+  const ended = parsed(await write('module_record_update', args));
+  assert.deepEqual([ended.code, ended.approval_id, 'reason' in ended], ['PROPOSAL_EXPIRED', waiting.approval_id, false]);
+  assert.match(ended.error, EXPIRED);
+});
+
+const batchOf = (...people: string[]) => ({
+  module_id: MANIFEST.id, collection_key: 'candidates', rows: people.map((name) => ({ data: { name } })), expected_manifest_digest: digest, idempotency_key: randomUUID(),
+});
+const bulk = (args: Record<string, unknown>) => write('module_record_bulk_create', args);
+const queuedAs = (result: ToolResult): string => {
+  assert.equal(parsed(result).status, 'queued_for_approval', said(result));
+  return parsed(result).approval_id;
+};
+const bulkCards = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = 'module_record_bulk_create'`)).rows[0]!.n);
+
+test('a batch under a used key: its own end is told, other content is new unless something waits or was approved', options, async () => {
+  const first = batchOf('Hal');
+  const other = { ...first, rows: [{ data: { name: 'Ida' } }] };
+  const conflict = /Idempotency key was already used for a different batch/;
+  const one = queuedAs(await bulk(first));
+  assert.match(said(await bulk(other)), conflict, 'the first one waits');
+  await rejectAction(one, ownerId, 'Too many');
+  const two = queuedAs(await bulk(other));
+  assert.notEqual(two, one);
+  assert.match(said(await bulk(first)), conflict, 'now the other one waits');
+  await rejectAction(two, ownerId, 'Not Ida');
+  const count = await bulkCards();
+  assert.match(said(await bulk(first)), REJECTED, 'known behind the second');
+  assert.match(said(await bulk(other)), REJECTED);
+  assert.equal(await bulkCards(), count, 'no new card');
+});
+
+test('a partly failed batch whose retry was rejected answers rejected and makes no third card', options, async () => {
+  const batch = batchOf('Jo', 'Kim');
+  const other = { ...batch, rows: [{ data: { name: 'Lee' } }] };
+  await rejectAction(queuedAs(await bulk(other)), ownerId, 'Not Lee');
+  const parent = queuedAs(await bulk(batch));
+  await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), error = 'One row failed', result = '{"status":"partial_failed"}'::jsonb WHERE id = ${parent}`);
+  const retry = queuedAs(await bulk(batch));
+  assert.notEqual(retry, parent);
+  await rejectAction(retry, ownerId, 'Leave it');
+  const count = await bulkCards();
+  assert.match(said(await bulk(batch)), REJECTED);
+  assert.match(said(await bulk(other)), /Idempotency key was already used for a different batch/, 'the approved one still holds the key');
+  assert.equal(await bulkCards(), count);
+});
+
+test('a batch that ended because its app was closed is known by its key, with the action it retries', options, async () => {
+  for (const [closed, open] of [
+    [{ agent_access: 'read' }, { agent_access: 'write' }],
+    [{ enabled: false }, { enabled: true }],
+  ] as const) {
+    const batch = batchOf('Max');
+    const parent = queuedAs(await bulk(batch));
+    await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${parent}`);
+    const retry = queuedAs(await bulk(batch));
+    await updateModuleInstallation(owner, 'hiring', closed);
+    await updateModuleInstallation(owner, 'hiring', open);
+    const count = await bulkCards();
+    const again = await bulk(batch);
+    assert.equal(again.isError, true, said(again));
+    assert.match(said(again), EXPIRED);
+    assert.equal(await bulkCards(), count, 'no new card');
+    const [row] = (await ws.run(sql`SELECT approval_status, params FROM agent_actions WHERE id = ${retry}`)).rows as Array<{ approval_status: string; params: Record<string, unknown> }>;
+    assert.deepEqual([row!.approval_status, row!.params.__deft_bulk_retry_of_action_id, 'rows' in row!.params], ['expired', parent, false]);
+  }
+});
+
+test('what the queue noted is never the reason why a batch ended', options, async () => {
+  const batch = batchOf('Ned');
+  const parent = queuedAs(await bulk(batch));
+  await rejectAction(parent, ownerId);
+  assert.match(said(await bulk(batch)), REJECTED, 'the note of a first proposal');
+  for (const note of ['Bulk create already requires human approval', "Approval policy changed to 'full'; action queued for fresh review"]) {
+    await ws.run(sql`UPDATE agent_actions SET error = ${note} WHERE id = ${parent}`);
+    assert.match(said(await bulk(batch)), REJECTED, note);
+  }
+  const partly = batchOf('Oda');
+  await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${queuedAs(await bulk(partly))}`);
+  await rejectAction(queuedAs(await bulk(partly)), ownerId);
+  assert.match(said(await bulk(partly)), REJECTED, 'the note of a retry');
+});
+
+test('a rejected link to a task is not proposed again under its key', options, async () => {
+  const taskId = await ws.task(agent.userId, { assigneeId: agent.userId });
+  const args = { resource_id: `module_record:${ids.ana}`, task_identifier: taskId, idempotency_key: randomUUID() };
+  const scopes = { scopes: ['read:modules', 'write:modules', 'write:tasks'] };
+  const queued = await write('module_record_task_link', args, scopes);
+  assert.notEqual(queued.isError, true, said(queued));
+  assert.equal((await rejectAction(parsed(queued).approval_id, ownerId, 'Not this one')).status, 'rejected');
+  const again = await write('module_record_task_link', args, scopes);
+  assert.equal(again.isError, true);
+  assert.match(said(again), REJECTED);
+  const links = await ws.run(sql`SELECT count(*)::int AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = 'module_record_task_link'`);
+  assert.equal(links.rows[0]!.n, 1);
+});
+
+test('with No access, a record that exists and one that does not get the same answer', options, async () => {
+  const none = randomUUID();
+  const calls = (id: string): Array<[string, () => Promise<ToolResult>]> => [
+    ['get', () => read('module_record_get', { record_id: id })],
+    ['incoming', () => read('module_record_incoming', { record_id: id, collection_key: 'candidates', field_key: 'role' })],
+    ['latest', () => read('module_record_latest_related', { record_id: id })],
+    ['task links', () => read('module_record_task_links', { resource_id: `module_record:${id}` })],
+    ...(['conservative', 'autonomous'] as const).flatMap((trust_level): Array<[string, () => Promise<ToolResult>]> => [
+      [`update ${trust_level}`, () => write('module_record_update', { record_id: id, patch: { note: 'x' }, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() }, { trust_level })],
+      [`archive ${trust_level}`, () => write('module_record_archive', { record_id: id, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() }, { trust_level })],
+    ]),
+  ];
+  const taskId = await ws.task(agent.userId, { assigneeId: agent.userId });
+  const link = (id: string) => write('module_record_task_link', { resource_id: `module_record:${id}`, task_identifier: taskId, idempotency_key: randomUUID() });
+  for (const enabled of [true, false]) {
+    await updateModuleInstallation(owner, 'hiring', { agent_access: 'none', enabled });
+    const real = calls(ids.dan!), missing = calls(none);
+    for (const [index, [name, call]] of real.entries()) {
+      const answer = await call();
+      assert.equal(answer.isError, true, name);
+      assert.equal(said(answer), said(await missing[index]![1]()), `${name}, app ${enabled ? 'on' : 'off'}`);
+    }
+    assert.equal(said(await link(ids.dan!)), said(await link(none)), `task link, app ${enabled ? 'on' : 'off'}`);
+  }
+  await updateModuleInstallation(owner, 'hiring', { enabled: true });
+  assert.match(said(await query()), /Agent access is not turned on for this app/, 'asked by the app, the text stays clear');
+  await updateModuleInstallation(owner, 'hiring', { agent_access: 'write' });
+});
+
+test('a key without the right to change records is told where to switch it on', options, async () => {
+  const answer = await write('module_record_archive', { record_id: ids.dan, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() }, { scopes: ['read:modules'] });
+  assert.equal(answer.isError, true);
+  assert.match(said(answer), /^Missing MCP scope: write:modules\..*"Can change records in apps".*Developer/);
+});
+
+test('the right to change records is asked again when the change is made', options, async () => {
+  const setScopes = (scopes: string) => ws.run(sql`UPDATE mcp_tokens SET scopes = ${scopes}::text[] WHERE agent_employee_id = ${agent.id}`);
+  const rowOf = async (id: string) => (await ws.run(sql`SELECT approval_status, error, params, executed_at FROM agent_actions WHERE id = ${id}`)).rows[0] as Record<string, any>;
+  const task = await ws.task(agent.userId, { assigneeId: agent.userId });
+  const create = () => createModuleRecord(employeeModuleActor({ orgId: ws.orgId, employeeId: agent.id, trustLevel: 'autonomous', source: 'mcp' }),
+    { module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Pia' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID() });
+  const made = async (name: string) => Number((await ws.run(sql`SELECT count(*) AS n FROM module_records WHERE org_id = ${ws.orgId} AND search_title = ${name}`)).rows[0]!.n);
+
+  // With the right, a batch that waited is carried out as before.
+  assert.equal((await approveAction(queuedAs(await bulk(batchOf('Quin', 'Rae'))), ownerId)).status, 'approved');
+  assert.deepEqual([await made('Quin'), await made('Rae')], [1, 1]);
+
+  // Taken away while proposals wait: they end, nothing changes, and the reviewer is told why.
+  const waiting = [
+    queuedAs(await write('module_record_update', { record_id: ids.dan, patch: { note: 'changed' }, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() })),
+    queuedAs(await write('module_record_task_link', { resource_id: `module_record:${ids.dan}`, task_identifier: task, idempotency_key: randomUUID() })),
+    queuedAs(await bulk(batchOf('Sam'))),
+  ];
+  await setScopes('{read:modules}');
+  for (const id of waiting) {
+    assert.deepEqual(await approveAction(id, ownerId), { status: 'error', code: 'INVALID_STATE', message: NO_RECORD_CHANGES, employeeRefusal: true });
+    const { approval_status, error, params, executed_at } = await rowOf(id);
+    assert.deepEqual([approval_status, error, 'patch' in params || 'rows' in params], ['expired', NO_RECORD_CHANGES, false], 'as when its tool is switched off');
+    assert.ok(executed_at);
+  }
+  assert.equal(await made('Sam'), 0);
+  // What does not come through the agent's tool, such as a step of a plan.
+  const step = await executeActionDirect('module_record_update', { record_id: ids.dan, patch: { note: 'changed' }, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() },
+    ws.orgId, agent.userId, null, 'auto', { agentEmployeeId: agent.id, source: 'plan' }).then(({ success, error }) => ({ success, error }), (error: Error) => ({ success: false, error: error.message }));
+  assert.deepEqual(step, { success: false, error: NO_RECORD_CHANGES });
+  assert.equal((parsed(await read('module_record_get', { record_id: ids.dan })).record as { data: { note?: string } }).data.note, undefined);
+  await assert.rejects(create(), { code: 'MODULE_SCOPE_REQUIRED', message: NO_RECORD_CHANGES });
+
+  // A key from before keys had rows of their own has no list of rights, and works as it did until it ends.
+  const keys = (await ws.run(sql`DELETE FROM mcp_tokens WHERE agent_employee_id = ${agent.id} RETURNING token_hash`)).rows;
+  await assert.rejects(create(), { message: NO_RECORD_CHANGES }, 'no key at all');
+  await ws.run(sql`UPDATE agent_employees SET mcp_token_hash = ${keys[0]!.token_hash} WHERE id = ${agent.id}`);
+  await create();
+  await agentMayChangeRecords(ws.orgId, agent.id);
+  await ws.run(sql`UPDATE mcp_tokens SET token_hash = ${keys[0]!.token_hash}, scopes = '{read:modules}' WHERE agent_employee_id = ${agent.id}`);
+  await assert.rejects(create(), { message: NO_RECORD_CHANGES }, 'the same key with a row: its list decides');
+  // Defty's own row has no key and is not asked.
+  const { slug } = (await ws.run(sql`SELECT slug FROM agent_employees WHERE id = ${agent.id}`)).rows[0]!;
+  await ws.run(sql`UPDATE agent_employees SET slug = 'defty-system', runtime_kind = 'defty_system', is_byoa = false WHERE id = ${agent.id}`);
+  await create();
+  await ws.run(sql`UPDATE agent_employees SET slug = ${slug}, runtime_kind = 'custom_mcp', is_byoa = true, mcp_token_hash = NULL WHERE id = ${agent.id}`);
+  assert.equal(await made('Pia'), 2);
+  await setScopes('{read:modules,write:modules}');
+});
+
+test('the log of a key that may not read apps holds no ids of app records', options, async () => {
+  const link = { edge_id: randomUUID(), resource_id: `module_record:${ids.ana}`, task_id: randomUUID() };
+  for (const [event, metadata] of [
+    ['mcp_tool_call', { tool_name: 'module_record_get', success: true, target_id: ids.ana, token_id: 'token-1', surface: 'jsonrpc' }],
+    ['mcp_idempotency_result', { tool_name: 'module_record_task_link', idempotency_digest: 'd', input_digest: 'i', mutation_result: link }],
+    // A tool of an installed app: the app chose its name.
+    ['mcp_tool_call', { tool_name: 'find_candidate', success: true, target_id: ids.ben }],
+    ['mcp_tool_call', { tool_name: 'task_get', success: true, target_id: 'task-1' }],
+  ] as const) {
+    await ws.run(sql`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata, created_at)
+      VALUES (${randomUUID()}, ${ws.orgId}, ${ownerId}, 'personal-token:other', ${event}, ${JSON.stringify(metadata)}::jsonb, now())`);
+  }
+  const log = async (scopes: string[]) => said(await humanActivityQuery({ limit: 10 }, { org_id: ws.orgId, user_id: ownerId, role: 'owner', scopes, client_id: 'c', token_id: 't' } as never));
+  const closed = await log(['read:workspace']);
+  for (const secret of [ids.ana!, ids.ben!, link.edge_id, link.task_id]) assert.ok(!closed.includes(secret), secret);
+  assert.match(closed, /module_record_get/, 'that a call happened stays');
+  assert.match(closed, /find_candidate/);
+  assert.match(closed, /task-1/, 'other calls stay whole');
+  const open = await log(['read:workspace', 'read:modules']);
+  for (const known of [ids.ana!, ids.ben!, link.task_id]) assert.ok(open.includes(known), 'a key that reads apps sees them as before');
+});

@@ -21,13 +21,15 @@
 - [Build your first Module](tutorials/first-module.md)
 - [Create a task through MCP](tutorials/mcp-task-example.md)
 
-The tutorials target `v0.3.0-preview.172`. Their examples live in
+The tutorials target `v0.3.0-preview.173`. Their examples live in
 [`docs/examples/`](examples/README.md). Use the website for navigation and search,
 and the matching release's source for operational contracts.
 
 ## Operator and integration guides
 
 - [Modules and Apps: choose a starting point](modules-and-apps.md)
+- [Apps on your own server: Email inside Deft](apps-on-your-own-server.md)
+- [Writing for connected apps: what the switch does and what it can cost](writing-for-connected-apps.md)
 
 - [Run your own agent: `@deft/agent-bridge`](agent-bridge.md)
 - [Connected App author guide](connected-app-author-guide.md)

@@ -354,7 +354,9 @@ test('public management gates follow actual runtime or native target across both
       process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED = String(nativeEnabled);
       const nativeStage = await f.request('/api/apps/public/endpoints/stage', f.stageInput);
       const runtimeStage = await runtimeRequest('/api/apps/public/endpoints/stage', runtime.endpointInput);
-      assert.equal(nativeStage.response.status, nativeEnabled ? 201 : 503);
+      // With both switches off the whole surface is 503; a disabled native target alone is 404.
+      const nativeOff = runtimeEnabled ? 404 : 503;
+      assert.equal(nativeStage.response.status, nativeEnabled ? 201 : nativeOff);
       assert.equal(runtimeStage.response.status, runtimeEnabled ? 201 : 503);
       if (nativeEnabled) {
         assert.equal((await f.request(`/api/apps/public/endpoints/${nativeStage.value.endpoint_id}/activate`, {
@@ -369,7 +371,7 @@ test('public management gates follow actual runtime or native target across both
       if (!nativeEnabled) for (const operation of ['activate', 'rotate-signing-key', 'disable']) {
         const body = operation === 'disable' ? {} : operation === 'activate' ? f.activationInput
           : { expected_review_digest: f.endpoint.review_digest, expected_endpoint_epoch: f.endpoint.endpoint_epoch };
-        assert.equal((await f.request(`/api/apps/public/endpoints/${f.endpoint.endpoint_id}/${operation}`, body)).response.status, 503);
+        assert.equal((await f.request(`/api/apps/public/endpoints/${f.endpoint.endpoint_id}/${operation}`, body)).response.status, nativeOff);
       }
       if (!runtimeEnabled) for (const operation of ['activate', 'rotate-signing-key', 'disable']) {
         const body = operation === 'disable' ? {} : { expected_review_digest: runtime.endpoint.review_digest,

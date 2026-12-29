@@ -298,27 +298,29 @@ async function versionSource(x: Executor, i: CreateVersionInput): Promise<{ titl
   return { title: row.title, json: stored.content_json as JSONContent };
 }
 
-async function insertVersion(x: Executor, i: CreateVersionInput): Promise<{ id: string }> {
-  const source = await versionSource(x, i);
-  const title = source.title;
+/** The row of one version, with its content as it is stored. */
+function versionRow(i: CreateVersionInput, source: { title: string | null; json: JSONContent }) {
   // Live state is canonical already; stored JSON from before the normaliser may still hold an image src.
   const json = withoutFileImageSources(source.json);
-  const text = JSON.stringify(json);
-  const isAgentAction = i.kind === 'agent' && Boolean(i.actionId);
-  const insert = x.insert(documentVersions).values({
+  return {
     org_id: i.orgId,
     document_id: i.documentId,
     kind: i.kind,
     name: i.name ?? null,
-    title,
+    title: source.title,
     content_json: json,
-    size_bytes: Buffer.byteLength(text, 'utf8'),
+    size_bytes: Buffer.byteLength(JSON.stringify(json), 'utf8'),
     created_by: i.createdBy,
     agent_user_id: i.agentUserId ?? null,
     action_id: i.actionId ?? null,
     edit_details: i.editDetails === undefined ? null : i.editDetails,
     created_at: i.createdAt ?? versionClock(),
-  });
+  };
+}
+
+async function insertVersion(x: Executor, i: CreateVersionInput): Promise<{ id: string }> {
+  const isAgentAction = i.kind === 'agent' && Boolean(i.actionId);
+  const insert = x.insert(documentVersions).values(versionRow(i, await versionSource(x, i)));
   // An agent edit stores at most one version per action (the unique index), so a retried edit gets the first one back.
   const [created] = isAgentAction
     ? await insert.onConflictDoNothing({ target: [documentVersions.document_id, documentVersions.action_id], where: sql`kind = 'agent'` })
@@ -346,6 +348,19 @@ export async function createVersion(i: CreateVersionInput): Promise<{ id: string
 /** createVersion in the caller's transaction, so the version commits or rolls back with the caller's other writes (the notes move). */
 export async function createVersionInTx(tx: Tx, i: CreateVersionInput): Promise<{ id: string }> {
   return insertVersion(tx, i);
+}
+
+/**
+ * The first version of each of several documents that this transaction made, in one statement: their ids by document.
+ * Title and content are given, so nothing is read back.
+ */
+export async function createFirstVersionsInTx(
+  tx: Tx, versions: ReadonlyArray<Omit<CreateVersionInput, 'ydoc' | 'actionId'> & { title: string | null; json: JSONContent }>,
+): Promise<Map<string, string>> {
+  if (versions.length === 0) return new Map();
+  const created = await tx.insert(documentVersions).values(versions.map((i) => versionRow(i, i)))
+    .returning({ id: documentVersions.id, document_id: documentVersions.document_id });
+  return new Map(created.map((row) => [row.document_id, row.id]));
 }
 
 // ---------------------------------------------------------------------------

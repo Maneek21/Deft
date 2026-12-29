@@ -135,6 +135,8 @@ type Mode = {
   starsStatus?: number;
   /** Files in drives on, with these files in d1, the caller's starred file ids, and the starred files GET's status (200). */
   files?: { rows: Array<Record<string, unknown>>; stars: Set<string>; status?: number };
+  /** PATCH of a file: a move (nothing answers when not given). */
+  onFilePatch?: () => { status: number; body: unknown };
   /** What GET /api/doc-folders/:id/contents says a chat has in the folder and the drive (nothing when not given). */
   chatFolders?: { inside: number; in_drive: boolean };
   /** Import and New spreadsheet are offered too (GET /api/documents/capabilities). */
@@ -245,6 +247,10 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       const starredFiles = mode.files.stars;
       return send(200, { files: mode.files.rows.filter((row) => starredFiles.has(row.id as string))
         .map((row) => ({ ...row, favorited_at: '2026-12-07T00:00:00.000Z' })) });
+    }
+    if (/^\/api\/drive-files\/[^/]+$/.test(url.pathname) && method === 'PATCH' && mode.onFilePatch) {
+      const r = mode.onFilePatch();
+      return send(r.status, r.body);
     }
     const fileStar = /^\/api\/drive-files\/([^/]+)\/favorite$/.exec(url.pathname);
     if (fileStar && mode.files && (method === 'POST' || method === 'DELETE')) {
@@ -370,6 +376,11 @@ async function waitUntil(condition: () => boolean, message: string, ms = 3000) {
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+const FILE_ROW = {
+  id: 'file-1', drive_id: 'd1', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream', kind: 'binary',
+  version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-01T00:00:00.000Z', updated_by: null,
+  updated_at: '2026-12-02T00:00:00.000Z',
+};
 const still = (role: Role): Mode => ({
   role: () => role, gone: () => false, membersDown: () => false,
   onPatch: () => ({ status: 200, body: {} }), onDelete: () => ({ status: 200, body: {} }),
@@ -643,11 +654,7 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await tab.close();
     // A file row's menu stars the file through the files API.
     const fileStars = new Set<string>();
-    const withFiles = await open(browser, { ...still('view'), stars: new Set(), files: { stars: fileStars, rows: [{
-      id: 'file-1', drive_id: 'd1', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream', kind: 'binary',
-      version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-01T00:00:00.000Z', updated_by: null,
-      updated_at: '2026-12-02T00:00:00.000Z',
-    }] } });
+    const withFiles = await open(browser, { ...still('view'), stars: new Set(), files: { stars: fileStars, rows: [FILE_ROW] } });
     const fileRow = withFiles.tab.locator('[data-row]', { has: withFiles.tab.getByRole('link', { name: 'Budget.xlsx' }) });
     await fileRow.waitFor();
     await withFiles.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
@@ -662,11 +669,7 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await withFiles.tab.close();
 
     // The starred files can't be read: no Favourites item on the file, while the document's (its list answered) is there.
-    const filesDown = await open(browser, { ...still('view'), stars: new Set(), files: { stars: new Set(), status: 500, rows: [{
-      id: 'file-1', drive_id: 'd1', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream', kind: 'binary',
-      version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-01T00:00:00.000Z', updated_by: null,
-      updated_at: '2026-12-02T00:00:00.000Z',
-    }] } });
+    const filesDown = await open(browser, { ...still('view'), stars: new Set(), files: { stars: new Set(), status: 500, rows: [FILE_ROW] } });
     await filesDown.tab.getByRole('link', { name: 'Budget.xlsx' }).waitFor();
     await waitUntil(() => filesDown.events.includes('500 /api/drive-files/favorites'), 'the starred files answered 500');
     await filesDown.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
@@ -1186,6 +1189,36 @@ test('Drive page (U9b g): Move… from the row menu moves the document to anothe
     await back.tab.getByRole('dialog', { name: 'Move document' }).getByRole('button', { name: 'Move', exact: true }).click();
     await back.tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
     await back.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: a file that could not be moved is said in the Move window, and is not there when the window opens again', async () => {
+  const browser = await launch();
+  try {
+    const archive = {
+      id: 'd2', name: 'Archive', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: 'edit', frozen: false,
+      pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null,
+    };
+    const { tab } = await open(browser, { ...still('edit'), extraDrives: [archive], onFilePatch: () => ({ status: 409, body: { error: 'That folder is in Trash.', code: 'CONFLICT' } }), files: { stars: new Set(), rows: [FILE_ROW] } });
+    const move = async () => {
+      await tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      await tab.getByRole('dialog').waitFor();
+    };
+    await move();
+    await tab.getByRole('dialog').getByRole('button', picker('Drive')).click();
+    await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
+    await tab.getByRole('dialog').getByRole('button', { name: 'Move', exact: true }).click();
+    await tab.getByRole('dialog').getByRole('alert').filter({ hasText: 'That folder is in Trash.' }).waitFor();
+    assert.equal(await tab.getByText('That folder is in Trash.').count(), 1, 'not a second time behind the window');
+    await tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    await tab.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await tab.getByText('That folder is in Trash.').count(), 0);
+    await move();
+    assert.equal(await tab.getByText('That folder is in Trash.').count(), 0);
+    await tab.close();
   } finally {
     await browser.close();
   }

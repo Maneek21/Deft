@@ -897,7 +897,8 @@ teamRoutes.get('/:id', async (c) => {
 
 /**
  * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
- * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
+ * leads it no more, before or after. The lead of before stays in it as a member; whoever else leads it with them keeps
+ * that role. Any other change leaves its people alone: the lead of before may have left.
  * Archiving it ends the agent access it gave, and stops what its people asked through it; like taking somebody out of it,
  * that can meet a change of an agent's role the other way round.
  */
@@ -906,6 +907,7 @@ async function updateTeam(user: AuthUser, teamId: string, updates: Record<string
   const { refusal, updated, stopped } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     const refusal = await teamPeopleRefusalInTx(tx, user, teamId, typeof updates.lead_user_id === 'string' ? [updates.lead_user_id] : []);
     if (refusal) return { refusal };
+    const [before] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)));
     const [updated] = await tx
       .update(teams)
       .set(updates)
@@ -919,6 +921,10 @@ async function updateTeam(user: AuthUser, teamId: string, updates: Record<string
           target: [teamMembers.team_id, teamMembers.user_id],
           set: { role: 'lead', updated_at: new Date() },
         });
+    }
+    if (updated && updates.lead_user_id !== undefined && before?.lead && before.lead !== updated.lead_user_id) {
+      await tx.update(teamMembers).set({ role: 'member', updated_at: new Date() })
+        .where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.team_id, teamId), eq(teamMembers.user_id, before.lead), eq(teamMembers.role, 'lead')));
     }
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
   }));

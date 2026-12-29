@@ -7,9 +7,10 @@ import {
   spaces,
   users,
 } from '@deft/db/schema';
+import { htmlToText } from '@deft/shared/rich-text';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
+import { isKnowledgeUpdateRequest, messagesKeptAlready, queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
 import { llm } from '../../lib/llm.js';
 import { parseModelJsonObject } from '../../lib/model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
@@ -309,10 +310,58 @@ function excludeOptedOutDiscussions(
   return eligible;
 }
 
-function chooseSourceRow(episode: KnowledgeEpisode): ClassifiedMessageRow {
-  return episode.rows.find((row) => row.decision && isDurableKnowledge(row.decision)) ??
-    episode.rows.find((row) => factsFrom(row.memorableFacts).some(isDurableKnowledge)) ??
-    episode.rows[Math.max(0, episode.rows.length - 1)]!;
+/** The message a page is from: a decision, else a fact, else any; of several the one closest to what the page says. */
+function chooseSourceRow(rows: ClassifiedMessageRow[], page: string): ClassifiedMessageRow {
+  const decisions = rows.filter((row) => row.decision && isDurableKnowledge(row.decision));
+  const facts = rows.filter((row) => factsFrom(row.memorableFacts).some(isDurableKnowledge));
+  const [from, otherwise] = decisions.length ? [decisions, decisions[0]!]
+    : facts.length ? [facts, facts[0]!]
+    : [rows, rows[rows.length - 1]!];
+  let closest = { row: otherwise, overlap: 0 };
+  for (const row of from) {
+    const overlap = tokenOverlap(row.content, page);
+    if (overlap > closest.overlap) closest = { row, overlap };
+  }
+  return closest.row;
+}
+
+/** Where one sentence ends and the next begins: not in "5.5", nor after "e.g.". */
+const NEXT_SENTENCE = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|approx)\.) /;
+
+/** What the message states: its sentences that are no question. "…, okay?" at the end of one only asks for a nod. */
+function statedIn(row: ClassifiedMessageRow): string {
+  return htmlToText(row.content, { keepTypeArguments: true, blockSeparator: '\n' }).split('\n')
+    .flatMap((line) => line.replace(/\s+/g, ' ').trim().split(NEXT_SENTENCE))
+    .map((sentence) => sentence.replace(/, (?:ok|okay|right|yes|agreed|fine)\?$/i, '.'))
+    .filter((sentence) => !(/[!?]$/.test(sentence) && sentence.slice(-4).includes('?')))
+    .join(' ').trim();
+}
+
+/** Whether the message says something to keep, and is not only talk around it. */
+function saysSomethingToKeep(row: ClassifiedMessageRow): boolean {
+  return Boolean(row.decision) || factsFrom(row.memorableFacts).length > 0
+    || isKnowledgeUpdateRequest(statedIn(row)) || isDurableKnowledge(statedIn(row));
+}
+
+function durableDecisionOf(rows: ClassifiedMessageRow[]): string | undefined {
+  return rows
+    .map((row) => row.decision?.trim() ?? '')
+    .find((decision) => decision && isSelfContainedDecision(decision) && isDurableKnowledge(`Decision: ${decision}`));
+}
+
+const durableFactOf = (rows: ClassifiedMessageRow[]) => rows.flatMap((row) => factsFrom(row.memorableFacts)).find(isDurableKnowledge);
+
+/**
+ * What messages say that are not saved, beside one that is: a decision, a fact in any words, or a rule they state. The
+ * rule has the type of the discussion, so that it goes into the page the discussion has.
+ */
+function newBesideSaved(rows: ClassifiedMessageRow[], discussed: 'decision' | 'fact'): { says: string; type: 'decision' | 'fact' } | undefined {
+  const decision = durableDecisionOf(rows);
+  if (decision) return { says: decision, type: 'decision' };
+  const fact = durableFactOf(rows) ?? rows.flatMap((row) => factsFrom(row.memorableFacts))[0];
+  if (fact) return { says: fact, type: 'fact' };
+  const rule = rows.map(statedIn).find((text) => isDurableKnowledge(text) && (isKnowledgeUpdateRequest(text) || hasSettledKnowledgeSignal(text)));
+  return rule ? { says: rule, type: discussed } : undefined;
 }
 
 function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
@@ -322,14 +371,15 @@ function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
   return true;
 }
 
-function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeClassification {
+/**
+ * `already`: messages that are saved. What kind of discussion it is, all of them say. The page is about what the others
+ * say; when that is no more than a remark, about the discussion, so that it goes into the page there is.
+ */
+function deterministicEpisodeClassification(episode: KnowledgeEpisode, already: ReadonlySet<string>): EpisodeClassification {
   const transcript = episodeText(episode);
-  const durableDecision = episode.rows
-    .map((row) => row.decision?.trim() ?? '')
-    .find((decision) => decision && isSelfContainedDecision(decision) && isDurableKnowledge(`Decision: ${decision}`));
-  const durableFact = episode.rows
-    .flatMap((row) => factsFrom(row.memorableFacts))
-    .find(isDurableKnowledge);
+  const unsaved = episode.rows.filter((row) => !already.has(row.messageId));
+  const durableDecision = durableDecisionOf(episode.rows);
+  const durableFact = durableFactOf(episode.rows);
   const socialRows = episode.rows.filter((row) => isSocialOnly(row.content)).length;
   const hasAgentMention = episode.rows.some((row) => row.agentMentioned);
   const hasDomain = hasDomainWorkSignal(transcript);
@@ -384,8 +434,10 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeC
     };
   }
 
-  const source = durableDecision || durableFact || truncatePlainText(transcript, 220);
-  const wikiType = durableDecision ? 'decision' : 'fact';
+  const discussed = durableDecision ? 'decision' : 'fact';
+  const added = already.size > 0 ? newBesideSaved(unsaved, discussed) : undefined;
+  const source = added?.says || durableDecision || durableFact || truncatePlainText(transcript, 220);
+  const wikiType = added?.type ?? discussed;
   const title = truncatePlainText(source.replace(/^[.!?\s]+|[.!?\s]+$/g, ''), 100) ||
     (wikiType === 'decision' ? 'Decision from discussion' : 'Fact from discussion');
   const content = [
@@ -462,8 +514,8 @@ function coerceEpisodeClassification(
   return candidate;
 }
 
-async function classifyEpisode(episode: KnowledgeEpisode, orgId: string): Promise<EpisodeClassification> {
-  const fallback = deterministicEpisodeClassification(episode);
+async function classifyEpisode(episode: KnowledgeEpisode, orgId: string, already: ReadonlySet<string>): Promise<EpisodeClassification> {
+  const fallback = deterministicEpisodeClassification(episode, already);
   if (fallback.kind === 'social_ephemeral' || fallback.kind === 'task_only') {
     return fallback;
   }
@@ -566,11 +618,16 @@ async function buildCandidatesForSpace(
     if (followedByAgentTaskCommand) {
       continue;
     }
-    const classification = await classifyEpisode(episode, episode.rows[0]!.orgId);
-    if (classification.kind !== 'durable_knowledge' || classification.confidence < 0.62) continue;
     const evidence = episode.rows.filter(isKnowledgeEvidenceRow);
     if (evidence.length === 0) continue;
-    const source = chooseSourceRow({ ...episode, rows: evidence });
+    // What somebody saved by hand, or an earlier run made a page from, is not kept twice. One message that says something
+    // to keep and is not saved yet is reason enough to go on, and is the source then.
+    const already = await messagesKeptAlready(evidence[0]!.orgId, evidence[0]!.spaceId, evidence.map((row) => row.messageId));
+    const open = already.size === 0 ? evidence : evidence.filter((row) => !already.has(row.messageId) && saysSomethingToKeep(row));
+    if (open.length === 0) continue;
+    const classification = await classifyEpisode(episode, episode.rows[0]!.orgId, already);
+    if (classification.kind !== 'durable_knowledge' || classification.confidence < 0.62) continue;
+    const source = chooseSourceRow(open, `${classification.title}\n${classification.summary}`);
     const wikiType = classification.wikiType === 'decision' ? 'decision' : 'fact';
     candidates.push({
       kind: wikiType === 'decision' ? 'decision_candidate' : 'note_candidate',

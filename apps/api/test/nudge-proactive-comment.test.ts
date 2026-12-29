@@ -229,6 +229,35 @@ test('nudge-check: a subscribed employee is asked about the same task once in 24
   });
 });
 
+test('nudge-check: the person is told as well once the agent left the last one for a day', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const told = async () => (await c.query(`SELECT count(*)::int AS n FROM notifications WHERE org_id = $1 AND user_id = $2`, [f.orgId, f.humanUserId])).rows[0].n;
+    const nextDay = () => c.query(`UPDATE agent_nudges SET created_at = created_at - interval '25 hours' WHERE org_id = $1`, [f.orgId]);
+    const last = (mark: string | null) => c.query(`UPDATE agent_actions SET approval_status = 'expired', created_at = now() - interval '25 hours', runtime_request_key = $2 WHERE org_id = $1`, [f.orgId, mark]);
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await handleNudgeCheck({ data: {} } as any);
+      await c.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status)
+        VALUES ($1, $2, $3, $4, 'trigger', 'trigger_dispatch', $5, 'auto', 'pending')`,
+      [uniqueId('act'), f.orgId, f.agentUserId, f.employeeId, JSON.stringify({ trigger_kind: 'event:task-stalled', trigger_payload: { task_id: f.taskId } })]);
+      assert.equal(await told(), 0, 'the agent was asked just now');
+      await last('trigger-in-hand');
+      await nextDay();
+      await handleNudgeCheck({ data: {} } as any);
+      assert.equal(await told(), 0, 'it took up the last one');
+      await last(null);
+      await nextDay();
+      await handleNudgeCheck({ data: {} } as any);
+      assert.equal(await told(), 1);
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
 test('nudge-check: an employee kept to some projects is not asked about a task of another one', async () => {
   const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
 

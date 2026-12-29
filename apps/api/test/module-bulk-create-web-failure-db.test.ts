@@ -11,6 +11,7 @@ import { closeDb } from '../src/lib/db.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 // A bulk create approved on the web that fails part-way is settled as
 // approved and failed, with its progress kept, as the approval resolver
@@ -110,6 +111,7 @@ async function fixture(client: pg.Client) {
     await client.query(`INSERT INTO org_members (id,org_id,user_id,role) VALUES ($1,$2,$3,'member')`, [randomUUID(), orgId, userId]);
     await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by)
       VALUES ($1,$2,$3,'Bulk failure employee',$4,'custom','Test bulk write','autonomous',$5)`, [employeeId, orgId, userId, slug, ownerId]);
+    await agentMayChangeRecords(orgId, employeeId);
     return { userId, employeeId, slug, ctx: { org_id: orgId, employee_id: employeeId, employee_slug: slug, trust_level: 'autonomous' as const, scopes: ['write:modules'] } };
   };
   return { orgId, ownerId, input, failRow, stopFailing, approveOnWeb, serials, action, receipts, cleanup, employee };

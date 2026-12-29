@@ -149,7 +149,9 @@ async function writtenFieldsRevision(
 
 /**
  * Values to merge into a new `wiki_write` agent_actions row: the target the
- * requester may write, frozen at proposal time. Empty for other actions.
+ * requester may write, frozen at proposal time. For `add_knowledge`, the space
+ * its name means now: another one may have that name later. Empty for other
+ * actions.
  * `callerEmployeeId`: an agent that called with its own key, which names no
  * request, so the text may be from any it has in hand.
  */
@@ -161,6 +163,11 @@ export async function wikiProposalTargetValues(
   executor: Executor = db,
   callerEmployeeId?: string | null,
 ): Promise<{ before_state?: Record<string, unknown> }> {
+  if (action === 'add_knowledge' && params && typeof params === 'object') {
+    const { authorizeNativeActionTarget, memberSpaces } = await import('./agent-action-visibility.js');
+    const target = await authorizeNativeActionTarget(action, params, orgId, userId, (org, user, archived) => memberSpaces(org, user, archived, executor));
+    return 'error' in target ? {} : { before_state: { space_id: target.params.resolved_space_id } };
+  }
   if (action !== 'wiki_write' || !params || typeof params !== 'object' || Array.isArray(params) || (params.slug != null && typeof params.slug !== 'string')) return {};
   const slug = existingSlugOf(params);
   if (!slug) {

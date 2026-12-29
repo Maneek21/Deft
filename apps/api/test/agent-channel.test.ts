@@ -68,6 +68,7 @@ import {
   dispatchAgentEmployeeTask,
   publishTaskChannelEventForAssignee,
 } from '../src/lib/dispatch-agent-task.js';
+import { beforeMessageInsert } from './fixtures/before-message-insert.js';
 import { drainTaskEffects } from './fixtures/drain-task-effects.js';
 
 const app = new Hono();
@@ -3400,20 +3401,15 @@ test('room authority: reply write rechecks source after awaited preflight', asyn
   await privateAuthorityFixture(async (roomId, messageId) => {
     const event = await authorityEvent(roomId, messageId);
     const replyId = crypto.randomUUID();
-    const execute = apiDb.execute.bind(apiDb);
     let intercepted = 0;
-    apiDb.execute = (async (query: any) => {
-      const statement = new PgDialect().sqlToQuery(query).sql;
-      if (/^insert into messages/i.test(statement)) { intercepted++; await revokeAuthorityRoom(roomId); }
-      return execute(query);
-    }) as typeof apiDb.execute;
+    const write = beforeMessageInsert(apiDb, async () => { intercepted++; await revokeAuthorityRoom(roomId); });
     try {
       const result = await executeSendMessage({ orgId, spaceId, content: 'must not escape a revoked source', parentId: null, messageId: replyId,
         ctx: { org_id: orgId, employee_id: employeeId, employee_slug: employeeSlug, trust_level: 'autonomous', channel_event_id: event.id } });
       assert.equal(intercepted, 1, 'revocation occurs after preflight immediately before write');
       assert.equal(result.isError, true);
       assert.equal((await db.select().from(messages).where(eq(messages.id, replyId))).length, 0);
-    } finally { apiDb.execute = execute as typeof apiDb.execute; }
+    } finally { write.mock.restore(); }
   });
 });
 

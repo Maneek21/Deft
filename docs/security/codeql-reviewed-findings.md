@@ -118,3 +118,37 @@ CodeQL run `49776650430` on `c9f7581479323d2b05c40f3716da140912575a4e` reported 
 | FP-030 | `apps/api/src/lib/module-service.ts:623` | The retry key combines the organization, actor kind, actor ID and caller-provided idempotency key. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
 | FP-007 | `apps/api/src/lib/oauth-mcp.ts:103` | Arbitrary guesses are input-only lookup values. Only server-issued OAuth codes and tokens with 256 random bits supply stored lookup hashes. The lookup still checks expiry, revocation and authorization. |
 | FP-031 | `apps/api/src/lib/verified-bearer-cache.ts:75` | Commit 7e0ca1a257b30956f3a67a9bd799da637a0c8143 replaced the earlier cache digest with HMAC-SHA256 under a private, process-local 32-byte random key. The reported paths now reach that keyed operation. The digest stays in memory and can skip a comparison only after a successful match and a fresh read of the same stored bcrypt hash. New employee keys carry 256 random bits. Historical and custom values need no entropy assumption for this cache key. |
+
+## Connected writing review, 2026-12-27
+
+CodeQL run `52003850748` on `d736005b8b378fc8da007828697bd9a6ffd9e672` reported 31 findings: 27 matched their reviews, three known ones had a changed fingerprint, and one is new. The original SARIF SHA-256 is `f2c12e39404e182128759e573aaa3178481a737b620a22d06122c3b518db7be9`.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-004 | `apps/api/src/lib/app-installed-tool-discovery.ts:30` | Renewed. |
+| FP-028 | `apps/api/src/lib/app-authority-content-cache.ts:11` | Renewed. |
+| FP-029 | `apps/api/src/lib/app-grant-service.ts:58` | Renewed. |
+| FP-032 | `apps/api/src/lib/connected-writing.ts:63` | New. A keyed mark (HMAC-SHA256, its own derived key) of the place that a workspace sends its questions to, made of a constant word, the organization id, the provider's name and its address. An address with a user name, a password or a query is refused before, and the provider's API key is left out. |
+
+The three renewed findings have the same sink, message, sources and flows as in the passing run `52002914241` on `dca3fa74cdfe13aa6b8a6333ec46e4938ffd6501`. The object that `humanContext` returns has one more line, `signal: c.req.raw.signal`. With that line taken out of the source and of the reported regions, all three earlier fingerprints come back exactly.
+
+## Reminders of apps review, 2026-12-28
+
+CodeQL 2.27.7 on `f37228a26e` reported 31 findings: 29 matched their reviews and two known ones had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-005 | `apps/api/src/lib/document-send.ts:80` | Renewed. |
+| FP-006 | `apps/api/src/lib/document-send.ts:320` | Renewed. |
+
+Both have the same sink, message and sources. The same query on `908203ba18` gives both earlier fingerprints exactly. One of the four flows has one more step, the line `user_id: userId,` of `actionValues` in `executeActionDirectLocked`: the new branch for reminders of apps reads the same values. It hands on the id of the person; the hashed inputs are unchanged.
+
+## Database lock review, 2026-12-28
+
+CodeQL run `52209647514` on `46123402b4` reported 30 findings: 29 matched their reviews and one known one had a changed fingerprint.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-009 | `apps/api/src/lib/workspace-plan-import.ts:155` | Renewed. |
+
+It has the same sink, message and sources as in run `52199934551`, and three of its four flows are the same. The other flow no longer passes through `apps/api/src/lib/db.ts`, because `withDbAdvisoryLock` now runs its callback inside a nested helper. The hashed input is unchanged: the import and its preview.

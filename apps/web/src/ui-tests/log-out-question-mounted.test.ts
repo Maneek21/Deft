@@ -48,6 +48,7 @@ async function open(t: any, at: string) {
     window.__deftApiOverride = (method, bare) => {
       if (method === 'PATCH' && bare === '/api/tasks/t4') { const change = window.__deftLastPatch; return answered.then(() => ({ body: Object.assign(task, change, { updated_at: '2026-12-01T09:00:01.000Z' }) })); }
       if (method === 'POST' && bare === '/api/messages/space-a') { const { content } = window.__deftLastPost; return answered.then(() => ({ status: 201, body: { id: 'sent-1', space_id: 'space-a', content, user_id: 'u-priya', user_name: 'Priya Shah', created_at: '2026-12-14T10:00:00.000Z', parent_id: null, reactions: [], reply_count: 0, file_ids: [] } })); }
+      if (method === 'POST' && bare === '/api/spaces') return { status: 201, body: { id: 'space-new', name: 'Bindery', type: 'private' } };
       if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
       if (method !== 'GET') return server(method, bare);
       if (bare === '/api/projects') return { body: [${JSON.stringify(PROJECT)}] };
@@ -128,6 +129,61 @@ for (const [name, { at, make, says, end }] of Object.entries(WAITS)) {
     assert.equal((await logOuts(page)).length, 1);
   });
 }
+
+test('the shortcuts to another place ask first while a Knowledge page is not saved', async (t) => {
+  const { at, make } = WAITS['a Knowledge page']!;
+  const page = await open(t, at);
+  await make(page);
+  await page.getByRole('textbox', { name: 'Content' }).blur();
+  const place = () => page.evaluate(() => location.pathname);
+  const question = dialog(page, 'Discard what you wrote?');
+  for (const keys of [['g', 't'], ['g', 'n'], ['Control+,']]) {
+    for (const key of keys) await page.keyboard.press(key);
+    await question.getByRole('button', { name: 'Keep writing' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.equal(await place(), '/knowledge', keys.join(' '));
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  }
+  assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'POST' && call.path === '/api/documents').length), 0);
+  assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'Coated, 170 g.');
+  for (const key of ['g', 't']) await page.keyboard.press(key);
+  await question.waitFor();
+  // While it asks, the shortcuts do nothing: the answer is about the place that was asked for.
+  for (const key of ['g', 'c', 'Control+,']) await page.keyboard.press(key);
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await page.waitForFunction(() => location.pathname === '/tasks');
+});
+
+test('the account menu, a new space and a card about a message ask first while a Knowledge page is not saved', async (t) => {
+  const { at, make } = WAITS['a Knowledge page']!;
+  const page = await open(t, at);
+  await make(page);
+  const question = dialog(page, 'Discard what you wrote?');
+  for (const choose of [
+    ...['Settings', 'Appearance'].map((name) => async () => {
+      await page.locator('aside').getByRole('button', { name: 'More options', exact: true }).click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    }),
+    async () => {
+      await page.evaluate(() => (window as any).__deftDeliver('notification:new', { id: 'n1', user_id: 'u-priya', type: 'mention', title: 'Mei Lin mentioned you', body: 'Which paper?', link: '/chat?space=space-a' }));
+      await page.getByRole('button', { name: /Mei Lin mentioned you/ }).first().click();
+    },
+    async () => {
+      await page.keyboard.press('Control+k');
+      await page.getByPlaceholder('Search anything...').fill('/new space');
+      await page.getByText('New space', { exact: true }).click();
+      const room = dialog(page, 'Create a space');
+      await room.getByRole('textbox').first().fill('Bindery');
+      await room.getByRole('button', { name: /^Create/ }).click();
+    },
+  ]) {
+    await choose();
+    await question.getByRole('button', { name: 'Keep writing' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => location.pathname), '/knowledge');
+  }
+  assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'Coated, 170 g.');
+});
 
 test('the password form asks first while something waits, and changes nothing until the person says so', async (t) => {
   const page = await open(t, WAITS['a change of a task']!.at);

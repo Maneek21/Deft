@@ -10,6 +10,7 @@ import { closeDb } from '../src/lib/db.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 // A bulk create approved on the web that fails part-way is settled as
 // approved and failed, with its progress kept, as the approval resolver
@@ -219,6 +220,7 @@ test('hostile: employee budget refusal before any row keeps the batch pending; a
       await client.query("INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Fictional Import Agent',$2,'agent',true)", [agentUser, agentUser + '@example.test']);
       await client.query("INSERT INTO org_members (id,org_id,user_id,role) VALUES ($1,$2,$3,'member')", [randomUUID(), f.orgId, agentUser]);
       await client.query("INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,max_daily_actions,created_by,is_active,is_byoa) VALUES ($1,$2,$3,'Fictional Import Agent',$4,'project_manager','test','conservative',50,$5,true,true)", [employeeId, f.orgId, agentUser, 'hostile-' + employeeId, f.ownerId]);
+      await agentMayChangeRecords(f.orgId, employeeId);
       const batch = f.input('budget', ['FIRST']);
       const propose = () => executeActionDirect('module_record_bulk_create', batch, f.orgId, agentUser, null, 'full', { source: 'mcp', agentEmployeeId: employeeId });
       const p = await propose();

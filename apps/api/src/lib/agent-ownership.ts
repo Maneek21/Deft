@@ -23,6 +23,7 @@ import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
 import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { mergeAccessPolicyIntoHeartbeatOverrides } from './agent-access-policy.js';
 import { JS_WHITESPACE } from './agent-channel-authority.js';
 import { isOwnAgent } from './agent-personal-program.js';
@@ -428,7 +429,8 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
   // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
   const approvalResolver = await getAppRunApprovalResolver();
-  return manageAgent({ ...actor, retireAccount: true, changes: { takeOver: true } }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
+  // It takes the agent out of its teams and rooms, which others may be changing in another order.
+  return againAfterDeadlock(() => manageAgent({ ...actor, retireAccount: true, changes: { takeOver: true } }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
       .where(and(
@@ -481,5 +483,5 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
       metadata: { rooms_left: left.length },
     }, tx);
     return { taken: true, name: agent.name, roomsLeft: left.length, stopped, stoppedSchedules, documentLosses };
-  });
+  }));
 }

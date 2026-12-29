@@ -271,6 +271,25 @@ test('agents list: only somebody who may make a new key is told to, and an agent
   }
 });
 
+test('saving an agent with chosen projects as a template says that the template does not keep them', async () => {
+  const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const list = [{ ...employee('chosen', 'Chosen Agent', false, 'admin'), project_ids: ['shop'] }, { ...employee('any', 'Any Agent', false, 'admin'), project_ids: [] }];
+    const tab = await mount(browser, overview, 'admin', {}, (p) => p === '/api/agent-employees' ? list : p === '/api/agent/actions' ? [] : undefined);
+    for (const [{ slug }, told] of [[list[0]!, 1], [list[1]!, 0]] as const) {
+      await tab.getByTestId(`employee-menu-${slug}`).click();
+      await tab.getByRole('button', { name: 'Save as template' }).click();
+      await tab.getByRole('dialog').waitFor();
+      assert.equal(await tab.getByText('The template does not keep the projects chosen for Chosen Agent. An agent connected from it can work in every project.').count(), told, slug);
+      await tab.getByRole('button', { name: 'Cancel' }).click();
+      await tab.getByRole('dialog').waitFor({ state: 'detached' });
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('agent overview limits actions to managers and requires a current owner for cloning and raising trust', async (t) => {
   const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -423,6 +442,122 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     assert.equal(await denied.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
     assert.equal(await denied.getByText(REASON).count(), 0);
     await denied.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the usage page shows the filter chosen last, whichever answer comes last', async () => {
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const turn = (outcome: string) => ({
+    id: outcome, fired_at: '2026-12-01T09:00:00Z', cadence_minutes: 30, prompt_sha: 'abc', action_count: 0, tokens_in: null, tokens_out: null,
+    outcome, outcome_reason: null, summary: null,
+  });
+  const stopped = { ...employee('checked', 'Checked', false, 'admin'), unhealthy: true, unhealthy_reason: 'loop' };
+  try {
+    const open = async () => {
+      const tab = await mount(browser, heartbeats, 'admin', { id: 'checked' }, (p) => (p === '/api/agent-employees/checked' ? stopped
+        : p === '/api/agent-employees/checked/heartbeats' ? { turns: [turn('no_op')], cost_summary_24h: null } : undefined));
+      await tab.getByRole('button', { name: /No action needed/ }).waitFor();
+      // From here on every read of the checks waits until the test answers it.
+      const reads: Array<{ outcome: string | null; route: any }> = [];
+      await tab.route('**/api/agent-employees/checked/heartbeats?**', (route: any) => { reads.push({ outcome: new URL(route.request().url()).searchParams.get('outcome'), route }); });
+      const read = async (outcome: string | null) => {
+        for (const end = Date.now() + 8000; Date.now() < end; await tab.waitForTimeout(20)) {
+          const at = reads.findIndex((one) => one.outcome === outcome);
+          if (at >= 0) return reads.splice(at, 1)[0]!.route;
+        }
+        throw new Error(`no read of ${outcome}`);
+      };
+      const answer = async (route: any, outcome: string) => {
+        const come = tab.waitForResponse((response: any) => response.request() === route.request());
+        await route.fulfill(outcome === 'failure' ? { status: 500, json: { error: 'Too late' } } : { json: { turns: [turn(outcome)], cost_summary_24h: null } });
+        await (await come).finished();
+      };
+      /** Until the page has drawn what it was given. */
+      const drawn = () => tab.evaluate(async () => { for (let i = 0; i < 2; i += 1) await new Promise((done) => requestAnimationFrame(done)); });
+      const choose = (outcome: string) => tab.getByRole('combobox', { name: 'Filter by outcome' }).selectOption(outcome);
+      const queued = tab.getByRole('button', { name: /^Queued/ });
+      const loading = tab.getByText('Loading usage…');
+      return { tab, reads, read, answer, drawn, choose, queued, loading };
+    };
+
+    for (const late of ['error', 'failure', 'cut off']) {
+      const { tab, read, answer, drawn, choose, queued, loading } = await open();
+      await choose('error');
+      const first = await read('error');
+      await choose('queued');
+      const second = await read('queued');
+      await answer(second, 'queued');
+      await queued.waitFor();
+      if (late === 'cut off') {
+        // A read that is cut off is sent twice more before it fails.
+        for (const route of [first, null, null]) {
+          const cut = route ?? await read('error');
+          const failed = tab.waitForEvent('requestfailed', (request: any) => request === cut.request());
+          await cut.abort();
+          await failed;
+        }
+      } else await answer(first, late);
+      await drawn();
+      assert.equal(await queued.count(), 1, late);
+      assert.equal(await tab.getByRole('alert').count(), 0, late);
+      assert.equal(await loading.count(), 0, late);
+      await tab.close();
+    }
+
+    // The older answer first: the page loads until the newer one is there.
+    const early = await open();
+    await early.choose('error');
+    const first = await early.read('error');
+    await early.choose('queued');
+    const second = await early.read('queued');
+    await early.answer(first, 'error');
+    await early.drawn();
+    assert.equal(await early.loading.count(), 1);
+    await early.answer(second, 'queued');
+    await early.queued.waitFor();
+    await early.loading.waitFor({ state: 'detached' });
+    await early.tab.close();
+
+    // The read of the agent itself comes late: the checks it was for are not read any more.
+    const held = await open();
+    let agent: any;
+    await held.tab.route('**/api/agent-employees/checked', (route: any) => {
+      if (agent) return route.fallback();
+      agent = route;
+    });
+    const asked = held.tab.waitForRequest('**/api/agent-employees/checked');
+    await held.choose('error');
+    await asked;
+    await held.choose('queued');
+    await held.answer(await held.read('queued'), 'queued');
+    await held.queued.waitFor();
+    const agentCame = held.tab.waitForResponse((response: any) => response.request() === agent.request());
+    await agent.fulfill({ json: stopped });
+    await (await agentCame).finished();
+    await held.drawn();
+    assert.deepEqual([held.reads.length, await held.queued.count(), await held.loading.count()], [0, 1, 0]);
+    await held.tab.close();
+
+    // A restart answered after another filter was chosen reads that filter again, not the one it was pressed in.
+    const restarted = await open();
+    let patch: any;
+    await restarted.tab.route('**/api/agent-employees/checked', (route: any) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      patch = route;
+    });
+    const sent = restarted.tab.waitForRequest((request: any) => request.method() === 'PATCH');
+    await restarted.tab.getByRole('button', { name: 'Restart', exact: true }).click();
+    await sent;
+    await restarted.choose('queued');
+    await restarted.answer(await restarted.read('queued'), 'queued');
+    await restarted.queued.waitFor();
+    const again = restarted.tab.waitForRequest((request: any) => request.url().includes('/heartbeats?'));
+    await patch.fulfill({ json: stopped });
+    assert.equal(new URL((await again).url()).searchParams.get('outcome'), 'queued');
+    await restarted.tab.close();
   } finally {
     await browser.close();
   }

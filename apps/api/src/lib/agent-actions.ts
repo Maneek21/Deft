@@ -1,3 +1,5 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { holdReminderApp, prepareAppReminderProposal, saveApprovedAppReminder } from './app-reminder-proposals.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
@@ -27,6 +29,7 @@ import {
   moduleRecords,
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { holdSeat, loadMessagesForReader } from './space-membership.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { labelNamedSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
@@ -63,10 +66,10 @@ import {
   isAgentToolDisabled,
   stoppedAgentMessage,
 } from './agent-tool-policy.js';
-import { HELD_AS_DESTRUCTIVE, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
+import { HELD_AS_DESTRUCTIVE, endedProposal, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { clientSafeErrorMessage } from './client-safe-error.js';
-import { authorizeNativeActionTarget } from './agent-action-visibility.js';
+import { authorizeNativeActionTarget, proposedForAnotherSpace } from './agent-action-visibility.js';
 import {
   createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
   NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
@@ -119,13 +122,13 @@ import {
 import { getActiveOrgMembership, requireActiveOrgMembership } from './org-membership.js';
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { visibleProjectSql } from './project-visibility.js';
-import { taskAddRefusal } from './resolve-project-target.js';
-import { escapeSearchLike } from './search-like.js';
+import { canAddTasksToProjectSql, visibleProjectSql } from './project-visibility.js';
+import { PLAN_TASK_NEEDS_PROJECT, projectForTask, taskAddRefusal } from './resolve-project-target.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
   employeeProjectAccessAllows,
+  employeeProjectsSql,
   loadEmployeeProjectAccess,
 } from './mcp-tools/employee-project-access.js';
 import {
@@ -227,18 +230,9 @@ async function buildModuleActionActor(
 // legacy MCP also pass through here, sometimes with only a project name.
 async function pinTaskProposalProject(params: Record<string, any>, orgId: string, userId: string) {
   if (typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim()) return;
-  const name = typeof params.project_name === 'string' ? params.project_name.trim() : '';
-  if (!name) return;
-
-  // Include closed projects so an archived exact match cannot silently
-  // redirect the proposal to a similarly named active project.
-  const pattern = escapeSearchLike(name);
-  const matches = await db.select({ id: projects.id, name: projects.name }).from(projects)
-    .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${pattern}%`)))
-    .orderBy(desc(ilike(projects.name, pattern)))
-    .limit(2);
-  const exact = matches.filter((row) => row.name.toLowerCase() === name.toLowerCase());
-  const project = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
+  // Whether they may add a task to the one they name is said where it is made (taskAddRefusal).
+  const named = [params.project_name, params.project_id].some((said) => typeof said === 'string' && said.trim() !== '');
+  const { project } = await projectForTask(orgId, { id: params.project_id, name: params.project_name, may: named ? visibleProjectSql(userId) : canAddTasksToProjectSql(userId) });
   if (project) params.resolved_project_id = project.id;
 }
 
@@ -548,6 +542,12 @@ function moduleTaskLinkInputDigest(value: Record<string, unknown>): string {
     .digest('hex')}`;
 }
 
+/** The digest of a stored action: the one kept when it ended, or that of the change it still holds. */
+function storedTaskLinkInputDigest(stored: unknown): string {
+  const params = stored && typeof stored === 'object' ? stored as Record<string, unknown> : {};
+  return typeof params.input_digest === 'string' ? params.input_digest : moduleTaskLinkInputDigest(params);
+}
+
 export function normalizeAgentModuleTaskLinkParams(
   action: string,
   params: Record<string, unknown>,
@@ -625,6 +625,7 @@ export async function preflightAgentModuleAction(
   if (isModuleRecordBulkCreateAction(action)) {
     return preflightAgentModuleBulkCreateAction(action, params, orgId, userId, agentEmployeeId, options);
   }
+  if (action === APP_REMINDER_ACTION) return prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId });
   if (!isModuleWriteAction(action)) {
     return params;
   }
@@ -910,6 +911,28 @@ export function moduleBulkCreateParamsRunnable(params: unknown): boolean {
   }
 }
 
+/** The digest of a stored batch: the one kept when it ended, or that of the rows it still holds. Null when it has neither. */
+function storedBulkCreateInputDigest(stored: unknown): string | null {
+  const params = stored && typeof stored === 'object' ? stored as Record<string, unknown> : {};
+  if (typeof params.input_digest === 'string') return params.input_digest;
+  return moduleBulkCreateParamsRunnable(params)
+    ? moduleBulkCreateInputDigest(normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, params) as ModuleRecordBulkCreateParams)
+    : null;
+}
+
+/** What is noted on a batch while it waits for a decision. */
+const BULK_CREATE_QUEUE_NOTES = {
+  first: 'Bulk create requires full human approval. No records have been created.',
+  retry: 'Bulk create retry requires fresh human approval. No additional records have been created.',
+  reused: 'Bulk create already requires human approval',
+} as const;
+
+/** Why a proposal ended. What was noted when it was queued says nothing about that. */
+function endedReason(error: string | null): string | null {
+  return !error || error.startsWith('Approval policy changed') || (Object.values(BULK_CREATE_QUEUE_NOTES) as string[]).includes(error)
+    ? null : error;
+}
+
 /** One reviewed parent action owns a batch. Child record receipts remain
  * independently idempotent. A terminal partial failure is retained and an
  * exact resubmission creates a linked, newly reviewed retry attempt. */
@@ -952,26 +975,25 @@ export async function claimModuleBulkCreateAgentAction(params: {
         sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
         sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
       );
-    const [existing] = await tx.select().from(agentActions).where(and(
+    const rows = await tx.select().from(agentActions).where(and(
       eq(agentActions.org_id, params.orgId),
       eq(agentActions.action, MODULE_RECORD_BULK_CREATE_ACTION),
       actorScope,
       inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
       idempotencyMatch,
-    )).orderBy(desc(agentActions.created_at)).limit(1);
+    )).orderBy(desc(agentActions.created_at));
+    // An agent employee's own call hears how its same batch ended, also when other content was refused under the key since.
+    // Other content that waits or was approved under the key is a conflict; with neither, this is a new proposal.
+    const ownCall = Boolean(params.agentEmployeeId) && params.values.source === 'mcp' && !params.values.plan_id;
+    const sameBatch = (row: (typeof rows)[number]) => storedBulkCreateInputDigest(row.params) === inputDigest;
+    const existing = ownCall
+      ? rows.find((row) => (row.approval_status === 'pending' || row.approval_status === 'approved') && !sameBatch(row)) ?? rows.find(sameBatch)
+      : rows[0];
     if (existing) {
       const existingParams = existing.params && typeof existing.params === 'object'
         ? existing.params as Record<string, unknown>
         : {};
-      const existingInputDigest = typeof existingParams.input_digest === 'string'
-        ? existingParams.input_digest
-        : moduleBulkCreateInputDigest(
-          normalizeAgentModuleBulkCreateParams(
-            MODULE_RECORD_BULK_CREATE_ACTION,
-            existingParams,
-          ) as ModuleRecordBulkCreateParams,
-        );
-      if (existingInputDigest !== inputDigest) {
+      if (!sameBatch(existing)) {
         throw new Error('Idempotency key was already used for a different batch of app records');
       }
       const partialResult = existing.result && typeof existing.result === 'object'
@@ -1089,29 +1111,26 @@ export async function claimModuleTaskLinkAgentAction(params: {
         eq(agentActions.user_id, params.userId),
         sql`${agentActions.agent_employee_id} IS NULL`,
       );
-    const [existing] = await tx
+    const rows = await tx
       .select()
       .from(agentActions)
       .where(and(
         eq(agentActions.org_id, params.orgId),
         eq(agentActions.action, params.action),
         actorScope,
-        inArray(agentActions.approval_status, ['pending', 'approved']),
+        inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
         or(
           sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
           sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
         ),
       ))
-      .orderBy(desc(agentActions.created_at))
-      .limit(1);
+      .orderBy(desc(agentActions.created_at));
+    // An agent employee's own call hears how the same proposal ended; other content under the key is a new one.
+    const existing = rows.find((row) => row.approval_status === 'pending' || row.approval_status === 'approved')
+      ?? (params.agentEmployeeId && params.values.source === 'mcp'
+        ? rows.find((row) => row.plan_id === null && storedTaskLinkInputDigest(row.params) === inputDigest) : undefined);
     if (existing) {
-      const existingParams = existing.params && typeof existing.params === 'object'
-        ? existing.params as Record<string, unknown>
-        : {};
-      const existingInputDigest = typeof existingParams.input_digest === 'string'
-        ? existingParams.input_digest
-        : moduleTaskLinkInputDigest(existingParams);
-      if (existingInputDigest !== inputDigest) {
+      if (storedTaskLinkInputDigest(existing.params) !== inputDigest) {
         throw new Error('Idempotency key was already used for a different task link change');
       }
       return { action: existing, reused: true };
@@ -1377,6 +1396,7 @@ async function employeeTaskWriteScopeError(
   params: Record<string, any>,
   orgId: string,
   agentEmployeeId: string | null,
+  userId: string,
 ): Promise<string | null> {
   if (!agentEmployeeId || !EMPLOYEE_TASK_WRITE_ACTIONS.has(action)) return null;
 
@@ -1392,31 +1412,25 @@ async function employeeTaskWriteScopeError(
     const requestedProjectId = typeof params.resolved_project_id === 'string'
       ? params.resolved_project_id.trim()
       : '';
-    const projectName = typeof params.project_name === 'string' ? params.project_name : '';
-    const projectQuery = requestedProjectId
-      ? db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, orgId),
-          eq(projects.id, requestedProjectId),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1)
-      : db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, orgId),
-          ilike(projects.name, `%${projectName}%`),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1);
-    const [project] = await projectQuery;
+    if (!requestedProjectId) {
+      const { project } = await projectForTask(orgId, {
+        id: params.project_id, name: params.project_name, limit: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
+      });
+      // Pinned, so the write uses the project checked.
+      if (project) params.resolved_project_id = project.id;
+      return project ? null : PLAN_TASK_NEEDS_PROJECT;
+    }
+    const [project] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(
+        eq(projects.org_id, orgId),
+        eq(projects.id, requestedProjectId),
+        eq(projects.is_archived, false),
+        eq(projects.is_deleted, false),
+      ))
+      .limit(1);
     if (!project || !employeeProjectAccessAllows(access, project.id)) return 'Project not found';
-    // Pin name-based resolution so the write uses the exact project checked.
     params.resolved_project_id = project.id;
     return null;
   }
@@ -1568,6 +1582,7 @@ export async function preflightPlanActionInput(
     params,
     orgId,
     agentEmployeeId ?? null,
+    userId,
   );
   if (taskScopeError) throw new Error(taskScopeError);
   // Keep the plan's request key based on the step input. The direct
@@ -1599,6 +1614,9 @@ export async function preflightPlanActionInput(
     // stale. Replay rechecks live installation and actor authority without
     // attempting to validate the already-applied optimistic revision again.
     await db.transaction((tx) => requireModuleInstallationWriteAccessWithExecutor(tx, actor, identifier));
+  } else if (action === APP_REMINDER_ACTION) {
+    // A step that was approved has saved its reminder: read again, it is not a second one.
+    params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId, replay: options?.replay });
   } else {
     params = await preflightAgentModuleAction(
       action,
@@ -1731,6 +1749,7 @@ export async function executeAction(
       params,
       orgId,
       agentEmployeeId,
+      userId,
     );
     if (taskScopeError) return { success: false, result: null, error: taskScopeError };
     const requesterTaskError = await requesterTaskWriteScopeError(action, params, orgId, userId, agentEmployeeId);
@@ -1904,7 +1923,7 @@ export async function executeAction(
           actionParams: params,
           orgId,
           actorUserId: documentActorUserId,
-          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : {}),
+          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : { forUserId: userId }),
         });
         return { success: true, result };
       }
@@ -2116,6 +2135,12 @@ export async function executeAction(
           }
         }
 
+        // A link to a message stays only if the person can open it, or if it is the message this was asked in.
+        const cited = typeof params.source_message_id === 'string' ? params.source_message_id.trim() : '';
+        const [askedIn] = cited ? await db.select({ message_id: agentActions.message_id }).from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1) : [];
+        const linkKept = cited !== '' && (askedIn?.message_id === cited || (await loadMessagesForReader([cited], userId, orgId)).has(cited));
+
         const bundle = recovered
           ? summarizeCreatedTaskBundle({ ...recovered, reused: true }, project.prefix)
           : await createTaskBundle({
@@ -2131,7 +2156,7 @@ export async function executeAction(
             dueDate: params.due_date ?? null,
             startDate: params.start_date ?? null,
             estimation: params.estimation ?? null,
-            sourceMessageId: params.source_message_id || null,
+            sourceMessageId: linkKept ? cited : null,
             actionId,
             actingAgentEmployeeId: agentEmployeeId,
             subtasks: Array.isArray(params.subtasks) ? params.subtasks : null,
@@ -2629,7 +2654,7 @@ export async function executeAction(
         }
         const space = resolvedSpace.space;
 
-        const [msg] = await db
+        const [msg] = await db.transaction(async (tx) => !(await holdSeat(tx, space.id, userId)) ? [] : tx
           .insert(messages)
           .values({
             org_id: orgId,
@@ -2637,7 +2662,8 @@ export async function executeAction(
             user_id: userId,
             content: params.content,
           })
-          .returning();
+          .returning());
+        if (!msg) return { success: false, result: null, error: `Space ${space.id} was not found or is archived.` };
 
         await db
           .update(agentActions)
@@ -2678,14 +2704,17 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
-        const [proposal] = await db.select({ source: agentActions.source }).from(agentActions)
+        const [proposal] = await db.select({ source: agentActions.source, before_state: agentActions.before_state }).from(agentActions)
           .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1);
+        if (proposedForAnotherSpace(proposal?.before_state, params.resolved_space_id)) {
+          return { success: false, result: null, error: `Another space is called "${params.space_name}" now. Ask for this again.` };
+        }
         const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId, source: proposal?.source }, (params.content as string) || (params.title as string) || '');
         if (isKnowledgePageTooLong(text)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
           .select()
           .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), params.resolved_space_id ? eq(spaces.id, params.resolved_space_id) : ilike(spaces.name, `%${params.space_name}%`)))
+          .where(and(eq(spaces.org_id, orgId), eq(spaces.id, String(params.resolved_space_id ?? ''))))
           .limit(1);
         if (!space) return { success: false, result: null, error: `Space "${params.space_name}" not found` };
 
@@ -3255,6 +3284,10 @@ export async function executeAction(
         };
       }
 
+      case APP_REMINDER_ACTION: {
+        return await saveApprovedAppReminder(actionId, params, orgId, options?.approvedByUserId);
+      }
+
       case 'link_decision_to_tasks': {
         // Block 2.6 — create cross-reference edges decision→task.
         const decisionId = typeof params.decision_id === 'string' ? params.decision_id : '';
@@ -3452,7 +3485,7 @@ export async function executeAction(
           };
         }
 
-        const [msg] = await db
+        const [msg] = await db.transaction(async (tx) => !(await holdSeat(tx, parent.space_id, userId)) ? [] : tx
           .insert(messages)
           .values({
             org_id: orgId,
@@ -3461,7 +3494,8 @@ export async function executeAction(
             content,
             parent_id: rootId,
           })
-          .returning();
+          .returning());
+        if (!msg) return { success: false, result: null, error: 'Parent message not found in this org' };
 
         await db
           .update(agentActions)
@@ -3883,6 +3917,9 @@ async function executeActionDirectLocked(
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
   if (humanPrincipal) params = { ...params, [HUMAN_MCP_PRINCIPAL_KEY]: humanPrincipal };
+  // Whoever calls, and with whatever words: stored without the sentence of the
+  // card and the app's name, its approval could never be carried out.
+  if (action === APP_REMINDER_ACTION) params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
 
   const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, options?.agentEmployeeId);
   if (referenceError) throw new Error(referenceError);
@@ -3892,9 +3929,12 @@ async function executeActionDirectLocked(
     params,
     orgId,
     options?.agentEmployeeId ?? null,
+    userId,
   );
   if (taskScopeError) throw new Error(taskScopeError);
   await prepareCreateTaskRecordLink(action, params, orgId, userId, options?.agentEmployeeId);
+  // A plan shows its steps in words only, so nobody could see which project was found.
+  if (options?.source === 'plan' && action === 'create_task' && !params.resolved_project_id) throw new Error(PLAN_TASK_NEEDS_PROJECT);
 
   let effectiveApprovalTier = approvalTier;
   let effectiveMcpConnectionId = options?.mcpConnectionId;
@@ -3938,7 +3978,8 @@ async function executeActionDirectLocked(
   // whoever calls and whatever they decided: it is stored as a full-review
   // card for its requester and nothing is published (always-ask,
   // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
-  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
+  // The same for a reminder of an app, which only an owner or admin decides.
+  if (action === NOTE_TO_WIKI_ACTION || action === APP_REMINDER_ACTION) requiresFreshApproval = true;
   // An agent's comment that a guest would read waits for a person, as its edit
   // there does (document-edit-landing.ts, rule 4a). publishAgentComment asks again.
   if (pendingComment && await guestCanOpenDocument(orgId, pendingComment.documentId)) requiresFreshApproval = true;
@@ -4014,6 +4055,13 @@ async function executeActionDirectLocked(
       const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
       if (!inserted) throw new Error('Failed to create action log');
       if (comment) await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      return inserted;
+    });
+  } else if (action === APP_REMINDER_ACTION) {
+    actionRecord = await db.transaction(async (tx) => {
+      await holdReminderApp(tx, String(params.module_id), { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
+      const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
+      if (!inserted) throw new Error('Failed to create action log');
       return inserted;
     });
   } else {
@@ -4093,10 +4141,8 @@ async function executeActionDirectLocked(
   }
   if (isModuleRecordBulkCreateAction(action) && actionRecord.approval_status === 'pending') {
     const error = reusedModuleBulkCreateAction
-      ? actionRecord.error ?? 'Bulk create already requires human approval'
-      : retryModuleBulkCreateAction
-        ? 'Bulk create retry requires fresh human approval. No additional records have been created.'
-        : 'Bulk create requires full human approval. No records have been created.';
+      ? actionRecord.error ?? BULK_CREATE_QUEUE_NOTES.reused
+      : retryModuleBulkCreateAction ? BULK_CREATE_QUEUE_NOTES.retry : BULK_CREATE_QUEUE_NOTES.first;
     if (!reusedModuleBulkCreateAction) {
       await db.update(agentActions).set({ error }).where(and(
         eq(agentActions.id, actionRecord.id), eq(agentActions.org_id, orgId),
@@ -4230,6 +4276,9 @@ async function executeActionDirectLocked(
       ...(actionRecord.error ? { error: actionRecord.error } : {}),
     };
   }
+  if (reusedModuleTaskLinkAction && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')) {
+    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status).error };
+  }
   if (
     reusedModuleBulkCreateAction
     && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')
@@ -4238,7 +4287,9 @@ async function executeActionDirectLocked(
       actionId: actionRecord.id,
       success: false,
       result: actionRecord.result,
-      error: actionRecord.error ?? `Bulk create was ${actionRecord.approval_status}`,
+      error: options?.agentEmployeeId
+        ? endedProposal(actionRecord.id, actionRecord.approval_status).error
+        : endedReason(actionRecord.error) ?? `Bulk create was ${actionRecord.approval_status}`,
     };
   }
 

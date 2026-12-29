@@ -43,8 +43,7 @@ const promptHash = createHash('sha256').update(CLASSIFICATION_PROMPT).digest('he
 const { explicitObservationIgnoreReason } = await import('../../src/lib/chat-observation.js');
 const { isBoundedRequestCandidate } = await import('../../src/workers/handlers/observe-chat-message.js');
 const { parseModelJsonObject } = await import('../../src/lib/model-json.js');
-const { DEFAULT_DEFTY_OPENAI_MODEL: main } = await import('@deft/shared');
-const sorting = 'gpt-6-luna';
+const { DEFAULT_DEFTY_OPENAI_MODEL: main, DEFAULT_SMALL_OPENAI_MODEL: sorting } = await import('@deft/shared');
 type Sample = {
   text: string;
   request?: string;

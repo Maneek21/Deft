@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { beforeMessageInsert } from './fixtures/before-message-insert.js';
 import { messages } from '@deft/db/schema';
 import { applyMessageEvent, type EventMessage } from '../../web/src/lib/chat-message-events.js';
 import { closeDb, db } from '../src/lib/db.js';
@@ -441,11 +441,7 @@ test('an earlier try that is taken up again after the question was given out aga
 test('a second try of a failed answer is not posted while or after another answer is', async () => {
   const eventId = await acceptQuestion();
   const send = () => sendReply({ event_id: eventId, idempotency_key: `pear-${eventId}`, content: 'Pear', adapter_mode: 'autonomous_platform' });
-  const execute = db.execute.bind(db);
-  const stub = mock.method(db, 'execute', ((query: any) => {
-    if (/insert into messages/i.test(new PgDialect().sqlToQuery(query).sql)) throw new Error('test write refused');
-    return execute(query);
-  }) as typeof db.execute);
+  const stub = beforeMessageInsert(db, () => { throw new Error('test write refused'); });
   try { assert.equal((await send()).ok, false); } finally { stub.mock.restore(); }
   await heard(0); // its program connects again
 
@@ -517,11 +513,7 @@ test('an autonomous write that fails before posting refunds and shows the failur
   const eventId = await acceptQuestion();
   const used = async () => (await db.execute(sql`SELECT daily_action_count FROM agent_employees WHERE id = ${employeeId}`)).rows[0]!.daily_action_count;
   const before = await used();
-  const execute = db.execute.bind(db);
-  const stub = mock.method(db, 'execute', ((query: any) => {
-    if (/insert into messages/i.test(new PgDialect().sqlToQuery(query).sql)) throw new Error('test write refused');
-    return execute(query);
-  }) as typeof db.execute);
+  const stub = beforeMessageInsert(db, () => { throw new Error('test write refused'); });
   try {
     const response = await app.request('/channel/reply', {
       method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },

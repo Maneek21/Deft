@@ -155,11 +155,12 @@ for (const width of [1280,390]) {
           ? new Promise(resolve => window.__r2Pending.push(resolve)) : undefined;
       });
       await page.getByRole('button',{name:'Save message',exact:true}).click(); await replaceEdit(page,box,'Cedar corrected revision'); await page.getByRole('button',{name:'Save message',exact:true}).click();
-      await page.waitForFunction(() => window.__r2Pending.length > 0);
-      const count = await page.evaluate(() => window.__r2Pending.length);
-      await page.evaluate(() => window.__r2Pending.at(-1)({status:200,body:{id:'m2'}}));
+      await page.waitForFunction(() => window.__r2Pending.length === 1);
+      await page.evaluate(error => window.__r2Pending[0]({status:400,body:{error,code:'MESSAGE_TOO_LONG'}}), TOO_LONG);
+      // The second save waited for that answer.
+      await page.waitForFunction(() => window.__r2Pending.length === 2);
+      await page.evaluate(() => window.__r2Pending[1]({status:200,body:{id:'m2'}}));
       await box.waitFor({state:'detached'}); box = await beginEdit(page);
-      if (count > 1) await page.evaluate(error => window.__r2Pending[0]({status:400,body:{error,code:'MESSAGE_TOO_LONG'}}), TOO_LONG);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.getByRole('alert').count(),0,'a response for a closed edit must not appear in a newly opened edit');
     } finally {await page.close();}

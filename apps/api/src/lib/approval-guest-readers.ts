@@ -26,13 +26,13 @@ export async function activeGuests(orgId: string): Promise<Map<string, string>> 
 }
 
 /** The keys of the places at least one active guest can read. */
-export async function placesGuestsRead(orgId: string, places: readonly PostingPlace[]): Promise<Set<string>> {
+export async function placesGuestsRead(orgId: string, places: readonly PostingPlace[], reader: Pick<typeof db, 'execute'> = db): Promise<Set<string>> {
   type Other = Exclude<PostingPlace['kind'], 'task'>;
   const idsOf = (kind: Other) => [...new Set(places.filter((place) => place.kind === kind).map((place) => place.id))];
   const read = async (kind: Other, table: SQL, sees: SQL) => {
     const ids = idsOf(kind);
     if (ids.length === 0) return [];
-    const found = await db.execute<{ id: string }>(sql`SELECT place.id FROM ${table} place
+    const found = await reader.execute<{ id: string }>(sql`SELECT place.id FROM ${table} place
       WHERE place.org_id = ${orgId} AND place.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
         AND EXISTS (SELECT 1 FROM ${orgMembers} guest WHERE ${activeGuest(orgId)} AND ${sees})`);
     return found.rows.map((row) => placeKey({ kind, id: row.id }));
@@ -41,7 +41,7 @@ export async function placesGuestsRead(orgId: string, places: readonly PostingPl
   const readTasks = async () => {
     const asked = new Map(places.flatMap((place) => place.kind === 'task' ? [[placeKey(place), place]] : []));
     if (asked.size === 0) return [];
-    const found = await db.execute<{ key: string }>(sql`SELECT asked.key FROM (VALUES ${sql.join([...asked].map(([key, task]) =>
+    const found = await reader.execute<{ key: string }>(sql`SELECT asked.key FROM (VALUES ${sql.join([...asked].map(([key, task]) =>
       sql`(${key}::text, ${task.id}::text, ${task.assignee !== undefined}::boolean, ${task.assignee ?? null}::text)`), sql`, `)}) asked(key, id, changes, assignee)
       JOIN ${tasks} place ON place.id = asked.id AND place.org_id = ${orgId}
       WHERE EXISTS (SELECT 1 FROM ${orgMembers} guest WHERE ${activeGuest(orgId)} AND ${visibleTaskSql(guest, {

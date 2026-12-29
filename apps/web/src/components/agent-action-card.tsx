@@ -1107,7 +1107,7 @@ export function AgentActionCard({
       {showDetails && (
         <div id={detailsId} className="grid min-w-0 gap-1.5 break-words border-t pt-2.5 text-[12px] leading-4 [overflow-wrap:anywhere]"
           style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
-          <p>{isAppRunAction ? presentation.sourceLabel : `Proposed by ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
+          <p>{isAppRunAction ? presentation.sourceLabel : `Proposed by ${agent}`}{action.requested_by_name && action.asked !== false && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
           {namesDeftTasks(action) && typeof action.params.requested_by_agent === 'string' && <p>Requested by agent {action.params.requested_by_agent}</p>}
           {taskIds.map(({ key, id }) => <p key={id}>{key.startsWith('parent_') ? 'Parent task' : key.startsWith('target_') ? 'Other task' : 'Task'} ID: {id}</p>)}
           {content.codes.map(({ label, id }) => <p key={`${label}:${id}`}>{label}: {id}</p>)}

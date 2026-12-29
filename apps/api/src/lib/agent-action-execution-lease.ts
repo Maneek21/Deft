@@ -44,6 +44,7 @@ import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   bulkCreateHistoryParamsForRow,
   hasHumanMcpBulkProvenance,
@@ -632,7 +633,10 @@ export async function recoverInterruptedApproval(
   if (!token) return { kind: 'raced' };
   // DFX3: an interrupted approval whose requester has since lost a room it
   // came from (or its plan's room) is settled as failed, never run again.
-  const next = receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
+  // So is a step of a plan whose maker may not give the agent work any longer.
+  const stillGiven = !row.plan_id || !row.agent_employee_id
+    || await personMayGiveAgentWork(row.org_id, row.user_id, row.agent_employee_id);
+  const next = stillGiven && receipt === 'legacy' && isReexecutableAfterInterruption(row.action)
     ? await takeOverWhileRoomsKept(row, token)
     : 'room_lost';
   if (next !== 'room_lost') {
@@ -750,7 +754,7 @@ export async function recoverInterruptedApprovals(options: {
           .from(agentActions)
           .where(and(eq(agentActions.id, candidate.id), eq(agentActions.org_id, candidate.org_id)))
           .limit(1);
-        if (!row) return false;
+        if (!row) return { recovered: false, tell: null };
         const resolverOwned = options.isResolverAction(row.action);
         const recovery = await recoverInterruptedApproval(
           row,
@@ -758,10 +762,10 @@ export async function recoverInterruptedApprovals(options: {
           resolverOwned ? 'resolver' : 'legacy',
           lease,
         );
-        if (recovery.kind === 'settled_failed' && resolverOwned) {
-          await options.onResolverRecovered?.(row.id, row.approved_by_user_id ?? row.user_id);
-        }
-        return recovery.kind === 'settled_failed' || recovery.kind === 'reexecuted';
+        return {
+          recovered: recovery.kind === 'settled_failed' || recovery.kind === 'reexecuted',
+          tell: recovery.kind === 'settled_failed' && resolverOwned ? { id: row.id, actorUserId: row.approved_by_user_id ?? row.user_id } : null,
+        };
       });
       if (!held.acquired && held.reason === 'pool_busy') {
         // Every advisory connection is busy: try again on the next run.
@@ -769,7 +773,11 @@ export async function recoverInterruptedApprovals(options: {
         break;
       }
       if (!held.acquired) result.live += 1;
-      else if (held.value) result.recovered += 1;
+      else {
+        if (held.value.recovered) result.recovered += 1;
+        // The lease is free by now: telling the agent can take a while, and nobody has to wait for it.
+        if (held.value.tell) await options.onResolverRecovered?.(held.value.tell.id, held.value.tell.actorUserId);
+      }
     } catch (err) {
       console.warn('[agent-approval] interrupted approval recovery failed');
     }

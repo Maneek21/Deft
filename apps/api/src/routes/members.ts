@@ -106,8 +106,8 @@ const offboardingPayloadSchema = z.object({
  * Puts a person in every default space of the workspace, unless they are a
  * guest: a guest sees only the spaces someone adds them to. Returns the ones
  * they were not in yet. Called once the role is committed, never while its
- * transaction holds the person's row: posting a message locks the space first
- * and the person second, and the two would deadlock.
+ * transaction holds the person's row: whoever posts as them would wait for all
+ * of these spaces.
  */
 async function joinDefaultSpaces(orgId: string, userId: string): Promise<string[]> {
   return db.transaction(async (tx) => {
@@ -624,6 +624,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     linksOn,
     generalRoom,
     stopsLeading,
+    projectsWithoutLead,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -754,11 +755,17 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     fileLinksEnabled(db, orgId),
     generalRoomOf(db, orgId, memberId),
     // Led by name or by their role in it, as endLeadsInTx ends them.
-    db.select({ name: teams.name, count: sql<number>`count(*) OVER ()::int` })
+    db.select({ name: sql<string>`${teams.name} || CASE WHEN ${teams.is_archived} THEN ' (archived)' ELSE '' END`, count: sql<number>`count(*) OVER ()::int` })
       .from(teams)
       .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, memberId), eq(teamMembers.role, 'lead')))
-      .where(and(eq(teams.org_id, orgId), eq(teams.is_archived, false), or(eq(teams.lead_user_id, memberId), isNotNull(teamMembers.id))))
-      .orderBy(nameOrderSql(teams.name), teams.id)
+      .where(and(eq(teams.org_id, orgId), or(eq(teams.lead_user_id, memberId), isNotNull(teamMembers.id))))
+      .orderBy(teams.is_archived, nameOrderSql(teams.name), teams.id)
+      .limit(3),
+    // One in the trash counts for as long as it can come back.
+    db.select({ name: sql<string>`${projects.name} || CASE WHEN ${projects.is_deleted} THEN ' (in the trash)' ELSE '' END`, count: sql<number>`count(*) OVER ()::int` })
+      .from(projects)
+      .where(and(eq(projects.org_id, orgId), eq(projects.lead_id, memberId), or(eq(projects.is_deleted, false), sql`${projects.deleted_at} > now() - interval '7 days'`)))
+      .orderBy(projects.is_deleted, nameOrderSql(projects.name), projects.id)
       .limit(3),
   ]);
   const hiddenSpaces: Record<string, number> = {};
@@ -772,9 +779,10 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     // or doc is out of the trash, or no longer blocked, and whether links are on for the workspace now.
     links_outside: { kept: linksThatStay.filter((link) => link.ready).length, waiting: linksThatStay.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
-    // For a change to guest, not for a removal: the room they leave with their role, and the teams they stop leading.
+    // For a change to guest, not for a removal: the room they leave with their role, and what they stop leading.
     leaves_as_guest: generalRoom?.name ?? null,
     stops_leading_teams: { names: stopsLeading.map((team) => team.name), count: Number(stopsLeading[0]?.count ?? 0) },
+    stops_leading_projects: { names: projectsWithoutLead.map((project) => project.name), count: Number(projectsWithoutLead[0]?.count ?? 0) },
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,
@@ -2016,12 +2024,13 @@ memberRoutes.delete('/invites/:id', async (c) => {
         .where(and(eq(invites.org_id, currentUser.org_id), eq(invites.id, inviteId)))
         .for('update');
       if (!invite) return { failure: 'NOT_FOUND' as const };
-      // A very old invitation has no address, so the list does not say its person is in: it can be taken off.
-      if (invite.accepted_at || (invite.email && isIn(locked))) return { failure: 'INVITE_ACCEPTED' as const };
+      if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
       if (locked?.membership) {
         const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId });
         if (refusal) return { failure: 'GUARD' as const, error: refusal };
       }
+      // A very old invitation has no address, so the list does not say its person is in: it can be taken off.
+      if (invite.email && isIn(locked)) return { failure: 'IS_IN' as const };
 
       const revokedSessionIds: string[] = [];
       const closedActions: string[] = [];
@@ -2047,7 +2056,10 @@ memberRoutes.delete('/invites/:id', async (c) => {
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
       if (result.failure === 'GUARD') return c.json({ error: result.error, code: 'FORBIDDEN' }, 403);
-      return c.json({ error: 'Accepted invites cannot be revoked here', code: 'INVITE_ACCEPTED' }, 409);
+      return c.json({
+        error: result.failure === 'IS_IN' ? 'This person is in the workspace already. To take them out, open them in People and remove them.' : 'Accepted invites cannot be revoked here',
+        code: 'INVITE_ACCEPTED',
+      }, 409);
     }
     if (result.deactivatedUserId) {
       await afterWorkspaceAccessEnded(

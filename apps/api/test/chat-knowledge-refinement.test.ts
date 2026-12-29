@@ -52,7 +52,7 @@ function batchHarness(
     '../../lib/db.js': { db: { select: () => query } },
     '../../lib/defty-capture.js': { queueDeftyKnowledgeCapture: async (capture: any) => {
       captures.push(capture); return { queued: true };
-    } },
+    }, messagesKeptAlready: async () => new Set<string>(), isKnowledgeUpdateRequest: () => false },
     '../../lib/org-ai-config.js': {
       hasAnyAIProvider: async () => Boolean(modelResult), getOrgAIConfig: async () => ({}),
     },

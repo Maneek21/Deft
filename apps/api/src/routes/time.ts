@@ -2,10 +2,9 @@
 import { Hono, type Context } from 'hono';
 import { boundedTextIdSchema } from '../lib/input-text.js';
 import { NativeCreateError, nativeCreateKey } from '../lib/native-create.js';
-import { TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
+import { csvFileResponse, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { exportTimeCsv } from '../lib/task-time-export.js';
 import { changeTime, deleteTime, logTime, taskTime, TimeError, timeEntrySchema, timeFilters, timeQuerySchema, timeReport } from '../lib/task-time.js';
-import { contentDispositionAttachment } from '../lib/impex-image.js';
 
 export const timeRoutes = new Hono();
 
@@ -57,15 +56,7 @@ timeRoutes.get('/filters', async (c) => {
 timeRoutes.get('/export', async (c) => {
   try {
     const file = await exportTimeCsv(asked(c), c.get('user'), c.req.raw.signal);
-    return new Response(file.body, {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Length': String(file.size),
-        'Content-Disposition': contentDispositionAttachment(file.name, '.csv'),
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    return csvFileResponse(file);
   } catch (error) {
     // The tab was closed or the request was stopped: no failure, and nobody reads this.
     const { signal } = c.req.raw;

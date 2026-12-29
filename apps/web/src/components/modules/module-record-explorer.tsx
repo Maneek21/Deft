@@ -31,9 +31,10 @@ import {
   type ResourceRef,
 } from '@/lib/modules';
 import type { ModuleAppRunOutcome } from '@/lib/app-actions';
-import { moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
+import { MODULE_RELATIVE_DATE_CHOICES, moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
+import { wallTimePartsInUserTimezone } from '@/lib/time';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
 import { ModuleAppRunOutcomeBadge } from './module-app-run-outcome';
 import { useModuleAppRunOutcomes } from '@/hooks/use-app-actions';
@@ -287,7 +288,7 @@ function FilterPanel({
   const field = fields.find((candidate) => candidate.key === selectedField) ?? fields[0] ?? null;
   const values = field?.type === 'boolean'
     ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
-    : field?.type === 'single_select' ? field.options : [];
+    : field?.type === 'single_select' ? field.options : field?.type === 'date' ? MODULE_RELATIVE_DATE_CHOICES : [];
 
   return (
     <div
@@ -721,7 +722,7 @@ function ViewFallback({ message, children }: { message: string; children: React.
   );
 }
 
-function ViewIcon({ type }: { type: ModuleView['type'] }) {
+export function ViewIcon({ type }: { type: ModuleView['type'] }) {
   if (type === 'board') return <Columns3 size={13} />;
   if (type === 'timeline') return <CalendarRange size={13} />;
   return <Table2 size={13} />;
@@ -734,15 +735,18 @@ function parseDateValue(value: unknown): Date | null {
     const local = new Date(year, month - 1, day);
     return Number.isFinite(local.getTime()) ? local : null;
   }
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed : null;
+  if (!Number.isFinite(new Date(value).getTime())) return null;
+  // On the day and at the hour that the record page shows, which are those of the person's own zone.
+  const { date, time } = wallTimePartsInUserTimezone(new Date(value));
+  return new Date(`${date}T${time}`);
 }
 
 function formatCompactDate(value: Date): string {
   return value.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function groupColor(value: string): string {
+/** The dot of a board column; the starter preview uses it too. */
+export function groupColor(value: string): string {
   if (!value) return 'var(--outline-variant)';
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;

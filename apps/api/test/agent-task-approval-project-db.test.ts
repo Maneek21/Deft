@@ -181,15 +181,16 @@ for (const state of ['archived', 'deleted'] as const) {
   });
 }
 
-test('a proposal pins a unique partial name and refuses an ambiguous one', options, async () => {
+test('a part of a name is not taken for the project, however many projects have it', options, async () => {
   await setProjectState('active');
-  const unique = await propose({ title: randomUUID(), project_name: 'Plus' });
-  assert.ok((await approve(unique)).result?.task_id);
-  const ambiguous = await propose({ title: randomUUID(), project_name: 'Delt' });
-  await setProjectState('archived');
-  const beforeApproval = await snapshot();
-  assert.match((await approve(ambiguous)).error ?? '', /new proposal/i);
-  assert.deepEqual(await snapshot(), beforeApproval);
+  for (const project_name of ['Plus', 'Delt']) {
+    const proposal = await propose({ title: randomUUID(), project_name });
+    await setProjectState('archived');
+    const beforeApproval = await snapshot();
+    assert.match((await approve(proposal)).error ?? '', /new proposal/i, project_name);
+    assert.deepEqual(await snapshot(), beforeApproval);
+    await setProjectState('active');
+  }
 });
 
 async function renameProjects(original: string, other: string) {
@@ -211,24 +212,32 @@ test('a plan replay keeps the original step input while its approval stays pinne
   assert.ok((await approve(pending)).result?.identifier.startsWith(f.prefix + '-'));
 });
 
-for (const partial of [false, true]) {
-  test(partial ? 'a new exact match cannot replace a unique partial target' : 'a rename cannot redirect approval to a partial match', options, async () => {
-    await setProjectState('active');
-    await renameProjects(partial ? 'Plum West' : 'Plum', partial ? 'East' : 'Plum East');
-    const params = { title: randomUUID(), project_name: 'Plum' };
-    const legacy = await f.insertAction({ action: 'create_task', params, status: 'pending', executed: false });
-    const pending = await propose({ ...params });
-    await renameProjects(partial ? 'Plum West' : 'Orchard', partial ? 'Plum' : 'Plum East');
-    await setProjectState('archived');
-    const beforeApproval = await snapshot();
-    assert.equal((await approve(pending)).error, 'Project not found');
-    assert.match((await approve(legacy)).error ?? '', /new proposal/i);
-    assert.deepEqual(await snapshot(), beforeApproval);
-    await setProjectState('active');
-    const result = (await approve(pending)).result;
-    assert.ok(result?.identifier.startsWith(f.prefix + '-'));
-  });
-}
+test('a rename cannot redirect approval to a partial match', options, async () => {
+  await setProjectState('active');
+  await renameProjects('Plum', 'Plum East');
+  const params = { title: randomUUID(), project_name: 'Plum' };
+  const legacy = await f.insertAction({ action: 'create_task', params, status: 'pending', executed: false });
+  const pending = await propose({ ...params });
+  await renameProjects('Orchard', 'Plum East');
+  await setProjectState('archived');
+  const beforeApproval = await snapshot();
+  assert.equal((await approve(pending)).error, 'Project not found');
+  assert.match((await approve(legacy)).error ?? '', /new proposal/i);
+  assert.deepEqual(await snapshot(), beforeApproval);
+  await setProjectState('active');
+  const result = (await approve(pending)).result;
+  assert.ok(result?.identifier.startsWith(f.prefix + '-'));
+});
+
+test('a proposal that named no project exactly goes nowhere when one of that name comes later', options, async () => {
+  await setProjectState('active');
+  await renameProjects('Plum West', 'East');
+  const pending = await propose({ title: randomUUID(), project_name: 'Plum' });
+  await renameProjects('Plum West', 'Plum');
+  const beforeApproval = await snapshot();
+  assert.match((await approve(pending)).error ?? '', /new proposal/i);
+  assert.deepEqual(await snapshot(), beforeApproval);
+});
 
 for (const duplicate of [false, true]) {
   test(duplicate ? 'a duplicate exact name cannot block committed recovery' : 'a renamed committed project keeps its own identifiers', options, async () => {

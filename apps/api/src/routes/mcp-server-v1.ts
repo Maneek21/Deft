@@ -836,6 +836,7 @@ function humanContext(c: Context, principal: McpHumanPrincipal): HumanToolContex
     ...identity,
     principal_kind: kind,
     profile: parseMcpToolProfile(c.req.query('profile')),
+    signal: c.req.raw.signal,
     // Private discovery needs the original, authenticated principal.
     private_tools: principal.role === 'guest' ? [] : privateMcpCatalog(principal),
   };

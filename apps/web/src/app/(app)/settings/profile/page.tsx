@@ -14,6 +14,7 @@ import { BrowserNotificationSettings } from '@/components/browser-notification-s
 import { EmailAddressField } from '@/components/confirm-email';
 import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { DO_NOT_DISTURB } from '@/hooks/use-own-status';
+import { withdrawToast } from '@/components/toast';
 import { TwoStepSettings } from '@/components/two-step-settings';
 import { SignIns } from '@/components/sign-ins';
 import { firstWholeCharacters } from '@/lib/whole-characters';
@@ -144,6 +145,7 @@ export default function ProfileSettingsPage() {
         const statusRes = await api.patch('/api/users/status', status);
         const statusBody = await statusRes.json().catch(() => ({}));
         if (!statusRes.ok) throw new Error(statusBody.error || 'Failed to save status');
+        withdrawToast('own-status');
       }
 
       await refreshUser();
@@ -158,6 +160,7 @@ export default function ProfileSettingsPage() {
   const handleDnd = async () => {
     const res = await api.patch('/api/users/dnd', { enabled: true });
     if (res.ok) {
+      withdrawToast('own-status');
       setStatusEmoji(DO_NOT_DISTURB.status_emoji ?? '');
       setStatusText(DO_NOT_DISTURB.status_text ?? '');
       await refreshUser();
@@ -168,6 +171,7 @@ export default function ProfileSettingsPage() {
   const handleClearStatus = async () => {
     const res = await api.delete('/api/users/status');
     if (res.ok) {
+      withdrawToast('own-status');
       setStatusEmoji('');
       setStatusText('');
       await refreshUser();

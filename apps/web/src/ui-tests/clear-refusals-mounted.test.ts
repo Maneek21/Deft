@@ -535,15 +535,16 @@ test('People: before somebody becomes a guest, it says which projects and teams 
   for (const [projects, projectCount, teams, teamCount, said] of [
     [['Apollo'], 1, [], 0, 'The project Apollo will have no lead.'],
     [['Apollo', 'Hermes'], 2, ['Press'], 1, 'The projects Apollo and Hermes will have no lead. They stop leading the team Press.'],
-    [['Apollo', 'Hermes', 'Juno', 'Mars'], 15, [], 0, 'The projects Apollo, Hermes, Juno, and 12 more will have no lead.'],
+    [['Apollo', 'Hermes', 'Juno'], 15, [], 0, 'The projects Apollo, Hermes, Juno, and 12 more will have no lead.'],
+    [['Apollo', 'Mars (in the trash)'], 2, ['Press (archived)'], 1, 'The projects Apollo and Mars (in the trash) will have no lead. They stop leading the team Press (archived).'],
     [[], 0, ['Press', 'Sales', 'Stage'], 4, 'They stop leading the teams Press, Sales, Stage, and 1 more.'],
   ].map((row) => [...row.slice(0, 4), `They see only the rooms they are in. ${row[4]}`]) as Array<[string[], number, string[], number, string]>) {
     const { tab } = await people(({ path: at }) => (at.endsWith('/offboarding-preview') ? {
       leaves_as_guest: null, personal_drive_with_documents: false, cannot_hold_drive_ids: [],
-      stops_leading_teams: { names: teams, count: teamCount },
+      stops_leading_teams: { names: teams, count: teamCount }, stops_leading_projects: { names: projects, count: projectCount },
       revoke_now: { agents: [], teams: [] },
-      needs_reassignment: { primary_open_tasks: [], led_projects: projects.map((name) => ({ id: name, name, prefix: 'X' })), led_teams: [] },
-      counts: { led_projects: projectCount, led_teams: 0 },
+      needs_reassignment: { primary_open_tasks: [], led_projects: [], led_teams: [] },
+      counts: { led_projects: 0, led_teams: 0 },
     } : undefined));
     await select(tab, 'Ines');
     await adminActions(tab).locator('xpath=..').getByRole('button', { name: 'Member', exact: true }).click();
@@ -611,4 +612,22 @@ test('Teams: a refused change is brought into view with the server’s sentence'
   await tab.getByTestId('team-member-remove-p29').click();
   await seen(tab, 'The last lead cannot leave.');
   await tab.close();
+});
+
+test('Teams: the line under the name says who leads it, every one of them', async () => {
+  const person = (id: string, name: string, role: string) => ({ id: `tm-${id}`, user_id: id, name, email: null, title: null, kind: 'human', role, avatar_url: null });
+  const team = { id: 't1', name: 'Press', handle: 'press', type: 'function', description: null, visibility: 'org', is_archived: false, member_count: 3, resource_count: 0, lead_user_id: null, current_user_role: null };
+  const ana = { id: 'p1', name: 'Ana', email: null, avatar_url: null };
+  for (const [lead, members, line] of [
+    [null, [person('p1', 'Ana', 'member')], '#press - Lead: No lead yet'],
+    [ana, [person('p1', 'Ana', 'lead'), person('p2', 'Ben', 'member')], '#press - Lead: Ana'],
+    [ana, [person('p2', 'Ben', 'lead'), person('p1', 'Ana', 'lead')], '#press - Leads: Ana, Ben'],
+    [null, [person('p1', 'Ana', 'member'), person('p2', 'Ben', 'lead')], '#press - Lead: Ben'],
+  ] as const) {
+    const shown = { ...team, lead_user_id: lead?.id ?? null };
+    const { tab } = await mount('settings/teams', 'admin', ({ path: at }) => at === '/api/teams' ? [shown]
+      : at === '/api/teams/t1' ? { team: shown, lead, members, resources: [], summary: { member_count: members.length, agent_count: 0 } } : undefined);
+    await tab.getByText(line, { exact: true }).waitFor();
+    await tab.close();
+  }
 });

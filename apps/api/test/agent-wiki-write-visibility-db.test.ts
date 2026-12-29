@@ -12,7 +12,9 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { closeDb, db } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
 import { executeAction } from '../src/lib/agent-actions.js';
+import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../src/lib/guest-org-memory.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
@@ -65,7 +67,7 @@ const notFound = (slug: string) => ({ result: { error: `Wiki page "${slug}" not 
 const outsiders: Array<{ name: string; userId: string; employeeId?: string }> = [
   { name: 'member B', userId: B },
   { name: 'custom agent', userId: B, employeeId: EMPLOYEE },
-  { name: 'autonomous agent', userId: '', employeeId: EMPLOYEE },
+  { name: 'agent at its own work', userId: SHADOW, employeeId: EMPLOYEE },
 ];
 
 async function tool(name: string, params: Record<string, unknown>, userId: string, employeeId?: string) {
@@ -242,6 +244,78 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     assert.equal(directMalformed.error, 'Invalid action target');
   });
 
+  test('a card for a Knowledge entry says its space exactly, or there is no card', async () => {
+    const [space] = (await db.execute(sql`SELECT name FROM spaces WHERE id = ${SHARED_SPACE}`)).rows as Array<{ name: string }>;
+    const propose = (space_name: string) => resolvePendingActionTargets(ORG, A, SHARED_SPACE, [
+      { action: 'add_knowledge', params: { space_name, title: `Entry ${run}`, content: 'x', type: 'note' } },
+    ]);
+    for (const said of [space!.name.toUpperCase(), `#${space!.name}`, ` ${space!.name} `]) assert.equal((await propose(said)).actions.length, 1, said);
+    const part = space!.name.slice(0, -1);
+    const similar = await propose(part);
+    assert.equal(similar.actions.length, 0);
+    assert.deepEqual(similar.warnings, [`Space "${part}" not found. Use its full name.`]);
+  });
+
+  test('a space whose own name starts with # is found, and told from one without it', async () => {
+    const made = async (name: string) => {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${id}, ${ORG}, ${name}, 'private', ${A})`);
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${id}, ${A})`);
+      return id;
+    };
+    const goesTo = async (space_name: string) => {
+      const target = await authorizeNativeActionTarget('add_knowledge', { space_name, title: `Entry ${run}`, content: 'x', type: 'note' }, ORG, A);
+      return 'error' in target ? target.error : target.params.resolved_space_id;
+    };
+    const signed = await made(`#growth ${run}`);
+    assert.equal(await goesTo(`#growth ${run}`), signed);
+    assert.equal(await goesTo(`growth ${run}`), signed);
+    const plain = await made(`growth ${run}`);
+    assert.equal(await goesTo(`#growth ${run}`), signed);
+    assert.equal(await goesTo(`Growth ${run}`), plain);
+  });
+
+  test('a Knowledge entry goes to the space it was proposed for, not to another one that has its name since', async () => {
+    const name = `launch ${run}`;
+    const made = async () => {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${id}, ${ORG}, ${name}, 'private', ${A})`);
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${id}, ${A})`);
+      return id;
+    };
+    const rename = (id: string, to: string) => db.execute(sql`UPDATE spaces SET name = ${to} WHERE id = ${id}`);
+    const card = async (title: string, forged: Record<string, unknown> = {}) => {
+      const params = { space_name: name, title, content: 'x', type: 'note', ...forged };
+      const [id, kept] = [randomUUID(), await wikiProposalTargetValues('add_knowledge', params, ORG, A)];
+      await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, before_state)
+        VALUES (${id}, ${ORG}, ${A}, 'native', 'add_knowledge', ${JSON.stringify(params)}::jsonb, 'quick', 'pending', ${kept.before_state ? JSON.stringify(kept.before_state) : null}::jsonb)`);
+      const target = async () => (await approvalReviewFacts({ id: A, org_id: ORG, role: 'owner' }, [id])).get(id)?.target;
+      return { target, yes: async () => executeAction(id, 'add_knowledge', params, ORG, A) };
+    };
+    const at = async (title: string) => rows<{ space_id: string }>(await db.execute(sql`SELECT space_id FROM wiki_pages WHERE org_id = ${ORG} AND title = ${title}`)).map((row) => row.space_id);
+
+    const first = await made();
+    const [stays, moves, forged] = [await card(`Stays ${run}`), await card(`Moves ${run}`), await card(`Forged ${run}`, { resolved_space_id: SHARED_SPACE, space_id: SHARED_SPACE })];
+    assert.deepEqual(await moves.target(), { kind: 'space', id: first, name });
+    assert.equal((await stays.yes()).success, true);
+    assert.deepEqual(await at(`Stays ${run}`), [first]);
+    assert.equal((await forged.yes()).success, true, 'ids of the caller say nothing');
+    assert.deepEqual(await at(`Forged ${run}`), [first]);
+
+    await rename(first, `launch old ${run}`);
+    assert.equal((await moves.yes()).error, `Space "${name}" not found`);
+    const second = await made();
+    const refused = await moves.yes();
+    assert.equal(refused.success, false, JSON.stringify(refused));
+    assert.equal(refused.error, `Another space is called "${name}" now. Ask for this again.`);
+    assert.deepEqual(await at(`Moves ${run}`), []);
+    assert.deepEqual(await moves.target(), { kind: 'space', id: '', name: null }, 'the card does not name the other one');
+
+    // Proposed for the space that has the name now.
+    assert.equal((await (await card(`Later ${run}`)).yes()).success, true);
+    assert.deepEqual(await at(`Later ${run}`), [second]);
+  });
+
   test('a guest cannot write org pages through the wiki_write tool', async () => {
     const guestError = { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
     // A company page from outside the guest's rooms is hidden from them, so it is not found.
@@ -270,9 +344,9 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
 
     const suggestion = await tool('wiki_suggest_update', { slug: PRIVATE.slug, suggested_content: 'more', reason: 'new facts' }, A);
     assert.equal((suggestion.result as any).success, true, JSON.stringify(suggestion));
-    const orgSuggestion = await tool('wiki_suggest_update', { slug: ORG_PAGE.slug, suggested_content: 'more', reason: 'new facts' }, '', EMPLOYEE);
+    const orgSuggestion = await tool('wiki_suggest_update', { slug: ORG_PAGE.slug, suggested_content: 'more', reason: 'new facts' }, SHADOW, EMPLOYEE);
     assert.equal((orgSuggestion.result as any).success, true, JSON.stringify(orgSuggestion));
-    const autonomousWrite = await tool('wiki_write', { slug: ORG_PAGE.slug, content: 'org, updated by autonomous agent' }, '', EMPLOYEE);
+    const autonomousWrite = await tool('wiki_write', { slug: ORG_PAGE.slug, content: 'org, updated by the agent' }, SHADOW, EMPLOYEE);
     assert.deepEqual(autonomousWrite.result, { success: true, slug: ORG_PAGE.slug, action: 'updated' });
 
     for (const slug of [PERSONAL.slug, PRIVATE.slug, LEFT.slug, DELETED.slug, MISSING]) {

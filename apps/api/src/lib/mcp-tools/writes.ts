@@ -20,7 +20,8 @@ import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.j
  * Phase 7 will wrap the write handlers with receipt generation — the hook
  * point is the end of each execute* function.
  */
-import { sql, eq, and, inArray } from 'drizzle-orm';
+import { sql, eq, and, inArray, type SQL } from 'drizzle-orm';
+import { holdRoom } from '../space-membership.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
 import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
@@ -65,6 +66,7 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
@@ -80,7 +82,7 @@ import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis, type T
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
-  defaultTaskProjectId,
+  employeeProjectsSql,
   noTaskProjectMessage,
 } from './employee-project-access.js';
 
@@ -216,6 +218,7 @@ async function queueAction(
   args: Record<string, unknown>,
   ctx: ToolContext,
   messageId: string | null = null,
+  said = QUEUE_MESSAGE,
 ): Promise<ToolResult> {
   const shadowUserId = await getShadowUserId(ctx.employee_id);
   if (!shadowUserId) {
@@ -240,7 +243,7 @@ async function queueAction(
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult(`queueAction: insert returned no row`);
   await raiseApprovalAttention(ctx.org_id, row.id);
-  return asPseudoResult(row.id, QUEUE_MESSAGE);
+  return asPseudoResult(row.id, said);
 }
 
 /** Look up agent_employees.user_id for FK-satisfying inserts. */
@@ -260,14 +263,19 @@ function taskProjectCondition(room?: ToolContext['room']) {
     ...(room?.requesterIds ?? []).map(userId => canAddTasksToProjectSql(userId)));
 }
 
+/** The same for a project the agent does not work in: the people there count, not the projects agents were given. */
+function besideProjectCondition(room?: ToolContext['room']) {
+  return taskProjectCondition(room && { ...room, audience: room.audience && { ...room.audience, agentProjectScopes: [] } });
+}
+
 /** Resolves a project_id only if it belongs to the caller's org. */
-async function verifyProjectInOrg(
+async function projectInOrg(
   projectId: string,
   orgId: string,
   room?: ToolContext['room'],
-): Promise<boolean> {
+): Promise<TaskProject | undefined> {
   const [row] = await db
-    .select({ id: projects.id })
+    .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
     .where(and(
       eq(projects.id, projectId),
@@ -277,7 +285,7 @@ async function verifyProjectInOrg(
       eq(projects.is_deleted, false),
     ))
     .limit(1);
-  return !!row;
+  return row;
 }
 
 type AccessibleTaskSnapshot = {
@@ -292,7 +300,7 @@ type AccessibleTaskSnapshot = {
   updated_at: Date;
 };
 
-async function loadAccessibleTaskForEmployee(
+export async function loadAccessibleTaskForEmployee(
   taskId: string,
   ctx: ToolContext,
 ): Promise<{ task: AccessibleTaskSnapshot; userId: string } | null> {
@@ -403,6 +411,7 @@ export type TaskCreateArgs = {
   title: string;
   description?: string;
   project_id?: string;
+  project_name?: string;
   space_id?: string;
   assignee_id?: string;
   assignee_name?: string;
@@ -437,27 +446,12 @@ export async function executeTaskCreate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    const projectAccess = await loadEmployeeProjectAccess(ctx);
-    if (!projectAccess.resolved) {
-      return errorResult('task_create: project not found');
-    }
-
-    // Resolve project — use provided project_id (scoped to caller org) or
-    // fall back to the first project in the employee's current boundary.
-    let projectId = args.project_id ?? null;
-    if (projectId) {
-      if (
-        !employeeProjectAccessAllows(projectAccess, projectId)
-        || !(await verifyProjectInOrg(projectId, ctx.org_id, ctx.room))
-      ) {
-        return errorResult('task_create: project not found');
-      }
-    } else {
-      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess, taskProjectCondition(ctx.room));
-      if (!projectId) return errorResult('task_create: no project available in org');
-    }
-
-    const shadowUserId = projectAccess.userId;
+    // A card keeps the id alone, so a project renamed since is still the one that was approved. An older card kept the
+    // name too, and its id may have been a guess: when they are two projects, the agent has to ask again.
+    const place = await projectForNewTask(ctx, args);
+    // The answer to an approval is kept, and others than the agent read it: no project is named there.
+    if ('refusal' in place) return errorResult(opts?.actionId && (!args.project_id || args.project_name) ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
+    const { projectId, userId: shadowUserId } = place;
 
     const priority = args.priority ?? 'p2';
 
@@ -482,7 +476,7 @@ export async function executeTaskCreate(
     }
 
     // Whoever asked for the task, or approved it, assigns it.
-    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds };
+    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.askedBy };
     const assigningAs = { ...assigning, visibleTo: shadowUserId, audience: ctx.room?.audience, approvedIn: opts?.actionId };
     let assigneeId: string | null = null;
     if (args.assignee_id?.trim()) {
@@ -567,6 +561,7 @@ export async function executeTaskCreate(
       id: task.id,
       task_id: task.id,
       project_id: task.project_id,
+      project_name: project.name,
       number: task.number,
       identifier: task.identifier,
       title: task.title,
@@ -611,25 +606,26 @@ export async function executeTaskCreate(
 
 /**
  * The project a new task of this agent goes to: the one it names, when it may
- * add tasks there, or its default. Settled before a proposal is stored, so the
- * project the card names is the one the task lands in, also when the default
- * changes before someone approves it. Access is checked again then.
+ * add tasks there, or the only one there is (`projectForTask`). Settled before
+ * a proposal is stored, so the project the card names is the one the task
+ * lands in. Access is checked again then. `userId` is the agent's own account.
  */
 export async function projectForNewTask(
-  ctx: ToolContext, requested: unknown,
-): Promise<{ projectId: string } | { refusal: string }> {
+  ctx: ToolContext, asked: { project_id?: unknown; project_name?: unknown },
+): Promise<{ projectId: string; projectName: string; userId: string } | { refusal: string }> {
   const access = await loadEmployeeProjectAccess(ctx);
-  const named = typeof requested === 'string' ? requested : null;
-  if (
-    !access.resolved
-    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id, ctx.room))))
-  ) {
-    return { refusal: 'task_create: project not found' };
-  }
-  // With no project the task could only fail after someone approved it, so the
-  // agent hears about it now and nothing reaches the Inbox.
-  const projectId = named || await defaultTaskProjectId(ctx.org_id, access, taskProjectCondition(ctx.room));
-  return projectId ? { projectId } : { refusal: noTaskProjectMessage(access) };
+  const id = typeof asked.project_id === 'string' ? asked.project_id : null;
+  const named = access.resolved && id && employeeProjectAccessAllows(access, id) ? await projectInOrg(id, ctx.org_id, ctx.room) : undefined;
+  if (named && !saysProject(named, { name: asked.project_name })) return { refusal: `task_create: ${PROJECT_SAID_TWICE}` };
+  if (named) return { projectId: named.id, projectName: named.name, userId: access.userId! };
+  if (!access.resolved || asked.project_id) return { refusal: 'task_create: project not found' };
+  const { project, possible, shared } = await projectForTask(ctx.org_id, {
+    name: asked.project_name, limit: employeeProjectsSql(access), here: taskProjectCondition(ctx.room), beside: besideProjectCondition(ctx.room),
+  });
+  if (project) return { projectId: project.id, projectName: project.name, userId: access.userId };
+  // The agent hears about it now, and nothing that could only fail after someone approved it reaches the Inbox.
+  if (shared) return { refusal: `task_create: ${NAME_OF_ANOTHER_TOO}` };
+  return { refusal: possible.length > 0 ? `task_create: ${nameTheProject(possible)}` : noTaskProjectMessage(access) };
 }
 
 /**
@@ -646,14 +642,15 @@ export async function taskCreate(
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_create');
 
-  const project = await projectForNewTask(ctx, args.project_id);
+  const project = await projectForNewTask(ctx, args);
   if ('refusal' in project) return errorResult(project.refusal);
+  const { project_name: _name, ...settled } = { ...args, project_id: project.projectId };
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {
-    return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
+    return queueAction('task_create', settled as Record<string, unknown>, ctx, cited.messageId, `${QUEUE_MESSAGE} The task goes to the project ${project.projectName}.`);
   }
 
-  return executeTaskCreate({ ...args, project_id: project.projectId }, ctx, { citedMessageId: cited.deliveredId });
+  return executeTaskCreate(settled, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -729,7 +726,7 @@ export async function executeTaskUpdate(
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
     // Whoever asked for the change, or approved it, gives the work in it.
-    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId };
+    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.askedBy, approvedIn: opts?.actionId };
     // Compare and write the same user id, including when the proposal used a name or email.
     if (patch.assignee_id) {
       const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, {
@@ -1186,6 +1183,12 @@ async function announceEmployeeMessage(row: typeof messages.$inferSelect, author
   }
 }
 
+/** Runs the insert of an employee's message, which asks for their authority itself, while its room is held. */
+const insertInHeldRoom = (spaceId: string, authorId: string, insert: SQL) => db.transaction(async (tx) => {
+  await holdRoom(tx, spaceId, authorId);
+  return tx.execute(insert);
+});
+
 /** Inner executor for message_post. No trust-gating. */
 export async function executeMessagePost(
   args: MessagePostArgs,
@@ -1229,7 +1232,7 @@ export async function executeMessagePost(
     // A "Post messages only" employee's channel rule is checked again inside
     // the insert, on the live rows (lib/agent-posting-only.ts).
     const messageId = crypto.randomUUID();
-    const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
+    const inserted = await insertInHeldRoom(args.space_id, shadowUserId, sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
       where ${currentEmployeeSpaceAuthoritySql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
         and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
@@ -1496,17 +1499,9 @@ export async function sendMessage(
     spaceId = parent.space_id;
     parentId = parent.id;
   } else if ('user_id' in target) {
-    const shadowUserId = await getShadowUserId(ctx.employee_id);
-    if (!shadowUserId) {
-      return errorResult(`send_message: no shadow user for employee ${ctx.employee_id}`);
-    }
-    // An agent an owner made a guest may message only people who share a
-    // space with it; anyone else is answered like an unknown id.
-    if (!(await isActiveOrgMember(ctx.org_id, target.user_id))
-      || !canSeePerson(await visiblePersonIds(await peopleViewer(ctx.org_id, shadowUserId)), target.user_id)) {
-      return errorResult('send_message: user_id is not an active member of this workspace');
-    }
-    spaceId = await findOrCreateDmSpace(ctx.org_id, shadowUserId, target.user_id);
+    const chat = await directChatWith(target.user_id, ctx);
+    if ('refusal' in chat) return errorResult(chat.refusal);
+    spaceId = chat.spaceId;
   } else {
     return errorResult('send_message: target must include space_id, thread_id, or user_id');
   }
@@ -1528,6 +1523,39 @@ export async function sendMessage(
   return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, {
     citedMessageId: cited.deliveredId, manual: !ctx.runtime_request_key, source: args.source_message_id,
   });
+}
+
+/** The direct chat of this employee with somebody it may write to, made when the two have none. */
+async function directChatWith(personId: string, ctx: ToolContext): Promise<{ spaceId: string } | { refusal: string }> {
+  const shadowUserId = await getShadowUserId(ctx.employee_id);
+  if (!shadowUserId) return { refusal: `send_message: no shadow user for employee ${ctx.employee_id}` };
+  // An agent an owner made a guest may message only people who share a
+  // space with it; anyone else is answered like an unknown id.
+  if (!(await isActiveOrgMember(ctx.org_id, personId))
+    || !canSeePerson(await visiblePersonIds(await peopleViewer(ctx.org_id, shadowUserId)), personId)) {
+    return { refusal: 'send_message: user_id is not an active member of this workspace' };
+  }
+  return { spaceId: await findOrCreateDmSpace(ctx.org_id, shadowUserId, personId) };
+}
+
+/**
+ * The chat of a message that waited for approval. One to a person goes to the
+ * chat with that person, looked up now by the rule of a new message. The chat
+ * kept with the action counts only when it names no person.
+ */
+export async function approvedMessageChat(
+  params: Record<string, unknown>,
+  keptSpaceId: string,
+  ctx: ToolContext,
+): Promise<{ spaceId: string } | { refusal: string }> {
+  const target = params.target && typeof params.target === 'object' ? params.target as Record<string, unknown> : {};
+  const personId = nonEmptyTargetId(target.user_id) ?? nonEmptyTargetId(params.user_id);
+  if (!personId) return { spaceId: keptSpaceId };
+  // The text too, before a chat is made for it: whom it names may have left since.
+  const refusal = await postingOnlyTargetRefusal('send_message', params, ctx)
+    ?? await employeeMentionWriteError('send_message', { content: params.content }, ctx);
+  if (refusal) return { refusal };
+  return directChatWith(personId, ctx);
 }
 
 export async function executeSendMessage(opts: {
@@ -1559,7 +1587,7 @@ export async function executeSendMessage(opts: {
     }
 
     const messageId = opts.messageId ?? crypto.randomUUID();
-    const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
+    const inserted = await insertInHeldRoom(spaceId, shadowUserId, sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${orgId}, ${spaceId}, ${shadowUserId}, ${content}, ${parentId}
       where (${currentEmployeeSpaceAuthoritySql(sql`${orgId}`, sql`${ctx.employee_id}`, sql`${spaceId}`)}
         or exists (select 1 from agent_employees internal_employee join spaces internal_space
@@ -1635,7 +1663,7 @@ async function findOrCreateDmSpace(
       AND s.type = 'dm'
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdA})
       AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${userIdB})
-      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = 2
+      AND (SELECT COUNT(*) FROM space_members WHERE space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
     LIMIT 1
   `);
   if (existing.rows.length > 0) {

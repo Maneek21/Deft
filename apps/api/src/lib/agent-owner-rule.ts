@@ -53,6 +53,11 @@ export function employeeOwnerSql(orgId: string | SQLWrapper) {
   return agentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
 }
 
+/** On agent_employees: every agent but somebody else's own Claude or Codex. */
+export function notSomebodyElsesAgentSql(orgId: string, userId: string) {
+  return sql<boolean>`(NOT ${personalAgentRowSql} OR ${employeeOwnerSql(orgId)} = ${userId})`;
+}
+
 type OwnerFields = { created_by?: unknown; heartbeat_overrides?: unknown };
 
 function ownerCandidate(employee: OwnerFields): string | null {

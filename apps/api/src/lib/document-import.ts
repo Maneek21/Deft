@@ -60,7 +60,7 @@ import {
 } from './document-import-worker.js';
 import { ImportWorkerError, runImportWorkerLeavingOutStuckFiles } from './document-import-worker-runner.js';
 import { ExportSessionRevokedError } from './document-export.js';
-import { createVersionInTx } from './document-versions.js';
+import { createFirstVersionsInTx } from './document-versions.js';
 import {
   documentInserterInTx,
   DocumentRefusal,
@@ -478,6 +478,31 @@ async function refuseRepeatedZip(orgId: string, userId: string, driveId: string,
   );
 }
 
+/** Documents of an import that go into the database in one step: while they do, others who save in the drive wait. */
+const DOCUMENTS_AT_ONCE = 25;
+/** Of longer ones fewer go at once, so that their content does not add up in memory. */
+const CONTENT_BYTES_AT_ONCE = 1024 * 1024;
+/** Rows about pictures in one statement, which takes a limited number of values. */
+const PICTURE_ROWS_AT_ONCE = 500;
+
+/** `documents` in their order, in groups for one step each. */
+export function documentsAtOnce<T extends { id: string }>(documents: readonly T[], contentBytes: ReadonlyMap<string, number>): T[][] {
+  const groups: T[][] = [];
+  let bytes = 0;
+  for (const document of documents) {
+    const own = contentBytes.get(document.id) ?? 0;
+    const group = groups.at(-1);
+    if (group && group.length < DOCUMENTS_AT_ONCE && bytes + own <= CONTENT_BYTES_AT_ONCE) {
+      group.push(document);
+      bytes += own;
+    } else {
+      groups.push([document]);
+      bytes = own;
+    }
+  }
+  return groups;
+}
+
 /** Persist a validated worker plan into Postgres and `localFileStore`: all of it, or nothing. */
 async function persistImportPlan(
   orgId: string,
@@ -546,6 +571,7 @@ async function persistImportPlan(
     { ...picture, fileId: randomUUID(), storageKey: `${randomUUID()}-${picture.filename.replace(/[^\w.\-]/g, '_')}` });
   const picturesByDocument = new Map<string, PictureCopy[]>();
   const linkedFileIdsByDocument = new Map<string, string[]>();
+  const contentBytesByDocument = new Map<string, number>();
   let pictureBytes = 0;
 
   for (const docSpec of plan.documents) {
@@ -581,7 +607,9 @@ async function persistImportPlan(
     // the transaction then holds the drive for its writes alone.
     const { json, linkedFileIds } = rewriteDocumentImageIds(JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as JSONContent, tokenToFileId, deftRefToFileId);
     linkedFileIdsByDocument.set(docSpec.id, linkedFileIds);
-    await writeFile(docSpec.jsonPath, JSON.stringify(initialContent(json)), 'utf8');
+    const content = JSON.stringify(initialContent(json));
+    contentBytesByDocument.set(docSpec.id, Buffer.byteLength(content, 'utf8'));
+    await writeFile(docSpec.jsonPath, content, 'utf8');
     await otherWork();
   }
 
@@ -623,22 +651,30 @@ async function persistImportPlan(
         foldersCreated += 1;
       }
 
-      const insertDocument = documentInserterInTx(tx, { orgId, userId, driveId, existingFolderId: requestedFolderId });
+      const insertDocuments = documentInserterInTx(tx, { orgId, userId, driveId, existingFolderId: requestedFolderId });
       const docs: ImportedDocumentSummary[] = [];
       const auditEntries: Array<typeof auditLog.$inferInsert> = [];
       let imagesImported = 0;
-      for (const docSpec of plan.documents) {
+      for (const group of documentsAtOnce(plan.documents, contentBytesByDocument)) {
         if (signal?.aborted) throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
-        const content = JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>;
-        const parentDocumentId = docSpec.parentDocId;
-        const folderId = parentDocumentId
-          ? null
-          : (docSpec.folderKey ? (folderIdByKey.get(docSpec.folderKey) ?? rootFolderId) : rootFolderId);
-        await insertDocument({ id: docSpec.id, folderId, parentDocumentId, title: docSpec.title, content });
+        const groupDocs = await Promise.all(group.map(async (docSpec) => {
+          const parentDocumentId = docSpec.parentDocId;
+          return {
+            docSpec,
+            id: docSpec.id,
+            title: docSpec.title,
+            parentDocumentId,
+            folderId: parentDocumentId
+              ? null
+              : (docSpec.folderKey ? (folderIdByKey.get(docSpec.folderKey) ?? rootFolderId) : rootFolderId),
+            content: JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>,
+          };
+        }));
+        await insertDocuments(groupDocs);
 
-        const pictures = picturesByDocument.get(docSpec.id) ?? [];
-        if (pictures.length > 0) {
-          await tx.insert(files).values(pictures.map((picture) => ({
+        const pictures = group.flatMap((docSpec) => picturesByDocument.get(docSpec.id) ?? []);
+        for (let from = 0; from < pictures.length; from += PICTURE_ROWS_AT_ONCE) {
+          await tx.insert(files).values(pictures.slice(from, from + PICTURE_ROWS_AT_ONCE).map((picture) => ({
             id: picture.fileId,
             org_id: orgId,
             uploaded_by: userId,
@@ -657,60 +693,56 @@ async function persistImportPlan(
             message_id: null,
           })));
         }
-        const linkedFileIds = linkedFileIdsByDocument.get(docSpec.id) ?? [];
-        if (linkedFileIds.length > 0) {
-          await tx.insert(documentAttachments).values(linkedFileIds.map((fileId) => ({
-            org_id: orgId,
-            document_id: docSpec.id,
-            file_id: fileId,
-            in_current: true,
-            added_by: userId,
-          }))).onConflictDoNothing();
+        const links = group.flatMap((docSpec) => (linkedFileIdsByDocument.get(docSpec.id) ?? []).map((fileId) => ({
+          org_id: orgId,
+          document_id: docSpec.id,
+          file_id: fileId,
+          in_current: true,
+          added_by: userId,
+        })));
+        for (let from = 0; from < links.length; from += PICTURE_ROWS_AT_ONCE) {
+          await tx.insert(documentAttachments).values(links.slice(from, from + PICTURE_ROWS_AT_ONCE)).onConflictDoNothing();
         }
 
-        const version = await createVersionInTx(tx, {
+        const versionIds = await createFirstVersionsInTx(tx, groupDocs.map(({ docSpec, id, title, content }) => ({
           orgId,
-          documentId: docSpec.id,
+          documentId: id,
           kind: 'import',
           name: sanitizeImportVersionName(docSpec.sourceName),
-          title: docSpec.title,
+          title,
           createdBy: userId,
           json: content.content_json,
-        });
+        })));
 
-        auditEntries.push({
-          org_id: orgId,
-          actor_type: 'user',
-          actor_id: userId,
-          action: 'document.imported',
-          entity_type: 'document',
-          entity_id: docSpec.id,
-          before_state: null,
-          after_state: {
-            format: plan.format,
-            drive_id: driveId,
-            folder_id: folderId,
-            parent_document_id: parentDocumentId,
-            version_id: version.id,
-          },
-          metadata: {
-            format: plan.format,
-            image_count: linkedFileIds.length,
-            ...(archiveSha256 ? { archive_sha256: archiveSha256 } : {}),
-            part_index: docSpec.partIndex,
-            total_parts: docSpec.totalParts,
-          },
-        });
-
-        docs.push({
-          id: docSpec.id,
-          title: docSpec.title,
-          drive_id: driveId,
-          folder_id: folderId,
-          parent_document_id: parentDocumentId,
-          version_id: version.id,
-        });
-        imagesImported += linkedFileIds.length;
+        for (const { docSpec, id, title, folderId, parentDocumentId } of groupDocs) {
+          const versionId = versionIds.get(id)!;
+          const imageCount = linkedFileIdsByDocument.get(id)?.length ?? 0;
+          auditEntries.push({
+            org_id: orgId,
+            actor_type: 'user',
+            actor_id: userId,
+            action: 'document.imported',
+            entity_type: 'document',
+            entity_id: id,
+            before_state: null,
+            after_state: {
+              format: plan.format,
+              drive_id: driveId,
+              folder_id: folderId,
+              parent_document_id: parentDocumentId,
+              version_id: versionId,
+            },
+            metadata: {
+              format: plan.format,
+              image_count: imageCount,
+              ...(archiveSha256 ? { archive_sha256: archiveSha256 } : {}),
+              part_index: docSpec.partIndex,
+              total_parts: docSpec.totalParts,
+            },
+          });
+          docs.push({ id, title, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId, version_id: versionId });
+          imagesImported += imageCount;
+        }
       }
       await tx.insert(auditLog).values(auditEntries);
 

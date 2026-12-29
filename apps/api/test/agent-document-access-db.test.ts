@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import {
-  documentAccessOf, documentAccessScopes, normalizeDocumentAccess, withDocumentAccess,
+  documentAccessOf, documentAccessScopes, normalizeDocumentAccess, withAccessChange,
 } from '../src/lib/agent-document-access.js';
 
 const DATABASE_URL = process.env.DEFT_TEST_DATABASE_URL;
@@ -88,9 +88,13 @@ test('the choices: edit implies read; every other scope is kept', () => {
   assert.deepEqual(documentAccessScopes({ read: false, write: true }), ['read:workspace', 'write:workspace']);
   assert.deepEqual(normalizeDocumentAccess({ read: false, write: true }), { read: true, write: true });
   assert.deepEqual(documentAccessOf(['read:modules', 'write:workspace']), { read: false, write: true }, 'each scope reported as the tools check it');
-  assert.deepEqual(withDocumentAccess(['read:modules', 'read:workspace', 'write:tasks', 'write:workspace'], { read: true, write: false }),
+  assert.deepEqual(withAccessChange(['read:modules', 'read:workspace', 'write:tasks', 'write:workspace'], { read: true, write: false }),
     ['read:modules', 'write:tasks', 'read:workspace']);
-  assert.deepEqual(withDocumentAccess(['read:modules', 'write:tasks'], { read: false, write: false }), ['read:modules', 'write:tasks']);
+  assert.deepEqual(withAccessChange(['read:modules', 'write:tasks'], { read: false, write: false }), ['read:modules', 'write:tasks']);
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { read: true }), ['write:workspace', 'read:workspace'], 'what is left out stays exactly as it is');
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { read: false }), [], 'taking read away takes edit away');
+  assert.deepEqual(withAccessChange(['write:tasks'], { write: true }), ['write:tasks', 'read:workspace', 'write:workspace'], 'giving edit gives read');
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { write: false }), ['read:workspace']);
 });
 
 test('an agent created in Settings has no document access unless asked; asking gives exactly the chosen scopes', { skip: !usable && SKIP }, async () => {
@@ -136,7 +140,7 @@ test('PATCH document-access changes the live token in place, keeps other scopes,
   assert.equal(refused.status, 403);
   assert.deepEqual(await scopesNow(), ['read:modules', 'write:tasks'], 'a member changes nothing');
 
-  assert.equal((await patch(ADMIN_ID, 'admin', { read: true })).status, 400, 'both choices are required');
+  assert.equal((await patch(ADMIN_ID, 'admin', {})).status, 400, 'at least one choice');
   assert.equal((await patch(ADMIN_ID, 'admin', { read: true, write: false, extra: 1 })).status, 400);
 
   const read = await patch(ADMIN_ID, 'admin', { read: true, write: false });
@@ -184,4 +188,63 @@ test('a new token keeps the document access held now (keep_document_access): nev
   assert.deepEqual((await developer.json()).document_access, { read: false, write: false, token: true });
 
   assert.equal((await rotate(MEMBER_ID, 'member', { keep_document_access: true })).status, 403, 'owners and admins only');
+});
+
+test('"Can change records in apps" goes on the live token by itself, and a new key keeps every right the agent has', { skip: !usable && SKIP }, async () => {
+  const { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES } = await import('../src/lib/mcp-token.js');
+  const token = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, resourceScopes: ['read:workspace', 'write:tasks'], revokeExisting: true });
+  const scopesNow = async () => [...((await resolveMcpPrincipal(token.raw)).scopes ?? [])].sort();
+  const patch = (userId: string, role: 'admin' | 'member', body: unknown) =>
+    appFor(userId, role).request(`/api/agent-employees/${EMPLOYEE_ID}/document-access`, json('PATCH', body));
+  const developer = async () => (await (await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/developer`)).json()).change_app_records;
+
+  assert.equal(await developer(), false, 'off at first');
+  assert.equal((await patch(MEMBER_ID, 'member', { read: true, write: false, change_app_records: true })).status, 403);
+  const on = await patch(ADMIN_ID, 'admin', { read: true, write: false, change_app_records: true });
+  assert.deepEqual(await on.json(), { document_access: { read: true, write: false, token: true }, change_app_records: true });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'read:workspace', 'write:modules', 'write:tasks']);
+  assert.equal(await developer(), true);
+  await patch(ADMIN_ID, 'admin', { read: false, write: false });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'write:modules', 'write:tasks'], 'left out, it stays as it is');
+  await patch(ADMIN_ID, 'admin', { read: false, write: false, change_app_records: false });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'write:tasks']);
+
+  // Every right there is, and then none: a new key has exactly what the agent has now, whatever else is asked.
+  const rotate = async (body: unknown) => {
+    const response = await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/regenerate-token`, json('POST', body));
+    assert.equal(response.status, 200, await response.clone().text());
+    return [...((await response.json()).mcp_scopes as string[])].sort();
+  };
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, scopes: EMPLOYEE_MCP_APP_SCOPES, resourceScopes: EMPLOYEE_MCP_RESOURCE_SCOPES, revokeExisting: true });
+  assert.deepEqual(await rotate({ keep_access: true }), ['read:modules', ...EMPLOYEE_MCP_APP_SCOPES, ...EMPLOYEE_MCP_RESOURCE_SCOPES].sort());
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, revokeExisting: true });
+  assert.deepEqual(await rotate({ keep_access: true, mcp_resource_scopes: ['write:modules'], mcp_app_scopes: ['read:apps'] }), ['read:modules'], 'never widened');
+});
+
+test('a choice that is not sent stays as each key holds it now: saving the box for app records puts back no document access', { skip: !usable && SKIP }, async () => {
+  const token = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, resourceScopes: ['read:workspace', 'write:workspace', 'write:tasks'], revokeExisting: true });
+  const scopesOf = async (raw: string) => [...((await resolveMcpPrincipal(raw)).scopes ?? [])].sort();
+  const patch = async (body: unknown) => {
+    const response = await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/document-access`, json('PATCH', body));
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+
+  // One admin has the page open while another takes the documents away; then the first ticks the box for app records.
+  await patch({ read: false, write: false });
+  assert.deepEqual(await patch({ change_app_records: true }), { document_access: { read: false, write: false, token: true }, change_app_records: true });
+  assert.deepEqual(await scopesOf(token.raw), ['read:modules', 'write:modules', 'write:tasks']);
+
+  // Each of the three alone, and the other two as they were.
+  assert.deepEqual(await patch({ read: true }), { document_access: { read: true, write: false, token: true }, change_app_records: true });
+  assert.deepEqual(await patch({ write: true }), { document_access: { read: true, write: true, token: true }, change_app_records: true });
+  assert.deepEqual(await patch({ change_app_records: false }), { document_access: { read: true, write: true, token: true }, change_app_records: false });
+  assert.deepEqual(await patch({ write: false }), { document_access: { read: true, write: false, token: true }, change_app_records: false });
+  assert.deepEqual(await scopesOf(token.raw), ['read:modules', 'read:workspace', 'write:tasks']);
+
+  // Two live keys that hold different rights: each keeps its own.
+  const second = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID });
+  await patch({ change_app_records: true });
+  assert.deepEqual(await scopesOf(token.raw), ['read:modules', 'read:workspace', 'write:modules', 'write:tasks']);
+  assert.deepEqual(await scopesOf(second.raw), ['read:modules', 'write:modules']);
 });

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
 import webpush from 'web-push';
@@ -15,6 +15,7 @@ import { attentionDeliveries, attentionItems, notifications, orgMembers, project
 import { closeDb, db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { deliverNativeMention, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
+import { createNotificationsIfAllowed } from '../src/lib/notification-policy.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
@@ -90,6 +91,19 @@ async function sam() {
 const alerts = async () => (await db.select({ id: attentionDeliveries.id }).from(attentionDeliveries).where(eq(attentionDeliveries.user_id, f.samId))).length;
 const tag = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
 const TASK = '/tasks?task=DEFT-42';
+
+test('somebody who was removed is still on a task: nothing is stored for them, one by one or for several', { skip }, async () => {
+  const seat = (is_active: boolean) => db.update(orgMembers).set({ is_active }).where(and(eq(orgMembers.org_id, f.orgId), eq(orgMembers.user_id, f.samId)));
+  const notice = (title: string) => ({ org_id: f.orgId, user_id: f.samId, type: 'task_updated' as const, title });
+  await seat(false);
+  try {
+    await comment(f.ownerId, 'please check');
+    assert.deepEqual(await createNotificationsIfAllowed([notice('For Sam'), { ...notice('For Jordan'), user_id: f.ownerId }]).then((rows) => rows.map((row) => row.title)), ['For Jordan']);
+    assert.deepEqual((await sam()).told, []);
+  } finally { await seat(true); }
+  await comment(f.ownerId, 'please check again');
+  assert.deepEqual((await sam()).told, ['Jordan commented on DEFT-42']);
+});
 
 for (const [how, native] of [['picked from the list', 'true'], ['typed as plain text', 'true'], ['typed as plain text', 'false']] as const) {
   test(`named, ${how} (mentions ${native === 'true' ? 'on' : 'off'}): the mention alone`, { skip }, async () => {

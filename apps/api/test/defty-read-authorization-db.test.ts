@@ -369,19 +369,20 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
 
     // Re-tiered to full-review after discovery: must not reach the provider.
     liveTier = 'full-review';
-    const blocked = await executeToolCall(toolName, {}, orgA, alice);
+    await ensureEmployee();
+    const blocked = await executeToolCall(toolName, {}, orgA, alice, undefined, employeeId);
     assert.equal(invoke.mock.callCount(), 0, 'provider must not be invoked for a re-tiered MCP tool');
     assert.equal((blocked.result as any).code, 'MCP_TOOL_REQUIRES_APPROVAL');
 
     // Still a live auto read: invoked once.
     liveTier = 'auto-execute';
-    await executeToolCall(toolName, {}, orgA, alice);
+    await executeToolCall(toolName, {}, orgA, alice, undefined, employeeId);
     assert.equal(invoke.mock.callCount(), 1);
 
     // Re-tiered by a per-tool override rather than the discovered tier.
     await db.insert(mcpToolOverrides).values({ org_id: orgA, mcp_connection_id: mcpConnectionId,
       tool_name: 'read_status', trust_tier_override: 'quick' });
-    const overridden = await executeToolCall(toolName, {}, orgA, alice);
+    const overridden = await executeToolCall(toolName, {}, orgA, alice, undefined, employeeId);
     assert.equal(invoke.mock.callCount(), 1);
     assert.equal((overridden.result as any).code, 'MCP_TOOL_REQUIRES_APPROVAL');
   });
@@ -420,6 +421,7 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
 
   test('R1: an MCP read fails closed when live discovery fails or no longer lists the tool', async (t) => {
     await ensureMcpConnection();
+    await ensureEmployee();
     let discovery: 'throw' | 'absent' | 'read' = 'throw';
     t.mock.method(capabilityService, 'discover', async () => {
       if (discovery === 'throw') throw new Error('tools/list unavailable');
@@ -427,37 +429,43 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
     });
     const invoke = mockInvoke(t);
 
-    const failed = await executeToolCall(mcpToolName, {}, orgA, alice);
+    const failed = await executeToolCall(mcpToolName, {}, orgA, alice, undefined, employeeId);
     assert.equal((failed.result as any).code, 'MCP_TOOL_UNAVAILABLE');
     assert.equal(invoke.mock.callCount(), 0, 'discovery failure must not reach tools/call');
 
     discovery = 'absent';
-    const absent = await executeToolCall(mcpToolName, {}, orgA, alice);
+    const absent = await executeToolCall(mcpToolName, {}, orgA, alice, undefined, employeeId);
     assert.equal((absent.result as any).code, 'MCP_TOOL_UNAVAILABLE');
     assert.equal(invoke.mock.callCount(), 0, 'a tool missing from discovery must not be invoked');
 
     // A tool on a connection that does not exist never classifies, and keeps
     // its resolution denial.
     discovery = 'read';
-    const missing = await executeToolCall(`mcp__w1b-missing-${run}__read_status`, {}, orgA, alice);
+    const missing = await executeToolCall(`mcp__w1b-missing-${run}__read_status`, {}, orgA, alice, undefined, employeeId);
     assert.match(String((missing.result as any).error), /is unavailable/);
     assert.equal(invoke.mock.callCount(), 0);
 
+    // Nor without an agent the connection is given to: like one that does not exist.
+    const alone = await executeToolCall(mcpToolName, {}, orgA, alice);
+    assert.deepEqual(alone.result, { error: `MCP connection '${mcpSlug}' is unavailable`, code: 'MCP_TOOL_UNAVAILABLE' });
+    assert.equal(invoke.mock.callCount(), 0);
+
     // Positive control: a live auto read is invoked once.
-    await executeToolCall(mcpToolName, {}, orgA, alice);
+    await executeToolCall(mcpToolName, {}, orgA, alice, undefined, employeeId);
     assert.equal(invoke.mock.callCount(), 1);
   });
 
   test('R2: an auto-read MCP tool called with a destructive mode is not invoked as a read', async (t) => {
     await ensureMcpConnection();
+    await ensureEmployee();
     t.mock.method(capabilityService, 'discover', async () => ({ tools: [liveMcpTool('auto-execute')] }) as any);
     const invoke = mockInvoke(t);
     for (const mode of ['delete', 'pause', 'revoke', 'DELETE']) {
-      const blocked = await executeToolCall(mcpToolName, { mode }, orgA, alice);
+      const blocked = await executeToolCall(mcpToolName, { mode }, orgA, alice, undefined, employeeId);
       assert.equal((blocked.result as any).code, 'MCP_TOOL_REQUIRES_APPROVAL', `mode=${mode}`);
     }
     assert.equal(invoke.mock.callCount(), 0);
-    await executeToolCall(mcpToolName, { mode: 'summary' }, orgA, alice);
+    await executeToolCall(mcpToolName, { mode: 'summary' }, orgA, alice, undefined, employeeId);
     assert.equal(invoke.mock.callCount(), 1);
   });
 
@@ -684,9 +692,10 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
 
   test('W2a1-r1: a destructiveHint tool projected as an auto read is not invoked by the read executor', async (t) => {
     await ensureMcpConnection();
+    await ensureEmployee();
     t.mock.method(capabilityService, 'discover', async () => ({ tools: [hintedReadTool()] }) as any);
     const invoke = mockInvoke(t);
-    const blocked = await executeToolCall(mcpToolName, {}, orgA, alice);
+    const blocked = await executeToolCall(mcpToolName, {}, orgA, alice, undefined, employeeId);
     assert.equal((blocked.result as any).code, 'MCP_TOOL_REQUIRES_APPROVAL');
     assert.equal(invoke.mock.callCount(), 0);
   });

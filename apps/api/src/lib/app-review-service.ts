@@ -1,3 +1,4 @@
+import { restartReminders } from './app-date-reminder-marks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
@@ -1142,6 +1143,7 @@ async function installOrCarryIncludedModules(
       if (bindings.length !== 1) {
         throw new AppError('This App does not fully own the apps it installed', 'APP_STATE_CONFLICT', 409);
       }
+      await restartReminders(executor, actor.org_id, bindings[0]!.module_installation_id);
       await executor.update(moduleInstallations).set({
         is_enabled: true,
         disabled_at: null,
@@ -1155,6 +1157,7 @@ async function installOrCarryIncludedModules(
     }
     if (!context.installation.active_version_id) {
       if (descriptor.adoption) {
+        await restartReminders(executor, actor.org_id, descriptor.adoption.module_installation_id);
         await executor.update(moduleInstallations).set({ is_enabled: true, disabled_at: null,
           updated_by_actor_type: actor.kind, updated_by_actor_id: actor.actor_id,
         }).where(and(eq(moduleInstallations.org_id, actor.org_id), eq(moduleInstallations.id, descriptor.adoption.module_installation_id)));
@@ -1224,6 +1227,7 @@ async function installOrCarryIncludedModules(
       });
       continue;
     }
+    await restartReminders(executor, actor.org_id, prior.binding.module_installation_id);
     await executor.update(moduleInstallations).set({
       is_enabled: true,
       disabled_at: null,

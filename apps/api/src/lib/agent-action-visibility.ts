@@ -8,14 +8,16 @@ import {visibleTaskCondition} from './task-visibility.js';
 import {resolveVisibleWikiSlugs, writableWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
 import {documentRoleFor} from './document-access.js';
+import {planOnceEnd} from './plan-once.js';
+import type {SpaceReaderOptions} from './space-visibility.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
 import {getActiveOrgMembership} from './org-membership.js';
-export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }) {
+export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }, options?: SpaceReaderOptions) {
   return sql`(
     ${agentActions.source} IS DISTINCT FROM 'defty_capture'
     OR (
       ${captureEvidenceAvailableSql(sql`${agentActions.params}->'metadata'`, user.org_id,
-        sql`coalesce(${agentActions.params}->>'source_space_id', ${agentActions.params}->>'space_id')`, user.id)}
+        sql`coalesce(${agentActions.params}->>'source_space_id', ${agentActions.params}->>'space_id')`, user.id, options)}
       AND
       (
         COALESCE(
@@ -35,7 +37,7 @@ export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string
             )
             AND agent_capture_sm.user_id = ${user.id}
             AND agent_capture_s.org_id = ${user.org_id}
-            AND agent_capture_s.is_archived = false
+            AND agent_capture_s.is_archived = false${planOnceEnd(options)}
         )
       )
       AND (
@@ -64,7 +66,7 @@ export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string
                 ${agentActions.params}->>'origin_space_id',
                 ${agentActions.params}->>'space_id'
               )
-            )
+            )${planOnceEnd(options)}
         )
       )
     )
@@ -129,11 +131,17 @@ function optionalString(value: unknown): boolean {
  * space-note writes follow their HTTP routes, which authorize by membership
  * alone, so archived spaces are included for them.
  */
-export async function memberSpaces(orgId: string, userId: string, includeArchived = false) {
-  return db.select({ id: spaces.id, name: spaces.name, type: spaces.type, is_archived: spaces.is_archived })
+export async function memberSpaces(orgId: string, userId: string, includeArchived = false, executor: Pick<typeof db, 'select'> = db) {
+  return executor.select({ id: spaces.id, name: spaces.name, type: spaces.type, is_archived: spaces.is_archived })
     .from(spaces)
     .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
     .where(and(eq(spaces.org_id, orgId), includeArchived ? undefined : eq(spaces.is_archived, false)));
+}
+
+/** Whether a Knowledge entry was proposed for another space than the one its name means now (`wikiProposalTargetValues`). */
+export function proposedForAnotherSpace(beforeState: unknown, spaceId: unknown): boolean {
+  const kept = beforeState && typeof beforeState === 'object' ? (beforeState as Record<string, unknown>).space_id : null;
+  return typeof kept === 'string' && kept !== spaceId;
 }
 
 export type NativeActionTarget = { params: Record<string, any> } | { error: string };
@@ -176,18 +184,16 @@ export async function authorizeNativeActionTarget(
         return { params: next };
       }
       if (typeof params.space_name !== 'string') return { error: INVALID_TARGET };
-      const spaceName = action === 'write_canvas' ? params.space_name.trim() : params.space_name;
+      const bare = (name: string) => name.trim().replace(/^#+/, '').trim();
+      const spaceName = bare(params.space_name);
       if (!spaceName) return action === 'write_canvas' ? { params: next } : { error: INVALID_TARGET };
-      const wanted = spaceName.toLowerCase();
-      const rows = await roomsOf(orgId, userId, true);
-      const exact = rows.filter((space) => space.name.toLowerCase() === wanted);
-      // write_canvas matches the whole name; add_knowledge matches a part of
-      // it, preferring a single whole-name match.
-      const candidates = action === 'write_canvas' || exact.length === 1
-        ? exact
-        : rows.filter((space) => space.name.toLowerCase().includes(wanted));
+      // Who reads what is written depends on the space, so a part of a name is not taken for it. A # before it is no part of
+      // it, unless that tells two spaces apart.
+      const rooms = (await roomsOf(orgId, userId, true)).filter((space) => bare(space.name).toLowerCase() === spaceName.toLowerCase());
+      const written = rooms.filter((space) => space.name.trim().toLowerCase() === params.space_name.trim().toLowerCase());
+      const candidates = written.length > 0 ? written : rooms;
       if (candidates.length === 0) return { error: `Space "${spaceName}" not found` };
-      if (candidates.length > 1) return { error: `Space "${spaceName}" matches more than one space; use its full name` };
+      if (candidates.length > 1) return { error: `Space "${spaceName}" is the name of more than one space` };
       return { params: { ...next, resolved_space_id: candidates[0]!.id } };
     }
     case 'post_thread_reply': {

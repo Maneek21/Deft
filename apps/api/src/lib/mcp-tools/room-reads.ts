@@ -23,7 +23,7 @@ import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees, messages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
-import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql, closeExpiredRequests, expiredAcceptedEventSql } from '../agent-work-lease.js';
+import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql, closeExpiredRequests, expiredAcceptedEventSql, TRIGGER_IN_HAND, triggerInHandSql, triggerSpaceSql, triggerTaskSql, triggerWithoutPlaceSql } from '../agent-work-lease.js';
 import { documentCommentAudience, fullWorkspaceViewForAudienceSql, NOT_ONE_ROOM, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import type { DeftyAudience } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
@@ -118,7 +118,7 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
   document_edit: 'held', sheet_write_cells: 'held', work_item_close: 'held',
   module_record_create: 'members', module_record_bulk_create: 'members',
   module_record_update: 'members', module_record_archive: 'members',
-  module_record_task_link: 'members', module_record_task_unlink: 'members',
+  app_reminder_propose: 'members', module_record_task_link: 'members', module_record_task_unlink: 'members',
   delegation_self_report: 'work', record_conversation_turn: 'work',
   record_decision: 'work', record_outcome: 'work', record_progress: 'held',
   record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'held',
@@ -175,6 +175,16 @@ const requestColumns = {
   task_id: requestTaskSql,
 };
 
+/** The same for work a trigger started, on agent_actions. Who wrote a message it passed on only narrows; who asked is `askedBy`. */
+const triggerColumns = {
+  id: agentActions.id,
+  actor_user_id: sql<string | null>`(SELECT source.user_id FROM messages source WHERE source.org_id = ${agentActions.org_id} AND source.id = ${agentActions.message_id})`,
+  message_id: agentActions.message_id,
+  document_id: sql<string | null>`NULL`,
+  space_id: triggerSpaceSql,
+  task_id: triggerTaskSql,
+};
+
 type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'named_event_id'>;
 
 /**
@@ -182,22 +192,37 @@ type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 
  * it works on none. A call that names one of the agent's requests in hand is
  * for that one. Any other call may be for any of them, so it is held to
  * everyone who reads any of their answers.
+ *
+ * Work a trigger started counts from when it is handed out: its answer is read
+ * on the task it is about, or in the room it came from.
  */
 export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined> {
-  const candidates = await db.select({
+  const agent = { agent_user_id: agentEmployees.user_id, owner_id: currentEmployeeOwnerSql(ctx.org_id) };
+  const [candidates, triggers] = await Promise.all([db.select({
     ...requestColumns,
+    ...agent,
     expired: expiredAcceptedEventSql(),
-    agent_user_id: agentEmployees.user_id,
-    owner_id: currentEmployeeOwnerSql(ctx.org_id),
   }).from(agentChannelEvents)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, agentChannelEvents.agent_employee_id), eq(agentEmployees.org_id, agentChannelEvents.org_id)))
     .where(and(
       eq(agentChannelEvents.org_id, ctx.org_id),
       eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
       requestInHandSql('agent_channel_events', true),
-    ));
-  const inHand = candidates.filter(r => !r.expired);
-  if (candidates.length !== inHand.length) await closeExpiredRequests(ctx.org_id, ctx.employee_id);
+    )),
+  db.select({
+    ...triggerColumns,
+    ...agent,
+  }).from(agentActions)
+    .innerJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
+    .where(and(
+      eq(agentActions.org_id, ctx.org_id),
+      eq(agentActions.agent_employee_id, ctx.employee_id),
+      eq(agentActions.runtime_request_key, TRIGGER_IN_HAND),
+      triggerInHandSql,
+    ))]);
+  const asked = candidates.filter(r => !r.expired);
+  if (candidates.length !== asked.length) await closeExpiredRequests(ctx.org_id, ctx.employee_id);
+  const inHand = [...asked, ...triggers];
   const personal = await loadPersonalAgent(ctx.org_id, ctx.employee_id);
   if (!inHand[0]) return personal ? personalReads(ctx.org_id, personal, undefined) : undefined;
   const { agent_user_id: agentUserId, owner_id: ownerId } = inHand[0];
@@ -211,16 +236,19 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId),
     ...await Promise.all([...taskIds].map((taskId) => taskAudience(ctx.org_id, taskId, agentUserId))),
   ]);
-  const requesterIds = [...new Set(requests.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
+  const actorsOf = (these: typeof requests) => [...new Set(these.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
+  const requesterIds = actorsOf(requests);
+  const askedBy = actorsOf(requests.filter((request) => asked.some(({ id }) => id === request.id)));
   const request = requests.length === 1 ? requests[0] : undefined;
-  if (personal) return { ...await personalReads(ctx.org_id, personal, audience), requesterIds, request, requests };
+  const unasked = asked.length === 0;
+  if (personal) return { ...await personalReads(ctx.org_id, personal, audience), requesterIds, askedBy, request, requests, unasked };
   if (!audience) return undefined;
   const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full,
     EXISTS (SELECT 1 FROM spaces dm WHERE dm.org_id = ${ctx.org_id} AND dm.id = ${audience.conversationId}
       AND dm.type = 'dm') AS direct`)).rows as Array<{ full: boolean; direct: boolean }>;
   const lookups = view?.full !== true ? 'none'
     : view.direct && ownerId && audience.readerIds.includes(ownerId) && audience.readerIds.every((id) => id === agentUserId || id === ownerId) ? 'all' : 'members';
-  return { audience, lookups, requesterIds, request, requests };
+  return { audience, lookups, requesterIds, askedBy, request, requests, unasked };
 }
 
 /**
@@ -254,25 +282,44 @@ export async function loadActionReads(
     event && !spaceId && event.task_id ? await taskAudience(orgId, event.task_id, personal.userId) : undefined,
   ]);
   const requesterIds = event?.actor_user_id ? [event.actor_user_id] : personal.ownerId ? [personal.ownerId] : [];
-  return { ...await personalReads(orgId, personal, place), requesterIds, request: event, requests: event ? [event] : [] };
+  return { ...await personalReads(orgId, personal, place), requesterIds, askedBy: requesterIds, request: event, requests: event ? [event] : [] };
+}
+
+/** On agent_actions: a trigger from the place where the agent was asked `eventId`, also when that is answered by now. Nobody reads a trigger's answer in a document. */
+export const triggerFromPlaceOfSql = (eventId: string): SQL => sql`EXISTS (SELECT 1 FROM agent_channel_events
+  WHERE ${agentChannelEvents.id} = ${eventId} AND ${agentChannelEvents.org_id} = ${agentActions.org_id} AND ${agentChannelEvents.agent_employee_id} = ${agentActions.agent_employee_id}
+    AND ${requestDocumentSql} IS NULL AND CASE WHEN ${requestSpaceSql} IS NOT NULL THEN ${triggerSpaceSql} = ${requestSpaceSql}
+      ELSE ${triggerSpaceSql} IS NULL AND ${triggerTaskSql} = ${requestTaskSql} END)`;
+
+/**
+ * On agent_actions: anything but a trigger that has to wait. Its answer and the others in hand are seldom read by the
+ * same people, and each would hold the other. So it is offered while the agent has nothing else in hand, and to a call
+ * that names its request only when both came from the same place.
+ */
+function triggerTurnSql(ctx: Pick<ToolContext, 'room' | 'named_event_id'>): SQL {
+  if (!ctx.named_event_id && !ctx.room?.requests?.length) return sql`true`;
+  const turn = !ctx.named_event_id ? triggerInHandSql : ctx.room?.request?.id === ctx.named_event_id ? triggerFromPlaceOfSql(ctx.named_event_id) : sql`false`;
+  return sql`(${agentActions.action} <> 'trigger_dispatch' OR ${triggerWithoutPlaceSql} OR ${turn})`;
 }
 
 /**
  * Which of the agent's waiting work it is offered while it works on a
  * request: its single identified claim, work from a room or on a task every
- * reader can see, and its check-ins. The rest is not claimed and comes back
+ * reader can see, and its check-ins. The rest, also a webhook's call or a
+ * newcomer, whose details are for members, is not claimed and comes back
  * once the request is done.
  */
-export function workForRoomSql(ctx: Pick<ToolContext, 'room'>): SQL {
+export function workForRoomSql(ctx: Pick<ToolContext, 'room' | 'named_event_id'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
-  if (!audience) return sql`true`;
-  return sql`(${agentActions.action} = 'heartbeat_tick'
+  if (!audience) return triggerTurnSql(ctx);
+  return sql`(${triggerTurnSql(ctx)} AND (${agentActions.action} = 'heartbeat_tick'
     OR ${ctx.room?.request ? sql`EXISTS (SELECT 1 FROM agent_channel_events own_work
       WHERE own_work.org_id = ${agentActions.org_id} AND own_work.agent_employee_id = ${agentActions.agent_employee_id} AND ${requestInHandSql('own_work')}
         AND own_work.id = ${ctx.room.request.id}
         AND (own_work.id = ${agentActions.channel_event_id} OR own_work.payload->>'pending_action_id' = ${agentActions.id}
           OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))` : sql`false`}
-    OR ${workSourceVisibleSql(ctx)})`;
+    OR (${agentActions.message_id} IS NULL AND ${triggerSpaceSql} IS NOT NULL AND ${roomReadableByAudienceSql(audience, triggerSpaceSql, sql`${agentActions.org_id}`)})
+    OR ${workSourceVisibleSql(ctx)}))`;
 }
 
 /** Having claimed a work item is not enough to use it to edit a document. */
@@ -281,6 +328,6 @@ export function workSourceVisibleSql(ctx: Pick<ToolContext, 'room'>): SQL {
   if (!audience) return sql`true`;
   return sql`(EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
       AND NOT work_message.is_deleted AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
-    OR (${agentActions.message_id} IS NULL AND EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
+    OR (${agentActions.message_id} IS NULL AND EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = coalesce(${triggerTaskSql}, ${agentActions.params}->>'task_id') AND work_task.org_id = ${agentActions.org_id}
       AND NOT work_task.is_deleted AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
 }
