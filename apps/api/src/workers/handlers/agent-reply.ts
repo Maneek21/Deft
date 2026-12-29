@@ -30,7 +30,7 @@ import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/p
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { isNoProjectAnswer, noProjectForTask, PROJECT_NOT_MATCHED, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   pendingEditLinkCondition,
@@ -417,7 +417,7 @@ export async function resolvePendingActionTargets(
         && (!projectName || !isExactProjectNameMatch(project.name, projectName))
         && !(await projectVisibleToAudience(heldAudience, project.id))) {
         warnings.push(projectName
-          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          ? PROJECT_NOT_MATCHED
           : 'Which project should this task belong to?');
         continue;
       }
@@ -2673,7 +2673,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 /**
  * The "which project?" warning in a shared conversation: resolves the
  * candidate list against the room's audience so only projects every reader
- * there can see are listed. If none remain, asks plainly without names.
+ * there can see are listed. If none remain, asks plainly without names, and a
+ * name that was said gets the answer of a name that no project has.
  */
 async function ambiguousProjectWarningForAudience(
   orgId: string,
@@ -2693,7 +2694,7 @@ async function ambiguousProjectWarningForAudience(
       ? audienceResolution.matches
       : [];
   if (visibleMatches.length === 0) {
-    return 'Which project should this task belong to?';
+    return projectName ? PROJECT_NOT_MATCHED : 'Which project should this task belong to?';
   }
   if (projectName && visibleMatches.length > 1) {
     return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
