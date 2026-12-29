@@ -106,15 +106,15 @@ export function moduleToolResultForHistory(tool: string, result: unknown): Recor
 /**
  * The steps of a plan without a value of any app record, also inside a step that makes a plan. A step that is no
  * module call keeps its params, and its result unless that names app records. Where a step uses an app, a condition
- * says what it looks at and not what it compares that with.
+ * says what it looks at and not what it compares that with, also in a plan that such a plan makes.
  */
-export function planStepsForHistory(steps: unknown): unknown {
+export function planStepsForHistory(steps: unknown, madeByPlanWithApps = false): unknown {
   if (!Array.isArray(steps)) return steps;
-  const usesApps = /"(module_|link_record")/.test(JSON.stringify(steps));
+  const usesApps = madeByPlanWithApps || /"(module_|link_record")/.test(JSON.stringify(steps));
   return steps.map((step) => {
     if (!isRecord(step)) return step;
     const { tool, params, result, condition } = step;
-    const kept = tool === 'create_plan' ? withPlanStepsForHistory(params) : moduleToolParamsForHistory(tool, params) ?? params;
+    const kept = tool === 'create_plan' ? withPlanStepsForHistory(params, usesApps) : moduleToolParamsForHistory(tool, params) ?? params;
     return {
       ...step,
       ...(params === undefined ? {} : { params: kept }),
@@ -134,8 +134,8 @@ function stepResultForHistory(tool: unknown, result: unknown): unknown {
 }
 
 /** The input of a create_plan call, its steps as planStepsForHistory keeps them. */
-function withPlanStepsForHistory(input: unknown): unknown {
-  return isRecord(input) && Array.isArray(input.steps) ? { ...input, steps: planStepsForHistory(input.steps) } : input;
+function withPlanStepsForHistory(input: unknown, madeByPlanWithApps = false): unknown {
+  return isRecord(input) && Array.isArray(input.steps) ? { ...input, steps: planStepsForHistory(input.steps, madeByPlanWithApps) } : input;
 }
 
 /** The stored result of a create_task call: the linked record by its id, without its title. */

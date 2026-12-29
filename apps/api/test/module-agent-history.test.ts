@@ -241,6 +241,10 @@ test('the steps of a plan as history keeps them hold no value of an app record, 
   assert.equal(once[1].result.status, 'module_result_redacted');
   assert.deepEqual(once.slice(2), steps.slice(2));
   assert.deepEqual(planStepsForHistory(once), once, 'nothing is lost a second time');
+  // A plan without apps keeps what it compares with, but not when a plan that reads an app makes it.
   const withoutApps = [{ ...steps[3], condition: { field: 'x', operator: 'eq', value: 'kept' } }];
-  assert.deepEqual(planStepsForHistory(withoutApps), withoutApps);
+  const later = { id: 'e', tool: 'create_plan', params: { title: 'Later', steps: withoutApps } };
+  assert.deepEqual(planStepsForHistory([later]), [later]);
+  const [, made] = planStepsForHistory([{ id: 'r', tool: 'module_record_search', params: { query: 'x' } }, later]) as any[];
+  assert.deepEqual(made.params.steps, [{ ...steps[3], condition: { field: 'x', operator: 'eq' } }]);
 });
