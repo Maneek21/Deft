@@ -91,7 +91,8 @@ export function summarizeConfirmedAction(action: ConfirmedAction, reader: Confir
     case 'comment_on_task':
       return `Added a comment to ${params.task_identifier ?? 'the task'}.`;
     case 'set_due_date':
-      return `Set ${params.task_identifier ?? 'the task'} due date to ${params.due_date ?? result.due_date ?? 'the requested date'}.`;
+      return params.task_identifier || params.due_date || result.due_date
+        ? `Set ${params.task_identifier ?? 'the task'} due date to ${params.due_date ?? result.due_date ?? 'the requested date'}.` : 'Set the due date of the task.';
     case 'post_message':
       return `Posted the message${result.space ?? params.space_name ? ` in #${String(result.space ?? params.space_name).replace(/^#/, '')}` : ''}.`;
     case 'post_thread_reply':

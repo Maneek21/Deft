@@ -11,7 +11,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { after, before, mock, test } from 'node:test';
-import { closeDb } from '../src/lib/db.js';
+import { actionsNamedToAll } from '../src/lib/approval-line-names.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { deftyConversationAudience } from '../src/lib/defty-audience.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { FAIL_APPROVAL_FINAL_MARKER, TEST_FAILURE_SWITCHES_SETTING } from '../src/lib/test-failure-switches.js';
 import { wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
@@ -214,15 +216,18 @@ test('the line names a task or a room only when everybody in the room can open i
     { action: 'module_record_archive', params: { module_id: 'deals', resource_id: `record-${word}`, title: `Deal ${word}` } },
     // A card from before a project was kept with it.
     { action: 'create_task', params: { title: `Old ${word}`, project_name: 'Lantern' } },
+    // Its room was given by id, and the name beside it is another one's.
+    { action: 'post_message', params: { content: 'Hello', space_name: `cellar-${word}`, resolved_space_id: fx.spaces.team } },
+    { action: 'create_reminder', params: { title: `Remind ${word}`, message: 'Hello', remind_at: '2099-01-01T09:00:00Z' } },
   ];
   for (const withGuest of [true, false]) for (const decision of ['approve', 'reject']) {
     emitted.length = 0;
     const { room, source, ids } = await propose(proposals);
     await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), open, room]);
     if (!withGuest) await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [room, guest]);
-    await q(`UPDATE agent_actions SET approval_status = 'rejected' WHERE id = $1`, [ids[5]]);
+    await q(`UPDATE agent_actions SET approval_status = 'rejected' WHERE id IN ($1, $2)`, [ids[5], ids[8]]);
     // The old card is only dismissed.
-    for (const id of [...ids.slice(0, 5), ...(decision === 'approve' ? [] : ids.slice(6))]) {
+    for (const id of [...ids.slice(0, 5), ids[7]!, ...(decision === 'approve' ? [] : [ids[6]!])]) {
       const response = await fx.request(member, 'POST', `/api/agent/actions/${id}/${decision}`, {});
       assert.equal(response.status, 200, await response.clone().text());
       assert.equal(await errorOf(id), null);
@@ -232,21 +237,28 @@ test('the line names a task or a room only when everybody in the room can open i
     const lines = line.split('\n').slice(1).map((one) => one.replace(/(HRB|LNT)-\d+: /, '$1-N: '));
     const old = withGuest ? '- create task.' : `- create task "Old ${word}".`;
     const record = withGuest ? '- module record archive.' : `- module record archive "Deal ${word}".`;
+    const reminder = withGuest ? '- create reminder.' : `- create reminder "Remind ${word}".`;
     assert.deepEqual(lines, decision === 'approve' ? [
       `- Created HRB-N: Paint ${word}.`,
       withGuest ? '- Created the task.' : `- Created LNT-N: Oil ${word}.`,
       withGuest ? '- Changed the status of the task.' : '- LNT-1 is now in progress.',
       withGuest ? '- Posted the message.' : '- Posted the message in #lamp-room.',
       withGuest ? '- Assigned the task.' : `- Assigned HRB-1 to ${person}.`,
-      'Rejected 2 proposed actions.', record, old,
+      `- Posted the message in #${teamName}.`, 'Rejected 3 proposed actions.', record, old, reminder,
     ] : [
       `- create task "Paint ${word}".`,
       withGuest ? '- create task.' : `- create task "Oil ${word}".`,
       withGuest ? '- update task status.' : '- update task status "LNT-1".',
-      '- post message.', withGuest ? '- assign task.' : '- assign task "HRB-1".', record, old,
+      '- post message.', withGuest ? '- assign task.' : '- assign task "HRB-1".', record, old, '- post message.', reminder,
     ], `${decision}, ${withGuest ? 'with' : 'without'} the guest`);
     if (withGuest) for (const [where, value] of Object.entries(await guestGets(room, source))) {
       for (const hidden of ['LNT', `Oil ${word}`, `Old ${word}`, 'lamp-room', `Deal ${word}`, `record-${word}`]) assert.ok(!value.includes(hidden), `${where} gives the guest no ${hidden}`);
+    }
+    if (withGuest && decision === 'approve') {
+      // An answer that holds no name of the room: the one that was asked for has to be the same room's.
+      const posted = (space_name: string) => ({ id: space_name, action: 'post_message', approval_status: 'approved', params: { space_name, resolved_space_id: fx.spaces.team }, result: { space_id: fx.spaces.team } });
+      const audience = await deftyConversationAudience(fx.orgId, room, member);
+      assert.deepEqual([...await actionsNamedToAll(db, audience, [posted(`#${teamName}`), posted('lamp-room')])], [`#${teamName}`]);
     }
   }
 });
