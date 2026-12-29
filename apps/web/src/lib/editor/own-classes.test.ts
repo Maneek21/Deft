@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { getSchema, type Extensions } from '@tiptap/core';
+import { getExtensionField, getSchema, type AnyExtension, type Extensions } from '@tiptap/core';
+import { CodeBlock as PlainCodeBlock } from '@tiptap/extension-code-block';
+import Link from '@tiptap/extension-link';
+import { StarterKitWithOwnClasses, withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import type { DOMOutputSpec } from '@tiptap/pm/model';
 import { CodeBlock } from './blocks/code-block';
 import { createBaseExtensions } from './shared-config';
@@ -10,30 +13,47 @@ import { taskDescriptionExtensions, taskDescriptionPreview } from './task-descri
 // A DOM: happy-dom, which @deft/doc-schema already depends on (as suggestion-preview.test.ts does).
 const docSchema = createRequire(createRequire(import.meta.url).resolve('@deft/doc-schema/own-classes'));
 
-const editors: Record<string, Extensions> = {
-  'task description': taskDescriptionExtensions(),
-  'task comment': createBaseExtensions({ surface: 'task-comment' }),
-  chat: [...createBaseExtensions({ surface: 'chat', disable: ['codeBlock'] }), CodeBlock],
+// As the four places build their editors; the last value is the class a link without one gets.
+const editors: Record<string, [Extensions, string | null]> = {
+  'task description': [taskDescriptionExtensions(), null],
+  'task comment': [[...createBaseExtensions({ surface: 'task-comment', disable: ['heading', 'codeBlock'] }), CodeBlock], null],
+  'message box': [[...createBaseExtensions({ surface: 'chat', disable: ['link', 'codeBlock', 'heading'] }),
+    withOwnLinkClass(Link.configure({ openOnClick: false, HTMLAttributes: { class: 'deft-link' } })), CodeBlock], 'deft-link'],
+  'message edit box': [[StarterKitWithOwnClasses.configure({ heading: false, link: false }),
+    withOwnLinkClass(Link.configure({ openOnClick: false }))], null],
 };
 
-for (const [name, extensions] of Object.entries(editors)) {
+for (const [name, [extensions, without]] of Object.entries(editors)) {
   test(`${name}: a link and a code block are drawn with the app's classes only`, () => {
     const schema = getSchema(extensions);
-    const link = schema.marks.link.create({ href: 'https://example.com/', class: 'absolute left-0' });
-    const [tag, attributes] = schema.marks.link.spec.toDOM!(link, true) as unknown as [string, Record<string, unknown>];
-    assert.equal(tag, 'a');
-    assert.equal(attributes.href, 'https://example.com/');
-    assert.ok(!String(attributes.class ?? '').includes('absolute'), String(attributes.class));
-
-    const drawn = (language: string) => {
-      const [, block, [, inner]] = schema.nodes.codeBlock.spec.toDOM!(schema.nodes.codeBlock.create({ language })) as unknown as
-        [string, Record<string, unknown>, [string, Record<string, unknown>, DOMOutputSpec]];
-      return [block.class, inner.class ?? null];
+    const link = (attrs: Record<string, unknown>) => {
+      const mark = schema.marks.link.create({ href: 'https://example.com/', ...attrs });
+      const [, drawn] = schema.marks.link.spec.toDOM!(mark, true) as unknown as [string, Record<string, unknown>];
+      assert.equal(drawn.href, 'https://example.com/');
+      return drawn.class || null;
     };
-    assert.deepEqual(drawn('ts'), ['deft-code-block', 'language-ts']);
-    assert.deepEqual(drawn('ts absolute left-0'), ['deft-code-block', null]);
+    assert.equal(schema.marks.link.spec.attrs?.class.default, without);
+    assert.equal(link({}), without);
+    assert.equal(link({ class: 'absolute left-0' }), without);
+    assert.equal(link({ class: 'deft-link' }), 'deft-link');
+    assert.equal(link({ class: 'absolute deft-link left-0' }), 'deft-link');
+
+    const code = (language: string) => {
+      const [, , [, inner]] = schema.nodes.codeBlock.spec.toDOM!(schema.nodes.codeBlock.create({ language })) as unknown as
+        [string, unknown, [string, Record<string, unknown>]];
+      return inner.class;
+    };
+    assert.equal(code('ts'), 'language-ts');
+    assert.equal(code('ts absolute left-0'), 'language-ts');
   });
 }
+
+test('a code block keeps one set of plugins: the plain block\'s, and one that fetches the colours', () => {
+  const plugins = (extension: AnyExtension) => getExtensionField<() => unknown[]>(extension, 'addProseMirrorPlugins', {
+    name: extension.name, options: extension.options, storage: extension.storage,
+  } as never)().length;
+  assert.equal(plugins(CodeBlock), plugins(PlainCodeBlock.configure(CodeBlock.options)) + 1);
+});
 
 test('a task description with links stays editable, whatever class its links have', () => {
   const { Window } = docSchema('happy-dom') as { Window: new () => { document: Document; close(): void } };
