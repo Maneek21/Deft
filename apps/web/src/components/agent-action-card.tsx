@@ -963,6 +963,8 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'failed') {
+    // The answer to this card's own approval, not what was noted while it waited.
+    const reason = localStatus === 'failed' ? localError : action.error ?? localError;
     const failedAction = captureAction ?? (action.action === 'task_update' ? 'update a task' : 'complete this action');
     return (
       <>
@@ -976,7 +978,7 @@ export function AgentActionCard({
                   : `Approved, but ${displayLabel.toLowerCase()} did not complete.`}
             </p>
             <p className="mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-              {(action.error ?? localError) ? truncate(stripHtml((action.error ?? localError)!), 160) : 'The proposal is preserved for review.'}
+              {reason ? truncate(stripHtml(reason), 160) : 'The proposal is preserved for review.'}
             </p>
             {note && <p className="mt-0.5">{note}</p>}
             {isAppRunAction ? appRunInspectorButton : isCapture ? (
