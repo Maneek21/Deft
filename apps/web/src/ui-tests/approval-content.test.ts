@@ -278,6 +278,8 @@ test('every action that can wait for an approval has all of its parameters on th
 test('what the server writes for itself is not read out, except to a connected tool, which gets it', () => {
   const params = { content: 'Hi', idempotency_key: 'hidden-key', __deft_human_mcp_principal: { client: 'hidden-client' }, __deft_bulk_retry_of_action_id: 'hidden-retry', proposal_node_id: 'hidden-node', source_message_id: 'hidden-message' };
   assert.equal(contentText('post_message', params), 'Hi');
+  const digests = { idempotency_digest: `sha256:${'a'.repeat(64)}`, input_digest: `sha256:${'b'.repeat(64)}` };
+  assert.equal(contentText('module_record_bulk_create', { source_file_name: 'leads.csv', ...digests }), contentText('module_record_bulk_create', { source_file_name: 'leads.csv' }));
   const sent = contentText('mcp__x__send', params);
   // agent-actions.ts hands a connected tool its input whole, so all of it is read out, by the names it has there.
   assert.match(sent, /hidden-key[\s\S]*__deft_human_mcp_principal[\s\S]*hidden-client[\s\S]*__deft_bulk_retry_of_action_id[\s\S]*hidden-retry[\s\S]*hidden-node[\s\S]*hidden-message/);

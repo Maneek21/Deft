@@ -21,9 +21,13 @@ import { loadPartOnce } from '@/lib/load-part';
 // with the code that checks a full Apps answer (lib/apps.ts). The menu fetches
 // that check only when the workspace has an app installed.
 
+/** What the two lists hold on a server with Apps off (DEFT_APPS_ENABLED): it does not know their addresses and answers 404. */
+const NO_APPS: Record<string, unknown> = { '/api/apps': { apps: [] }, '/api/apps/navigation': { navigation: [] } };
+
 export async function fetchAppsJson(path: string): Promise<unknown> {
   path = sessionSWRPath(path);
   const response = await api.get(path);
+  if (response.status === 404 && Object.hasOwn(NO_APPS, path)) return NO_APPS[path];
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: unknown };
     throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load Apps.');

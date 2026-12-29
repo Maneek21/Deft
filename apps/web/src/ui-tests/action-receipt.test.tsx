@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ActionReceipt } from '@/components/action-receipt';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { receiptsByMessage } from '@/hooks/use-room-receipts';
-import { agentActionDone, settledApprovalSnapshot } from '@/lib/agent-action-presentation';
+import { agentActionDone, getAgentActionDisplayStatus, settledApprovalSnapshot } from '@/lib/agent-action-presentation';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import { AuthContext } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
@@ -97,6 +97,10 @@ test('the card turns into the receipt, keeps the words of a suggested edit, and 
   assert.match(card(edit), /^Suggested edit accepted\. Nadia approved, /);
   const direct = { ...edit, receipt: receipt({ can_undo: false, approved_by_name: null, ran_without_approval: true }) };
   assert.match(card(direct), /^Defty changed a document\. Ran without approval, /);
+  // Who does not get the content is not told how much of an edit was accepted, nor what became of a decision.
+  const hidden = { params: { redacted: true }, result: { redacted: true }, target: null, content_redacted: true, receipt: receipt({ can_undo: false }) } as unknown as Partial<AgentAction>;
+  assert.match(card(posted({ action: 'edit_document', ...hidden })), /^Suggested edit reviewed\. Nadia approved, /);
+  assert.match(card(posted({ action: 'external_decision', proposer: 'employee', employee_name: 'Forge', source: 'external_decision', ...hidden })), new RegExp(`^Forge asked for a decision\\. Nadia approved, ${TIME}\\.$`, 'i'));
   assert.match(card(posted({ error: 'The channel is archived.', receipt: null })), /did not complete.*The channel is archived\./, 'a failure is not a receipt');
 });
 
@@ -139,6 +143,25 @@ test('a room puts each receipt under its message, oldest first, with what the se
     // The card may sit under the agent's later message (lib/approval-place.ts); the decision names the message asked in.
     assert.match(source, /decide\(sourceId, action, '(approve|reject)', refreshApprovals\)/, `${path}: a decision runs it`);
   }
+});
+
+test('what was noted while it waited is never why it failed: a kept approval has the error of its answer, or none', () => {
+  const note = 'Bulk create requires full human approval. No records have been created.';
+  const waited = { ...posted({ approval_status: 'pending', receipt: undefined, result: null }), action: 'module_record_bulk_create', error: note };
+  const answers = [{ status: 'approved', success: true, result: { created: 2 } }, { status: 'executing' }, { status: 'unknown' }, { status: 'expired' },
+    { status: 'undone' }, { status: 'rejected', decision_note: 'Someone else already decided this.' }];
+  for (const answer of answers) {
+    const kept = settledApprovalSnapshot(waited, answer) as AgentAction;
+    assert.equal(kept.error ?? null, null, answer.status);
+    assert.equal(getAgentActionDisplayStatus(kept), answer.status);
+    const card = read(inApp(<AgentActionCard action={kept} onApprove={() => undefined} onReject={() => undefined} />));
+    assert.doesNotMatch(card, /did not complete|No records have been created/, answer.status);
+  }
+  const failed = settledApprovalSnapshot(waited, { status: 'failed', error: 'The app is turned off.' }) as AgentAction;
+  assert.equal(getAgentActionDisplayStatus(failed), 'failed');
+  assert.match(read(inApp(<AgentActionCard action={failed} onApprove={() => undefined} onReject={() => undefined} />)), /did not complete\. ?The app is turned off\./);
+  // An answer that says why it ended keeps saying it.
+  assert.equal((settledApprovalSnapshot(waited, { status: 'expired', error: 'The app was turned off.' }) as AgentAction).error, 'The app was turned off.');
 });
 
 test('an approval that finished, still runs or could not be read is kept; one that waits or was dismissed here is not', () => {

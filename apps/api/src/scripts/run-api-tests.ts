@@ -48,6 +48,8 @@ const commands = [
   [
     'exec',
     'tsx',
+    '--import',
+    './src/scripts/whole-test-output.mjs',
     '--experimental-test-module-mocks',
     '--test',
     '--test-concurrency=1',

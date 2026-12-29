@@ -225,8 +225,9 @@ export function failedApprovalSnapshot<T extends { id: string }>(action: T, resu
  * The action to keep on screen after a decision was answered: failed with its
  * reason, done with its receipt, still running, or with an answer nobody could
  * read. One that somebody else had already decided is kept however it ended,
- * with the line that says so. Null when there is nothing to show: it still
- * waits, or was dismissed here. `replaces`: something of it already stands on
+ * with the line that says so. Its error is the answer's, or none: what was
+ * noted while it waited says nothing about how it ended. Null when there is
+ * nothing to show: it still waits, or was dismissed here. `replaces`: something of it already stands on
  * the screen ("Running…"), so a dismissal is said too.
  */
 export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown, replaces = false) {
@@ -241,6 +242,7 @@ export function settledApprovalSnapshot<T extends { id: string; action?: string;
     ...note,
     status: body.status,
     approval_status: body.status === 'executing' ? 'approved' : body.status,
+    error: typeof body.error === 'string' && body.error.trim() ? body.error : null,
     ...(body.result === undefined ? {} : { result: body.result }),
     ...(body.target === undefined ? {} : { target: body.target as ApprovalTarget | null }),
     ...(objectValue(body.receipt) ? { receipt: body.receipt as AgentActionReceipt } : {}),
@@ -840,6 +842,8 @@ export const stricterLevel = (one: ApprovalReviewLevel, other: ApprovalReviewLev
 
 /** What was done, in one line that starts with who did it ("Defty posted in #beacon-2-launch"), without a full stop. */
 export function agentActionDone(action: AgentActionForPresentation & { result?: unknown }, directory?: MessageDirectory): string {
+  // What came of a decision is on its own card (external-decision-ui.ts); the line says that there was one.
+  if (action.action === 'external_decision') return agentActionDismissed(action, directory);
   const who = whoAsks(action);
   const [wants] = requestWords(action, directory);
   const title = truncateApprovalText(getStringParam(action.params, ['title']), 80);

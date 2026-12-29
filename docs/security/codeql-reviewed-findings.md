@@ -152,3 +152,15 @@ CodeQL run `52209647514` on `46123402b4` reported 30 findings: 29 matched their 
 | FP-009 | `apps/api/src/lib/workspace-plan-import.ts:155` | Renewed. |
 
 It has the same sink, message and sources as in run `52199934551`, and three of its four flows are the same. The other flow no longer passes through `apps/api/src/lib/db.ts`, because `withDbAdvisoryLock` now runs its callback inside a nested helper. The hashed input is unchanged: the import and its preview.
+
+## Background refresh setting review, 2026-12-29
+
+CodeQL run `52501296746` on `ba57ee11fd5c2777c49756ee4cff6247513ab66f` reported 31 findings: 28 matched their reviews and three known ones had a changed fingerprint. The original SARIF SHA-256 is `2631a5b299fff12608f11957647121d9fd2e304b1bb997ee0d495836386ca636`.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-012 | `apps/web/src/components/apps/installed-app-experience.tsx:1115` | Renewed. |
+| FP-013 | `apps/web/src/components/apps/installed-app-experience.tsx:1130` | Renewed. |
+| FP-014 | `apps/web/src/components/apps/installed-app-experience.tsx:1210` | Renewed. |
+
+All three have the same sink, the same value (the session id) and the same flow as in the passing run `52468857939` on `741d682f0b3214219890f096f62fb5e08f6493a0`. Each now has a second flow, which says where that value comes from: the server's answer when a session is opened, checked by `apps/web/src/lib/app-experience-session.ts` and kept in the state of the page. That file and the lines of the page on this flow are unchanged. With the second flow and its message line taken out, all three earlier fingerprints come back exactly.

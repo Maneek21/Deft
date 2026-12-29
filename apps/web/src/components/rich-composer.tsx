@@ -9,6 +9,7 @@ import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
 import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, whyNotSent, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
+import { withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
@@ -397,12 +398,12 @@ export function RichComposer({
         onPersonTagged: (id) => personTaggedRef.current(id),
         mentionSpaceId: () => mentionSpaceRef.current,
       }),
-      Link.configure({
+      withOwnLinkClass(Link.configure({
         openOnClick: false,
         // As the link window writes it.
         defaultProtocol: 'https',
         HTMLAttributes: { class: 'deft-link' },
-      }),
+      })),
       MentionNode,
       CodeBlock,
       StrikeShortcut,

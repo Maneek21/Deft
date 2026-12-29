@@ -224,7 +224,9 @@ export function visibleAgentActionSourceSql(options?: {
  *    it names (`actionSinceWikiReadersSql`), or it waits for this person's
  *    decision (`reviewsActionSql`, the check of the approve and reject
  *    routes), for which they read it in full.
- *    An employee action's source is already required by its row rule.
+ *    An employee action's source is already required by its row rule. What it
+ *    asks to do is told to a member or guest by this point only once it was
+ *    done and its result names what it touched (`agentRequestDoneSql`).
  * What a member's own agent did or proposes is told to no other person by the
  * last two points.
  *
@@ -239,10 +241,10 @@ export function actionContentVisibleSql(
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
   const { userId, orgId } = options;
-  const { outOfScope, askers, reviewer, readable, sinceReaders } = actionContentParts(role, userId, orgId, scope);
+  const { outOfScope, askers, reviewer, readable, done, sinceReaders } = actionContentParts(role, userId, orgId, scope);
   // Who asked is read once, for both checks of the reviewer: each costs a backend memory to plan.
   return sql<boolean>`COALESCE(NOT ${outOfScope} AND ${withActionRequesterSql((requester) => sql`(${reviewer(requester)}
-    OR (${readable} AND (${sinceReaders}
+    OR (${readable} AND ((${done} AND ${sinceReaders})
       OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId, scope?.gate, requester)}))))`, askers)}, false)`;
 }
 
@@ -255,16 +257,54 @@ export function actionContentVisibleSql(
 export function actionContentStateSql(
   role: string | undefined, userId: string | SQL, orgId: string, scope?: ActionRuleScope,
 ): SQL<'told' | 'decides' | null> {
-  const { outOfScope, askers, reviewer, readable, sinceReaders } = actionContentParts(role, userId, orgId, scope);
+  const { outOfScope, askers, reviewer, readable, done, sinceReaders } = actionContentParts(role, userId, orgId, scope);
   return sql<'told' | 'decides' | null>`(CASE WHEN NOT ${outOfScope} THEN ${withActionRequesterSql((requester) => sql`(CASE
     WHEN ${reviewer(requester)} THEN 'told'
-    WHEN ${readable} THEN CASE WHEN ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
+    WHEN ${readable} THEN CASE WHEN ${done} AND ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
   END)`, askers)} END)`;
+}
+
+/** What Deft hands an agent to pick up (workers/handlers/agent-employee-*.ts). All else of an agent is something it did, or asks to do. */
+const AGENT_WORK_ACTIONS = ['chat_mention', 'task_assigned', 'heartbeat_tick', 'trigger_dispatch'] as const;
+
+/**
+ * What an agent did that says in its result what it wrote, under a key that
+ * `actionTargetsReadableSql` reads. A new kind is told to nobody on this
+ * ground until it is listed here and its result names all that it touched.
+ */
+const AGENT_DONE_ACTIONS = {
+  task: ['task_create', 'task_update'],
+  room: ['message_post', 'send_message'],
+  page: ['wiki_create', 'wiki_update', 'memory_update'],
+} as const;
+
+const actionIs = (names: readonly string[]) => sql`${agentActions.action} IN (${sql.join(names.map((name) => sql`${name}`), sql`, `)})`;
+
+/** The task an agent's action made or changed. `task_update` answers with the task's own fields, whose `id` the other check does not read. */
+const resultTaskSql = () => sql`COALESCE(${agentActions.result}->>'task_id', ${agentActions.result}->>'id')`;
+
+/**
+ * What an agent asks to do is between it, the person it asks for and those who
+ * decide it. Others read it once it was done and its result names what it
+ * touched: not while it waits or is being run, not when it was dismissed, ran
+ * out or failed. Owners and admins read it at any time. Never NULL.
+ */
+function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isAgents: SQL): SQL {
+  if (role === 'owner' || role === 'admin') return sql`true`;
+  return sql`(NOT ${isAgents} OR ${agentActions.user_id} = ${userId} OR ${actionIs(AGENT_WORK_ACTIONS)}
+    OR COALESCE(${agentActions.approval_status} = 'approved' AND ${agentActions.executed_at} IS NOT NULL AND ${agentActions.error} IS NULL AND (CASE
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.task)} THEN EXISTS (SELECT 1 FROM tasks done_task
+        WHERE done_task.org_id = ${agentActions.org_id} AND done_task.id = ${resultTaskSql()} AND ${visibleTaskSql(userId, taskAliasColumns('done_task'))})
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.room)} THEN EXISTS (SELECT 1 FROM spaces done_room
+        WHERE done_room.org_id = ${agentActions.org_id} AND done_room.id = ${agentActions.result}->>'space_id')
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.page)} THEN EXISTS (SELECT 1 FROM wiki_pages done_page
+        WHERE done_page.org_id = ${agentActions.org_id} AND (done_page.id = ${agentActions.result}->>'page_id' OR done_page.slug = ${agentActions.result}->>'slug'))
+      ELSE false END), false))`;
 }
 
 /**
  * The parts of the rule above: its first two points, the rooms and the
- * targets, and the time of the pages. `askers` is what may be read to find who
+ * targets, whether it was done, and the time of the pages. `askers` is what may be read to find who
  * asked: less of it when the scope has no outside agent's action, so the rule
  * is not asked of one (`outOfScope`).
  */
@@ -288,6 +328,7 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
         WHEN ${isDefty} THEN ${scope && !scope.defty ? sql`false` : sql`${namesRoom} AND ${sourceMessageRoomSql(userId, 'history', scope)}`}
         ELSE true
       END) AND ${personal} AND ${actionTargetsReadableSql(userId, scope?.targets)})`,
+    done: noEmployees ? sql`true` : agentRequestDoneSql(role, userId, sql`(NOT ${isCapture} AND NOT ${isDefty})`),
     sinceReaders: scope && !scope.knowledge ? sql`NOT ${actionNamesWikiSql()}` : actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`),
   };
 }
@@ -336,6 +377,13 @@ type TargetKey = 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_spac
 /** What an action's four JSON columns hold under `key`. */
 const namedIds = (key: TargetKey): SQL => sql.join(namedInAction(key), sql`, `);
 
+/** The other keys under which an action names a task, by its id or by its key (`WEB-12`): one task, or a list of them. */
+const TASK_NAMES = ['resolved_task_id', 'task_identifier', 'source_task_identifier', 'target_task_identifier', 'source_task_id', 'target_task_id'] as const;
+const TASK_LISTS = ['task_identifiers', 'task_ids'] as const;
+const namedTasks = (keys: readonly string[]): SQL => sql.join(keys.flatMap(namedInAction), sql`, `);
+const namedTaskLists = (): SQL => sql.join(TASK_LISTS.flatMap((key) => [agentActions.params, agentActions.result, agentActions.before_state, agentActions.after_state]
+  .map((field) => sql`${field}->${sql.raw(`'${key}'`)}`)), sql`, `);
+
 /**
  * The action has something under a key of `target`, an id or not: whatever
  * `->>` does not read as NULL (a number, an object and an empty text too).
@@ -343,7 +391,7 @@ const namedIds = (key: TargetKey): SQL => sql.join(namedInAction(key), sql`, `);
  */
 export function namedTargetSql(target: ActionTarget): SQL {
   const held: Record<ActionTarget, () => SQL> = {
-    task: () => namedIds('task_id'),
+    task: () => sql`${namedIds('task_id')}, ${namedTasks([...TASK_NAMES, ...TASK_LISTS])}`,
     note: () => namedIds('note_id'),
     page: () => sql`${namedIds('page_id')}, ${frozenWikiTarget('page_id')}, ${namedIds('slug')}, ${frozenWikiTarget('slug')}`,
     room: () => sql`${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')}`,
@@ -357,7 +405,10 @@ export function namedTargetSql(target: ActionTarget): SQL {
  * Every object an action names in its params, result or before/after state is
  * readable to `userId`. Read fail-closed: any matching object the user cannot
  * read hides the content.
- *  - tasks: `task_id`;
+ *  - tasks: `task_id`, and the keys of `TASK_NAMES` and `TASK_LISTS`, each by
+ *    the id or the key of the task (`WEB-12`). A name that is no task hides the
+ *    content too, so a card never tells a task the user cannot see apart from
+ *    one that does not exist; only under `task_id` does an id that is no task add nothing;
  *  - notes: `note_id`, checked twice and both must pass. A legacy note row
  *    with that id is held to the rule notes had (legacy-note-rule.ts), as
  *    before the move; and the document it names (a document id as given, or
@@ -388,9 +439,22 @@ function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<Acti
   // Documents and rooms are looked up by the ids named, never by reading all of them. Only a room's
   // name is compared with each room of the workspace, and only when there is a name.
   const readable: Record<ActionTarget, () => SQL> = {
-    task: () => sql`NOT EXISTS (SELECT 1 FROM tasks action_target_task
-      WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${namedIds('task_id')})
-        AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})`,
+    task: () => sql`(CASE WHEN NOT ${namedTargetSql('task')} THEN true ELSE NOT EXISTS (
+      SELECT 1 FROM (SELECT DISTINCT unnest(ARRAY[${namedIds('task_id')}]) AS name, true AS plain
+        UNION ALL SELECT DISTINCT unnest(ARRAY[${namedTasks(TASK_NAMES)}]), false
+        UNION ALL SELECT DISTINCT jsonb_array_elements_text(CASE jsonb_typeof(held.list) WHEN 'array' THEN held.list ELSE jsonb_build_array(held.list) END), false
+          FROM unnest(ARRAY[${namedTaskLists()}]) held(list)) action_task
+      WHERE btrim(action_task.name) <> '' AND NOT COALESCE((
+        SELECT bool_and(COALESCE(${visibleTaskSql(userId, taskAliasColumns('action_target_task'))}, false)) FROM tasks action_target_task
+        WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id = ANY(ARRAY(
+          SELECT action_task.name
+          UNION ALL
+          SELECT action_keyed_task.id FROM projects action_keyed_project
+            JOIN tasks action_keyed_task ON action_keyed_task.project_id = action_keyed_project.id
+              AND action_keyed_task.number = substring(action_task.name FROM '-([0-9]{1,9})$')::int
+            WHERE action_keyed_project.org_id = ${agentActions.org_id}
+              AND action_keyed_project.prefix = substring(action_task.name FROM '^(.+)-[0-9]{1,9}$')))),
+        action_task.plain AND action_task.name !~ '^([^a-z]+|[^-]+)-[0-9]{1,9}$')) END)`,
     note: () => sql`(CASE WHEN COALESCE(${namedIds('note_id')}) IS NULL THEN true ELSE NOT EXISTS (SELECT 1 FROM ${notes}
       WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${namedIds('note_id')})
         AND NOT COALESCE(${legacyNoteVisibleSql(userId)}, false))

@@ -24,7 +24,9 @@ import { AppExperienceProviderBrowseService } from '../lib/app-experience-provid
 const MAX_ACTION_BYTES = 65_536;
 const READ_DEADLINE_MS = 10_000;
 
-async function boundedJson(stream: ReadableStream<Uint8Array> | null): Promise<unknown> {
+/** `whenEmpty`: what a body without a single byte means. Without it, such a body is refused. */
+async function boundedJson(stream: ReadableStream<Uint8Array> | null, whenEmpty?: unknown): Promise<unknown> {
+  if (!stream && whenEmpty !== undefined) return whenEmpty;
   if (!stream) throw new Error('APP_EXPERIENCE_BODY_INVALID');
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -52,6 +54,7 @@ async function boundedJson(stream: ReadableStream<Uint8Array> | null): Promise<u
   } finally {
     reader.releaseLock();
   }
+  if (bytes === 0 && whenEmpty !== undefined) return whenEmpty;
   const body = new Uint8Array(bytes);
   let offset = 0;
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
@@ -92,7 +95,7 @@ export function createAppExperienceRoutes(service: AppExperienceService = appExp
   routes.post('/:installationId/:experienceKey/sessions', async (c) => {
     try {
       return c.json(await service.create(await caller(c),
-        c.req.param('installationId'), c.req.param('experienceKey'), c.req.raw.body ? await boundedJson(c.req.raw.body) : {}));
+        c.req.param('installationId'), c.req.param('experienceKey'), await boundedJson(c.req.raw.body, {})));
     } catch (error) { return failure(c, error); }
   });
   routes.get('/sessions/:sessionId/live', async (c) => {

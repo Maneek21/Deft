@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { DeftModuleManifest } from '@deft/shared/modules';
-import { resourceRelationSets } from '@deft/db/schema';
+import { moduleInstallations, resourceRelationSets } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { parseCsv } from '../src/lib/module-csv-import.js';
 import { exporting, fileNamePart } from '../src/lib/task-csv-export.js';
@@ -14,6 +14,7 @@ import { replaceResourceRelation } from '../src/lib/resource-relation-service.js
 import { moduleRoutes } from '../src/routes/modules.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { dropAppRecords } from './fixtures/app-records.js';
+import { DAMAGED_MARK, damageAppFile } from './fixtures/damaged-app-file.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
@@ -280,6 +281,44 @@ test('a linked record in an app that is off now is not named', options, async ()
   } finally {
     await updateModuleInstallation(actor(), 'places', { enabled: true });
   }
+});
+
+test('a linked record in an app whose stored file is damaged is not named; a damaged file of the list itself is an error', options, async () => {
+  const person = as(people.member!), ask = { ...LIST, search: 'HYPERLINK' };
+  for (const how of ['unreadable', 'digest'] as const) {
+    const restore = await damageAppFile(places.id, how);
+    try {
+      const { rows, text } = await file(await person('export', ask));
+      assert.equal(rows[0]!.at(-1), 'Not available', how);
+      assert.equal(rows[0]!.at(-2), 'Tripod; Camera, big', 'the rest is as before');
+      assert.ok(!text.includes(DAMAGED_MARK));
+    } finally { await restore(); }
+    const restoreOwn = await damageAppFile(loans.id, how);
+    try { assert.equal((await person('export', ask)).status, how === 'digest' ? 500 : 400, how); }
+    finally { await restoreOwn(); }
+  }
+  assert.equal((await file(await person('export', ask))).rows[0]!.at(-1), 'Studio Łódź');
+});
+
+test('a database error while the links are named is an error, not a file without names', options, async () => {
+  let installationsRead = 0;
+  const failing = new Proxy(db, { get(target, key) {
+    const value = Reflect.get(target, key) as unknown;
+    if (key !== 'select') return typeof value === 'function' ? value.bind(target) : value;
+    return (...fields: []) => {
+      const builder = target.select(...fields);
+      const from = builder.from.bind(builder);
+      builder.from = ((table: never) => {
+        // The first is the exported app, the second the app its records link to.
+        if (table === moduleInstallations && ++installationsRead === 2) throw new Error('connection lost');
+        return from(table);
+      }) as typeof builder.from;
+      return builder;
+    };
+  } });
+  const list = await readModuleListForExport(failing, actor(), { module_id: 'workspace.loans', collection_key: 'loans', search: 'HYPERLINK', filters: [] }, 10);
+  await assert.rejects(list.rows(list.ids), /connection lost/);
+  assert.equal(installationsRead, 2);
 });
 
 test('linked records that are gone are one "Not available" after the names, as on the record’s page', options, async () => {

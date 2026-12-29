@@ -137,6 +137,7 @@ import {
   ModuleRecordBulkCreateParamsSchema,
   type ModuleRecordBulkCreateParams,
   executeModuleRecordBulkCreate,
+  hasHumanMcpBulkProvenance,
   isModuleRecordBulkCreateAction,
   moduleBulkCreateInputDigest,
   preflightModuleRecordBulkCreate,
@@ -876,6 +877,8 @@ export function terminalModuleBulkCreateParams(
     // Already scrubbed (an older failure): keep what history keeps, never throw.
     return {
       ...sanitizeModuleBulkCreateParamsForHistory(value),
+      ...(typeof value.idempotency_digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.idempotency_digest)
+        ? { idempotency_digest: value.idempotency_digest } : {}),
       ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
       ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
     };
@@ -895,6 +898,39 @@ export function terminalModuleBulkCreateParams(
     ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
     ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
   };
+}
+
+/**
+ * What a bulk create or a task link keeps when its card ends without being carried out: rejected, expired or closed.
+ * The digests of its key and content stay, so the same call hears how it ended; the key and the rows do not.
+ * Null for any other action.
+ */
+export function endedModuleProposalParams(
+  row: Pick<typeof agentActions.$inferSelect, 'action' | 'params' | 'org_id' | 'user_id' | 'agent_employee_id' | 'source'>,
+): Record<string, unknown> | null {
+  const params = row.params && typeof row.params === 'object' && !Array.isArray(row.params) ? row.params as Record<string, unknown> : {};
+  const employeeId = row.agent_employee_id ?? undefined;
+  if (isModuleRecordBulkCreateAction(row.action)) {
+    return terminalModuleBulkCreateParams(params, row.org_id, row.user_id, employeeId, hasHumanMcpBulkProvenance(row) ? humanMcpPrincipal(params) : null);
+  }
+  if (!isModuleTaskLinkWriteAction(row.action)) return null;
+  try {
+    return terminalModuleTaskLinkActionParams(row.action, params, row.org_id, row.user_id, employeeId);
+  } catch {
+    // A stored link that no longer validates can still be ended.
+    return sanitizeModuleTaskLinkActionParamsForHistory(params);
+  }
+}
+
+/** Brings bulk creates and task links that were just ended in this transaction to that state. */
+export async function keepEndedModuleProposalDigests(
+  tx: Pick<typeof db, 'update'>,
+  rows: ReadonlyArray<Parameters<typeof endedModuleProposalParams>[0] & { id: string }>,
+): Promise<void> {
+  for (const row of rows) {
+    const params = endedModuleProposalParams(row);
+    if (params) await tx.update(agentActions).set({ params }).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, row.org_id)));
+  }
 }
 
 /**
@@ -975,16 +1011,21 @@ export async function claimModuleBulkCreateAgentAction(params: {
         sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
         sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
       );
-    const rows = await tx.select().from(agentActions).where(and(
+    const rows = (await tx.select().from(agentActions).where(and(
       eq(agentActions.org_id, params.orgId),
       eq(agentActions.action, MODULE_RECORD_BULK_CREATE_ACTION),
       actorScope,
       inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
       idempotencyMatch,
-    )).orderBy(desc(agentActions.created_at));
-    // An agent employee's own call hears how its same batch ended, also when other content was refused under the key since.
+    )).orderBy(desc(agentActions.created_at)))
+      // A batch of a personal connection is found by its own digest only, never by a key that Defty happens to share.
+      .filter((row) => principal || !hasHumanMcpBulkProvenance(row))
+      // A proposal that ended is only known to a call from the same place: the same step of a plan, or no plan.
+      .filter((row) => row.approval_status === 'pending' || row.approval_status === 'approved'
+        || (row.plan_id === (params.values.plan_id ?? null) && row.plan_step_id === (params.values.plan_step_id ?? null)));
+    // A call of its own hears how its same batch ended, also when other content was refused under the key since.
     // Other content that waits or was approved under the key is a conflict; with neither, this is a new proposal.
-    const ownCall = Boolean(params.agentEmployeeId) && params.values.source === 'mcp' && !params.values.plan_id;
+    const ownCall = !params.values.plan_id && (!params.agentEmployeeId || params.values.source === 'mcp');
     const sameBatch = (row: (typeof rows)[number]) => storedBulkCreateInputDigest(row.params) === inputDigest;
     const existing = ownCall
       ? rows.find((row) => (row.approval_status === 'pending' || row.approval_status === 'approved') && !sameBatch(row)) ?? rows.find(sameBatch)
@@ -1125,9 +1166,9 @@ export async function claimModuleTaskLinkAgentAction(params: {
         ),
       ))
       .orderBy(desc(agentActions.created_at));
-    // An agent employee's own call hears how the same proposal ended; other content under the key is a new one.
+    // A call of its own hears how the same proposal ended; other content under the key is a new one.
     const existing = rows.find((row) => row.approval_status === 'pending' || row.approval_status === 'approved')
-      ?? (params.agentEmployeeId && params.values.source === 'mcp'
+      ?? (!params.values.plan_id && (!params.agentEmployeeId || params.values.source === 'mcp')
         ? rows.find((row) => row.plan_id === null && storedTaskLinkInputDigest(row.params) === inputDigest) : undefined);
     if (existing) {
       if (storedTaskLinkInputDigest(existing.params) !== inputDigest) {
@@ -4287,7 +4328,7 @@ async function executeActionDirectLocked(
       actionId: actionRecord.id,
       success: false,
       result: actionRecord.result,
-      error: options?.agentEmployeeId
+      error: options?.agentEmployeeId || !options?.planId
         ? endedProposal(actionRecord.id, actionRecord.approval_status).error
         : endedReason(actionRecord.error) ?? `Bulk create was ${actionRecord.approval_status}`,
     };
