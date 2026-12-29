@@ -678,9 +678,9 @@ function createCollabServer(): CollabServer {
     } catch {
       console.error('[collab] unloading a document failed');
     }
-    // Still here, and nobody has it open: a store was running, or a timer came a millisecond before its time.
-    // After a store that failed the retry comes back here.
-    if (slot.loaded && slot.connections === 0 && slot.writers === 0 && !slot.retryTimer) scheduleUnload(slot, UNLOAD_AGAIN_MS);
+    // Still here, and nobody has it open: a store was running, or a timer came a millisecond before its time. As long as
+    // that is so a timer runs; after a store that failed it leaves the first tries to the retry.
+    if (slot.loaded && slot.connections === 0 && slot.writers === 0) scheduleUnload(slot, slot.retryTimer ? COLLAB_LIMITS.unloadAfterMs : UNLOAD_AGAIN_MS);
   }
 
   /** For a page that is refused as busy, and asks again in 15 s: the document that nobody has had open for longest goes now. Its text is stored first (beforeUnloadDocument). */
@@ -1040,8 +1040,8 @@ function createCollabServer(): CollabServer {
       void (async () => {
         const document = hocuspocus.documents.get(slot.name);
         if (!document || !slot.loaded) return;
-        await storeExclusive(slot, document, 'auto');
-        if (!slot.retryTimer) settleSlot(slot);
+        const outcome = await storeExclusive(slot, document, 'auto');
+        if (outcome === 'ok' && emptyLongEnough(slot)) await tryUnload(slot);
       })();
     }, delay);
     slot.retryTimer.unref();
