@@ -398,6 +398,34 @@ test('plans that did not run, that make plans and that belong to others: only th
   assert.deepEqual(await planRow(waiting.id), after);
 });
 
+test('the sources of an answer lose the titles of the app\'s records, and a call that made no plan its values', { skip }, async () => {
+  const mark = `mark${randomUUID().slice(0, 8)}`;
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'read' });
+  await add(app, fx.orgId, { name: `${mark} one` });
+  await add(other, fx.orgId, { name: `${mark} two` });
+  const { citations } = await executeToolCall('module_record_search', { query: mark }, fx.orgId, fx.people.owner, talk);
+  assert.equal(citations.length, 2);
+  const make = (of: App) => step('make', 'module_record_create', { module_id: of.module_id, collection_key: 'vendors', data: { name: `${mark} refused` } });
+  const old = citations.map(({ ref: _ref, ...source }: any) => source);
+  const answer = async (metadata: Record<string, unknown>) => {
+    const id = randomUUID();
+    await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6)', [id, fx.orgId, fx.spaces.team, fx.people.agentUser, 'Found', { is_agent_reply: true, ...metadata }]);
+    return id;
+  };
+  const [sources, older, call] = [await answer({ citations }), await answer({ citations: old }), await answer({ agent_blocks: [{ type: 'tool_use', id: 'toolu_1', name: 'create_plan', input: { title: 'Plan', steps: [make(app), make(other)] } }] })];
+  await deleteApp(app);
+  await run();
+  const theirs = citations.find(({ title }) => title === `${mark} two`)!, its = citations.find(({ title }) => title === `${mark} one`)!;
+  const now = (await messageRow(sources)).metadata.citations;
+  assert.equal(now.length, 2);
+  assert.deepEqual(now.find(({ id }: any) => id === theirs.id), theirs);
+  assert.deepEqual(now.find(({ id }: any) => id === its.id), { ...its, title: 'vendors' });
+  assert.deepEqual((await messageRow(older)).metadata.citations.map(({ title }: any) => title).sort(), [`${mark} two`, 'record'].sort());
+  const { steps } = (await messageRow(call)).metadata.agent_blocks[0].input;
+  assert.deepEqual(steps, [{ ...make(app), params: { module_id: app.module_id, collection_key: 'vendors', changed_fields: ['name'] } }, make(other)]);
+});
+
 test('the call of a plan that is refused in chat is stored without values of records', () => {
   const steps = [step('make', 'module_record_create', { module_id: 'test.vendors', collection_key: 'vendors', data: { name: 'Some words' }, idempotency_key: 'k' }), step('task', 'create_task', { title: 'Call them' })];
   const nested = step('later', 'create_plan', { title: 'Later', steps });
