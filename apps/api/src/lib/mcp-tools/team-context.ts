@@ -26,7 +26,7 @@ import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../guest-names.js';
 import { agentBesidePeople } from '../agent-diagnostics.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
-import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
+import { listedProjectHiddenFromGuestSql, toldProjectDescriptionSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
@@ -461,7 +461,7 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       id: projects.id,
       name: projects.name,
       prefix: projects.prefix,
-      description: projects.description,
+      description: access.user_id ? toldProjectDescriptionSql(access.user_id, access.org_id) : projects.description,
       is_archived: projects.is_archived,
       is_deleted: projects.is_deleted,
     }).from(projects).where(and(eq(projects.org_id, access.org_id), inArray(projects.id, projectIds), eq(projects.is_deleted, false),

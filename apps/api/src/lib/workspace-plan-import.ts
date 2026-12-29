@@ -389,7 +389,6 @@ async function resolveWorkspacePlan(params: {
   const currentProjects = await db.select({
     id: projects.id,
     name: projects.name,
-    description: projects.description,
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
@@ -495,7 +494,8 @@ async function resolveWorkspacePlan(params: {
     result.push({
       id: projectId,
       name: matched?.name ?? first.projectName,
-      description: descriptions[0] ?? matched?.description ?? null,
+      // What the file says. A project that exists keeps its own description, and the plan does not repeat it.
+      description: descriptions[0] ?? null,
       prefix,
       create_project: createProject,
       tasks: projectTasks,
