@@ -199,7 +199,9 @@ test('a request that waits, is being run, was dismissed, ran out or failed is re
     await decide(dismissed!, 'reject');
     await q("UPDATE agent_actions SET approval_status='approved', approved_at=now(), approved_by_user_id=$2 WHERE id=$1", [running!.id, id('ana')]);
     await q("UPDATE agent_actions SET approval_status='expired', error='Nobody answered' WHERE id=$1", [late!.id]);
-    await q("UPDATE agent_actions SET approval_status='approved', approved_at=now(), executed_at=now(), error=$3, approved_by_user_id=$2 WHERE id=$1", [failed!.id, id('ana'), `It could not be done: ${words(failed!.name)}`]);
+    // It failed half way: its result names a task and a room that everybody here reads.
+    await q("UPDATE agent_actions SET approval_status='approved', approved_at=now(), executed_at=now(), error=$3, approved_by_user_id=$2, result=$4 WHERE id=$1",
+      [failed!.id, id('ana'), `It could not be done: ${words(failed!.name)}`, JSON.stringify({ id: openTask, task_id: openTask, space_id: hall })]);
     all.push(waiting!, running!, dismissed!, late!, failed!);
   }
   await hidden(all);
