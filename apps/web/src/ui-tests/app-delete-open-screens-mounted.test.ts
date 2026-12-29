@@ -84,3 +84,37 @@ test('a link that failed is not tried again while the app is gone', async () => 
   await submit();
   assert.deepEqual(posts(), ['/api/tasks', '/api/tasks/t9/module-records']);
 });
+
+const found = { modules: [{ id: 'module_record:c1', title: 'Acme', module_name: 'Clients', collection_name: 'Rows', snippet: null }] };
+async function search(answer: (nth: number) => Reply | Promise<Reply>) {
+  let searches = 0;
+  const { tab } = await openPage(browser, task, '/tasks', ({ path }) => path === '/api/search' ? answer(searches += 1) : path === '/api/tasks/t1/module-records' ? { body: { links: [], next_offset: null } } : null);
+  await tab.getByRole('button', { name: 'Attach' }).click();
+  await tab.getByRole('textbox', { name: 'Search app records' }).fill('Ac');
+  return { tab, searches: () => searches, offer: tab.getByRole('button', { name: /Acme/ }) };
+}
+
+test('an open search for app records is run again when an app is deleted or brought back', async () => {
+  let deleted = false;
+  const { tab, offer } = await search(() => ({ body: deleted ? { modules: [] } : found }));
+  await offer.waitFor();
+  deleted = true;
+  await changed(tab);
+  await offer.waitFor({ state: 'detached' });
+  assert.equal(await tab.getByRole('textbox', { name: 'Search app records' }).inputValue(), 'Ac');
+  deleted = false;
+  await changed(tab);
+  await offer.waitFor();
+});
+
+test('a search that was asked before an app was deleted does not win over the one after it', async () => {
+  let let_go = () => {};
+  const { tab, searches, offer } = await search((nth) => nth === 1 ? new Promise((done) => { let_go = () => done({ body: found }); }) : { body: { modules: [] } });
+  await until(tab, () => searches() === 1);
+  await changed(tab);
+  await until(tab, () => searches() === 2);
+  await tab.getByText('No matching records.').waitFor();
+  let_go();
+  await tab.waitForTimeout(150);
+  assert.equal(await offer.count(), 0);
+});

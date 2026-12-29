@@ -42,6 +42,8 @@ export function TaskModuleRecordLinks({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ModuleSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  /** Goes up when an app was deleted, turned off or brought back: an open search is run again. */
+  const [searchAgain, setSearchAgain] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { sessionCacheScope } = useAuth();
@@ -62,6 +64,7 @@ export function TaskModuleRecordLinks({
     }
     setError(null);
     if (!append && !options.quiet) onCountChange?.(null);
+    if (options.quiet) setSearchAgain((count) => count + 1);
     if (!sessionCacheScope) {
       setLoading(false);
       setLoadingMore(false);
@@ -164,7 +167,7 @@ export function TaskModuleRecordLinks({
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [adding, query]);
+  }, [adding, query, searchAgain]);
 
   const linkedIds = useMemo(() => new Set(links.map((link) => link.resourceId)), [links]);
   const availableResults = results.filter((result) => !linkedIds.has(result.id));
