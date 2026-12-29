@@ -62,16 +62,20 @@ after(async () => {
   await closeDb();
 });
 
-/** A room with a guest, or the member's own chat with Defty (`dm`), and Defty's message in it proposing `actions` for the member. */
-async function propose(actions: Array<{ action: string; params: Record<string, unknown> }>, type: 'private' | 'dm' | 'group_dm' = 'private') {
+/**
+ * A room with a guest, or the member's own chat with Defty (`dm`), and Defty's message in it proposing `actions` for the member.
+ * `people`: who is in it instead. `by`: whose message it is, such as the member's own that Defty made a proposal of.
+ */
+async function propose(actions: Array<{ action: string; params: Record<string, unknown> }>, type: 'private' | 'dm' | 'group_dm' = 'private',
+  { people, by = deftyId }: { people?: string[]; by?: string } = {}) {
   const { member, guest } = fx.people;
   const room = randomUUID();
   await q('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
     [room, fx.orgId, `line-${room.slice(0, 6)}`, type, fx.people.owner]);
-  for (const user of type === 'dm' ? [member, deftyId] : [member, guest, deftyId]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, user]);
+  for (const user of people ?? (type === 'dm' ? [member, deftyId] : [member, guest, deftyId])) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, user]);
   const source = randomUUID();
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6::jsonb)',
-    [source, fx.orgId, room, deftyId, 'I can do this once you approve it.', JSON.stringify({ is_agent_reply: true })]);
+    [source, fx.orgId, room, by, 'I can do this once you approve it.', JSON.stringify(by === deftyId ? { is_agent_reply: true } : {})]);
   const ids: string[] = [];
   for (const { action, params } of actions) {
     const id = randomUUID();
@@ -260,5 +264,58 @@ test('the line names a task or a room only when everybody in the room can open i
       const audience = await deftyConversationAudience(fx.orgId, room, member);
       assert.deepEqual([...await actionsNamedToAll(db, audience, [posted(`#${teamName}`), posted('lamp-room')])], [`#${teamName}`]);
     }
+  }
+});
+
+test('a task that was not made is named only when everybody can open the tasks of its project', { skip }, async () => {
+  const { member, guest, owner } = fx.people;
+  const [mast, theirs] = [randomUUID(), randomUUID()];
+  await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, 'Mast', 'MST', $3, 1)`, [mast, fx.orgId, owner]);
+  // The guest has one task in it, and no more of the project.
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status) VALUES ($1, $2, $3, 1, 'Theirs', $4, $5, 'todo')`, [theirs, fx.orgId, mast, owner, guest]);
+  const word = `mst${run}`;
+  const card = (title: string, more = {}) => ({ action: 'create_task', params: { title: `${title} ${word}`, project_name: 'Mast', resolved_project_id: mast, ...more } });
+  const { room, source, ids } = await propose([card('Tar'), card('Reef'), { action: 'update_task_status', params: { task_identifier: 'MST-1', resolved_task_id: theirs, new_status: 'done' } }]);
+  assert.equal((await approve(ids[0]!)).status, 200);
+  assert.equal(await errorOf(ids[0]!), null);
+  for (const id of ids.slice(1)) assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${id}/reject`, {})).status, 200);
+  assert.deepEqual((await lineOf(source)).split('\n').filter((line) => line.startsWith('- ')), ['- create task.', '- update task status "MST-1".']);
+  for (const [where, value] of Object.entries(await guestGets(room, source))) for (const title of ['Tar', 'Reef']) assert.ok(!value.includes(`${title} ${word}`), `${where}: ${title}`);
+
+  const audience = await deftyConversationAudience(fx.orgId, room, member);
+  const tried = (id: string, result: unknown, error: string | null) => ({ id, ...card(id), approval_status: 'approved', result, error });
+  assert.deepEqual([...await actionsNamedToAll(db, audience, [
+    tried('failed', null, 'It did not work'), tried('made for the guest', { task_id: theirs }, null), tried('without a word of what was made', {}, null),
+  ])], ['made for the guest']);
+  // Theirs to lead: they open every task of it.
+  await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [mast, guest]);
+  assert.deepEqual([...await actionsNamedToAll(db, audience, [tried('failed', null, 'It did not work')])], ['failed']);
+});
+
+test('a direct chat of two people, or with an agent that proposed nothing, is no one\'s own chat; one\'s own message to Defty is', { skip }, async () => {
+  const { member, guest, owner, agentUser } = fx.people;
+  const [keel, other] = [randomUUID(), randomUUID()];
+  await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $3, 'Keel', 'KEL', $4), ($2, $3, 'Oar', 'OAR', $4)`, [keel, other, fx.orgId, owner]);
+  const proposals = (word: string) => ['Lay', 'Drop'].flatMap((title) => [
+    { action: 'create_task', params: { title: `${title} ${word}`, project_name: 'Keel', resolved_project_id: keel } },
+    { action: 'wiki_write', params: { title: `${title} page ${word}`, content: 'Body', type: 'fact' } },
+  ]);
+  const { rows: [{ project_ids: before }] } = await q('SELECT project_ids FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
+  await q('UPDATE agent_employees SET project_ids = $3 WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId, [other]]);
+  try {
+    for (const [who, people, own] of [['a guest', [member, guest], false], ['an agent', [member, agentUser], false], ['Defty', [member, deftyId], true]] as const) {
+      emitted.length = 0;
+      const word = `kel${who.replace(' ', '')}${run}`;
+      const { room, source, ids } = await propose(proposals(word), 'dm', { people: [...people], by: member });
+      for (const id of ids.slice(0, 2)) { assert.equal((await approve(id)).status, 200); assert.equal(await errorOf(id), null); }
+      for (const id of ids.slice(2)) assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${id}/reject`, {})).status, 200);
+      const lines = (await lineOf(source)).replace(/KEL-\d+/, 'KEL-N').split('\n').filter((line) => line.startsWith('- '));
+      assert.deepEqual(lines, own
+        ? [`- Created KEL-N: Lay ${word}.`, `- Created the wiki page "Lay page ${word}".`, `- create task "Drop ${word}".`, `- wiki write "Drop page ${word}".`]
+        : ['- Created the task.', '- Created a wiki page.', '- create task.', '- wiki write.'], who);
+      if (who === 'a guest') for (const [where, value] of Object.entries(await guestGets(room, source))) assert.ok(!value.includes(word), `${where} gives the guest none of it`);
+    }
+  } finally {
+    await q('UPDATE agent_employees SET project_ids = $3 WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId, before]);
   }
 });

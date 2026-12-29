@@ -1,7 +1,7 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { projects, spaces, tasks } from '@deft/db/schema';
 import type { db } from './db.js';
-import { projectVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { projectUpdatesVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 
 type Action = { id: string; action: string; params: unknown; result: unknown; approval_status: string; error?: string | null };
 
@@ -39,6 +39,8 @@ export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'
     // The line says a room by its name (summarizeConfirmedAction), so that has to be the name of the one it was posted in.
     roomSaid: [...namesUnder(['space'], row.result), ...namesUnder(['space_name'], row.params)].slice(0, 1).map((name) => name.replace(/^#/, '')),
     done: row.approval_status === 'approved' && !row.error,
+    // A new task that isn't there: declined, or it failed.
+    unmade: (row.action === 'create_task' || row.action === 'task_create') && namesUnder(TASK_KEYS, row.result).length === 0,
   }));
   const allOpen = async (names: string[], read: (names: string[]) => Promise<Array<{ id: string; key?: string; open: boolean }>>) => {
     const found = names.length > 0 ? await read([...new Set(names)]) : [];
@@ -56,8 +58,11 @@ export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'
       .from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
       .where(and(eq(tasks.org_id, audience.orgId), or(inArray(tasks.id, names), ...keys)));
   });
-  const projectOpen = await allOpen(named.flatMap((row) => row.projects), (names) => tx.select({ id: projects.id, open: sql<boolean>`${projectVisibleToAudienceSql(audience)}` })
-    .from(projects).where(and(eq(projects.org_id, audience.orgId), inArray(projects.id, names))));
+  const openProjects = (open: SQL) => (names: string[]) => tx.select({ id: projects.id, open: sql<boolean>`${open}` })
+    .from(projects).where(and(eq(projects.org_id, audience.orgId), inArray(projects.id, names)));
+  const projectOpen = await allOpen(named.flatMap((row) => (row.unmade ? [] : row.projects)), openProjects(projectVisibleToAudienceSql(audience)));
+  // A guest who sees a project only through a task of theirs opens no other task of it, so none that was only asked for.
+  const projectTasksOpen = await allOpen(named.flatMap((row) => (row.unmade ? row.projects : [])), openProjects(projectUpdatesVisibleToAudienceSql(audience)));
   const roomOpen = await allOpen(named.flatMap((row) => row.rooms), (names) => tx.select({ id: spaces.id, key: spaces.name, open: sql<boolean>`${roomReadableByAudienceSql(audience, sql`${spaces.id}`, sql`${audience.orgId}`)}` })
     .from(spaces).where(and(eq(spaces.org_id, audience.orgId), inArray(spaces.id, names))));
   const guests = audience.narrowReaderIds.length > 0;
@@ -65,6 +70,6 @@ export async function actionsNamedToAll(tx: Pick<typeof db, 'select' | 'execute'
     if (SAID_WITHOUT_NAMES.has(row.action)) return row.done;
     if (row.action === 'post_message') return row.done && row.rooms.length > 0 && [...row.rooms, ...row.roomSaid].every(roomOpen);
     return SAID_BY_TASK.has(row.action) && !(guests && row.action === 'assign_task') && row.tasks.length + row.projects.length > 0
-      && row.tasks.every(taskOpen) && row.projects.every(projectOpen);
+      && row.tasks.every(taskOpen) && row.projects.every(row.unmade ? projectTasksOpen : projectOpen);
   }).map(({ id }) => id));
 }
