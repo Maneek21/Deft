@@ -50,7 +50,7 @@ import {
   assertModuleIdentityNotReserved,
   installModuleFromManifest,
   listBundledModuleViews,
-  listModuleInstallations,
+  listModuleInstallationsAndUnreadable,
   listModuleNavigation,
   listModuleRecords,
   listIncomingModuleLinks,
@@ -211,11 +211,11 @@ moduleRoutes.get('/', async (c) => {
   try {
     const actor = actorFromContext(c);
     const includeDisabled = actor.kind === 'human' && (actor.role === 'owner' || actor.role === 'admin');
-    const modules = await listModuleInstallations(actor, { includeDisabled });
+    const { modules, unreadable } = await listModuleInstallationsAndUnreadable(actor, { includeDisabled });
     if (!includeDisabled) return c.json({ modules });
     // The way to an app's reminders stays while it has any, also without a date field.
     const reminding = await appsWithReminders(actor.org_id);
-    return c.json({ modules: modules.map((module) => reminding.has(module.id) ? { ...module, has_date_reminders: true } : module) });
+    return c.json({ modules: modules.map((module) => reminding.has(module.id) ? { ...module, has_date_reminders: true } : module), unreadable_modules: unreadable });
   } catch (error) {
     return moduleFailure(c, error);
   }

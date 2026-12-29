@@ -25,6 +25,7 @@ import { executeToolCall } from './agent-context.js';
 import { AGENT_TOOL_REFUSED, refusedLookup } from './lookup-refusal.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
 import {
+  endedModuleProposalParams,
   executeActionDirect,
   isModuleTaskLinkWriteAction,
   isModuleWriteAction,
@@ -749,7 +750,7 @@ async function executeReviewedPlanDependency(params: {
               approval_status: 'expired',
               error: `Plan step '${params.step.id}' changed after review was requested`,
               updated_at: new Date(),
-              params: settledDocumentDraftParamsSql(),
+              params: endedModuleProposalParams(prior) ?? settledDocumentDraftParamsSql(),
             })
             .where(and(
               eq(agentActions.id, prior.id),

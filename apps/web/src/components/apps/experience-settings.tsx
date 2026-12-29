@@ -13,6 +13,8 @@ export type ExperienceSettingsAccountHealth = Readonly<{
   key: string;
   connection?: 'connected' | 'disconnected';
   background?: Readonly<{ state: 'healthy' | 'paused' | 'ended'; since: string; reason: string }>;
+  /** The server's scheduler is off: a healthy lease refreshes nothing in the background. */
+  schedulerOff?: boolean;
 }>;
 
 export type ExperienceSettingsProps = {
@@ -69,7 +71,8 @@ export function ExperienceSettings({
   const connectionConnected = selectedHealth?.connection === 'connected';
   const backgroundState = selectedHealth?.background?.state;
   const healthy = access.state === 'active' && accounts.length > 0 && healthyAccount && connectionConnected && backgroundState === 'healthy';
-  const statusSummary = healthy ? 'Everything is healthy · Private access and background sync are active.'
+  const statusSummary = healthy && selectedHealth?.schedulerOff ? 'Private access is active · Background refresh is off on this server.'
+    : healthy ? 'Everything is healthy · Private access and background sync are active.'
     : access.state === 'active' && accounts.length > 0 && healthyAccount && connectionConnected
       ? backgroundState === 'paused' ? 'Private access is active · Background sync is paused.'
         : backgroundState === 'ended' ? 'Private access is active · Background sync has ended.'

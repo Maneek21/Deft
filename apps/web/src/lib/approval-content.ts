@@ -49,7 +49,7 @@ const omitted = (value: unknown): value is Params => isRecord(value) && value.co
  * Who asked through an agent stands under Details.
  */
 const HOST_KEYS = new Set([
-  'caller_employee_slug', 'idempotency_key', 'input_digest', 'preview_digest', 'manifest_digest', 'expected_manifest_digest',
+  'caller_employee_slug', 'idempotency_key', 'idempotency_digest', 'input_digest', 'preview_digest', 'manifest_digest', 'expected_manifest_digest',
   'content_sha256', 'source_content_sha256', 'source_message_id', 'source_space_id', 'source_user_id', 'source_file_id',
   'origin_message_id', 'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
   'capture_kind', 'capture_reason', 'policy_reason', 'confidence', 'capture_confidence', 'classification_confidence', 'extraction',

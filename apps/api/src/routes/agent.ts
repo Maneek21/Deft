@@ -48,10 +48,10 @@ import { ensureDeftyMembership } from '../lib/ensure-defty-membership.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from '../lib/defty-identity.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import {
+  endedModuleProposalParams,
   isModuleTaskLinkWriteAction,
   moduleBulkCreateParamsRunnable,
   resolveTaskIdentifier,
-  sanitizeModuleTaskLinkActionParamsForHistory,
 } from '../lib/agent-actions.js';
 import { logAuditEvent } from '../lib/audit.js';
 import { startTaskRules } from '../lib/task-rules.js';
@@ -109,7 +109,6 @@ import {
   durableAgentActionResultHistoryText,
 } from '../lib/agent-tool-result.js';
 import {
-  bulkCreateHistoryParamsForRow,
   isModuleRecordBulkCreateAction,
 } from '../lib/module-record-bulk-create.js';
 import {
@@ -1993,17 +1992,15 @@ export async function rejectActionAsReviewer(
     return c.json({ error: 'Action is not pending', code: 'INVALID_STATE' }, 409);
   }
 
-  const rejectedParams = isModuleTaskLinkWriteAction(action.action)
-    ? sanitizeModuleTaskLinkActionParamsForHistory(action.params)
-    : isModuleWriteActionName(action.action)
+  // A bulk create and a task link keep the digests of their key and content, so the same call hears that it was rejected.
+  const rejectedParams = endedModuleProposalParams(action)
+    ?? (isModuleWriteActionName(action.action)
       ? sanitizeModuleActionParamsForReceipt(action.action, action.params)
-      : isModuleRecordBulkCreateAction(action.action)
-        ? bulkCreateHistoryParamsForRow(action)
-        : action.action === WORKSPACE_PLAN_IMPORT_ACTION
-          ? sanitizeWorkspacePlanImportParams(action.params)
-          : action.action === DOCUMENT_SEND_ACTION
-            ? sanitizeDocumentSendParams(action.params)
-      : action.params;
+      : action.action === WORKSPACE_PLAN_IMPORT_ACTION
+        ? sanitizeWorkspacePlanImportParams(action.params)
+        : action.action === DOCUMENT_SEND_ACTION
+          ? sanitizeDocumentSendParams(action.params)
+          : action.params);
   // The rejection applies only while the caller still holds the review right.
   const reviewer = await currentReviewerSql(user);
   if (!reviewer) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
