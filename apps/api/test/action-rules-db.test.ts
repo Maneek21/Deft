@@ -86,6 +86,9 @@ const targets: Record<string, unknown[]> = {
   visibility_space_id: [...rooms.map(([name]) => name), 'room-other'].map(id),
   message_id: ['launch', 'plan', 'old', 'dm', 'ops', 'other'].map((name) => id(`msg-${name}`)),
   parent_message_id: ['launch', 'plan', 'old', 'dm', 'ops', 'other'].map((name) => id(`msg-${name}`)),
+  thread_id: ['launch', 'plan', 'old', 'dm', 'ops', 'other'].map((name) => id(`msg-${name}`)),
+  // Where a message is to go (send_message).
+  target: [...[...rooms.map(([name]) => name), 'room-other'].map((name) => ({ space_id: id(name) })), ...['launch', 'plan', 'old', 'dm', 'ops', 'other'].map((name) => ({ thread_id: id(`msg-${name}`) })), { space_id: 7 }, ['space_id']],
 };
 const spaceNames = ['launch', '#Launch', ' LAUNCH plan ', 'lan', 'ops', 'archive', 'old launch', 'nothing', '#', '---', '', '  ', 12, true, null, {}];
 const COLUMNS = ['params', 'result', 'before_state', 'after_state'] as const;

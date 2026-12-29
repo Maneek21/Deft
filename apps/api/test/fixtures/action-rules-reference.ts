@@ -150,7 +150,7 @@ function actionSinceWikiReadersSql(orgId: string | SQL, writtenAt: SQLWrapper = 
 }
 
 function actionTargetsReadableSql(userId: string | SQL): SQL {
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') => {
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id' | 'thread_id') => {
     const k = sql.raw(`'${key}'`);
     return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
     ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
@@ -205,13 +205,13 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
+        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')}, ${agentActions.params}#>>'{target,space_id}')
           OR (COALESCE(${requestedRoom}, '') <> ''
             AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
+        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')}, ${ids('thread_id')}, ${agentActions.params}#>>'{target,thread_id}')
         AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
 }
 

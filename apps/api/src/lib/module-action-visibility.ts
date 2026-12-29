@@ -373,9 +373,14 @@ export function actionSinceWikiReadersSql(orgId: string | SQL, writtenAt: SQLWra
 export const ACTION_TARGETS = ['task', 'note', 'page', 'room', 'room_name', 'message'] as const;
 export type ActionTarget = (typeof ACTION_TARGETS)[number];
 
-type TargetKey = 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id';
+type TargetKey = 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id' | 'thread_id';
 /** What an action's four JSON columns hold under `key`. */
 const namedIds = (key: TargetKey): SQL => sql.join(namedInAction(key), sql`, `);
+/** Where a message is to go, as `send_message` keeps it: `target: { space_id }` or `target: { thread_id }`. */
+const namedInTarget = (key: 'space_id' | 'thread_id'): SQL => sql`${agentActions.params}->'target'->>${sql.raw(`'${key}'`)}`;
+/** The rooms an action names by id, and the messages. */
+const namedRooms = (): SQL => sql`${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')}, ${namedInTarget('space_id')}`;
+const namedMessages = (): SQL => sql`${namedIds('message_id')}, ${namedIds('parent_message_id')}, ${namedIds('thread_id')}, ${namedInTarget('thread_id')}`;
 
 /** The other keys under which an action names a task, by its id or by its key (`WEB-12`): one task, or a list of them. */
 const TASK_NAMES = ['resolved_task_id', 'task_identifier', 'source_task_identifier', 'target_task_identifier', 'source_task_id', 'target_task_id'] as const;
@@ -394,9 +399,9 @@ export function namedTargetSql(target: ActionTarget): SQL {
     task: () => sql`${namedIds('task_id')}, ${namedTasks([...TASK_NAMES, ...TASK_LISTS])}`,
     note: () => namedIds('note_id'),
     page: () => sql`${namedIds('page_id')}, ${frozenWikiTarget('page_id')}, ${namedIds('slug')}, ${frozenWikiTarget('slug')}`,
-    room: () => sql`${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')}`,
+    room: namedRooms,
     room_name: () => sql`${agentActions.params}->>'space_name'`,
-    message: () => sql`${namedIds('message_id')}, ${namedIds('parent_message_id')}`,
+    message: namedMessages,
   };
   return sql`(COALESCE(${held[target]()}) IS NOT NULL)`;
 }
@@ -419,13 +424,14 @@ export function namedTargetSql(target: ActionTarget): SQL {
  *  - wiki pages: `page_id`, the frozen proposal target
  *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
  *    and `slug` (completed writes keep only the slug; unique per workspace);
- *  - rooms: `space_id`, `resolved_space_id`, a note's `visibility_space_id`,
- *    and `space_name` matched as
+ *  - rooms: `space_id` (of a message's `target` too), `resolved_space_id`, a
+ *    note's `visibility_space_id`, and `space_name` matched as
  *    execution matches it (resolve-space-target.ts: trimmed, `#` dropped,
  *    lowercased, punctuation to `-`, exact or partial), archived rooms and
  *    DMs included;
- *  - the rooms of named messages: `message_id` and `parent_message_id` in
- *    params, result or before/after state.
+ *  - the rooms of named messages: `message_id`, `parent_message_id` and
+ *    `thread_id` in params, result or before/after state, and the `thread_id`
+ *    of a message's `target`.
  * Any other reference that resolves to nothing in the workspace adds nothing.
  *
  * `named` (the targets of an `ActionRuleScope`) leaves out the lookups of the
@@ -482,7 +488,7 @@ function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<Acti
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))`,
     room: () => sql`NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND action_target_space.id IN (${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')})
+        AND action_target_space.id IN (${namedRooms()})
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})`,
     room_name: () => sql`(CASE WHEN COALESCE(${requestedRoom}, '') = '' THEN true ELSE NOT EXISTS (SELECT 1 FROM spaces action_named_space
       WHERE action_named_space.org_id = ${agentActions.org_id}
@@ -490,7 +496,7 @@ function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<Acti
         AND NOT ${readableRoom('action_named_space.id', 'action_named_space.org_id')}) END)`,
     message: () => sql`NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${namedIds('message_id')}, ${namedIds('parent_message_id')})
+        AND action_target_message.id IN (${namedMessages()})
         AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')})`,
   };
   return sql`(${sql.join(ACTION_TARGETS.map((target) => !named || named.has(target) ? readable[target]() : sql`NOT ${namedTargetSql(target)}`), sql`
