@@ -823,6 +823,9 @@ export async function resolvePendingActionTargets(
 }
 
 const isDocumentEdit = (action: unknown): boolean => action === DOCUMENT_EDIT_ACTION || action === WRITE_SHEET_CELLS_ACTION;
+/** Said when the answer that would have told it is not there. Document edits have lines of their own. */
+const partlyDoneLines = (executed: ReadonlyArray<{ action?: unknown; success?: unknown; readOnly?: unknown }>): string[] => executed.some((action) => action.success
+  && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(String(action.action))) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [];
 
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
@@ -1697,11 +1700,11 @@ export function _setAgentReplyTimeoutMsForTest(ms: number | null): void {
 /** How long a reply whose run timed out waits for the runner to settle before it reads what the run did (M7 confirm C3). */
 const RUNNER_SETTLE_WAIT_MS = 3_000;
 
-/** Waits until `settled` settles (its outcome ignored) or `ms` pass, whichever is first. */
-async function waitBriefly(settled: Promise<unknown>, ms: number): Promise<void> {
+/** What `settled` came to, or null when it failed or `ms` passed first. */
+async function settledWithin<T>(settled: Promise<T>, ms: number): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([settled.then(() => undefined, () => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    return await Promise.race([settled.catch(() => null), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); })]);
   } finally {
     clearTimeout(timer);
   }
@@ -2107,7 +2110,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // M7 consult O-F3: set when the run failed or timed out and its reply is the error text.
     let runFailed = false;
     // M7 confirm C3: the runner's own promise, so a timed-out reply can wait for an edit still committing.
-    const runner: { settled: Promise<unknown> | null } = { settled: null };
+    const runner: { settled: ReturnType<typeof runAgentQuery> | null } = { settled: null };
     // A09: the worker aborts job.signal on lease loss or job timeout.
     const forwardJobAbort = () => abort.abort(job.signal?.reason);
     if (job.signal?.aborted) forwardJobAbort();
@@ -2265,9 +2268,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // refusal, which ends the batch after every call in it ran: an edit that
     // went in there is told the same way, after the refusal's own words.
     // Confirm C3: after a timeout the runner may still be committing an edit
-    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS, its
-    // outcome ignored) so an edit that commits just after the abort is told too.
-    if (runFailed && runner.settled) await waitBriefly(runner.settled, RUNNER_SETTLE_WAIT_MS);
+    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS) so an
+    // edit that commits just after the abort is told too. Of its outcome only
+    // what it had done by then is used.
+    const settledRun = runFailed && runner.settled ? await settledWithin(runner.settled, RUNNER_SETTLE_WAIT_MS) : null;
     const triggerEdits = runFailed || result.providerFailed === true || result.sharedConversationRefused === true
       ? await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]) : null;
     if (triggerEdits) {
@@ -2280,6 +2284,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         result = { ...result, executedActions: [...result.executedActions, ...triggerEdits.executed] as typeof result.executedActions };
       }
     }
+    // What else was done stays, and no answer of the model is there to say so.
+    const doneUntold = triggerEdits || !result.text ? partlyDoneLines(settledRun?.executedActions ?? result.executedActions) : [];
 
     if (!result.text) {
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
@@ -2602,8 +2608,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       : primaryReply;
     const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
-    // And a step that was not carried out, when the text above took the place of the answer that said so.
-    const afterwards = [...triggerEdits?.lines ?? [], ...(result.stepNotMade && !replyText.includes(result.stepNotMade) ? [result.stepNotMade] : [])];
+    // And that something else was done, and a step that was not carried out, when the text above took the place of the answer that said so.
+    const afterwards = [...doneUntold, ...triggerEdits?.lines ?? [], ...(result.stepNotMade && !replyText.includes(result.stepNotMade) ? [result.stepNotMade] : [])];
     const replyWithEdits = afterwards.length > 0 ? [replyText, ...afterwards].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
@@ -2682,7 +2688,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         metadata: replyMetadata,
         pendingActions,
         inlineLimitExceeded,
-        stepNotMade: result.stepNotMade,
+        stepNotMade: [...doneUntold, result.stepNotMade].filter(Boolean).join('\n\n') || undefined,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {
@@ -2707,8 +2713,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       // The answer is not given, so nothing of it is kept with the message that takes its place.
       // M7 consult O-F3: what this request's edits already did is still told (no document named), and so is that something else was done.
       const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
-      const alreadyDone = [...result.executedActions.some((action: any) => action.success
-        && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [], ...editsNow.lines];
+      const alreadyDone = [...doneUntold.length ? doneUntold : partlyDoneLines(result.executedActions), ...editsNow.lines];
       // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
       const insteadEdits = directDocumentEditRefs(editsNow.executed);
       const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
