@@ -105,9 +105,26 @@ for (const place of ['a channel', 'a thread'] as const) {
         assert.ok(seen.points > 100, JSON.stringify(seen));
         assert.equal(seen.covered, 0, JSON.stringify(seen));
         assert.equal(seen.link, 'https://example.com/');
-        // The text is as tall as the test means it to be: without its edge it does lie over them.
+        // The edge holds for any text: with a size that no message keeps, too, and without the edge that one lies over them.
+        await page.addStyleTag({ content: '.message-content a{line-height:0!important;padding:8em!important}' });
+        assert.equal((await look()).covered, 0, 'free of a taller one');
         await page.addStyleTag({ content: '.message-content{clip-path:none!important}' });
         assert.ok((await look()).covered > 0, 'covered without the edge');
+      } finally { await page.close(); }
+    });
+
+    test(`${place}, ${size.width} wide: the list ends with its last message, whatever size its text has`, async () => {
+      const full = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`m${index}`, `<p>Message ${index}</p>`]));
+      const page = await open(place, { ...full, tall: TALL.tall }, size);
+      try {
+        const left = await page.evaluate(() => {
+          const texts = [...document.querySelectorAll('.message-content')];
+          let list = texts.find((text) => text.textContent === 'Plan')!.parentElement!;
+          while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!;
+          const lowest = Math.max(...texts.filter((text) => list.contains(text)).map((text) => text.getBoundingClientRect().bottom));
+          return Math.round(list.scrollHeight - (lowest - list.getBoundingClientRect().top + list.scrollTop));
+        });
+        assert.ok(left < 60, `${left}px under the last message`);
       } finally { await page.close(); }
     });
 
