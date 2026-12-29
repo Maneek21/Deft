@@ -75,6 +75,10 @@ export function openerChain(from: Element | null): HTMLElement[] {
   }
   return chain;
 }
+/** With its first frame a dialog takes the focus: to `first`, else to its first control. A person who is in it by then stays. */
+function focusInto(panel: HTMLElement | null, first?: HTMLElement | null) {
+  if (!panel?.contains(document.activeElement)) (first ?? getFocusable(panel)[0])?.focus();
+}
 const stillThere = (openers: HTMLElement[]) => openers.find((el) => el.isConnected) ?? null;
 
 /**
@@ -402,13 +406,7 @@ export function AppDialog({
     const panel = panelRef.current;
     const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
-    const focusFrame = requestAnimationFrame(() => {
-      if (initialFocusRef?.current) {
-        initialFocusRef.current.focus();
-        return;
-      }
-      getFocusable(panelRef.current)[0]?.focus();
-    });
+    const focusFrame = requestAnimationFrame(() => focusInto(panelRef.current, initialFocusRef?.current));
     return () => {
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);
@@ -518,7 +516,7 @@ export function AppBottomSheet({
     const panel = panelRef.current;
     const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
-    const focusFrame = requestAnimationFrame(() => getFocusable(panelRef.current)[0]?.focus());
+    const focusFrame = requestAnimationFrame(() => focusInto(panelRef.current));
     return () => {
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);

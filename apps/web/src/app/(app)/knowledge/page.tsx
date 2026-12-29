@@ -198,6 +198,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   // Only scopes the API accepts from this form, for this person (lib/wiki-write-scope.ts).
   const { user } = useAuth();
   const scopes = newPageScopes(user?.role);
+  const titleRef = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [type, setType] = useState<string>('concept');
@@ -262,6 +263,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     <AppDialog
       title="Create page"
       width={520}
+      initialFocusRef={titleRef}
       onClose={() => { if (!dirty) close(); }}
       headerActions={
         <button type="button" onClick={close} aria-label="Close create page" className="deft-icon-button">
@@ -290,7 +292,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         {/* Title */}
         <div>
           <label className="deft-label mb-1 block">Title</label>
-          <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Page title..." aria-label="Title" className="deft-input" />
+          <input ref={titleRef} value={title} onChange={e => setTitle(e.target.value)} placeholder="Page title..." aria-label="Title" className="deft-input" />
         </div>
 
         {/* Type */}
