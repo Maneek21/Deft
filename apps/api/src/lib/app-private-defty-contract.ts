@@ -27,6 +27,8 @@ export const PRIVATE_DEFTY_PLACEHOLDERS = Object.freeze({
   user: '[Private context prompt]', assistant: '[Private context answer]',
 });
 const uuid = z.string().uuid();
+/** Defty is a person row, and not every one has a UUID: the seeded one is `deft-system-agent`. */
+const deftyUserId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const boundedText = (bytes: number) => z.string().min(1).refine(value =>
   Buffer.byteLength(value, 'utf8') <= bytes && Buffer.from(value).toString('utf8') === value,
   'Text exceeds its UTF-8 bound');
@@ -55,7 +57,7 @@ export const PrivateDeftyGrantSnapshot = HumanAccessSnapshot.omit({
 }).extend({
   schema_version: z.literal('deft.app_private_defty_snapshot.v1'),
   purpose: z.literal('defty_private_context'),
-  space_id: uuid, seal_id: uuid, defty_user_id: uuid,
+  space_id: uuid, seal_id: uuid, defty_user_id: deftyUserId,
   owner_membership_authorization_version: z.number().int().positive(),
   defty_membership_authorization_version: z.number().int().positive(),
   model_destination: PrivateDeftyModelDestination,
@@ -70,7 +72,7 @@ export const PrivateDeftyReviewOutput = z.strictObject({
 });
 export const PrivateDeftySecretContext = z.strictObject({
   org_id: uuid, space_id: uuid, message_id: uuid, owner_user_id: uuid,
-  defty_user_id: uuid, seal_id: uuid, grant_id: uuid,
+  defty_user_id: deftyUserId, seal_id: uuid, grant_id: uuid,
   role: z.enum(['user', 'assistant']),
 });
 export type PrivateDeftySecretContext = z.infer<typeof PrivateDeftySecretContext>;
