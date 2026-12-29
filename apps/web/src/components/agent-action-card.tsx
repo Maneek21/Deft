@@ -27,7 +27,7 @@ import { ApprovalContentView, ApprovalTime, ConnectedToolConfirm, OPENED_GUARD_M
 import { Callout } from './controls/callout';
 import ConfirmDialog from './confirm-dialog';
 import { suggestionReviewHref } from '@/lib/suggestion-review';
-import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTION_ACCEPTED_IN_PART, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
+import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTION_ACCEPTED_IN_PART, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED, SUGGESTION_REVIEWED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
@@ -836,7 +836,8 @@ export function AgentActionCard({
 
   const note = action.decision_note ?? localNote;
   const dismissed = resolvedStatus === 'rejected' && action.receipt?.dismissed_at;
-  if (isExternalDecision && dismissed) return <ActionReceipt action={action} note={note} />;
+  // Its own card is drawn from its content: who does not get that reads one line, as after a dismissal.
+  if (isExternalDecision && (dismissed || (action.content_redacted && resolvedStatus === 'approved'))) return <ActionReceipt action={action} note={note} />;
   if (isExternalDecision) {
     const externalDecision = externalDecisionViewModelFromAgentAction({
       ...action,
@@ -925,7 +926,8 @@ export function AgentActionCard({
     // How much of a suggested edit was accepted; one that went straight in was never suggested.
     const said = documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total)
       : isDocumentEdit && wasAcceptedInPart(finished.result) ? SUGGESTION_ACCEPTED_IN_PART
-      : isDocumentEdit && !finished.receipt?.ran_without_approval ? SUGGESTION_ACCEPTED
+      // How much of it is part of its content.
+      : isDocumentEdit && !finished.receipt?.ran_without_approval ? action.content_redacted ? SUGGESTION_REVIEWED : SUGGESTION_ACCEPTED
       : isAppRunAction ? completedLabel : undefined;
     const unsettledRun = appRunTerminalFailure || appRunPendingOutcome || appRunOutcomeUnavailable;
     return (

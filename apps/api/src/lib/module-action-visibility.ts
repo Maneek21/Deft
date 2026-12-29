@@ -208,17 +208,19 @@ export function visibleAgentActionSourceSql(options?: {
  *    it names (`actionSinceWikiReadersSql`), or it waits for this person's
  *    decision (`reviewsActionSql`, the check of the approve and reject
  *    routes), for which they read it in full.
- *    An employee action's source is already required by its row rule.
+ *    An employee action's source is already required by its row rule. What it
+ *    asks to do is told to a member or guest by this point only once it was
+ *    done and its result names what it touched (`agentRequestDoneSql`).
  */
 export function actionContentVisibleSql(
   role: string | undefined,
   options?: { userId?: string | SQL; orgId?: string | SQL },
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
-  const { reviewer, readable, sinceReaders } = actionContentParts(role, options.userId, options.orgId);
+  const { reviewer, readable, done, sinceReaders } = actionContentParts(role, options.userId, options.orgId);
   // Who asked is read once, for both checks of the reviewer: each costs a backend memory to plan.
   return sql<boolean>`COALESCE(${withActionRequesterSql((requester) => sql`(${reviewer(requester)}
-    OR (${readable} AND (${sinceReaders}
+    OR (${readable} AND ((${done} AND ${sinceReaders})
       OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(options.userId!, undefined, requester)}))))`)}, false)`;
 }
 
@@ -229,11 +231,49 @@ export function actionContentVisibleSql(
  * null.
  */
 export function actionContentStateSql(role: string | undefined, userId: string, orgId: string): SQL<'told' | 'decides' | null> {
-  const { reviewer, readable, sinceReaders } = actionContentParts(role, userId, orgId);
+  const { reviewer, readable, done, sinceReaders } = actionContentParts(role, userId, orgId);
   return sql<'told' | 'decides' | null>`${withActionRequesterSql((requester) => sql`(CASE
     WHEN ${reviewer(requester)} THEN 'told'
-    WHEN ${readable} THEN CASE WHEN ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
+    WHEN ${readable} THEN CASE WHEN ${done} AND ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
   END)`)}`;
+}
+
+/** What Deft hands an agent to pick up (workers/handlers/agent-employee-*.ts). All else of an agent is something it did, or asks to do. */
+const AGENT_WORK_ACTIONS = ['chat_mention', 'task_assigned', 'heartbeat_tick', 'trigger_dispatch'] as const;
+
+/**
+ * What an agent did that says in its result what it wrote, under a key that
+ * `actionTargetsReadableSql` reads. A new kind is told to nobody on this
+ * ground until it is listed here and its result names all that it touched.
+ */
+const AGENT_DONE_ACTIONS = {
+  task: ['task_create', 'task_update'],
+  room: ['message_post', 'send_message'],
+  page: ['wiki_create', 'wiki_update', 'memory_update'],
+} as const;
+
+const actionIs = (names: readonly string[]) => sql`${agentActions.action} IN (${sql.join(names.map((name) => sql`${name}`), sql`, `)})`;
+
+/** The task an agent's action made or changed. `task_update` answers with the task's own fields, whose `id` the other check does not read. */
+const resultTaskSql = () => sql`COALESCE(${agentActions.result}->>'task_id', ${agentActions.result}->>'id')`;
+
+/**
+ * What an agent asks to do is between it, the person it asks for and those who
+ * decide it. Others read it once it was done and its result names what it
+ * touched: not while it waits or is being run, not when it was dismissed, ran
+ * out or failed. Owners and admins read it at any time. Never NULL.
+ */
+function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isAgents: SQL): SQL {
+  if (role === 'owner' || role === 'admin') return sql`true`;
+  return sql`(NOT ${isAgents} OR ${agentActions.user_id} = ${userId} OR ${actionIs(AGENT_WORK_ACTIONS)}
+    OR COALESCE(${agentActions.approval_status} = 'approved' AND ${agentActions.executed_at} IS NOT NULL AND ${agentActions.error} IS NULL AND (CASE
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.task)} THEN EXISTS (SELECT 1 FROM tasks done_task
+        WHERE done_task.org_id = ${agentActions.org_id} AND done_task.id = ${resultTaskSql()} AND ${visibleTaskSql(userId, taskAliasColumns('done_task'))})
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.room)} THEN EXISTS (SELECT 1 FROM spaces done_room
+        WHERE done_room.org_id = ${agentActions.org_id} AND done_room.id = ${agentActions.result}->>'space_id')
+      WHEN ${actionIs(AGENT_DONE_ACTIONS.page)} THEN EXISTS (SELECT 1 FROM wiki_pages done_page
+        WHERE done_page.org_id = ${agentActions.org_id} AND (done_page.id = ${agentActions.result}->>'page_id' OR done_page.slug = ${agentActions.result}->>'slug'))
+      ELSE false END), false))`;
 }
 
 /** The parts of the rule above: its first two points, the rooms and the targets, and the time of the pages. */
@@ -254,6 +294,7 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
         ELSE true
       END) AND ${actionTargetsReadableSql(userId)})`,
+    done: agentRequestDoneSql(role, userId, sql`(NOT ${isCapture} AND NOT ${isDefty})`),
     sinceReaders: actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`),
   };
 }
