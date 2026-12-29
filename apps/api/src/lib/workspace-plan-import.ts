@@ -433,11 +433,13 @@ async function resolveWorkspacePlan(params: {
     if (suppliedPrefixes.length > 1) throw new Error(`Project '${first.projectName}' has conflicting prefixes`);
     const descriptions = [...new Set(rows.map((row) => row.projectDescription).filter((value): value is string => Boolean(value)))];
     if (descriptions.length > 1) throw new Error(`Project '${first.projectName}' has conflicting descriptions`);
-    const named = currentProjects.filter((project) => project.visible && normalizeIdentity(project.name) === projectKey);
+    // A project that this employee does not work in is, to it, one that does not exist.
+    const worksIn = (project: { id: string }) => !access || employeeProjectAccessAllows(access, project.id);
+    const named = currentProjects.filter((project) => project.visible && worksIn(project) && normalizeIdentity(project.name) === projectKey);
     const active = named.filter((project) => !project.is_archived && !project.is_deleted);
     const suppliedPrefix = suppliedPrefixes[0];
     // Said only of a name that is open here: a project that an agent here was not given is not told by it.
-    const another = active.length > 0 && currentProjects.some((project) => project.beside && !project.visible && !project.is_archived && !project.is_deleted
+    const another = active.length > 0 && currentProjects.some((project) => project.beside && !(project.visible && worksIn(project)) && !project.is_archived && !project.is_deleted
       && normalizeIdentity(project.name) === projectKey);
     const matched = active.length === 1 && !another
       ? active[0]
@@ -455,9 +457,6 @@ async function resolveWorkspacePlan(params: {
       createProject = false;
       if (suppliedPrefix && suppliedPrefix !== matched.prefix.toUpperCase()) {
         throw new Error(`Project '${first.projectName}' prefix does not match existing project ${matched.prefix}`);
-      }
-      if (access && !employeeProjectAccessAllows(access, projectId)) {
-        throw new Error(`Project '${first.projectName}' is outside this employee's project boundary`);
       }
     } else {
       if (guestImporter) {

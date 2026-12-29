@@ -17,7 +17,7 @@ import { approveAction, rejectAction } from '../src/lib/agent-approval-resolver.
 import { maintainAttentionSystem } from '../src/lib/attention-maintenance.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { terminalizePendingModuleActions } from '../src/lib/module-action-terminalization.js';
-import { humanActivityQuery } from '../src/lib/mcp-tools/human.js';
+import { humanActivityQuery, humanApprovalGet } from '../src/lib/mcp-tools/human.js';
 import { MODULE_MCP_READ_TOOLS, MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from '../src/lib/module-tool-descriptions.js';
@@ -580,6 +580,62 @@ test('a link to a task that was rejected on the web or expired is known by its k
       assert.match((await repeat(renewed)).said, /"created":true|^$/, `${who}: answered as done`);
       assert.deepEqual([await links(), await cardsOf(tool)], [1, cards], `${who}: approved once, linked once`);
     }
+  }
+});
+
+/** All that a person gets of a card: on the web in its lists and by itself, its receipt, and through their own AI connection. */
+async function shown(person: string, role: 'owner' | 'member', id: string) {
+  const web = new Hono();
+  web.use('*', async (c, next) => {
+    c.set('user', { id: person, email: `${person}@test.invalid`, org_id: ws.orgId, role } as never);
+    await next();
+  });
+  web.route('/api/agent', agentRoutes);
+  const get = async (path: string) => (await (await web.request(`/api/agent/actions${path}`)).json()) as any;
+  const rows = [await get(''), await get('/recent?limit=100')].flatMap((body) => (Array.isArray(body) ? body : body.actions ?? body.items ?? []) as Array<{ id: string }>);
+  const one = await get(`/${id}`);
+  const through = await humanApprovalGet({ action_id: id }, { org_id: ws.orgId, user_id: person, role, scopes: ['read:workspace'] } as never);
+  // 'none': they are not told of it; 'held': they read that there is one; 'read': what it says.
+  return { state: one.code === 'NOT_FOUND' ? 'none' : one.content_redacted === true ? 'held' : 'read', all: JSON.stringify([rows.filter((row) => row.id === id), one, await get(`/${id}/receipt`), through]) };
+}
+
+test('nobody reads more of a card that ended than while it waited', options, async () => {
+  const room = await ws.room('private', [ownerId, priya, agent.userId]);
+  const scopes = { scopes: ['read:modules', 'write:modules', 'write:tasks'] };
+  const task = await ws.task(agent.userId, { assigneeId: agent.userId });
+  const kinds: Array<[string, () => { args: Record<string, unknown>; words: string[] }]> = [
+    ['module_record_bulk_create', () => ({ args: batchOf('Zelda', 'Yusuf'), words: ['Zelda', 'Yusuf'] })],
+    ['module_record_task_link', () => ({ args: { resource_id: `module_record:${ids.ana}`, task_identifier: task, idempotency_key: randomUUID() }, words: [] })],
+  ];
+  for (const [tool, make] of kinds) for (const [who, propose] of [
+    ['an agent employee', async (args: Record<string, unknown>) => parsed(await write(tool, args, scopes)).approval_id as string],
+    ['Defty', (args: Record<string, unknown>) => deftyCardInChat(tool, args)],
+  ] as const) for (const [how, end] of [['rejected', (id: string) => onTheWeb(id, 'reject')], ['expired', expireCards]] as const) {
+    const name = `${tool} of ${who}, ${how}`;
+    const { args, words } = make();
+    const card = await propose(args);
+    assert.ok(card, name);
+    // Priya sits where it was asked.
+    await ws.run(sql`UPDATE agent_actions SET message_id = ${await ws.say(room, ownerId, 'Please')} WHERE id = ${card}`);
+    const people = [[ownerId, 'owner'], [priya, 'member']] as const;
+    const before = await Promise.all(people.map(([person, role]) => shown(person, role, card)));
+    for (const word of words) assert.ok(before[0]!.all.includes(word), `${name}: the owner reads ${word} while it waits`);
+    if (who === 'an agent employee') {
+      assert.notEqual(before[1]!.state, 'read', `${name}: at most Priya reads that there is one`);
+      for (const word of words) assert.ok(!before[1]!.all.includes(word), `${name}: and not ${word}`);
+    }
+    await end(card);
+    const held = await paramsOf(card);
+    const after = await Promise.all(people.map(([person, role]) => shown(person, role, card)));
+    for (const [index, [, role]] of people.entries()) {
+      for (const word of [...words, args.idempotency_key as string]) assert.ok(!after[index]!.all.includes(word), `${name}: ${role} reads ${word} after it`);
+    }
+    for (const digestOf of ['idempotency_digest', 'input_digest']) {
+      assert.match(String(held[digestOf]), /^sha256:/, `${name}: ${digestOf} is kept`);
+      assert.ok(!after[1]!.all.includes(held[digestOf]), `${name}: Priya reads its ${digestOf}`);
+    }
+    assert.equal(before[0]!.state, 'read', `${name}: the owner reads it while it waits`);
+    if (before[1]!.state !== 'read') assert.equal(after[1]!.state, before[1]!.state, `${name}: for Priya nothing changes`);
   }
 });
 

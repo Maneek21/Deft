@@ -343,7 +343,7 @@ test('sanitizeInlineStyle keeps supported presentation values', () => {
     'color:#1a2b3c', 'color:#abcd', 'color:rgb(0, 128, 255)', 'background:rgba(212,168,83,0.15)',
     'background-color:transparent', 'border-color:currentColor', 'background:var(--accent-subtle)',
     'font-size:13px', 'font-size:0.75rem', 'font-weight:600', 'font-style:italic',
-    'font-family:var(--font-mono)', 'font-family:system-ui, sans-serif', 'line-height:1.55', 'line-height:20px',
+    'font-family:var(--font-mono)', 'font-family:system-ui, sans-serif', 'line-height:1.55', 'line-height:normal',
     'text-decoration:line-through', 'text-align:center', 'vertical-align:middle', 'list-style:decimal',
     'list-style-type:square', 'padding:1px 4px', 'padding-left:20px', 'margin:0 0 8px 0', 'margin:0 auto',
     'margin:8px 0 3px', 'border-radius:6px', 'border-left:3px solid var(--accent)', 'border:1px dashed rgba(0, 0, 0, 0.1)',
@@ -359,13 +359,20 @@ test('sanitizeInlineStyle drops unsupported declarations', () => {
     'background-image:url(/banner.png)', 'background:url(/banner.png)', 'font-size:14px !important',
     'width:calc(100% - 8px)', 'color:var(--accent, red)', 'color:var(accent)', 'color:rgb(300, 0, 0)',
     'color:rgba(0, 0, 0, 1.5)', 'color:#12345', 'color:hotpink', 'font-size:200px', 'font-size:-2px',
-    'line-height:9', 'border:20px solid red', 'border:1px groove red', 'width:5000px', 'width:150%',
+    'line-height:9', 'line-height:0', 'line-height:0.5', 'line-height:20px', 'line-height:150%', 'border:20px solid red', 'border:1px groove red', 'width:5000px', 'width:150%',
     'font-family:Georgia', 'font-family:"Inter"', 'color:red/* note */', 'color:@red', 'color:r\\65 d',
     'padding:1px 2px 3px 4px 5px', 'white-space:break-spaces', 'margin:0 0 8px 0 0',
   ];
   for (const declaration of dropped) assert.equal(sanitizeInlineStyle(declaration), '', declaration);
   assert.equal(sanitizeInlineStyle(`color:${'a'.repeat(201)}`), '');
   assert.equal(sanitizeInlineStyle(`color:red;${'x'.repeat(2001)}`), '');
+});
+
+test('padding on a part of a line stays a chip\'s; a block keeps its own', () => {
+  const root = parse(sanitizeHtml('<p style="padding:12px 16px"><a style="padding:8em;color:red" href="https://example.com/">Plan</a>'
+    + '<span style="padding:1px 4px">Chip</span><strong style="padding-top:2rem">Bold</strong></p><table><tbody><tr><td style="padding:1rem">Cell</td></tr></tbody></table>', win));
+  const style = (tag: string) => root.querySelector(tag)!.getAttribute('style');
+  assert.deepEqual(['p', 'a', 'span', 'strong', 'td'].map(style), ['padding:12px 16px', 'color:red', 'padding:1px 4px', null, 'padding:1rem']);
 });
 
 // ── Environment ─────────────────────────────────────────────────────────

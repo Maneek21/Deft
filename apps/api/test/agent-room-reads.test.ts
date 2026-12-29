@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { PRIVATE_MCP_TOOL_NAMES } from '../src/lib/app-private-mcp-contract.js';
+import { audienceIsWider, type DeftyAudience } from '../src/lib/defty-audience.js';
 import { READ_ONLY_TOOLS, WRITE_TOOLS } from '../src/lib/mcp-tools/index.js';
 import { READ_TOOL_PLACES, REQUEST_HEADER, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
 import type { RoomReads } from '../src/lib/mcp-tools/types.js';
@@ -65,4 +66,20 @@ test('approval parameters leave server-resolved fields to the server', async () 
   assert.deepEqual(comment, { ok: true, action: 'task_update', params: {
     task_id: 'visible', patch: { comment: 'Update' }, caller_employee_slug: 'agent',
   } });
+});
+
+test('an audience is wider with a new reader, or with one who sees less of the workspace than before', () => {
+  const read = (readerIds: string[], agentProjectScopes: string[][], narrowReaderIds: string[] = []): DeftyAudience =>
+    ({ orgId: 'o', conversationId: 'r', askerId: 'a', shared: true, readerIds, narrowReaderIds, agentProjectScopes });
+  const before = read(['a', 'b', 'bot'], [['garden']], ['bot']);
+  const wider = (now: DeftyAudience) => audienceIsWider(before, now);
+  assert.equal(wider(before), false);
+  assert.equal(wider(read(['a', 'bot'], [['garden']], ['bot'])), false, 'somebody left');
+  assert.equal(wider(read(['a', 'b', 'c', 'bot'], [['garden']], ['bot'])), true, 'somebody came');
+  assert.equal(wider(read(['a', 'b', 'bot'], [['garden']], ['b', 'bot'])), true, 'a member became a guest');
+  assert.equal(wider(read(['a', 'b', 'bot'], [['garden', 'pier']], ['bot'])), false, 'the agent was given one project more');
+  assert.equal(wider(read(['a', 'b', 'bot'], [], ['bot'])), false, 'and all of them');
+  assert.equal(wider(read(['a', 'b', 'bot'], [['pier']], ['bot'])), true, 'it was given another one instead');
+  assert.equal(wider(read(['a', 'b', 'bot'], [['garden'], ['pier']], ['bot'])), true, 'a second agent works elsewhere');
+  assert.equal(audienceIsWider(read(['a', 'bot'], [], ['bot']), read(['a', 'bot'], [['garden']], ['bot'])), true, 'it was limited to one');
 });
