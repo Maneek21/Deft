@@ -2641,9 +2641,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer || restCannotBeDone
-        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
-        : result.assistantBlocks) ?? undefined,
+      // They say what the message says: when other words took the place of the model's, those are not kept.
+      agent_blocks: reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
@@ -2703,20 +2702,23 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
       agentMessage = persisted.message;
     } catch (err) {
+      if (!(err instanceof DocumentAudienceChangedError)
+        && (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err))) throw err;
+      // The answer is not given, so nothing of it is kept with the message that takes its place.
+      // M7 consult O-F3: what this request's edits already did is still told (no document named), and so is that something else was done.
+      const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
+      const alreadyDone = [...result.executedActions.some((action: any) => action.success
+        && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [], ...editsNow.lines];
+      // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
+      const insteadEdits = directDocumentEditRefs(editsNow.executed);
+      const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
+        ...(insteadEdits.length > 0 ? { document_edits: insteadEdits } : {}) };
       if (err instanceof DocumentAudienceChangedError) {
         // Who can see something the model read changed after it read it: the
         // generated reply (and anything it proposed) is dropped, not
         // regenerated. The room gets a reply with no document content.
         console.warn('[agent-reply] The conversation\'s audience changed after its documents were read; reply withheld');
-        // M7 consult O-F3: what this request's edits already did is still told
-        // (no document named), and an edit left as a suggestion is linked here.
-        const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
-        // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
-        const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
-          ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
-        const partlyDone = result.executedActions.some((action: any) => action.success
-          && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action));
+        const changedMetadata = { ...insteadMetadata, web_search: webSearchForStorage(webSearch) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
           if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
@@ -2724,7 +2726,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             org_id: orgId,
             space_id: spaceId,
             user_id: agentUserId,
-            content: [AUDIENCE_CHANGED_REPLY, ...partlyDone ? [PARTLY_DONE_LINE] : [], ...editsNow.lines].join('\n\n'),
+            content: [AUDIENCE_CHANGED_REPLY, ...alreadyDone].join('\n\n'),
             parent_id: threadParentId,
             metadata: changedMetadata as never,
           }).returning();
@@ -2757,7 +2759,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         }
         return;
       }
-      if (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
         'I drafted the action, but I could not create the approval card.',
@@ -2771,12 +2772,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           org_id: orgId,
           space_id: spaceId,
           user_id: agentUserId,
-          content: failedApprovalContent,
+          content: [failedApprovalContent, ...alreadyDone].join('\n\n'),
           parent_id: threadParentId,
-          // Nothing of the answer is kept: it was not given, and the people may have changed since it was written.
           metadata: {
-            is_agent_reply: true, reply_to_message_id: messageId, model: result.model, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
-            ...(replyDocumentEdits.length > 0 ? { document_edits: replyDocumentEdits } : {}),
+            ...insteadMetadata,
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,

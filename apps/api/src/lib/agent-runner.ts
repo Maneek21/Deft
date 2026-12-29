@@ -894,6 +894,7 @@ export async function runAgentQuery(params: {
       aiKeyRefused = isAiKeyRefusal(reasonProvider.provider, err)
         && await noteRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey);
       finalText = aiKeyRefused ? aiKeyRefusedReply(reasonProvider.provider as KeyedAiProvider) : 'I could not complete this lookup because the AI provider did not return a usable response. Please retry. This failure does not mean the requested records are missing.';
+      lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
       break;
     }
 

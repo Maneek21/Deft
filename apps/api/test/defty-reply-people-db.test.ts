@@ -110,11 +110,12 @@ test('a card of an answer that was not given is not made, and the same question 
 });
 
 for (const [name, meanwhile, says] of [
-  ['somebody comes', () => ws.join(room, gus), ['I drafted the action, but I could not create the approval card. Please try again or create it manually.']],
-  ['the asker leaves', () => leaves(mia), []],
-] as Array<[string, () => Promise<unknown>, string[]]>) test(`nothing of the answer is kept when its card could not be saved and ${name}`, options, async () => {
+  ['somebody has joined', () => ws.join(room, gus), [`I drafted the action, but I could not create the approval card. Please try again or create it manually.\n\n${PARTLY_DONE_LINE}`]],
+  ['the asker has left', () => leaves(mia), []],
+] as Array<[string, () => Promise<unknown>, string[]]>) test(`an answer that is not given is not stored either: its card could not be saved and ${name}`, options, async () => {
   const reminder = { action: 'create_reminder', params: { content: 'Send the plan', remind_at: '2030-01-01T09:00:00Z' }, approval_tier: 'quick' };
-  const made = { text: SECRET, assistantBlocks: [{ type: 'text', text: SECRET }], pendingActions: [reminder] };
+  const made = { text: SECRET, assistantBlocks: [{ type: 'text', text: SECRET }], pendingActions: [reminder],
+    executedActions: [{ actionId: null, action: 'app_orders_create', params: {}, success: true, result: { note: SECRET }, readOnly: false }] };
   await ws.run(sql.raw(`CREATE OR REPLACE FUNCTION no_card_here() RETURNS trigger AS $$
     BEGIN IF NEW.org_id = '${ws.orgId}' THEN RAISE EXCEPTION 'no card'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`));
   await ws.run(sql`CREATE TRIGGER no_card_here BEFORE INSERT ON agent_actions FOR EACH ROW EXECUTE FUNCTION no_card_here()`);
@@ -126,6 +127,18 @@ for (const [name, meanwhile, says] of [
     await ws.run(sql`DROP TRIGGER IF EXISTS no_card_here ON agent_actions`);
     await ws.run(sql`DROP FUNCTION IF EXISTS no_card_here()`);
   }
+});
+
+test('an answer that is not given is not stored either: a card takes its place', options, async () => {
+  const project = randomUUID();
+  await ws.run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${project}, ${ws.orgId}, 'Quayside', 'QUA')`);
+  await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${project}, ${room})`);
+  const { said, kept } = await askWhile(asItIs, '@Defty create a task to check the page titles in project "Quayside"', { text: SECRET,
+    assistantBlocks: [{ type: 'text', text: SECRET }], pendingActions: [{ action: 'create_task', params: { title: 'Check the page titles', project_name: 'Quayside' } }] });
+  assert.equal(said.length, 1);
+  assert.match(said[0]!, /Check the page titles/);
+  assert.ok(!kept.includes('4,200'), kept);
+  await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${project}`);
 });
 
 test('what was done at once is not left unsaid when the answer is not given', options, async () => {
