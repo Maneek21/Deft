@@ -6,12 +6,15 @@
 // never enough. The order follows the RESTRICT rules of packages/db: what
 // points at a record goes before the record, records before versions, versions
 // before the app. What other places say about the app stays: messages,
-// documents, tasks, the history of agents and the audit log.
-import { auditLog, agentActions } from '@deft/db/schema';
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+// documents, tasks, the history of agents and the audit log. That history, their
+// plans too, keeps no value of a record: only what was done, and to which one.
+import { auditLog, agentActions, agentPlans, messages } from '@deft/db/schema';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { endedModuleProposalParams } from './agent-actions.js';
+import { resolveStepReferences } from './agent-plans.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
+import { moduleToolParamsForHistory, moduleToolResultForHistory } from './module-agent-history.js';
 import { sanitizeModuleActionParamsForHistory } from './module-service.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -35,7 +38,7 @@ export async function dueDeletedApps(): Promise<DeletedApp[]> {
 
 /**
  * The agent proposals of the app that still hold rows or values, brought to
- * the form that history keeps. One that had not ended has expired.
+ * the form that history keeps, an import also without the name of its file. One that had not ended has expired.
  */
 async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<number> {
   const recordOf = (key: string, prefix: string) => sql`EXISTS (SELECT 1 FROM module_records record
@@ -47,18 +50,122 @@ async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<
       WHEN ${agentActions.action} IN ('module_record_update', 'module_record_archive') THEN ${recordOf('record_id', '')}
       WHEN ${agentActions.action} IN ('module_record_task_link', 'module_record_task_unlink') THEN ${recordOf('resource_id', 'module_record:')}
       ELSE false END`,
-    sql`${agentActions.params} ?| ARRAY['rows', 'data', 'patch', 'unset_fields', 'relations', 'idempotency_key']`,
+    sql`${agentActions.params} ?| ARRAY['rows', 'data', 'patch', 'unset_fields', 'relations', 'idempotency_key', 'source_file_name']`,
   )).for('update');
   const reason = 'The app was deleted before this action was carried out';
   for (const row of rows) {
     const open = row.approval_status === 'pending' || (row.approval_status === 'approved' && !row.executed_at);
+    // The name of an imported file is a person's words about what was in it.
+    const { source_file_name: _file, ...params } = endedModuleProposalParams(row) ?? sanitizeModuleActionParamsForHistory(row.action, row.params);
     await tx.update(agentActions).set({
-      params: endedModuleProposalParams(row) ?? sanitizeModuleActionParamsForHistory(row.action, row.params),
+      params,
       ...(open ? { approval_status: 'expired' as const, error: reason, executed_at: new Date() } : {}),
     }).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, app.org_id)));
     if (open) await markWorkIntentsExpiredForActions({ orgId: app.org_id, actions: [{ id: row.id, params: row.params }], reason }, tx);
   }
   return rows.length;
+}
+
+type Json = Record<string, any>;
+const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
+const stepKey = (step: Json) => JSON.stringify([step.id, step.tool, step.params]);
+
+/**
+ * Takes the values of the app's records out of plans: the params of its
+ * steps, their results and the copy of a result in `context`, and the same
+ * steps in the create_plan calls of the plan's conversation. A step is the
+ * app's when it names the app or a record of it, also by a reference to an
+ * earlier step. A search in all apps loses its hits in this one. Every other
+ * step, and all else of a plan or a message, stays.
+ */
+async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<number> {
+  const plans = await tx.select({ id: agentPlans.id, conversation_id: agentPlans.conversation_id, steps: agentPlans.steps, context: agentPlans.context })
+    .from(agentPlans).where(and(eq(agentPlans.org_id, app.org_id), sql`${agentPlans.steps}::text LIKE '%"module\\_%'`)).for('update');
+  if (plans.length === 0) return 0;
+  const records = new Set((await tx.execute<{ id: string }>(sql`SELECT id FROM module_records WHERE org_id = ${app.org_id} AND installation_id = ${app.id}`)).rows.map(({ id }) => id));
+  /** The app's steps as the plans held them, for the calls that made the plans: a call keeps no results to look a reference up in. */
+  const itsSteps = new Set<string>();
+
+  const isItsHit = (hit: unknown) => isJson(hit) && hit.installation_id === app.id;
+  const withoutItsHits = (result: Json) => ({ ...result, items: result.items.filter((hit: unknown) => !isItsHit(hit)) });
+
+  /** The steps without the app's values, and by step id what is left of a result; the same array when nothing had to go. */
+  const cleared = (steps: unknown[], context: Json): { steps: unknown[]; results: Map<string, (result: any) => unknown> } => {
+    const ids = new Set<string>(), results = new Map<string, (result: any) => unknown>();
+    let changed = false;
+    const next = steps.map((step) => {
+      if (!isJson(step) || !isJson(step.params)) return step;
+      if (step.tool === 'create_plan' && Array.isArray(step.params.steps)) {
+        const inner = cleared(step.params.steps, context).steps;
+        if (inner === step.params.steps) return step;
+        changed = true;
+        return { ...step, params: { ...step.params, steps: inner } };
+      }
+      if (step.tool === 'module_record_search' && step.params.module_id === undefined) {
+        if (!Array.isArray(step.result?.items) || !step.result.items.some(isItsHit)) return step;
+        changed = true;
+        results.set(String(step.id), withoutItsHits);
+        return { ...step, result: withoutItsHits(step.result) };
+      }
+      const params = moduleToolParamsForHistory(step.tool, step.params);
+      if (!params) return step;
+      const named = resolveStepReferences(step.params, context);
+      const target = [step.params.record_id, step.params.resource_id].find((value) => typeof value === 'string') as string | undefined;
+      const from = target?.match(/\$step\.([^.]+)\.result\./)?.[1];
+      const recordId = [named.record_id, named.resource_id].find((value) => typeof value === 'string')?.replace(/^module_record:/, '');
+      const its = named.module_id === moduleId || (recordId !== undefined && records.has(recordId)) || itsSteps.has(stepKey(step))
+        // The earlier step has no result here: a record it found or made is of its own app, unless it looks for links from others.
+        || (from !== undefined && (recordId === undefined || recordId.includes('$step.')) && ids.has(from)
+          && !steps.some((other) => isJson(other) && other.id === from && other.tool === 'module_record_incoming'));
+      if (!its) return step;
+      changed = true;
+      ids.add(String(step.id));
+      results.set(String(step.id), (result) => moduleToolResultForHistory(step.tool, result));
+      itsSteps.add(stepKey(step));
+      return { ...step, params, ...(step.result === undefined ? {} : { result: moduleToolResultForHistory(step.tool, step.result) }) };
+    });
+    return { steps: changed ? next : steps, results };
+  };
+
+  const conversations = new Set<string>();
+  let count = 0;
+  for (const plan of plans) {
+    if (!Array.isArray(plan.steps)) continue;
+    const context = isJson(plan.context) ? plan.context : {};
+    const { steps, results } = cleared(plan.steps, context);
+    if (steps === plan.steps) continue;
+    count += 1;
+    if (plan.conversation_id) conversations.add(plan.conversation_id);
+    const kept = Object.fromEntries(Object.entries(context).map(([key, entry]) => [key,
+      results.has(key) && isJson(entry) ? { ...entry, result: results.get(key)!(entry.result) } : entry]));
+    await tx.update(agentPlans).set({ steps, ...(plan.context === null ? {} : { context: kept }), updated_at: sql`${agentPlans.updated_at}` })
+      .where(and(eq(agentPlans.id, plan.id), eq(agentPlans.org_id, app.org_id)));
+  }
+  if (conversations.size === 0) return count;
+
+  const calls = await tx.select({ id: messages.id, metadata: messages.metadata }).from(messages).where(and(
+    eq(messages.org_id, app.org_id), inArray(messages.space_id, [...conversations]),
+    sql`(${messages.metadata}->'agent_blocks' @> '[{"type":"tool_use","name":"create_plan"}]' OR ${messages.metadata}->'tool_calls' @> '[{"tool":"create_plan"}]')`,
+  )).for('update');
+  for (const message of calls) {
+    const metadata = message.metadata as Json;
+    let changed = false;
+    const without = (list: unknown, name: string, input: string) => !Array.isArray(list) ? list : list.map((call) => {
+      if (!isJson(call) || call[name] !== 'create_plan' || !Array.isArray(call[input]?.steps)) return call;
+      const { steps } = cleared(call[input].steps, {});
+      if (steps === call[input].steps) return call;
+      changed = true;
+      return { ...call, [input]: { ...call[input], steps } };
+    });
+    const next = {
+      ...metadata,
+      ...('agent_blocks' in metadata ? { agent_blocks: without(metadata.agent_blocks, 'name', 'input') } : {}),
+      ...('tool_calls' in metadata ? { tool_calls: without(metadata.tool_calls, 'tool', 'params') } : {}),
+    };
+    if (changed) await tx.update(messages).set({ metadata: next, updated_at: sql`${messages.updated_at}` })
+      .where(and(eq(messages.id, message.id), eq(messages.org_id, app.org_id)));
+  }
+  return count;
 }
 
 /**
@@ -82,7 +189,7 @@ export async function eraseDeletedApp(app: DeletedApp): Promise<boolean> {
       WHERE org_id = ${app.org_id} AND installation_id = ${app.id} ORDER BY is_active DESC, created_at DESC LIMIT 1`)).rows;
     const name = typeof version?.name === 'string' && version.name.trim() ? version.name.trim() : found.slug;
 
-    const counts: Record<string, number> = { agent_actions_ended: await endProposals(tx, app, found.module_id) };
+    const counts: Record<string, number> = { agent_actions_ended: await endProposals(tx, app, found.module_id), agent_plans_cleared: await clearPlans(tx, app, found.module_id) };
     const erase = async (table: string, which: SQL): Promise<number> => {
       const erased = (await tx.execute(sql`DELETE FROM ${sql.identifier(table)} gone WHERE gone.org_id = ${app.org_id} AND ${which}`)).rowCount ?? 0;
       counts[table] = (counts[table] ?? 0) + erased;

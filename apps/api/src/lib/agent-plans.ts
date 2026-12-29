@@ -32,6 +32,7 @@ import {
   preflightPlanActionInput,
 } from './agent-actions.js';
 import { APPROVAL_INTERRUPTED_ERROR, isInterruptedApproval } from './agent-action-execution-lease.js';
+import { moduleToolParamsForHistory } from './module-agent-history.js';
 import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
@@ -516,7 +517,9 @@ export function createPlanInputForStorage(input: unknown): unknown {
   const steps = input.steps.map((raw: unknown, index: number) => {
     const step = allowlistedStep(raw, 'caller');
     if (!isPlainRecord(step)) return step;
-    const params = typeof step.tool === 'string' && DOCUMENT_STEP_TOOLS.has(step.tool) ? documentStepParamsForStorage(step.tool, step.params) : step.params;
+    const params = typeof step.tool === 'string' && DOCUMENT_STEP_TOOLS.has(step.tool) ? documentStepParamsForStorage(step.tool, step.params)
+      // Nor the values of a record: only the plan itself, which runs with them, has those.
+      : step.tool === 'create_plan' ? createPlanInputForStorage(step.params) : moduleToolParamsForHistory(step.tool, step.params) ?? step.params;
     return { ...step, params, ...(touches ? { description: neutralStepDescription(index, step.tool) } : {}) };
   });
   return {

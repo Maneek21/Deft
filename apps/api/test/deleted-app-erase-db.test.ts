@@ -15,6 +15,8 @@ import pg from 'pg';
 import { notifications } from '@deft/db/schema';
 import { RESOURCE_CONTRACT_VERSIONS } from '@deft/shared/resources';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { executeToolCall } from '../src/lib/agent-context.js';
+import { createPlanInputForStorage, executePlan } from '../src/lib/agent-plans.js';
 import { createAppDateReminder, sendDueAppReminders } from '../src/lib/app-date-reminders.js';
 import { syncNotificationsToAttention } from '../src/lib/attention.js';
 import { closeDb, db } from '../src/lib/db.js';
@@ -37,6 +39,8 @@ const url = safeTestDatabaseUrl();
 const skip = url ? false : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 
 let fx: DrivesFixture;
+/** A conversation of the owner with Defty. */
+const talk = randomUUID();
 /** Writes and removes rows without their parents. */
 let bare: pg.Client;
 const q = async (text: string, values: unknown[] = []) => (await fx.client.query(text, values)).rows;
@@ -73,6 +77,24 @@ const ref = (app: App, id: string) => ({ schema_version: RESOURCE_CONTRACT_VERSI
 const links = (orgId: string, from: [App, string], to: Array<[App, string]>, revision = 0) => replaceResourceRelation(actorOf(orgId), {
   schema_version: RESOURCE_CONTRACT_VERSIONS.relation, source: ref(...from), relation_key: 'linked', refs: to.map((target) => ref(...target)),
   expected_revision: revision, idempotency_key: randomUUID() });
+
+type PlanStep = { id: string; description: string; tool: string; params: Record<string, unknown>; status?: string; result?: any };
+const step = (id: string, tool: string, params: Record<string, unknown>): PlanStep => ({ id, description: `Step ${id}`, tool, params });
+/** A plan that Defty made in a conversation, with the message that holds its call; carried out when it has a `run`. */
+async function plan(steps: PlanStep[], title = 'A plan', run = true): Promise<{ id: string; message: string }> {
+  const made = await executeToolCall('create_plan', { title, steps }, fx.orgId, fx.people.owner, talk);
+  const id = (made.result as { plan_id: string }).plan_id, message = randomUUID();
+  const call = { title, steps };
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, updated_at) VALUES ($1, $2, $3, $4, 'Here is the plan', $5, '2026-01-02T03:04:05')`, [message, fx.orgId, talk, fx.people.agentUser,
+    { agent_blocks: [{ type: 'text', text: 'Here is the plan' }, { type: 'tool_use', id: `toolu_${id}`, name: 'create_plan', input: call }], tool_calls: [{ tool: 'create_plan', params: call }], model: 'test' }]);
+  if (run) {
+    await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [id]);
+    await executePlan(id, fx.orgId, fx.people.owner);
+  }
+  return { id, message };
+}
+const planRow = async (id: string) => (await q('SELECT * FROM agent_plans WHERE id = $1', [id]))[0];
+const messageRow = async (id: string) => (await q('SELECT * FROM messages WHERE id = $1', [id]))[0];
 
 let taskNumber = 0;
 async function task(orgId: string, title: string): Promise<string> {
@@ -152,6 +174,8 @@ before(async () => {
   fx = await setupDrivesFixture('app-erase', { routes: [{ path: '/api/audit', app: auditRoutes }] });
   await q(`UPDATE org_members SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [fx.otherOrgId, fx.people.outsider]);
   await q(`UPDATE users SET timezone = 'UTC' WHERE id = ANY($1::text[])`, [Object.values(fx.people)]);
+  await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'Defty', 'agent_conversation', $3)`, [talk, fx.orgId, fx.people.owner]);
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), talk, fx.people.owner]);
   bare = new pg.Client({ connectionString: url });
   await bare.connect();
   await bare.query('SET session_replication_role = replica');
@@ -160,7 +184,7 @@ const clean = async () => {
   const orgs = [[fx.orgId, fx.otherOrgId]];
   for (const table of ['app_module_bindings', 'app_public_endpoints', 'app_canonical_claims', 'app_date_reminder_marks', 'app_date_reminders', 'cross_references', 'resource_relation_receipts', 'resource_relation_edges',
     'resource_relation_sets', 'module_record_relations', 'module_saved_views', 'module_record_merges', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'attention_events',
-    'attention_items', 'notifications', 'audit_log', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'work_intents', 'tasks', 'projects', 'messages']) {
+    'attention_items', 'notifications', 'audit_log', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'work_intents', 'agent_plans', 'task_activity', 'tasks', 'projects', 'messages']) {
     await bare.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
   }
   await bare.query(`DELETE FROM job_queue WHERE name = 'deleted-app-erase' OR org_id = ANY($1::text[])`, orgs);
@@ -216,8 +240,25 @@ test('nothing of an erased app is left but what other places say about it; other
   const history = async (id: string) => (await q('SELECT * FROM agent_actions WHERE id = $1', [id]))[0];
   const untouched = { done: await history(done), wish: await history(wish) };
 
+  // A plan of Defty with steps in the app, in another app and in Tasks.
+  await updateModuleInstallation(actorOf(fx.orgId), 'keeper', { agent_access: 'write' });
+  const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
+  const planned = await plan([
+    step('make', 'module_record_create', { ...inApp, data: { name: `${mark} planned` }, idempotency_key: `${mark}-planned` }),
+    step('find', 'module_record_search', { module_id: app.module_id, query: mark }),
+    step('change', 'module_record_update', { ...base, record_id: '$step.make.result.record_id', expected_revision: 1, patch: { note: `${mark} planned change` }, idempotency_key: `${mark}-change` }),
+    step('other', 'module_record_search', { module_id: other.module_id, query: 'keptwords' }),
+    step('everywhere', 'module_record_search', { query: 'first' }),
+    step('task', 'create_task', { title: `Call ${mark} planned`, project_id: project }),
+  ]);
+  const planBefore = await planRow(planned.id), messageBefore = await messageRow(planned.message);
+  assert.equal(planBefore.status, 'completed', JSON.stringify(planBefore));
+  assert.match(JSON.stringify(planBefore.context.find), new RegExp(mark));
+  assert.match(JSON.stringify(planBefore.context.other), /keptwords/);
+  assert.match(JSON.stringify(planBefore.context.everywhere), new RegExp(`(?=.*keptwords first)(?=.*${mark} first)`));
+
   const ids = (await q('SELECT id FROM module_records WHERE installation_id = $1', [app.id])).map(({ id }) => id as string);
-  assert.equal(ids.length, 7);
+  assert.equal(ids.length, 8);
   const hang = (await q(`SELECT id FROM attention_items WHERE metadata->>'named_app_id' = $1 UNION ALL SELECT id FROM app_date_reminders WHERE installation_id = $1
     UNION ALL SELECT id FROM resource_relation_sets WHERE source_provider_instance_id = $1`, [app.id])).map(({ id }) => id as string);
   assert.equal(hang.length, 3, 'the notice in the Inbox, the reminder and the links of a record');
@@ -232,20 +273,30 @@ test('nothing of an erased app is left but what other places say about it; other
   assert.equal(await there(app), false);
 
   assert.deepEqual(await placesWith(its), [
+    'action_receipts.action_params_json', // an agent's history: the title of a task it made
     'action_receipts.result_json', // an agent's history: the ids of what it changed
     'agent_actions.after_state', // an agent's history: the ids of what it changed
     'agent_actions.params', // an agent's history: the ids of records, and the title of the record in a task it proposed
     'agent_actions.result', // an agent's history: the ids of what it changed
+    'agent_plans.context', // a plan's history: the ids of what a step changed, and the title of a task it made
+    'agent_plans.steps', // the same, and the title it gave the task
     'audit_log.after_state', // who did what: the ids of the app and its records
     'audit_log.entity_id', // the same
     'audit_log.metadata', // the same
     'documents.title', // a quote in a document
     'messages.content', // a quote in chat
+    'messages.metadata', // the title of the task in the call that made the plan
     'resource_relation_receipts.result_refs', // another app's receipt for its own link: the ids of records
     'tasks.title', // the record's title in a task
   ]);
   // Its words, not only its ids, are left where somebody quoted them.
-  assert.deepEqual(await placesWith([mark]), ['agent_actions.params', 'documents.title', 'messages.content', 'tasks.title']);
+  assert.deepEqual(await placesWith([mark]), ['action_receipts.action_params_json', 'action_receipts.result_json', 'agent_actions.after_state', 'agent_actions.params', 'agent_plans.context', 'agent_plans.steps',
+    'audit_log.after_state', 'documents.title', 'messages.content', 'messages.metadata', 'tasks.title']);
+
+  // Of an agent's work that is the title of the task it made, and no value of a record.
+  for (const table of ['action_receipts', 'agent_plans', 'audit_log']) {
+    for (const row of (await everyRow()).get(table)!) assert.ok(!row.replaceAll(`Call ${mark} planned`, '').includes(mark), row);
+  }
 
   // Of every other row not a word changed: whatever went or changed named the app or a record of it.
   const later = await everyRow();
@@ -255,8 +306,31 @@ test('nothing of an erased app is left but what other places say about it; other
     for (const row of rows) if (!now.has(row)) assert.ok(its.some((word) => row.includes(word)), `${table} lost ${row}`);
     for (const row of now) if (!then.has(row)) appeared.push(table);
   }
-  assert.deepEqual([...new Set(appeared)], ['agent_actions', 'audit_log']);
+  assert.deepEqual([...new Set(appeared)], ['agent_actions', 'agent_plans', 'audit_log', 'messages']);
   assert.equal(appeared.filter((table) => table === 'audit_log').length, 1);
+  // The plan: its steps in the app say what was done, not with which words. All else is word for word as it was.
+  const planAfter = await planRow(planned.id), messageAfter = await messageRow(planned.message);
+  const itsOwn = ['make', 'find', 'change'];
+  const made = planBefore.context.make.result.record_id;
+  assert.deepEqual(planAfter.steps.filter(({ id }: PlanStep) => itsOwn.includes(id)).map(({ params }: PlanStep) => params), [
+    { ...inApp, changed_fields: ['name'] }, { module_id: app.module_id }, { ...base, record_id: '$step.make.result.record_id', expected_revision: 1, changed_fields: ['note'] }]);
+  assert.equal(planAfter.steps[0].result.record_id, made);
+  assert.equal(planAfter.steps[1].result.status, 'module_result_redacted');
+  for (const id of itsOwn) assert.deepEqual(planAfter.context[id].result, planAfter.steps.find((one: PlanStep) => one.id === id).result);
+  const { steps: _steps, context: _context, ...planRest } = planAfter;
+  const { steps: stepsBefore, context: contextBefore, ...planRestBefore } = planBefore;
+  assert.deepEqual(planRest, planRestBefore);
+  // A search in all apps keeps what it found in the others.
+  const everywhere = { ...stepsBefore[4], result: { ...stepsBefore[4].result, items: stepsBefore[4].result.items.filter((hit: any) => hit.installation_id !== app.id) } };
+  assert.ok(everywhere.result.items.length > 0);
+  assert.deepEqual(planAfter.steps.slice(3), [stepsBefore[3], everywhere, stepsBefore[5]]);
+  assert.deepEqual(planAfter.context.everywhere.result, everywhere.result);
+  assert.deepEqual([planAfter.context.other, planAfter.context.task], [contextBefore.other, contextBefore.task]);
+  const input = messageAfter.metadata.agent_blocks[1].input;
+  assert.deepEqual(input.steps.map(({ params }: PlanStep) => params), planAfter.steps.map(({ params }: PlanStep) => params));
+  assert.deepEqual(messageAfter.metadata.tool_calls[0].params, input);
+  const words = (row: any) => ({ ...row, metadata: { ...row.metadata, agent_blocks: row.metadata.agent_blocks.slice(0, 1), tool_calls: null } });
+  assert.deepEqual(words(messageAfter), words(messageBefore), 'also the time of its last change');
   for (const [name, org] of [[other.id, fx.orgId], [elsewhere.id, fx.otherOrgId]]) {
     for (const [table, count] of Object.entries({ module_installations: 1, module_versions: 1, module_records: 6, module_record_relations: 1, module_saved_views: 1, module_record_merges: 1,
       app_date_reminders: 1, app_date_reminder_marks: 1 })) {
@@ -285,11 +359,71 @@ test('nothing of an erased app is left but what other places say about it; other
     const lines = ((await (await log(who)).json()) as Array<Record<string, any>>).filter(({ action }) => action === 'app.erased');
     assert.equal(lines.length, 1);
     assert.equal(lines[0]!.actor_type, 'system');
-    assert.deepEqual([lines[0]!.metadata.name, lines[0]!.metadata.slug, lines[0]!.metadata.counts.module_records], ['App vendors', 'vendors', 7]);
+    assert.deepEqual([lines[0]!.metadata.name, lines[0]!.metadata.slug, lines[0]!.metadata.counts.module_records], ['App vendors', 'vendors', 8]);
     assert.doesNotMatch(JSON.stringify(lines), new RegExp(mark));
   }
   // The id and the slug are free again.
   assert.equal((await install('vendors', 'keeper')).slug, 'vendors');
+});
+
+test('plans that did not run, that make plans and that belong to others: only the steps of the app lose their values', { skip }, async () => {
+  const mark = `mark${randomUUID().slice(0, 8)}`;
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  const [record, kept] = [await add(app, fx.orgId, { name: 'One' }), await add(other, fx.orgId, { name: 'Two' })];
+  const create = (of: App, id: string) => step(id, 'module_record_create', { module_id: of.module_id, collection_key: 'vendors', expected_manifest_digest: of.manifest_digest, data: { name: `${mark} ${id}` }, idempotency_key: `${mark}-${id}` });
+  const patch = (id: string, target: string) => step(id, 'module_record_update', { record_id: target, expected_revision: 1, expected_manifest_digest: 'x', patch: { note: `${mark} ${id}` } });
+  const cleared = ['direct', 'made', 'chained', 'inner'];
+  const waiting = await plan([patch('direct', record), create(app, 'made'), patch('chained', '$step.made.result.record_id'), patch('elsewhere', kept), create(other, 'theirs'), patch('follows', '$step.theirs.result.record_id'),
+    step('link', 'module_record_task_link', { resource_id: `module_record:${record}`, task_identifier: 'E1-1', idempotency_key: `${mark}-link` }),
+    step('nested', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), create(other, 'apart')] })], 'Not yet', false);
+  // Another workspace has an app and a plan with the same names.
+  const far = randomUUID();
+  await q(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, context) VALUES ($1, $2, $3, 'Far', $4, '{}')`, [far, fx.otherOrgId, fx.people.outsider, JSON.stringify([create(app, 'far')])]);
+  const before = await planRow(waiting.id), farBefore = await planRow(far);
+  await deleteApp(app);
+  await run();
+  const after = await planRow(waiting.id), call = (await messageRow(waiting.message)).metadata.agent_blocks[1].input;
+  assert.deepEqual(await planRow(far), farBefore);
+  assert.deepEqual([after.status, after.updated_at], ['draft', before.updated_at]);
+  for (const steps of [after.steps, call.steps] as PlanStep[][]) {
+    const text = JSON.stringify(steps);
+    for (const id of cleared) assert.ok(!text.includes(`${mark} ${id}`), id);
+    for (const id of ['elsewhere', 'theirs', 'follows', 'apart']) assert.ok(text.includes(`${mark} ${id}`), id);
+    assert.deepEqual(steps[6]!.params, { resource_id: `module_record:${record}`, task_identifier: 'E1-1' });
+  }
+  // Nothing is lost a second time when the same app is added, deleted and erased again.
+  const again = await install('vendors', 'keeper');
+  await deleteApp(again);
+  await run();
+  assert.deepEqual(await planRow(waiting.id), after);
+});
+
+test('the call of a plan that is refused in chat is stored without values of records', () => {
+  const steps = [step('make', 'module_record_create', { module_id: 'test.vendors', collection_key: 'vendors', data: { name: 'Some words' }, idempotency_key: 'k' }), step('task', 'create_task', { title: 'Call them' })];
+  const nested = step('later', 'create_plan', { title: 'Later', steps });
+  const stored = createPlanInputForStorage({ title: 'A plan', steps: [...steps, nested] }) as { steps: PlanStep[] };
+  const kept = [{ module_id: 'test.vendors', collection_key: 'vendors', changed_fields: ['name'] }, { title: 'Call them' }];
+  assert.deepEqual(stored.steps.slice(0, 2).map(({ params }) => params), kept);
+  assert.deepEqual((stored.steps[2]!.params.steps as PlanStep[]).map(({ params }) => params), kept);
+});
+
+test('the ended card of an import loses the name of its file, also when it ended before', { skip }, async () => {
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  const rows: Record<string, [App, string]> = { waiting: [app, 'pending'], ended: [app, 'expired'], done: [app, 'approved'], theirs: [other, 'expired'] };
+  const ids: Record<string, string> = {};
+  for (const [name, [of, status]] of Object.entries(rows)) {
+    ids[name] = randomUUID();
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status, executed_at) VALUES ($1, $2, $3, 'module_record_bulk_create', $4, 'full', $5, $6)`,
+      [ids[name], fx.orgId, fx.people.owner, { module_id: of.module_id, collection_key: 'vendors', row_count: 3, changed_fields: ['name'], source_file_name: 'people.csv' }, status, status === 'pending' ? null : new Date()]);
+  }
+  await deleteApp(app);
+  await run();
+  for (const [name, id] of Object.entries(ids)) {
+    const [row] = await q('SELECT params, approval_status FROM agent_actions WHERE id = $1', [id]);
+    assert.equal(row.params.source_file_name, name === 'theirs' ? 'people.csv' : undefined, name);
+    assert.deepEqual([row.params.row_count, row.params.changed_fields], [3, ['name']]);
+    assert.equal(row.approval_status, name === 'done' ? 'approved' : 'expired');
+  }
 });
 
 test('719 hours is too early, 720 is not; an app that is in use or was only turned off stays', { skip }, async () => {

@@ -88,6 +88,18 @@ function redactedModuleToolResult(operation: string): string {
   });
 }
 
+/** The params of a module call as history keeps them; null for any other tool. Params in that form already stay as they are. */
+export function moduleToolParamsForHistory(tool: unknown, params: unknown): Record<string, unknown> | null {
+  if (!isGovernedModuleToolName(tool)) return null;
+  const safe = sanitizeGovernedModuleToolInput(tool, params);
+  return isRecord(params) && Object.keys(params).every((key) => key in safe || key === 'filter_fields') ? params : safe;
+}
+
+/** What a module call answered, without values: a change keeps its ids. */
+export function moduleToolResultForHistory(tool: string, result: unknown): Record<string, unknown> {
+  return JSON.parse(durableOrRedactedModuleToolResult(tool, result)) as Record<string, unknown>;
+}
+
 function durableOrRedactedModuleToolResult(
   operation: string,
   value: unknown,
