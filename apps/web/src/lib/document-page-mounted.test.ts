@@ -3529,7 +3529,7 @@ test('a table whose rows are not equally long gets the cells it misses before it
       if (block.type === 'taskList') return `[${block.content[0].attrs.checked ? 'x' : ' '}] ${block.content[0].content[0].content[0].text}`;
       return cell.type === 'tableCell' ? cell.content.map((each: any) => each.content?.[0]?.text ?? '').join() : cell.type;
     }));
-    for (const [how, rows, use, left, above = ['Before']] of [
+    for (const [how, rows, change, left, above = ['Before']] of [
       ['many cells emptied', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
         await tab.getByText('B1', { exact: true }).click();
         await tab.getByText('B3', { exact: true }).click({ modifiers: ['Shift'] });
@@ -3598,7 +3598,7 @@ test('a table whose rows are not equally long gets the cells it misses before it
       const stored = (at = 0) => readRows(tables(yDocToJson(doc))[at]);
       const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'Before' });
       assert.deepEqual(stored(), rows, `${how}: opening it wrote nothing`);
-      await use(tab);
+      await change(tab);
       await eventually(() => JSON.stringify(stored()) === JSON.stringify(left), how, 3_000).catch(() => assert.deepEqual(stored(), left, how));
       assert.deepEqual(stored(1), [['X1'], ['X2', 'Y2']], `${how}: another table stays as it is`);
       assert.deepEqual(errors, [], how);
