@@ -20,7 +20,7 @@ type Project = {
   lead_id: string | null;
 };
 
-type Member = { id: string; name: string; kind?: string | null; agent_can_invoke?: boolean };
+type Member = { id: string; name: string; kind?: string | null; role?: string; agent_can_invoke?: boolean };
 
 type Seen = Pick<Project, 'name' | 'description' | 'color'>;
 
@@ -130,6 +130,7 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
   // Someone's own agent that this person may not use cannot lead (the API refuses it).
   const choices = (members ?? []).filter((member) => member.agent_can_invoke !== false || member.id === project.lead_id);
   const peopleFailed = membersFailed && <LoadFailed what="the list of people" onRetry={() => setMembersAttempt((attempt) => attempt + 1)} className="mt-2" />;
+  const chosenGuest = leadId !== (project.lead_id ?? '') ? choices.find((member) => member.id === leadId && member.role === 'guest') : undefined;
   const leadName = project.lead_id ? members?.find((member) => member.id === project.lead_id)?.name ?? 'Someone not in this list' : 'No lead';
 
   return (
@@ -184,7 +185,10 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
                   {choices.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
                   {leadId && !choices.some((member) => member.id === leadId) && <option value={leadId}>Current lead</option>}
                 </select>
-                <span className="mt-1 block text-[12px] leading-4 text-[var(--outline)]">The lead sees every task in the project and, unless they are a guest, can archive or delete it.</span>
+                <span className="mt-1 block text-[12px] leading-4 text-[var(--outline)] [overflow-wrap:anywhere]">
+                  {chosenGuest ? `${chosenGuest.name} is a guest. As lead they will see every task in this project.`
+                    : 'The lead sees every task in the project and, unless they are a guest, can archive or delete it.'}
+                </span>
               </label>
               {peopleFailed}
             </div>
