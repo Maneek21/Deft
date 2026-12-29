@@ -14,6 +14,7 @@ import { closeDb, db } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
 import { executeAction } from '../src/lib/agent-actions.js';
+import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../src/lib/guest-org-memory.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
@@ -272,6 +273,47 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     const plain = await made(`growth ${run}`);
     assert.equal(await goesTo(`#growth ${run}`), signed);
     assert.equal(await goesTo(`Growth ${run}`), plain);
+  });
+
+  test('a Knowledge entry goes to the space it was proposed for, not to another one that has its name since', async () => {
+    const name = `launch ${run}`;
+    const made = async () => {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${id}, ${ORG}, ${name}, 'private', ${A})`);
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${id}, ${A})`);
+      return id;
+    };
+    const rename = (id: string, to: string) => db.execute(sql`UPDATE spaces SET name = ${to} WHERE id = ${id}`);
+    const card = async (title: string, forged: Record<string, unknown> = {}) => {
+      const params = { space_name: name, title, content: 'x', type: 'note', ...forged };
+      const [id, kept] = [randomUUID(), await wikiProposalTargetValues('add_knowledge', params, ORG, A)];
+      await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, before_state)
+        VALUES (${id}, ${ORG}, ${A}, 'native', 'add_knowledge', ${JSON.stringify(params)}::jsonb, 'quick', 'pending', ${kept.before_state ? JSON.stringify(kept.before_state) : null}::jsonb)`);
+      const target = async () => (await approvalReviewFacts({ id: A, org_id: ORG, role: 'owner' }, [id])).get(id)?.target;
+      return { target, yes: async () => executeAction(id, 'add_knowledge', params, ORG, A) };
+    };
+    const at = async (title: string) => rows<{ space_id: string }>(await db.execute(sql`SELECT space_id FROM wiki_pages WHERE org_id = ${ORG} AND title = ${title}`)).map((row) => row.space_id);
+
+    const first = await made();
+    const [stays, moves, forged] = [await card(`Stays ${run}`), await card(`Moves ${run}`), await card(`Forged ${run}`, { resolved_space_id: SHARED_SPACE, space_id: SHARED_SPACE })];
+    assert.deepEqual(await moves.target(), { kind: 'space', id: first, name });
+    assert.equal((await stays.yes()).success, true);
+    assert.deepEqual(await at(`Stays ${run}`), [first]);
+    assert.equal((await forged.yes()).success, true, 'ids of the caller say nothing');
+    assert.deepEqual(await at(`Forged ${run}`), [first]);
+
+    await rename(first, `launch old ${run}`);
+    assert.equal((await moves.yes()).error, `Space "${name}" not found`);
+    const second = await made();
+    const refused = await moves.yes();
+    assert.equal(refused.success, false, JSON.stringify(refused));
+    assert.equal(refused.error, `Another space is called "${name}" now. Ask for this again.`);
+    assert.deepEqual(await at(`Moves ${run}`), []);
+    assert.deepEqual(await moves.target(), { kind: 'space', id: '', name: null }, 'the card does not name the other one');
+
+    // Proposed for the space that has the name now.
+    assert.equal((await (await card(`Later ${run}`)).yes()).success, true);
+    assert.deepEqual(await at(`Later ${run}`), [second]);
   });
 
   test('a guest cannot write org pages through the wiki_write tool', async () => {

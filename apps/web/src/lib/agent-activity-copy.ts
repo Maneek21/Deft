@@ -1,6 +1,7 @@
+import type { ApprovalTarget } from './approval-action';
 import { stripHtml } from './strip-html';
 
-type Action = { action: string; params: any; approval_status: string; executed_at: string | null; error: string | null; result?: any };
+type Action = { action: string; params: any; approval_status: string; executed_at: string | null; error: string | null; result?: any; target?: ApprovalTarget | null };
 
 function cleanParam(value: unknown): string {
   return typeof value === 'string' ? stripHtml(value).trim() : '';
@@ -18,7 +19,9 @@ export function agentActivityCopy(action: Action): string {
   const completed = action.approval_status === 'approved' && Boolean(action.executed_at) && !failed;
 
   const title = cleanParam(p.title);
-  const projectName = cleanParam(p.project_name);
+  // The name the project has now, as this reader may see it. The card's own name is from the day it was made.
+  const projectName = cleanParam(action.target?.kind === 'project' ? action.target.name : p.project_name);
+  const inProject = projectName ? ` in ${projectName}` : '';
   const taskId = cleanParam(p.task_identifier);
   const newStatus = cleanParam(p.new_status).replace(/_/g, ' ');
   const assignee = cleanParam(p.assignee_name);
@@ -30,11 +33,7 @@ export function agentActivityCopy(action: Action): string {
     switch (action.action) {
       case 'create_task':
       case 'task_create':
-        return title
-          ? `Created task “${title}” in ${projectName || 'project'}`
-          : projectName
-            ? `Created a task in ${projectName}`
-            : 'Created a task';
+        return `${title ? `Created task “${title}”` : 'Created a task'}${inProject}`;
       case 'update_task_status':
         if (taskId && newStatus) return `Moved ${taskId} to ${newStatus}`;
         if (taskId) return `Updated status on ${taskId}`;
@@ -58,11 +57,7 @@ export function agentActivityCopy(action: Action): string {
 
   let subject: string;
   if (action.action === 'create_task' || action.action === 'task_create') {
-    subject = title
-      ? `task “${title}” in ${projectName || 'project'}`
-      : projectName
-        ? `a task in ${projectName}`
-        : 'a task';
+    subject = `${title ? `task “${title}”` : 'a task'}${inProject}`;
   } else if (action.action === 'wiki_write') {
     subject = wikiLabel ? `wiki update: ${wikiLabel}` : 'a wiki update';
   } else if (action.action === 'update_task_status') {

@@ -18,6 +18,7 @@ import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
 import { boundMentionAttention } from './mention-attention.js';
 import { workForRoomSql } from './room-reads.js';
+import { waitingInAgentProjectsSql } from './employee-project-access.js';
 import { personalWorkAllowedSql } from '../agent-personal-work.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
@@ -328,6 +329,7 @@ export async function fetchUnread(
       // offered (DFX3), as a person no longer sees it.
       actionPlanRoomsReadableSql(),
       workForRoomSql(ctx),
+      waitingInAgentProjectsSql(ctx.employee_id),
       triggerOfferedSql(),
       unansweredActionSql(ownEvent?.id),
     );

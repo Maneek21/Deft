@@ -271,6 +271,25 @@ test('agents list: only somebody who may make a new key is told to, and an agent
   }
 });
 
+test('saving an agent with chosen projects as a template says that the template does not keep them', async () => {
+  const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const list = [{ ...employee('chosen', 'Chosen Agent', false, 'admin'), project_ids: ['shop'] }, { ...employee('any', 'Any Agent', false, 'admin'), project_ids: [] }];
+    const tab = await mount(browser, overview, 'admin', {}, (p) => p === '/api/agent-employees' ? list : p === '/api/agent/actions' ? [] : undefined);
+    for (const [{ slug }, told] of [[list[0]!, 1], [list[1]!, 0]] as const) {
+      await tab.getByTestId(`employee-menu-${slug}`).click();
+      await tab.getByRole('button', { name: 'Save as template' }).click();
+      await tab.getByRole('dialog').waitFor();
+      assert.equal(await tab.getByText('The template does not keep the projects chosen for Chosen Agent. An agent connected from it can work in every project.').count(), told, slug);
+      await tab.getByRole('button', { name: 'Cancel' }).click();
+      await tab.getByRole('dialog').waitFor({ state: 'detached' });
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('agent overview limits actions to managers and requires a current owner for cloning and raising trust', async (t) => {
   const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });

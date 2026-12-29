@@ -446,10 +446,11 @@ export async function executeTaskCreate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    // An id was checked with its name when it was asked for. A project renamed since is still the one that was approved.
-    const place = await projectForNewTask(ctx, args.project_id ? { project_id: args.project_id } : args);
+    // A card keeps the id alone, so a project renamed since is still the one that was approved. An older card kept the
+    // name too, and its id may have been a guess: when they are two projects, the agent has to ask again.
+    const place = await projectForNewTask(ctx, args);
     // The answer to an approval is kept, and others than the agent read it: no project is named there.
-    if ('refusal' in place) return errorResult(opts?.actionId && !args.project_id ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
+    if ('refusal' in place) return errorResult(opts?.actionId && (!args.project_id || args.project_name) ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
     const { projectId, userId: shadowUserId } = place;
 
     const priority = args.priority ?? 'p2';

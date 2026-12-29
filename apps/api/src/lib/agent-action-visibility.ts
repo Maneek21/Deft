@@ -131,11 +131,17 @@ function optionalString(value: unknown): boolean {
  * space-note writes follow their HTTP routes, which authorize by membership
  * alone, so archived spaces are included for them.
  */
-export async function memberSpaces(orgId: string, userId: string, includeArchived = false) {
-  return db.select({ id: spaces.id, name: spaces.name, type: spaces.type, is_archived: spaces.is_archived })
+export async function memberSpaces(orgId: string, userId: string, includeArchived = false, executor: Pick<typeof db, 'select'> = db) {
+  return executor.select({ id: spaces.id, name: spaces.name, type: spaces.type, is_archived: spaces.is_archived })
     .from(spaces)
     .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
     .where(and(eq(spaces.org_id, orgId), includeArchived ? undefined : eq(spaces.is_archived, false)));
+}
+
+/** Whether a Knowledge entry was proposed for another space than the one its name means now (`wikiProposalTargetValues`). */
+export function proposedForAnotherSpace(beforeState: unknown, spaceId: unknown): boolean {
+  const kept = beforeState && typeof beforeState === 'object' ? (beforeState as Record<string, unknown>).space_id : null;
+  return typeof kept === 'string' && kept !== spaceId;
 }
 
 export type NativeActionTarget = { params: Record<string, any> } | { error: string };

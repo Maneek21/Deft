@@ -15,7 +15,7 @@ import { documents, drives } from '@deft/db/documents';
 import { db } from './db.js';
 import { agentOwnerLeftSql } from './agent-management.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
-import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
+import { authorizeNativeActionTarget, memberSpaces, proposedForAnotherSpace } from './agent-action-visibility.js';
 import { loadActionRequesters, requesterActionColumns } from './agent-action-requester.js';
 import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
 import { activeGuests, placeKey, placesGuestsRead, type PostingPlace } from './approval-guest-readers.js';
@@ -472,7 +472,7 @@ async function connectedToolAnnotations(
   return (row) => row.mcp_connection_id ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
 }
 
-type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string };
+type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string; before_state?: unknown };
 
 async function approvalTargets(
   viewer: Viewer, rows: readonly LoadedRow[], documentTitles: ReadonlyMap<string, string>,
@@ -647,7 +647,7 @@ function onceEach<A extends unknown[], T>(read: (...args: A) => Promise<T>): (..
 async function namedRoom(orgId: string, row: LoadedRow, roomsOf: typeof memberSpaces): Promise<ApprovalTargetRef> {
   const found = await authorizeNativeActionTarget(row.action, record(row.params), orgId, row.user_id, roomsOf);
   const id = 'params' in found ? text(found.params.resolved_space_id) : null;
-  return id ? { kind: 'space', id } : unknown('space');
+  return id && !proposedForAnotherSpace(row.before_state, id) ? { kind: 'space', id } : unknown('space');
 }
 
 /** How a message begins, in its plain words: whole when it is short, else cut after a word. */

@@ -28,6 +28,7 @@ const VISIBLE_SPACE_ID = 'test-actions-routes-visible-space';
 const HIDDEN_SPACE_ID = 'test-actions-routes-hidden-space';
 
 let TEST_PROJECT_ID: string | null = null;
+let TEST_PROJECT_NAME = 'Actions Routes Test Project';
 let testApp: Hono | null = null;
 let createdTestOrg = false;
 let createdDeftyUserId: string | null = null;
@@ -106,17 +107,18 @@ async function seedFixtures() {
     );
 
     const proj = await c.query(
-      `SELECT id FROM projects WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+      `SELECT id, name FROM projects WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
       [ORG_ID],
     );
     if (proj.rows.length > 0) {
       TEST_PROJECT_ID = proj.rows[0].id;
+      TEST_PROJECT_NAME = proj.rows[0].name;
     } else {
       const r = await c.query(
         `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
-         VALUES (gen_random_uuid()::text, $1, 'Actions Routes Test Project', 'ART', $2, 0)
+         VALUES (gen_random_uuid()::text, $1, $3, 'ART', $2, 0)
          RETURNING id`,
-        [ORG_ID, SHADOW_USER_ID],
+        [ORG_ID, SHADOW_USER_ID, TEST_PROJECT_NAME],
       );
       TEST_PROJECT_ID = r.rows[0].id;
     }
@@ -249,7 +251,7 @@ async function insertPendingLegacyTaskCreate(title: string): Promise<string> {
         SHADOW_USER_ID,
         JSON.stringify({
           title,
-          project_name: 'Actions Routes Test Project',
+          project_name: TEST_PROJECT_NAME,
           resolved_project_id: TEST_PROJECT_ID,
           priority: 'p2',
         }),
@@ -1237,11 +1239,11 @@ test('the final rejected decision posts one settled-group confirmation', async (
         action,
         JSON.stringify({
           title: `${label} first`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
         JSON.stringify({
           title: `${label} second`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
       ],
     );
@@ -1413,11 +1415,11 @@ test('approving the last card in a proposal posts the Done summary once', async 
         message.rows[0].id,
         JSON.stringify({
           title: `${label} first`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
         JSON.stringify({
           title: `${label} second`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
       ],
     );
@@ -1576,11 +1578,11 @@ test('rejection waits for an executing approved sibling before confirming the gr
         message.rows[0].id,
         JSON.stringify({
           title: `${label} execute`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
         JSON.stringify({
           title: `${label} reject`, project_id: TEST_PROJECT_ID,
-          resolved_project_id: TEST_PROJECT_ID, project_name: 'Actions Routes Test Project', priority: 'p2',
+          resolved_project_id: TEST_PROJECT_ID, project_name: TEST_PROJECT_NAME, priority: 'p2',
         }),
       ],
     );
