@@ -114,6 +114,8 @@ async function during<T>(change: () => Promise<unknown>, work: () => Promise<T>,
   try {
     await change();
     working = work();
+    // It may fail before it is awaited.
+    working.catch(() => undefined);
     const waits = async () => (await bare.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE $1`, [waitsFor])).rowCount;
     for (let n = 0; n < 200 && await waits() === 0; n += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
     assert.equal(await waits(), 1);

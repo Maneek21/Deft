@@ -127,7 +127,7 @@ async function clearMessages(tx: Tx, app: DeletedApp, ofPlans: string[]): Promis
   const tasks = await tx.select({ conversation_id: agentActions.conversation_id, tool_use_id: agentActions.tool_use_id }).from(agentActions)
     .where(and(eq(agentActions.org_id, app.org_id), eq(agentActions.action, 'create_task'), isNotNull(agentActions.conversation_id), namesItsRecord(app, 'link_record', 'module_record:')));
   const ofTasks = [...new Set(tasks.map((task) => task.conversation_id!))];
-  const names = new Map(tasks.flatMap((task) => task.tool_use_id ? [[task.tool_use_id, 'create_task'] as const] : []));
+  const calls = new Set(tasks.flatMap((task) => task.tool_use_id ? [task.tool_use_id] : []));
   const oneOf = (values: string[]) => sql`ANY(${sql.param(values)}::text[])`;
   const find = (which: SQL) => tx.select({ id: messages.id, metadata: messages.metadata }).from(messages).where(and(eq(messages.org_id, app.org_id), which)).for('update');
   const found = [
@@ -135,16 +135,17 @@ async function clearMessages(tx: Tx, app: DeletedApp, ofPlans: string[]): Promis
     ...await find(sql`${messages.metadata} -> 'is_agent_reply' = 'true'::jsonb AND ${messages.space_id} = ${oneOf([...new Set([...ofPlans, ...ofTasks])])}
       AND (${messages.metadata}->'agent_blocks' @> '[{"type":"tool_use","name":"create_plan"}]' OR ${messages.metadata}->'tool_calls' @> '[{"tool":"create_plan"}]')`),
     // The message after an approval has no words of its own, which is known without reading its metadata.
-    ...await find(sql`${messages.space_id} = ${oneOf(ofTasks)} AND ${messages.content} = '' AND ${messages.metadata} #>> '{agent_blocks,0,tool_use_id}' = ${oneOf([...names.keys()])}`),
+    ...await find(sql`${messages.space_id} = ${oneOf(ofTasks)} AND ${messages.content} = '' AND ${messages.metadata} #>> '{agent_blocks,0,tool_use_id}' = ${oneOf([...calls])}`),
   ];
   for (const { id, metadata: stored } of found) {
     const metadata = stored as Record<string, any>;
-    // One by one: the results of other tools stay as they are. Each with names of its own: some AI services call the first call of every answer the same.
+    // One by one: the results of other tools stay as they are. Each with a name of its own: some AI services call the first call of every answer the same.
     const each = (key: string, its: (entry: any) => boolean, form: (list: unknown[]) => unknown) => Array.isArray(metadata[key])
       ? { [key]: metadata[key].map((entry: unknown) => its(entry) ? (form([entry]) as unknown[])[0] : entry) } : {};
     const next = {
       ...metadata,
-      ...each('agent_blocks', (block) => block?.name === 'create_plan' || names.has(block?.tool_use_id), (list) => sanitizeAgentBlocksForStorage(list, new Map(names))),
+      ...each('agent_blocks', (block) => block?.name === 'create_plan' || calls.has(block?.tool_use_id),
+        (list) => sanitizeAgentBlocksForStorage(list, new Map([[(list[0] as any).tool_use_id, 'create_task']]))),
       ...each('tool_calls', (call) => call?.tool === 'create_plan', sanitizeAgentToolCallsForStorage),
     };
     if (!isDeepStrictEqual(next, metadata)) await tx.update(messages).set({ metadata: next, updated_at: sql`${messages.updated_at}` })
