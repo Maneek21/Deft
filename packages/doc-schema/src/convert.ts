@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { prosemirrorJSONToYDoc, updateYFragment, yDocToProsemirrorJSON } from '@tiptap/y-tiptap';
 import type * as Y from 'yjs';
 import { getDocumentSchema } from './extensions';
+import { checkTextSizes, isTextItem, MAX_JSON_CHARACTERS, plainWords, TOO_LARGE } from './live-text';
 import { nativeMentionText } from './nodes/native-mention';
 
 /** The Yjs XML fragment that holds a document; the name `@tiptap/extension-collaboration` uses by default. */
@@ -67,25 +68,81 @@ type YXmlNode = {
  */
 export function removeFileImageSources(doc: Y.Doc, origin?: unknown): number {
   const found: YXmlNode[] = [];
-  const visit = (parent: YXmlNode) => {
+  // A list that grows, no recursion: blocks can stand in each other to any depth.
+  const parents = [doc.getXmlFragment(DOCUMENT_FRAGMENT) as unknown as YXmlNode];
+  for (const parent of parents) {
     for (const child of parent.toArray?.() ?? []) {
       const element = child as YXmlNode;
-      if (typeof element.getAttribute !== 'function') continue;
+      if (typeof element?.getAttribute !== 'function') continue;
       if (element.nodeName === 'image') {
         const fileId = element.getAttribute('fileId');
         if (typeof fileId === 'string' && fileId !== '' && element.getAttribute('src') != null) found.push(element);
       }
-      visit(element);
+      parents.push(element);
     }
-  };
-  visit(doc.getXmlFragment(DOCUMENT_FRAGMENT) as unknown as YXmlNode);
+  }
   if (found.length > 0) doc.transact(() => { for (const element of found) element.removeAttribute?.('src'); }, origin);
   return found.length;
 }
 
-/** A ProseMirror node's `toJSON`, as plain objects. */
+/**
+ * Leaves only blocks in a live document, and only elements and texts in a
+ * block, in one transaction with `origin`. The words that stand directly in
+ * the document get a paragraph of their own; what is neither an element nor a
+ * text goes, also from inside a text. The editor writes neither, can't show a
+ * document that has some, and yDocToJson can't read it. Returns how many it
+ * corrected.
+ *
+ * It goes from item to item, as finding each by its place takes longer the
+ * further down it is, and takes the words without their looks.
+ */
+export function correctStrayContent(doc: Y.Doc, origin?: unknown): number {
+  const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
+  const strays: Array<{ item: Y.Item; text: Y.XmlText | null }> = [];
+  const parents: Array<Y.XmlFragment | Y.XmlText> = [fragment];
+  for (const parent of parents) {
+    for (let item = parent._start; item; item = item.right) {
+      if (item.deleted) continue;
+      const child = (item.content as { type?: Partial<Y.XmlElement & Y.XmlText> }).type;
+      const text = typeof child?.toDelta === 'function' ? child as Y.XmlText : null;
+      if ('toDelta' in parent) { if (!isTextItem(item)) strays.push({ item, text: null }); }
+      else if (typeof child?.nodeName === 'string') parents.push(child as Y.XmlElement);
+      else if (parent === fragment) strays.push({ item, text });
+      else if (typeof text?.toDOM === 'function') parents.push(text);
+      else strays.push({ item, text: null });
+    }
+  }
+  if (strays.length === 0) return 0;
+  const sample = jsonToYDoc({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '-' }] }] })
+    .getXmlFragment(DOCUMENT_FRAGMENT).get(0) as Y.XmlElement;
+  doc.transact((transaction) => {
+    for (const { item, text } of strays) {
+      if (text) {
+        const paragraph = sample.clone();
+        fragment.insertAfter(item, [paragraph]);
+        const inside = paragraph.get(0) as Y.XmlText;
+        inside.delete(0, 1);
+        inside.insert(0, plainWords(text));
+      }
+      item.delete(transaction);
+    }
+  }, origin);
+  return strays.length;
+}
+
+/**
+ * A ProseMirror node's `toJSON`, as plain objects. A BigInt, which Yjs can
+ * hold and JSON can't, becomes text. Throws above MAX_JSON_CHARACTERS, before
+ * it is written out.
+ */
 export function plainJson(node: ProseMirrorNode): JSONContent {
-  return JSON.parse(JSON.stringify(node.toJSON())) as JSONContent;
+  let size = 0;
+  const text = JSON.stringify(node.toJSON(), (_name, value: unknown) => {
+    size += typeof value === 'string' ? value.length + 8 : 8;
+    if (size > MAX_JSON_CHARACTERS) throw new RangeError(TOO_LARGE);
+    return typeof value === 'bigint' ? String(value) : value;
+  });
+  return JSON.parse(text) as JSONContent;
 }
 
 /** EMPTY_DOCUMENT in canonical form, as a fresh object. */
@@ -106,6 +163,8 @@ export function applyJsonToYDoc(doc: Y.Doc, json: JSONContent): void {
   const node = getDocumentSchema().nodeFromJSON(withoutFileImageSources(json));
   const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
   doc.transact(() => {
+    // What is too large to be read is too large to be compared: it goes as a whole.
+    try { checkTextSizes(fragment); } catch { fragment.delete(0, fragment.length); }
     updateYFragment(doc, fragment, node, { mapping: new Map(), isOMark: new Map() });
   });
 }
@@ -113,9 +172,11 @@ export function applyJsonToYDoc(doc: Y.Doc, json: JSONContent): void {
 /**
  * The document in canonical form, the same JSON the editor's `getJSON()`
  * gives. Throws when the Yjs state holds a node or mark type outside the
- * schema. An empty fragment reads as EMPTY_DOCUMENT (one empty paragraph).
+ * schema, or more than checkTextSizes allows. An empty fragment reads as
+ * EMPTY_DOCUMENT (one empty paragraph).
  */
 export function yDocToJson(doc: Y.Doc): JSONContent {
+  checkTextSizes(doc.getXmlFragment(DOCUMENT_FRAGMENT));
   const raw = yDocToProsemirrorJSON(doc, DOCUMENT_FRAGMENT);
   if (!raw.content.length) return emptyDocument();
   return normalizeJson(raw);

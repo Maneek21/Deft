@@ -645,8 +645,12 @@ export async function exportDocument(input: ExportDocumentInput): Promise<Export
     let ext: string;
 
     if (format === 'markdown') {
-      const md = normalizeMarkdownExport(meta.title, jsonToMarkdown(prepared));
-      body = Buffer.from(md, 'utf8');
+      try {
+        body = Buffer.from(normalizeMarkdownExport(meta.title, jsonToMarkdown(prepared)), 'utf8');
+      } catch (err) {
+        if (err instanceof RangeError) throw new DocumentRefusal(413, 'EXPORT_TOO_LARGE', 'This document is too large to export.');
+        throw err;
+      }
       contentType = 'text/markdown; charset=utf-8';
       ext = '.md';
     } else {
