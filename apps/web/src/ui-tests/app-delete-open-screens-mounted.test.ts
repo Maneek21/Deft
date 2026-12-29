@@ -118,3 +118,51 @@ test('a search that was asked before an app was deleted does not win over the on
   await tab.waitForTimeout(150);
   assert.equal(await offer.count(), 0);
 });
+
+async function dates(answer: (path: string) => Reply | Promise<Reply>) {
+  const page = await openPage(browser, reminders, '/settings/apps/reminders/clients', async ({ path }) => {
+    if (path === '/api/auth/me') return { body: { user: { id: 'ada', name: 'Ada', email: 'ada@example.test', timezone: 'Europe/Paris', role: 'owner' }, org: { id: 'org', name: 'Org', slug: 'org' } } };
+    return await answer(path) ?? (path === '/api/modules/clients' ? { body: { module: clients } }
+      : path === '/api/modules/clients/date-reminders' ? { body: { reminders: [], people: [{ id: 'ada', name: 'Ada' }], max: 20 } } : null);
+  });
+  return { ...page, gone: page.tab.getByRole('link', { name: 'Go to Apps' }), reads: (path: string) => page.sent.filter((one) => one.path === path).length };
+}
+
+test('the reminders page of a deleted app has no title and no subtitle of its reminders', async () => {
+  let deleted = false;
+  const { tab, gone } = await dates((path) => deleted && path.startsWith('/api/modules/clients') ? GONE : null);
+  await tab.getByRole('heading', { name: 'Reminders for Clients' }).waitFor();
+  deleted = true;
+  await changed(tab);
+  await gone.waitFor();
+  assert.equal(await tab.getByText('Reminders for Clients').count(), 0);
+  assert.equal(await tab.getByText(/At 9:00 where they are/).count(), 0);
+});
+
+test('the reminders page says that the app is gone when only its second answer says so yet', async () => {
+  const { tab, gone } = await dates((path) => path === '/api/modules/clients/date-reminders' ? GONE : path === '/api/modules/clients' ? new Promise(() => {}) : null);
+  await gone.waitFor();
+  assert.equal(await tab.getByText('Reminders did not load').count(), 0);
+});
+
+test('the notice above an open reminder says that the app is gone, whichever answer says so', async () => {
+  let deleted = false;
+  const { tab } = await dates((path) => !deleted ? null : path === '/api/modules/clients/date-reminders' ? GONE : path === '/api/modules/clients' ? { status: 500, body: { error: 'x' } } : null);
+  await tab.getByRole('button', { name: 'Add a reminder' }).click();
+  deleted = true;
+  await changed(tab);
+  await tab.getByText(/Nothing can be saved\. What you chose is still here\./).waitFor();
+});
+
+test('Try again on the reminders page reads the app and its reminders', async () => {
+  let broken = true;
+  const { tab, reads } = await dates((path) => broken && path.startsWith('/api/modules/clients') ? { status: 500, body: { error: 'x' } } : null);
+  const again = tab.getByRole('button', { name: 'Try again' });
+  await again.waitFor();
+  await until(tab, () => reads('/api/modules/clients') === 1 && reads('/api/modules/clients/date-reminders') === 1);
+  await tab.waitForTimeout(100);
+  broken = false;
+  await again.click();
+  await tab.getByRole('heading', { name: 'Reminders for Clients' }).waitFor({ timeout: 2000 });
+  await tab.getByRole('button', { name: 'Add a reminder' }).waitFor({ timeout: 2000 });
+});

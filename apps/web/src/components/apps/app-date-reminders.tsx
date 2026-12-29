@@ -15,23 +15,23 @@ import {
   type NamesNow, type Reminder, type ReminderInput, type ReminderList, type ReminderPerson,
 } from '@/lib/app-date-reminders';
 import { useAuth } from '@/lib/auth-context';
-import { isModuleGoneError, modulePageTrouble, type ModuleManifest } from '@/lib/modules';
+import { isModuleGoneError, modulePageTrouble, moduleRequestError, type ModuleManifest } from '@/lib/modules';
 import { sessionSWRKey, sessionSWRPath } from '@/lib/session-cache';
 import { read, send } from '@/lib/settings-request';
 
 const muted = { color: 'var(--on-surface-variant)' };
 
 async function load(key: string): Promise<ReminderList> {
-  const answer = await read<ReminderList>(api.get(sessionSWRPath(key)));
-  if (!answer.ok) throw new Error(answer.reason);
-  return answer.data;
+  const response = await api.get(sessionSWRPath(key)).catch(() => { throw new Error('Check your connection and try again.'); });
+  if (!response.ok) throw await moduleRequestError(response, 'The server could not do it. Try again.');
+  return await response.json() as ReminderList;
 }
 
 /** Settings of one app: whom to remind of the dates in its records, and when. */
 export function AppDateReminders({ slug }: { slug: string }) {
   const { user, sessionCacheScope } = useAuth();
   const canManage = user?.role === 'owner' || user?.role === 'admin';
-  const { module, isLoading, error } = useModule(canManage ? slug : '');
+  const { module, isLoading, error, mutate } = useModule(canManage ? slug : '');
   const path = remindersPath(slug);
   const list = useSWR<ReminderList>(sessionSWRKey(sessionCacheScope, canManage ? path : null), load);
   /** The reminder being edited, 'new', or nothing. */
@@ -40,19 +40,22 @@ export function AppDateReminders({ slug }: { slug: string }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; failed?: boolean } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Either answer can be the first to say that the app is gone.
+  const trouble = [error, list.error].find(isModuleGoneError) ?? error ?? list.error;
+  const gone = editing === null && isModuleGoneError(trouble);
 
   const shell = (content: ReactNode) => (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-3 md:px-6">
       <div className="mx-auto max-w-3xl space-y-5">
         <Link href="/settings/apps" className="deft-btn deft-btn-secondary">← All apps</Link>
-        <header>
+        {!gone && <header>
           <h1 ref={heading} tabIndex={-1} className="deft-page-title [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)', outline: 'none' }}>
             Reminders{module ? ` for ${module.manifest.name}` : ''}
           </h1>
           <p className="mt-1 text-[0.875rem]" style={muted}>
             At 9:00 where they are, the person gets one notice in their Inbox that names the records whose date is near.
           </p>
-        </header>
+        </header>}
         <div role="status" aria-live="polite" className={said && !said.failed ? 'rounded-lg px-3 py-2 text-[0.8125rem]' : 'sr-only'} style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>{said && !said.failed ? said.text : ''}</div>
         {said?.failed && <p role="alert" className="rounded-lg px-3 py-2 text-[0.8125rem] [overflow-wrap:anywhere]" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>{said.text}</p>}
         {content}
@@ -61,12 +64,11 @@ export function AppDateReminders({ slug }: { slug: string }) {
   );
 
   if (user && !canManage) return shell(<p className="text-[0.875rem]">Only owners and admins can set reminders.</p>);
-  if (editing === null && isModuleGoneError(error)) return shell(<ModuleGoneState />);
+  if (gone) return shell(<ModuleGoneState />);
   // An open form is not taken away: what was chosen in it stays to be read.
-  const held = (error || list.error) && editing !== null && module && list.data ? `${modulePageTrouble(error ?? list.error)} What you chose is still here.` : null;
-  if ((error || list.error) && !held) {
-    const reason = error ?? list.error;
-    return shell(<EmptyState icon={<Bell size={20} />} title="Reminders did not load" description={reason instanceof Error ? reason.message : 'Try again.'} action={{ label: 'Try again', onClick: () => void list.mutate() }} />);
+  const held = trouble && editing !== null && module && list.data ? `${modulePageTrouble(trouble)} What you chose is still here.` : null;
+  if (trouble && !held) {
+    return shell(<EmptyState icon={<Bell size={20} />} title="Reminders did not load" description={trouble instanceof Error ? trouble.message : 'Try again.'} action={{ label: 'Try again', onClick: () => { void mutate(); void list.mutate(); } }} />);
   }
   if (isLoading || !module || !list.data) return shell(<div className="flex min-h-40 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading reminders" /></div>);
 
