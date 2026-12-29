@@ -25,7 +25,6 @@ import type * as Y from 'yjs';
 import { MessageSquarePlus, Minus, Plus, Trash2 } from 'lucide-react';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
 import type { CommentDraft } from '@/lib/document-comments';
-import { addMissingCells } from '@/lib/editor/document-extensions';
 import { authorshipStale, changedTopBlockIds, commentDraftAt, selectionBlockId, topBlockAt } from '@/lib/editor/overlay-targets';
 
 /** The selection's range in the document and where it is on screen, or null when nothing in the editor is selected. */
@@ -285,10 +284,7 @@ export function TableBar({ editor }: { editor: Editor }) {
     };
   }, [editor, inTable]);
   if (!inTable) return null;
-  const chain = () => {
-    addMissingCells(editor.view);
-    return editor.chain().focus();
-  };
+  const chain = () => editor.chain().focus();
   // The last row or column can't go by itself: the table goes with it.
   const actions = [
     { label: 'Add row', icon: Plus, run: () => chain().addRowAfter().run() },
