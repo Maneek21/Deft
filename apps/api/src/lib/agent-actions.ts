@@ -111,6 +111,7 @@ import {
   type ModuleDbExecutor,
   recoverModuleMutationByAgentActionId,
   sanitizeModuleActionParamsForHistory,
+  untitledRecordName,
   updateModuleRecord,
 } from './module-service.js';
 import { assertNotGuestLookup } from './module-access-policy.js';
@@ -274,7 +275,7 @@ async function prepareTaskRecordLink(
   const [stored] = await db.select({ title: moduleRecords.search_title }).from(moduleRecords)
     .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id))).limit(1);
   params.link_record = resourceId;
-  params.link_record_title = stored?.title || `App record ${record.id.slice(0, 8)}`;
+  params.link_record_title = stored?.title || untitledRecordName(record.id);
 }
 
 async function buildModuleTaskLinkActor(

@@ -210,10 +210,10 @@ test('nothing of an erased app is left but what other places say about it; other
   await links(fx.orgId, [other, kept.first], [[app, first]], 1);
 
   // Agents: one change carried out, some that wait, one import that stopped halfway, one refused.
-  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'write' });
+  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
   const base = { expected_manifest_digest: app.manifest_digest };
   const act = async (action: string, params: Record<string, unknown>, forceApproval: boolean) => {
-    const result = await executeActionDirect(action, { ...params, idempotency_key: `${mark}-${randomUUID()}` }, fx.orgId, fx.people.owner, null, 'full', { forceApproval });
+    const result = await executeActionDirect(action, { idempotency_key: `${mark}-${randomUUID()}`, ...params }, fx.orgId, fx.people.owner, null, 'full', { forceApproval });
     assert.equal(result.requiresApproval ?? false, forceApproval, action);
     return result.actionId!;
   };
@@ -236,9 +236,18 @@ test('nothing of an erased app is left but what other places say about it; other
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, `Look at ${mark} first`]);
   await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `About ${mark} first` });
   await task(fx.orgId, `Call ${mark} first`);
-  const wish = await propose('create_task', { title: 'Call them', link_record: `module_record:${first}` });
+  const wish = await propose('create_task', { title: 'Call them', idempotency_key: randomUUID(), link_record: `module_record:${first}` });
+  const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
+  const made = await act('create_task', { title: 'Call them', idempotency_key: randomUUID(), project_id: project, link_record: `module_record:${first}` }, false);
+  const wishElsewhere = await propose('create_task', { title: 'Call them', idempotency_key: randomUUID(), link_record: `module_record:${kept.first}` });
   const history = async (id: string) => (await q('SELECT * FROM agent_actions WHERE id = $1', [id]))[0];
-  const untouched = { done: await history(done), wish: await history(wish) };
+  const untouched = { done: await history(done), wishElsewhere: await history(wishElsewhere) };
+  assert.equal(untouched.wishElsewhere.params.link_record_title, 'keptwords first');
+  // A task made or asked for with a link to a record loses the record's title, and nothing else.
+  const untitled = { wish: await history(wish), made: await history(made) };
+  assert.deepEqual([untitled.wish.params.link_record_title, untitled.made.params.link_record_title, untitled.made.result.linked_record.title], [`${mark} first`, `${mark} first`, `${mark} first`]);
+  for (const row of [untitled.wish, untitled.made]) delete row.params.link_record_title;
+  delete untitled.made.result.linked_record.title;
 
   // A plan of Defty with steps in the app, in another app and in Tasks.
   await updateModuleInstallation(actorOf(fx.orgId), 'keeper', { agent_access: 'write' });
@@ -273,10 +282,10 @@ test('nothing of an erased app is left but what other places say about it; other
   assert.equal(await there(app), false);
 
   assert.deepEqual(await placesWith(its), [
-    'action_receipts.action_params_json', // an agent's history: the title of a task it made
+    'action_receipts.action_params_json', // an agent's history: the id of the record in a task it made, and the title of a task
     'action_receipts.result_json', // an agent's history: the ids of what it changed
     'agent_actions.after_state', // an agent's history: the ids of what it changed
-    'agent_actions.params', // an agent's history: the ids of records, and the title of the record in a task it proposed
+    'agent_actions.params', // an agent's history: the ids of records
     'agent_actions.result', // an agent's history: the ids of what it changed
     'agent_plans.context', // a plan's history: the ids of what a step changed, and the title of a task it made
     'agent_plans.steps', // the same, and the title it gave the task
@@ -294,7 +303,7 @@ test('nothing of an erased app is left but what other places say about it; other
     'audit_log.after_state', 'documents.title', 'messages.content', 'messages.metadata', 'tasks.title']);
 
   // Of an agent's work that is the title of the task it made, and no value of a record.
-  for (const table of ['action_receipts', 'agent_plans', 'audit_log']) {
+  for (const table of ['action_receipts', 'agent_actions', 'agent_plans', 'audit_log']) {
     for (const row of (await everyRow()).get(table)!) assert.ok(!row.replaceAll(`Call ${mark} planned`, '').includes(mark), row);
   }
 
@@ -350,7 +359,8 @@ test('nothing of an erased app is left but what other places say about it; other
   }
   assert.equal((await history(refused)).approval_status, 'rejected');
   assert.doesNotMatch(JSON.stringify(await history(refused)), new RegExp(mark));
-  assert.deepEqual({ done: await history(done), wish: await history(wish) }, untouched);
+  assert.deepEqual({ done: await history(done), wishElsewhere: await history(wishElsewhere) }, untouched);
+  assert.deepEqual({ wish: await history(wish), made: await history(made) }, untitled);
 
   // One line in the general list of the log, for owners and admins.
   const log = async (who: string) => fx.request(who, 'GET', '/api/audit?limit=200');
@@ -396,6 +406,24 @@ test('plans that did not run, that make plans and that belong to others: only th
   await deleteApp(again);
   await run();
   assert.deepEqual(await planRow(waiting.id), after);
+});
+
+test('a plan keeps no title of a record that it linked a task to, once the app of the record is erased', { skip }, async () => {
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
+  const [record, kept] = [await add(app, fx.orgId, { name: 'Quillfeather' }), await add(other, fx.orgId, { name: 'Quillfeather' })];
+  await task(fx.orgId, 'Another task');
+  const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
+  const made = await plan([step('its', 'create_task', { title: 'Call them', project_id: project, link_record: `module_record:${record}` }),
+    step('theirs', 'create_task', { title: 'Write to them', project_id: project, link_record: `module_record:${kept}` })]);
+  const before = await planRow(made.id);
+  assert.equal(before.status, 'completed', JSON.stringify(before));
+  for (const id of ['its', 'theirs']) assert.equal(before.context[id].result.linked_record.title, 'Quillfeather');
+  await deleteApp(app);
+  await run();
+  const { title: _title, ...linked } = before.context.its.result.linked_record;
+  const result = { ...before.context.its.result, linked_record: linked };
+  assert.deepEqual(await planRow(made.id), { ...before, steps: [{ ...before.steps[0], result }, before.steps[1]], context: { ...before.context, its: { ...before.context.its, result } } });
 });
 
 test('the sources of an answer lose the titles of the app\'s records, and a call that made no plan its values', { skip }, async () => {

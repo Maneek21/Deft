@@ -335,6 +335,9 @@ export function storedModuleName(manifest: unknown, slug: string): string {
   return text && text.length <= 200 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? text : slug;
 }
 
+/** What an approval card calls a record that has no title, or whose app was deleted. */
+export const untitledRecordName = (recordId: string): string => `App record ${recordId.slice(0, 8)}`;
+
 function installationJoinCondition() {
   return and(
     eq(moduleVersions.org_id, moduleInstallations.org_id),
@@ -404,7 +407,7 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
         eq(moduleInstallations.id, moduleRecords.installation_id),
       ))
       .innerJoin(moduleVersions, installationJoinCondition())
-      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId), eq(moduleInstallations.is_deleted, false)))
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
       .orderBy(asc(moduleRecords.id))
       .limit(batchSize);
     if (rows.length === 0) return updated;

@@ -1,12 +1,13 @@
 // The daily clean-up of deleted apps: an app deleted 30 days ago is erased
-// with its records (lib/deleted-app-erase.ts), each in its own transaction. It
-// keeps its days as old-records-retention.ts does: a job key for each UTC day,
-// the next day scheduled first.
+// with its records (lib/deleted-app-erase.ts), each in its own transaction, and
+// then the emptied sets of links that erased apps left, in small parts. It keeps its
+// days as old-records-retention.ts does: a job key for each UTC day, the next
+// day scheduled first.
 //
 // Nothing is erased in the first hour after the server started. A restored
 // backup holds the job of its day, and the queue starts an overdue job at
 // once: whoever restored it to get an app back has that hour to do so.
-import { dueDeletedApps, eraseDeletedApp } from '../../lib/deleted-app-erase.js';
+import { dueDeletedApps, eraseDeletedApp, eraseLeftOverSets } from '../../lib/deleted-app-erase.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
 
@@ -14,7 +15,7 @@ export const DELETED_APP_ERASE_JOB = 'deleted-app-erase';
 /** The UTC hour the pass runs at, each day (an hour after the pass over old records). */
 const RUN_HOUR_UTC = 6;
 const HOUR_MS = 3_600_000;
-/** No further app is begun after this long: a job may take 120 s in all (workers/index.ts). */
+/** No further app or part of the sets is begun after this long: a job may take 120 s in all (workers/index.ts). */
 const BEGIN_WITHIN_MS = 60_000;
 const NEXT_PART_MS = 10 * 60_000;
 
@@ -55,11 +56,13 @@ export async function handleDeletedAppErase(job: Pick<JobData, 'data'>, clocks: 
     await runAgain(`after-start:${new Date(now.getTime() + HOUR_MS).toISOString().slice(0, 13)}`, HOUR_MS, { failed });
     return;
   }
+  // Its key is the time it runs at, so asking twice queues it once.
+  const runLater = () => runAgain(`more:${new Date(now.getTime() + NEXT_PART_MS).toISOString().slice(0, 15)}`, NEXT_PART_MS, { failed });
   let erased = 0;
   for (const app of await dueDeletedApps()) {
     if (failed.includes(app.id)) continue;
     if (beganMs() >= BEGIN_WITHIN_MS) {
-      await runAgain(`more:${new Date(now.getTime() + NEXT_PART_MS).toISOString().slice(0, 15)}`, NEXT_PART_MS, { failed });
+      await runLater();
       break;
     }
     try {
@@ -69,5 +72,12 @@ export async function handleDeletedAppErase(job: Pick<JobData, 'data'>, clocks: 
       console.warn('[deleted-app-erase] A deleted app could not be erased; it stays deleted and is tried again tomorrow');
     }
   }
+  let setsLeft = false;
+  try {
+    setsLeft = await eraseLeftOverSets(() => beganMs() < BEGIN_WITHIN_MS);
+  } catch {
+    console.warn('[deleted-app-erase] Emptied sets of links of erased apps could not be deleted; the next run tries again');
+  }
+  if (setsLeft) await runLater();
   if (erased > 0) console.log('[deleted-app-erase] Erased <redacted> deleted app(s)');
 }

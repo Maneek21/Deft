@@ -10,7 +10,7 @@ import { db } from './db.js';
 import { ModuleError } from './module-errors.js';
 import {
   acquireModuleInstallLocks, announceExpiredModuleActions, assertCurrentModuleManagerWithExecutor, emitModuleChange,
-  expirePendingModuleActions, invalidateModuleCatalogCaches, storedModuleName, type ModuleDbExecutor,
+  expirePendingModuleActions, invalidateModuleCatalogCaches, storedModuleName, untitledRecordName, type ModuleDbExecutor,
 } from './module-service.js';
 
 /** How long a deleted app can be brought back at least; then the daily clean-up erases it (lib/deleted-app-erase.ts). */
@@ -83,6 +83,18 @@ async function countsOf(executor: ModuleDbExecutor, { org_id, id, module_id }: I
   return rows[0] as AppDeletionCounts;
 }
 
+/** A task that waits for approval with a link to a record of the app can still be made. Its card no longer names the record. */
+async function unnameLinkedRecords(tx: ModuleDbExecutor, { org_id, id }: Installation): Promise<void> {
+  const { rows } = await tx.execute<{ id: string; record_id: string }>(sql`SELECT waiting.id, record.id AS record_id FROM agent_actions waiting
+    JOIN module_records record ON record.org_id = ${org_id} AND record.installation_id = ${id} AND record.id = substr(waiting.params ->> 'link_record', length('module_record:') + 1)
+    WHERE waiting.org_id = ${org_id} AND waiting.approval_status = 'pending' AND waiting.action = 'create_task'
+      AND starts_with(waiting.params ->> 'link_record', 'module_record:') AND waiting.params ? 'link_record_title' FOR UPDATE OF waiting`);
+  for (const waiting of rows) {
+    await tx.execute(sql`UPDATE agent_actions SET params = jsonb_set(params, '{link_record_title}', to_jsonb(${untitledRecordName(waiting.record_id)}::text))
+      WHERE org_id = ${org_id} AND id = ${waiting.id}`);
+  }
+}
+
 async function insertAppAudit(tx: ModuleDbExecutor, actor: ModuleActor, action: 'app.delete' | 'app.restore', id: string, after: Record<string, unknown>): Promise<void> {
   // GET /api/audit shows entries of this type to owners and admins in the general list, and not those of a
   // `module_installation`, which it shows only for an app that is still there.
@@ -129,7 +141,7 @@ export async function deleteApp(actor: ModuleActor, id: string, input: { typed_n
     const current = await lockInstallation(tx, actor, id, false);
     const version = await activeVersionOf(tx, current);
     if (version.id !== input.active_version_id) throw new ModuleError('The app was changed meanwhile. Look at it again before you delete it.', 'MODULE_CHANGED', 409);
-    if (input.typed_name.trim() !== version.name) throw new ModuleError('The name you typed is not the name of the app.', 'MODULE_DELETE_NAME_MISMATCH', 400);
+    if (input.typed_name.trim().normalize('NFC') !== version.name.normalize('NFC')) throw new ModuleError('The name you typed is not the name of the app.', 'MODULE_DELETE_NAME_MISMATCH', 400);
     const blocked = await whyBlocked(tx, current);
     if (blocked) throw new ModuleError(blocked.message, blocked.code, 409);
     const counts = await countsOf(tx, current);
@@ -142,6 +154,7 @@ export async function deleteApp(actor: ModuleActor, id: string, input: { typed_n
     }).where(oneOf(actor, id)).returning();
     if (!installation) throw new Error('App deletion returned no row');
     const expired = await expirePendingModuleActions(tx, actor.org_id, installation, 'app_deleted');
+    await unnameLinkedRecords(tx, installation);
     await insertAppAudit(tx, actor, 'app.delete', id, { name: version.name, slug: current.slug, ...counts });
     return { deleted: (await deletedApps(tx, actor.org_id, id))[0]!, expiredActions: expired };
   });
