@@ -49,6 +49,8 @@ const server = (state: { deleted: boolean }) => ({ path }: Sent) => {
   if (state.deleted && path.startsWith('/api/modules/clients')) return GONE;
   if (path === '/api/modules/invoices') return { body: { module: invoices } };
   if (path === '/api/modules/clients') return { body: { module: clients } };
+  // A read that fails is tried again some seconds later, which would count as a second one.
+  if (path.endsWith('/saved-views')) return { body: { views: [] } };
   if (/\/resource-relations\/company$/.test(path)) return { body: { relation: { revision: 1, items: [state.deleted ? { state: 'unavailable', ref } : { state: 'available', ref, resource: { schema_version: 'deft.resource_safe_projection.v1', ref, label: 'Acme', href: '/modules/clients/rows/c1' } }] } } };
   if (/\/records(\/query)?$/.test(path)) return { body: { records: [{ id: 'r1', collection_key: 'rows', revision: 1, data: { title: state.deleted ? 'First, alone' : 'First' } }], next_cursor: null } };
   if (/\/records\/r1$/.test(path)) return { body: { record: { id: 'r1', resource_id: 'module_record:r1', collection_key: 'rows', revision: 1, data: { title: 'First' } } } };
