@@ -7,6 +7,7 @@ import {ResourceObservationSnapshotSchema,ResourceObservationReviewRequestSchema
  from '../../../../packages/app-kit/src/resource-observation.js';
 import {db} from './db.js';
 import {AppError} from './app-errors.js';
+import {isAppResourceSyncSchedulerEnabled} from './env.js';
 import {digestAppGrantValue} from './app-grant-service.js';
 import {AppConnectionSessionRecordSchema} from './app-connection-session-service.js';
 import {attachmentFinalAuthorityIsCurrent,assertAttachmentBrokerEnabled} from './app-attachment-authority.js';
@@ -55,7 +56,7 @@ export class AppResourceObservationService{
    }
    await guard(tx);assertResourceObservationEnabled();
    return ResourceObservationContextSchema.parse({schema_version:'deft.app_resource_observation_context.v1',installation_id:installationId,
-    org_id:actor.org_id,owner_user_id:actor.actor_id,targets});
+    org_id:actor.org_id,owner_user_id:actor.actor_id,targets,...(isAppResourceSyncSchedulerEnabled()?{}:{scheduler_off:true})});
   });
  }
 

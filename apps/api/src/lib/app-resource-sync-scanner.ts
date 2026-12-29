@@ -104,8 +104,8 @@ export async function scanAppResourceSyncBindings(
     for (const target of bindings.slice(0, APP_RESOURCE_SYNC_SCAN_LIMIT)) {
       if (!canContinue()) return result;
       try {
-        const selected=target.contract_version==='deft.app_runtime_channel.v3'?observationAdmission:admission;
-        if(!selected)throw new Error('Observation admission unavailable');
+        const observed=target.contract_version==='deft.app_runtime_channel.v3';
+        if(observed&&!observationAdmission)throw new Error('Observation admission unavailable');
         const limits={
           lock_timeout_ms: 500, statement_timeout_ms: 2_000,
           deadline_at: new Date(Date.now() + Math.max(1,
@@ -113,7 +113,7 @@ export async function scanAppResourceSyncBindings(
           signal: delivery.signal,
         };
         const nomination={org_id:target.org_id,resource_binding_id:target.resource_binding_id};
-        const admitted='admitObservation' in selected?await selected.admitObservation(nomination,limits):await selected.admitDue(nomination,limits);
+        const admitted=observed?await observationAdmission!.admitObservation(nomination,limits):await admission.admitDue(nomination,limits);
         result[admitted.state] += 1;
       } catch {
         // Denied/stale/expired/key-unavailable or contended bindings cannot

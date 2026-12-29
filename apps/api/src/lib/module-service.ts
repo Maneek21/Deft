@@ -170,6 +170,9 @@ export type ModuleInstallationView = {
   updated_at: string;
 };
 
+/** An app left out of the list because its stored file cannot be used: only what its installation row says. */
+export type UnreadableModuleView = Pick<ModuleInstallationView, 'id' | 'slug' | 'module_id' | 'source' | 'enabled'>;
+
 export type BundledModuleView = {
   slug: string;
   module_id: string;
@@ -352,6 +355,14 @@ function reportUnreadableAppFile(installationId: string): void {
     + 'its records are named from their data and left out of search until the app is updated');
 }
 
+/** The stored app file, or null, said once in the log, when it cannot be read or does not match its digest. It asks
+ * the database nothing, so a database error is never taken for a damaged file. */
+async function readableManifest(version: VersionRow): Promise<DeftModuleManifestV1 | null> {
+  const manifest = await verifyManifest(version).catch(() => null);
+  if (!manifest) reportUnreadableAppFile(version.installation_id);
+  return manifest;
+}
+
 /** Gives records saved with an empty search title their default title once
  * (moduleCollectionTitleFieldKey), keeping revision and last edit; skips one
  * an edit or App update saved meanwhile. A record whose app's stored file
@@ -417,7 +428,8 @@ async function findInstallation(
 ): Promise<InstallationVersionRow> {
   assertNotGuestLookup(actor);
   // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
-  // path asks to go on past it (and treats it as declaring nothing). Every other caller still refuses it.
+  // path asks to go on past it (and treats it as declaring nothing), and an export only leaves its names out. Every
+  // other caller still refuses it.
   const checkStoredFile = async (version: VersionRow, installationId: string) => {
     if (!options?.allowUnusableStoredFile) {
       await verifyManifest(version);
@@ -1753,6 +1765,15 @@ export async function listModuleInstallations(
   actorValue: ModuleActor,
   options?: { includeDisabled?: boolean },
 ): Promise<ModuleInstallationView[]> {
+  return (await listModuleInstallationsAndUnreadable(actorValue, options)).modules;
+}
+
+/** The list, and with `includeDisabled`, so for owners and admins only, the apps left out of it because their stored
+ * file cannot be used. */
+export async function listModuleInstallationsAndUnreadable(
+  actorValue: ModuleActor,
+  options?: { includeDisabled?: boolean },
+): Promise<{ modules: ModuleInstallationView[]; unreadable: UnreadableModuleView[] }> {
   const actor = validatedActor(actorValue);
   assertBaseReadAccess(actor);
   const includeDisabled = options?.includeDisabled === true && isAdmin(actor);
@@ -1778,11 +1799,18 @@ export async function listModuleInstallations(
     actor.org_id,
     rows.map((row) => row.installation.id),
   );
-  return Promise.all(rows.map(async (row) => toInstallationView(
-    row,
-    await verifyManifest(row.version),
-    owners.get(row.installation.id) ?? null,
-  )));
+  const modules: ModuleInstallationView[] = [];
+  const unreadable: UnreadableModuleView[] = [];
+  const manifests = await Promise.all(rows.map((row) => readableManifest(row.version)));
+  rows.forEach((row, index) => {
+    const manifest = manifests[index], { installation } = row;
+    if (manifest) modules.push(toInstallationView(row, manifest, owners.get(installation.id) ?? null));
+    else if (includeDisabled) {
+      unreadable.push({ id: installation.id, slug: installation.slug, module_id: installation.module_id,
+        source: installation.source, enabled: installation.is_enabled });
+    }
+  });
+  return { modules, unreadable };
 }
 
 export async function listModuleSummaries(actorValue: ModuleActor): Promise<ModuleSummary[]> {
@@ -4631,13 +4659,14 @@ async function resourceLabelsByRecord(
   const names = new Map<string, string>();
   const linked = edges.filter((edge) => edge.provider === 'module');
   for (const target of new Set(linked.map((edge) => edge.installation))) {
-    let manifest: DeftModuleManifestV1;
+    let manifest: DeftModuleManifestV1 | null;
     try {
-      manifest = await verifyManifest((await findInstallation(executor, actor, { installationId: target }, 'read')).version);
+      manifest = await readableManifest((await findInstallation(executor, actor, { installationId: target }, 'read', { allowUnusableStoredFile: true })).version);
     } catch (error) {
       if (isModuleError(error)) continue;
       throw error;
     }
+    if (!manifest) continue;
     const targetIds = [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))];
     const rows = await askInParts(targetIds, EXPORT_IDS_AT_ONCE, (part) => executor.select().from(moduleRecords).where(and(
       eq(moduleRecords.org_id, actor.org_id),
