@@ -22,6 +22,7 @@ import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
@@ -70,6 +71,7 @@ test('S2-a: a Standard employee unlink (quick tier, destructive) waits for appro
        VALUES ($1,$2,$3,'S2 employee',$4,'custom','S2 destructive guard','standard',$5,$6)`,
       [employeeId, orgId, employeeUserId, employeeSlug, ownerId, [projectId]],
     );
+    await agentMayChangeRecords(orgId, employeeId);
     await client.query(
       `INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES ($1,$2,'S2 work',$3,$4)`,
       [projectId, orgId, `S${suffix.slice(0, 5)}`.toUpperCase(), ownerId],

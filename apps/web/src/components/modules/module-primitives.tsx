@@ -12,10 +12,14 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  Settings2,
   TableProperties,
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
+import { EmptyState } from '@/components/empty-state';
+import { MODULE_SETTINGS_HREF } from '@/lib/module-navigation';
+import type { ModuleActionFailure } from '@/lib/modules';
 
 const MODULE_ICONS: Record<string, LucideIcon> = {
   book: BookOpen,
@@ -42,6 +46,17 @@ export function ModuleLoadingState({ label = 'Loading apps…' }: { label?: stri
       <Loader2 size={22} className="animate-spin" style={{ color: 'var(--primary)' }} />
       <span className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>{label}</span>
     </div>
+  );
+}
+
+export function ModuleOffState({ canManage }: { canManage: boolean }) {
+  return (
+    <EmptyState
+      icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
+      title="This app is off"
+      description="Its records are kept. A workspace owner or admin can turn it back on in Settings → Apps."
+      action={canManage ? { label: 'Open app settings', href: MODULE_SETTINGS_HREF } : undefined}
+    />
   );
 }
 
@@ -74,6 +89,24 @@ export function ModuleErrorState({
           className="deft-btn deft-btn-secondary"
         >
           <RefreshCw size={14} /> Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Why an action on a record failed. When the record on the page is out of date, a button loads it again. */
+export function ModuleActionError({ failure, onRefresh, className = '' }: {
+  failure: ModuleActionFailure;
+  onRefresh: () => void;
+  className?: string;
+}) {
+  return (
+    <div role="alert" className={`rounded-lg px-3 py-2 text-[0.8125rem] ${className}`} style={{ color: 'var(--on-surface)', background: 'var(--danger-subtle)' }}>
+      <p className="whitespace-pre-line break-words">{failure.message}</p>
+      {failure.refresh && (
+        <button type="button" onClick={onRefresh} className="deft-btn deft-btn-secondary mt-2">
+          <RefreshCw size={14} aria-hidden /> Refresh
         </button>
       )}
     </div>

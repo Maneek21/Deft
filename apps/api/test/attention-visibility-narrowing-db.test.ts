@@ -55,7 +55,7 @@ import {
 import { actionReviewAssignmentSql } from '../src/lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from '../src/lib/module-action-visibility.js';
-import { leadsWorkspaceSql, nativeNotificationAccessSql, noticeForLeadersSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
+import { leadersAndAppSql, nativeNotificationAccessSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
 import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
 import {
   ATTENTION_SOURCE_TYPES,
@@ -643,7 +643,7 @@ function everyScopeShape(): Array<[string, AttentionSourceScope]> {
   ];
 }
 
-test('the notice rule other statements use is release 170\'s, the check of a sign-off and that of a notice for leaders, character for character', () => {
+test('the notice rule other statements use is release 170\'s, the check of a sign-off, that of a notice for leaders and that of one naming an app, character for character', () => {
   const dialect = new PgDialect();
   const shapes: Array<[string, (rule: typeof nativeNotificationAccessSql) => SQL]> = [
     ['a notification, the reader a value', (rule) => rule(people.member, sql`${notifications.metadata}`, sql`${notifications.org_id}`)],
@@ -651,9 +651,9 @@ test('the notice rule other statements use is release 170\'s, the check of a sig
     ['an attention item', (rule) => rule(people.member, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
       sql`${attentionItems.link}`, sql`${attentionItems.kind}`)],
   ];
-  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins a third; nothing else of the rule differs.
+  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins or that names records of an app a third; nothing else of the rule differs.
   const withSignOffs: typeof nativeNotificationAccessSql = (userId, metadata, org, ...rest) =>
-    sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND (NOT ${noticeForLeadersSql(metadata)} OR ${leadsWorkspaceSql(userId, org)}))`;
+    sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND ${leadersAndAppSql(userId, metadata, org)})`;
   for (const [name, build] of shapes) {
     assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(withSignOffs)), name);
   }

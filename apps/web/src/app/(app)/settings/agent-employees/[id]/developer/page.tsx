@@ -15,7 +15,7 @@ import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView } from '@/lib/settings-request';
-import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
+import { CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, changedBoxes, DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type AccessBoxes, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
@@ -29,6 +29,8 @@ type DeveloperPayload = {
   management?: AgentManagement;
   /** What the agent's live MCP tokens let it do with workspace documents (VID-Q5); `token` false when it has none. */
   document_access?: DocumentAccess & { token: boolean };
+  /** Whether they let it change records in apps. */
+  change_app_records?: boolean;
   employee: {
     id: string;
     slug: string;
@@ -257,8 +259,8 @@ export default function DeveloperPage() {
   const [certResult, setCertResult] = useState<string | null>(null);
   const [channelTestBusy, setChannelTestBusy] = useState(false);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
-  // Workspace documents (VID-Q5): the boxes as ticked, saved with "Save access".
-  const [documentDraft, setDocumentDraft] = useState<DocumentAccess | null>(null);
+  // Documents and apps (VID-Q5): only the boxes that the person touched, saved with "Save access".
+  const [accessDraft, setAccessDraft] = useState<Partial<AccessBoxes>>({});
   const [documentBusy, setDocumentBusy] = useState(false);
   // A key the agent has used is replaced only after the person says so: the one it has stops working at once.
   const [confirmKey, setConfirmKey] = useState<AgentKey | null>(null);
@@ -299,7 +301,7 @@ export default function DeveloperPage() {
         setNewTokenId(null);
         setNewChannelToken(null);
         setConfirmKey(null);
-        setDocumentDraft(null);
+        setAccessDraft({});
         setIssued(new Set());
       }
       setData(next);
@@ -320,9 +322,9 @@ export default function DeveloperPage() {
     setRegenerating(true);
     setError(null);
     try {
-      // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
-      // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
-      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
+      // A new token keeps every right the agent has now as the server holds it (VID-Q5), never what this page
+      // loaded: the server reads them under the issuance lock, so a change made elsewhere since is not undone.
+      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_access: true });
       if (!res.ok) throw new Error(await refusal(res));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
@@ -335,9 +337,10 @@ export default function DeveloperPage() {
           mcp_token_masked: '********',
           // The agent now has a token: its document access is what the new token carries.
           document_access: { ...documentAccessFromScopes(payload.mcp_scopes ?? []), token: true },
+          change_app_records: (payload.mcp_scopes ?? []).includes(CHANGE_RECORDS_SCOPE),
         }
         : current);
-      setDocumentDraft(null);
+      setAccessDraft({});
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
       return true;
@@ -349,21 +352,21 @@ export default function DeveloperPage() {
     }
   };
 
-  const saveDocumentAccess = async () => {
-    if (!documentDraft) return;
+  const saveDocumentAccess = async (changed: Partial<AccessBoxes>) => {
+    if (Object.keys(changed).length === 0) return;
     setDocumentBusy(true);
     setError(null);
     try {
-      const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
+      const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, changed);
       if (!res.ok) {
         if (res.status === 404) setRemoved(true);
         else setError(await refusal(res));
         return;
       }
-      const body = (await res.json()) as Pick<DeveloperPayload, 'document_access'>;
-      setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
-      setDocumentDraft(null);
-      setCopyHint('Document access saved.');
+      const body = (await res.json()) as Pick<DeveloperPayload, 'document_access' | 'change_app_records'>;
+      setData((current) => (current && body.document_access ? { ...current, ...body } : current));
+      setAccessDraft({});
+      setCopyHint(changed.change_app_records === undefined ? 'Document access saved.' : 'Access saved.');
       setTimeout(() => setCopyHint(null), 2500);
     } catch (e) {
       setError((e as Error).message);
@@ -744,30 +747,47 @@ export default function DeveloperPage() {
         />
         {newTokenId && <Field label="MCP credential ID (not its secret)" value={newTokenId} onCopy={() => copy('credential ID', newTokenId)} mono />}
         {data.document_access && (() => {
-          const saved: DocumentAccess = { read: data.document_access.read, write: data.document_access.write };
-          const shown = documentDraft ?? saved;
-          const changed = shown.read !== saved.read || shown.write !== saved.write;
+          const saved: AccessBoxes = { read: data.document_access.read, write: data.document_access.write, change_app_records: data.change_app_records === true };
+          const shown = { ...saved, ...accessDraft };
+          const changed = changedBoxes(accessDraft, saved);
+          // A member's own Claude or Codex works with no app.
+          const offersRecords = data.change_app_records !== undefined && data.employee.can_have_schedules !== false;
           const disabled = locked || personalNote !== null || documentBusy || !data.document_access.token;
           return (
             <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
-              <legend className="px-1 text-xs font-medium">Workspace documents</legend>
+              <legend className="px-1 text-xs font-medium">{offersRecords ? 'Documents and apps' : 'Workspace documents'}</legend>
               {(['read', 'write'] as const).map((box) => (
                 <label key={box} className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">
                   <input
                     type="checkbox"
                     checked={shown[box]}
                     disabled={disabled || (needsOwner && !saved[box])}
-                    onChange={(e) => setDocumentDraft(toggleDocumentAccess(shown, box, e.target.checked))}
+                    onChange={(e) => setAccessDraft({ ...accessDraft, ...changedBoxes(toggleDocumentAccess(shown, box, e.target.checked), shown) })}
                   />
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
+              {offersRecords && (
+                <>
+                  <label className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={shown.change_app_records}
+                      disabled={disabled || (needsOwner && !saved.change_app_records)}
+                      onChange={(e) => setAccessDraft({ ...accessDraft, change_app_records: e.target.checked })}
+                      aria-describedby="agent-change-records-note"
+                    />
+                    {CHANGE_RECORDS_LABEL}
+                  </label>
+                  <p id="agent-change-records-note" className="text-xs text-[var(--on-surface-variant)]">{CHANGE_RECORDS_NOTE}</p>
+                </>
+              )}
               {!personalNote && (
                 <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
                   <button
                     type="button"
-                    onClick={() => { void saveDocumentAccess(); }}
-                    disabled={disabled || !changed}
+                    onClick={() => { void saveDocumentAccess(changed); }}
+                    disabled={disabled || Object.keys(changed).length === 0}
                     className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
                   >
                     {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
@@ -775,7 +795,7 @@ export default function DeveloperPage() {
                   </button>
                   <span className="text-xs text-[var(--on-surface-variant)]">
                     {data.document_access.token
-                      ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
+                      ? 'Applies to the current token right away. A new token keeps every right the agent has. It still sees only documents its own account can open.'
                       : needsOwner ? 'Take over the agent before making a new key.' : 'Generate a token first.'}
                   </span>
                 </div>

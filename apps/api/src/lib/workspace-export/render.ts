@@ -50,6 +50,8 @@ const LABELS: Record<string, string> = {
   'data/drive_files.jsonl': 'Files in drives', 'data/drive_file_versions.jsonl': 'Versions of files in drives',
 };
 
+const labelOf = (path: string) => LABELS[path] ?? (/^data\/modules\/[^/]+\/links\.jsonl$/.test(path) ? 'Links between app records' : path);
+
 const ATTACHMENTS_NOT_COPIED = 'Attachment files were not copied: they are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database). Each file is still listed in data/files.jsonl, and each voice message in data/voice_messages.jsonl, with the reason in omissions.jsonl.';
 
 function scopeSentence(manifest: ExportManifest, memberName: string | null): string {
@@ -62,7 +64,7 @@ function scopeSentence(manifest: ExportManifest, memberName: string | null): str
 export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifest, memberName: string | null, filesIncluded: number,
   documentsWritten = 0, filesLeftOutReason: string = ATTACHMENTS_NOT_COPIED): Promise<void> {
   const omissions = [...writer.omissionSummary.values()];
-  const counts = manifest.datasets.map((dataset) => [LABELS[dataset.path] ?? dataset.path, dataset.records, dataset.path] as const);
+  const counts = manifest.datasets.map((dataset) => [labelOf(dataset.path), dataset.records, dataset.path] as const);
   const text = [
     `Deft workspace export: ${manifest.workspace.name}`,
     '',

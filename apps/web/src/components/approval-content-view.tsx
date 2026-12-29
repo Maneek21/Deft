@@ -34,11 +34,17 @@ function Named({ code, label }: { code?: string; label?: string }) {
   return <>{code && <code className="font-mono text-[13px] font-medium">{code}</code>}{code && label ? ' ' : ''}{label && <span style={muted}>{label}</span>}</>;
 }
 
+/** The old value, struck through. */
+function Before({ value }: { value: string }) {
+  return <><s style={muted}><span className="sr-only">was </span>{value}</s><span className="sr-only">, now</span></>;
+}
+
 function Block({ block }: { block: ReviewBlock }) {
   if (block.kind === 'text') {
     return (
       <div className={WRAP} data-approval-block={block.name}>
         {(block.code || block.label) && <p className="text-[12px]"><Named code={block.code} label={block.label} /></p>}
+        {block.before !== undefined && <p className="whitespace-pre-wrap"><Before value={block.before} /></p>}
         <p className={`whitespace-pre-wrap ${block.lead ? 'font-semibold' : ''}`}>{block.text}</p>
       </div>
     );
@@ -47,7 +53,7 @@ function Block({ block }: { block: ReviewBlock }) {
     return (
       <p className={`${WRAP} whitespace-pre-wrap`} data-approval-block={block.name}>
         <Named code={block.code} label={block.label} />{' '}
-        {block.before !== undefined && <><s style={muted}><span className="sr-only">was </span>{block.before}</s><span className="sr-only">, now</span>{' '}</>}
+        {block.before !== undefined && <><Before value={block.before} />{' '}</>}
         {block.value}
       </p>
     );

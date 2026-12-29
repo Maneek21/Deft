@@ -18,6 +18,7 @@ import {
   updateModuleInstallation,
 } from '../src/lib/module-service.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 // Defty in chat proposes its writes; it does not run again after the approval,
 // so it could never link a task it was creating (the task has no id until
@@ -158,6 +159,7 @@ dbTest('hostile: BYOA employee approval creates the requested edge', async (s, c
   const employeeId = randomUUID();
   await client.query(`UPDATE users SET kind='agent', is_agent=true WHERE id=$1`, [userId]);
   await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,project_ids,is_byoa) VALUES ($1,$2,$3,'Imaginary BYOA',$4,'custom','Testing links','conservative',$5,$6,true)`, [employeeId, s.orgId, userId, `hostile-${employeeId}`, s.ownerId, [s.projectId]]);
+  await agentMayChangeRecords(s.orgId, employeeId);
   const p = await executeActionDirect('create_task', { title: 'BYOA record task', project_name: 'Operations', link_record: s.resourceId }, s.orgId, s.ownerId, null, 'quick', { agentEmployeeId: employeeId, source: 'agent_chat', forceApproval: true });
   assert.ok(p.actionId, JSON.stringify(p));
   const approved = await approveAction(p.actionId!, s.ownerId);
@@ -172,6 +174,7 @@ async function addEmployee(s: Awaited<ReturnType<typeof seed>>, client: pg.Clien
   const id = randomUUID();
   await client.query(`UPDATE users SET kind='agent', is_agent=true WHERE id=$1`, [userId]);
   await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,project_ids,is_byoa,disabled_tools) VALUES ($1,$2,$3,'Imaginary Rook',$4,'custom','Hostile link test','conservative',$5,$6,true,$7)`, [id, s.orgId, userId, `rook-${id}`, s.ownerId, [s.projectId], disabled]);
+  await agentMayChangeRecords(s.orgId, id);
   return id;
 }
 

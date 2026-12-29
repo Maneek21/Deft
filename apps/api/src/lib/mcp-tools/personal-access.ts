@@ -64,7 +64,7 @@ export const PERSONAL_TOOLS: Readonly<Record<string, 'limited' | 'own' | 'refuse
   module_list: 'refused', module_schema_get: 'refused', module_record_search: 'refused', module_record_query: 'refused',
   module_record_get: 'refused', module_record_incoming: 'refused', module_record_latest_related: 'refused', module_record_task_links: 'refused',
   module_record_create: 'refused', module_record_bulk_create: 'refused', module_record_update: 'refused', module_record_archive: 'refused',
-  module_record_task_link: 'refused', module_record_task_unlink: 'refused',
+  app_reminder_propose: 'refused', module_record_task_link: 'refused', module_record_task_unlink: 'refused',
   capability_list: 'refused', capability_get: 'refused', app_binding_invoke: 'refused', app_run_get: 'refused',
   app_runtime_action_list: 'refused', app_runtime_action_get: 'refused',
   app_action_batch_propose: 'refused', app_action_batch_get: 'refused', app_action_batch_cancel: 'refused',

@@ -330,6 +330,10 @@ function issueMessage(issue: RawIssue, path: Array<string | number>, input: unkn
       return customMessage(issue.message) ?? 'has a value that is not allowed';
     }
     case 'invalid_format': {
+      // A choice such as "5": the letters rule alone reads as if a digit were allowed there.
+      if (lastKey === 'value' && path.at(-3) === 'options' && typeof value === 'string' && /^[^A-Za-z]/.test(value)) {
+        return `must start with a letter, such as five or stars_5 (found ${quote(value)})`;
+      }
       const custom = customMessage(issue.message);
       if (custom) return custom;
       if (issue.format === 'email') return 'must be an email address';
@@ -517,4 +521,82 @@ export function formatManifestError(error: unknown, options: ReadableIssueOption
   const message = error instanceof Error ? cleanIssueText(error.message.replace(MARKUP_CHARS, '')) : '';
   if (message && !looksLikeRawJson(message) && !/\/\^|\\[dwsb]/.test(message)) return report([withPrefix(message)], []);
   return report([withPrefix(cleanIssueText(options.fallback ?? `${subject} is not valid`))], []);
+}
+
+/** The parts of an app's field that a reason names. */
+export type ReadableRecordField = {
+  label: string;
+  type: string;
+  options?: ReadonlyArray<{ value: string; label: string }>;
+};
+
+const CHOICES_NAMED = 6;
+
+/** "A, B and C", or the first few and how many more there are. */
+function nameChoices(options: ReadonlyArray<{ value: string; label: string }>): string {
+  const names = options.map((option) => cleanLabel(option.label) ?? cleanLabel(option.value) ?? '?');
+  if (names.length > CHOICES_NAMED) return `${names.slice(0, CHOICES_NAMED).join(', ')} and ${names.length - CHOICES_NAMED} more`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '';
+}
+
+function repeated(values: readonly unknown[]): unknown {
+  return values.find((value, index) => values.indexOf(value) !== index);
+}
+
+/**
+ * Why a record's value was refused, as one plain sentence that names the field
+ * by its label. The validator's own words are for programs; this is for the
+ * person who typed the value.
+ */
+export function describeRecordIssue(
+  field: ReadableRecordField | undefined,
+  issue: { code?: unknown; field?: unknown; message?: unknown },
+  value: unknown,
+): string {
+  if (!field) {
+    if (issue.code === 'record_too_large') return 'This record is too large. Shorten its longest texts.';
+    if (typeof issue.field === 'string') return `This app has no field called ${quote(issue.field)}.`;
+    return 'Something in this record is not valid.';
+  }
+  const label = cleanLabel(field.label) ?? 'This field';
+  if (issue.code === 'required' || value === undefined || value === null) return `${label} is required.`;
+  const list = Array.isArray(value) ? value : [];
+  const found = Array.isArray(value) || value === '' ? '' : ` Found ${quote(value)}.`;
+  switch (field.type) {
+    case 'text':
+    case 'long_text': {
+      const most = /at most (\d+)/.exec(typeof issue.message === 'string' ? issue.message : '')?.[1];
+      if (typeof value !== 'string' || !most) return `${label} must be text.`;
+      const count = (amount: number) => amount.toLocaleString('en-US');
+      return `${label} is too long: ${count(value.length)} characters, and ${count(Number(most))} is the most.`;
+    }
+    case 'number': return `${label} must be a number.${found}`;
+    case 'boolean': return `${label} must be yes or no.${found}`;
+    case 'date': return `${label} must be a real date, written like 2026-12-31.${found}`;
+    case 'datetime': return `${label} must be a date and time with a time zone, written like 2026-12-31T09:00:00Z.${found}`;
+    case 'email': return `${label} must be a full email address, like name@example.com.${found}`;
+    case 'url': return `${label} must be a full web address that starts with http:// or https://.${found}`;
+    case 'single_select':
+    case 'multi_select': {
+      const options = field.options ?? [];
+      const wrong = (Array.isArray(value) ? list : [value]).filter((item) => !options.some((option) => option.value === item));
+      const twice = repeated(list);
+      if (wrong.length === 0 && twice !== undefined) {
+        return `${label} has ${quote(options.find((option) => option.value === twice)?.label ?? twice)} more than once.`;
+      }
+      const named = [...new Set(wrong)].slice(0, 3).map(quote).join(', ');
+      return `${label} can’t be ${named || quote(value)}. Choose from: ${nameChoices(options)}.`;
+    }
+    case 'member': return `${label} must name people in this workspace.`;
+    case 'tags': {
+      const most = /at most (\d+) characters/.exec(typeof issue.message === 'string' ? issue.message : '')?.[1];
+      const long = most ? list.find((item) => typeof item === 'string' && item.length > Number(most)) : undefined;
+      if (long !== undefined) return `${label} has a tag that is too long: ${quote(long)}. A tag can have ${most} characters.`;
+      const twice = repeated(list);
+      return twice === undefined ? `${label} has too many tags or an empty one.` : `${label} has the tag ${quote(twice)} more than once.`;
+    }
+    case 'relation':
+    case 'resource_ref': return `${label} can only be linked on the record itself.`;
+    default: return `${label} is not valid.`;
+  }
 }

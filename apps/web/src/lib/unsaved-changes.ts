@@ -5,7 +5,7 @@
  */
 import { keptDraftPlaces } from './chat-drafts';
 
-export type Unsaved = { kind: 'document'; title: string | null } | { kind: 'task'; id: string } | { kind: 'comment' } | { kind: 'page' } | { kind: 'event' } | { kind: 'message' } | { kind: 'edit' };
+export type Unsaved = { kind: 'document'; title: string | null } | { kind: 'task'; id: string } | { kind: 'comment' } | { kind: 'page' } | { kind: 'event' } | { kind: 'record' } | { kind: 'message' } | { kind: 'edit' };
 
 /** The start of the place of a kept description (lib/chat-drafts.ts); the id of its task follows. */
 export const DESCRIPTION_DRAFT = 'task-description:';
@@ -30,6 +30,7 @@ export function unsavedText(unsaved: Unsaved[]): string {
     tasks > 0 && `${tasks === 1 ? 'A change to a task is' : `Changes to ${tasks} tasks are`} not saved yet.`,
     unsaved.some((one) => one.kind === 'page') && 'What you wrote in Knowledge is not saved yet.',
     unsaved.some((one) => one.kind === 'event') && 'An event in the calendar is not saved yet.',
+    unsaved.some((one) => one.kind === 'record') && 'A record of an app is not saved yet.',
     unsaved.some((one) => one.kind === 'comment') && 'A comment on a task is not sent yet.',
     unsaved.some((one) => one.kind === 'message') && 'A message is not sent yet.',
     unsaved.some((one) => one.kind === 'edit') && 'A change to a message is not saved yet.',

@@ -249,9 +249,11 @@ test('packed Email7 composition retains separately reviewed sync, scalar and Run
       let reached!:()=>void,release!:()=>void;
       const entered=new Promise<void>(done=>{reached=done;}),held=new Promise<void>(done=>{release=done;});
       const original=runtime.secretRepository.readInput.bind(runtime.secretRepository);
+      // The first read is the check before the call is marked as started; the input is handed over after the second.
+      let reads=0;
       runtime.secretRepository.readInput=async(...args:Parameters<typeof original>)=>{
         const exact=await original(...args);
-        if(args[0]===org&&args[1]===late.id){reached();await held;}return exact;
+        if(args[0]===org&&args[1]===late.id&&++reads===2){reached();await held;}return exact;
       };
       let timer:ReturnType<typeof setTimeout>|undefined;
       try {

@@ -2669,7 +2669,7 @@ async function executeToolCallFor(
       const read = contentRole ? await withContentVisible({ id: _userId, org_id: orgId, role: contentRole }, rows)
         : rows.map((row) => ({ ...row, content_visible: true }));
       const actions = read.map((row) => {
-        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
+        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId, 'agent'));
         return shown;
       });
 

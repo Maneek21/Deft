@@ -133,6 +133,8 @@ export interface ExternalDecisionAgentActionInput {
   employee_name?: string | null;
   requested_by_name?: string | null;
   requested_by_viewer?: boolean;
+  /** False when nobody asked for it. */
+  asked?: boolean;
 }
 
 export interface ApiWorkRecordSource {
@@ -352,7 +354,7 @@ export function externalDecisionViewModelFromAgentAction(
     asNonEmptyString(resultObj?.verified_at) ?? asNonEmptyString(resultObj?.verifiedAt);
   const verifiedByName =
     asNonEmptyString(resultObj?.verified_by_name) ?? asNonEmptyString(resultObj?.verifiedByName);
-  const askedBy = action.requested_by_viewer ? 'you' : asNonEmptyString(action.requested_by_name);
+  const askedBy = action.asked === false ? null : action.requested_by_viewer ? 'you' : asNonEmptyString(action.requested_by_name);
 
   return {
     id: action.id,

@@ -66,20 +66,19 @@ test('S04 v2 schema pins reviewed ancestry, intent CAS and encrypted capacity', 
     const review = await appReview.prepareRuntimeAppReview(actor, staged.id, reviewInput);
     const active = await appReview.activateRuntimeApp(actor, staged.id, {
       ...reviewInput, expected_review_digest: review.review_digest, accept_host_policy: true });
-    const ids = await insertAppResourceSyncSchemaFixture(client, {
-      org_id: orgId, app_installation_id: staged.id,
-      app_version_id: version.id, grant_snapshot_id: active.grant_snapshot_id,
-      owner_user_id: ownerId,
-    }, { with_projections: true, key_suffix: 'schema' });
     const lineage = { org_id: orgId, app_installation_id: staged.id,
       app_version_id: version.id, grant_snapshot_id: active.grant_snapshot_id,
       owner_user_id: ownerId };
+    // Before the valid rows: one App resource holds one current consent per owner,
+    // so a second binding would stop at that rule and never reach these checks.
     await assert.rejects(insertAppResourceSyncSchemaFixture(client, lineage,
       { run_actor_id: randomUUID(), key_suffix: 'badactor' }),
     /app_runs_origin_coherence_check|app_runs_actor_check|check constraint/i);
     await assert.rejects(insertAppResourceSyncSchemaFixture(client, lineage,
       { intent_descriptor_digest: 'sha256:' + '0'.repeat(64),
         key_suffix: 'baddesc' }), /app_sync_intents_descriptor_fk/);
+    const ids = await insertAppResourceSyncSchemaFixture(client, lineage,
+      { with_projections: true, key_suffix: 'schema' });
 
     async function rejectsSql(sql: string, values: unknown[], expected: RegExp) {
       await client.query('BEGIN');

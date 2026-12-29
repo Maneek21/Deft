@@ -300,6 +300,7 @@ const LANDS_IN: Record<string, { params?: Record<string, unknown>; ref: Approval
   create_reminder: { params: { content: 'Call' }, ref: 'person' },
   create_note: { params: { title: 'Plan' }, ref: 'drive' }, create_document: { params: { title: 'Plan' }, ref: 'drive' },
   comment_on_document: { params: { document_id: 'd' }, ref: 'document' },
+  app_reminder_propose: { params: { module_id: 'crm', module_name: 'CRM' }, ref: 'app' },
   module_record_create: { params: { module_id: 'crm' }, ref: 'app' }, module_record_bulk_create: { params: { module_id: 'crm', module_name: 'CRM' }, ref: 'app' },
 };
 

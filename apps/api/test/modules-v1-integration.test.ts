@@ -16,6 +16,7 @@ import {
   updateModuleRecord,
 } from '../src/lib/module-service.js';
 import { closeDb } from '../src/lib/db.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const TEST_DATABASE_URL = process.env.DEFT_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const canRun = Boolean(TEST_DATABASE_URL && /(?:test|ci)/i.test(new URL(TEST_DATABASE_URL).pathname));
@@ -175,6 +176,7 @@ test('Contacts completes the actor-aware module kernel journey', { skip: !canRun
                true, true, $3)`,
       [employeeId, orgId, userId, `modules-employee-${suffix}`],
     );
+    await agentMayChangeRecords(orgId, employeeId);
     const employee = employeeModuleActor({
       orgId,
       employeeId,

@@ -2,7 +2,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
-import type { ApprovalReviewLevel, ApprovalTarget } from '@/lib/approval-action';
+import type { ApprovalReviewLevel, ApprovalTarget, RecordFacts } from '@/lib/approval-action';
 import { isRawId, shortTaskName, TASK_KEY } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 
@@ -12,6 +12,10 @@ export type AgentActionForPresentation = {
   approval_tier?: 'auto' | 'quick' | 'full' | string | null;
   source?: string | null;
   employee_name?: string | null;
+  /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
+  asked?: boolean;
+  /** On a change to an app record. */
+  record_facts?: RecordFacts;
   /** The person who asked, when this reader may be told. */
   requested_by_name?: string | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
@@ -587,7 +591,7 @@ function actionKind(actionName: string): ApprovalCardPresentation['kind'] {
     ].includes(actionName)
   ) return 'knowledge';
   if (['create_note'].includes(actionName)) return 'note';
-  if (['create_reminder', 'schedule_meeting', 'calendar_create', 'calendar_update'].includes(actionName)) return 'calendar';
+  if (['create_reminder', 'app_reminder_propose', 'schedule_meeting', 'calendar_create', 'calendar_update'].includes(actionName)) return 'calendar';
   if (['write_canvas'].includes(actionName)) return 'canvas';
   if (
     ['module_record_create', 'module_record_bulk_create', 'module_record_update', 'module_record_archive'].includes(actionName)
@@ -709,6 +713,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
   const { params, target } = action;
   const name = action.action;
   const place = cleanText(target?.name);
+  const appRecord = target?.kind === 'place' && cleanText(target.record) ? `"${truncateApprovalText(cleanText(target.record), 80)}"` : 'a record';
   const into = (preposition: string, fallback = '') => place ? ` ${preposition} ${place}` : fallback ? ` ${preposition} ${fallback}` : '';
   // `BCN-11 "Press embargo list"`, or without a title this reader may see: the key, or the id. Nothing before an id is looked up.
   const called = (ref: string) => {
@@ -791,13 +796,14 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'write_sheet_cells': return ['change a sheet', 'Change sheet'];
     case 'write_canvas': return [`change the canvas${place ? ` of #${place}` : ''}`, 'Update canvas'];
     case 'create_reminder': return [`set a reminder${into('for')}`, 'Set reminder'];
+    case 'app_reminder_propose': return [`set a reminder${into('in', getNestedStringParam(params, ['module_name']))}`, 'Set reminder'];
     case 'module_record_create': return [`add a record${into('to', getNestedStringParam(params, ['module_name']))}`, 'Add record'];
     case 'module_record_bulk_create': {
       const count = Math.max(Array.isArray(params.rows) ? params.rows.length : 0, typeof params.row_count === 'number' ? params.row_count : 0);
       return [`import ${plural(count, 'record')}${into('into', getNestedStringParam(params, ['module_name']))}`, 'Import records'];
     }
-    case 'module_record_update': return [`change a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];
-    case 'module_record_archive': return [`archive a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Archive record'];
+    case 'module_record_update': return [`change ${appRecord}${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];
+    case 'module_record_archive': return [`archive ${appRecord}${into('in', getNestedStringParam(params, ['module_name']))}`, 'Archive record'];
     case 'module_record_task_link': return ['link an app record to a task', 'Link record'];
     case 'module_record_task_unlink': return ['unlink an app record from a task', 'Unlink record'];
     case 'create_plan': return ['start a plan', 'Start plan'];

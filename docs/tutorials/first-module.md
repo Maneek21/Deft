@@ -10,17 +10,19 @@ Workspace members can see and change every record in an app. Guests can't see ap
 
 ## 1. Start from a starter app
 
-Open **Settings → Apps**. Under **Start from a template**, choose **Vendor tracker**. Keep the name, or type your own, leave **Add a few sample records so you can see how it works** ticked, and choose **Install Vendor tracker**.
+Open **Settings → Apps**. Under **Start from a template**, choose **Vendor tracker** and look at it first: nothing is installed yet. Keep the name, or type your own, leave **Add the 10 sample records** ticked, and choose **Install Vendor tracker**.
 
 The starter installs as your own app, so you can change it later. If the name is already taken, Deft adds " 2" to it.
 
-**Check:** the app appears under **Installed** and in the sidebar. Open it: it opens on a board grouped by status, with two vendors. Open **Contracts** and check that **Acme Hosting annual plan** links to **Acme Hosting**.
+**Check:** the app appears under **Installed** and in the sidebar. Open it: it opens on a board grouped by status, with six vendors, and **Show totals** adds up the cost per year for each currency. Open **Contracts** and check that **Acme Hosting annual plan** links to **Acme Hosting**.
 
 ## 2. Add a record
 
-Choose **New vendor** and create **Example Studio** with the contact email `hello@example.com`. Then open **Contracts**, choose **New contract**, name it **Studio retainer** and pick **Example Studio** under **Vendor**.
+Choose **New vendor** and create **Example Studio**. The contact email, `hello@example.com`, goes under **More details**. Then open **Contracts**, choose **New contract**, name it **Studio retainer** and pick **Example Studio** under **Vendor**.
 
 **Check:** the contract shows its vendor, and the vendor's page lists the contract. To link a task, open **Draft the launch checklist** from the [workspace tutorial](first-workspace.md) and use its **References** tab to attach **Example Studio**. Return to the vendor and confirm the task appears under **Linked tasks**.
+
+To take a list out of Deft, open **Tools & saved views** above it and choose **Export this list**: you get a CSV file with the records that match your search and filters. An export takes up to 10,000 records. **Import CSV**, in the same place, reads up to 100 rows at a time, so split a bigger exported file before you read it back, with the header row in each part. People and links are in the file but are not read back.
 
 ## 3. Change the app in the browser
 
@@ -32,11 +34,11 @@ Back in **Settings → Apps**, choose **Edit** on the Vendor tracker card. The e
 
 A view shows only the fields it lists, so also add `"account_number"` to the `fields` list of the **Add a vendor** form view (key `form`) and of the **Vendor** detail view (key `detail`).
 
-Choose **Check**. Deft checks the file itself and explains any problem in plain words, naming where it is. Then choose **Save**: Deft also compares it with the records you already have. You don't need to change the version: Deft raises it for you.
+Choose **Check**. Deft tries the update without saving it: it checks the file and compares it with the records, links and saved views you already have, and explains any problem in plain words. If the file is fine but some records don't fit it, the message says so and names them. Then choose **Save**. You don't need to change the version: Deft raises it for you.
 
-**Check:** the message says the app is now version 1.0.1 and every record was kept. Choose **New vendor** and open **More details** (the form shows its first eight fields, then the rest there): **Account number** is there, and a saved vendor shows it.
+**Check:** the message says the app is now version 1.1.1 and every record was kept. Choose **New vendor** and open **More details** (the form shows its first eight fields, then the rest there): **Account number** is there, and a saved vendor shows it.
 
-An update keeps every record. If a change would break a record that already exists, for example making a field required while some records leave it empty, Deft refuses the update and names those records, so you can fix them first. If someone else saved the app after you opened the editor, Save is refused; load the newest version and make your change again.
+An update keeps every record. If a change would break a record that already exists, for example making a field required while some records leave it empty, Deft refuses the update and names those records, so you can fix them first. Archived records count too. If someone else saved the app after you opened the editor, Save is refused; load the newest version and make your change again.
 
 ## 4. Upload an app file
 
@@ -44,7 +46,7 @@ You can also write an app file yourself, in any text editor, and upload it. Down
 
 In **Settings → Apps**, choose **Upload an app** and pick the file; any `.json` name works. Deft reads it in the browser first. If something is wrong, you get the same plain-words lines as in the editor, and nothing is sent. Otherwise **Check before installing** shows what the app adds: each record type, its fields, how record types link and its views. It also asks **Let Defty read these records?** (No is the default). Choose **Install Vendor pilot**.
 
-To update an app you wrote, change the file, raise its version (for example to `0.1.1`), and choose **Upload new version** on its card. Keep the id and slug the same; they can't change.
+To update an app you wrote, change the file, raise its version (for example to `0.1.1`), and choose **Upload new version** on its card. Deft tries the update first and tells you if records stand in the way. Keep the id and slug the same; they can't change.
 
 Add this as the first entry inside the outer braces of your file, and editors such as VS Code check it as you type:
 

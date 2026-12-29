@@ -264,6 +264,7 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   note_to_wiki: 'Save note to wiki',
   write_canvas: 'Update canvas',
   create_reminder: 'Create reminder',
+  app_reminder_propose: 'Reminder in an app',
   link_decision_to_tasks: 'Link decision to tasks',
   mark_decision_implemented: 'Mark decision implemented',
   request_skill_install: 'Install skill',

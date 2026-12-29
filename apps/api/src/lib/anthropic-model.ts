@@ -41,8 +41,9 @@ export function anthropicModelForCall(model: string): string {
  * `{ type: 'between_tools' }` keeps Sonnet 4's behaviour: no thinking before
  * the answer, only short notes between tool calls (returned as `thinking`
  * blocks). Only Sonnet 5.5 accepts it, only at effort `high` or below (we send
- * no effort, so the default `high` applies), and with no other field inside
- * `thinking`. Every other model gets no `thinking` field at all.
+ * none, so the default `high` applies, or `low` for a connected app's question),
+ * and with no other field inside `thinking`. Every other model gets no `thinking`
+ * field at all.
  */
 export function anthropicCallFields(configuredModel: string): { model: string; thinking?: { type: 'between_tools' } } {
   const model = anthropicModelForCall(configuredModel);

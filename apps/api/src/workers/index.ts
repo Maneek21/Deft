@@ -86,7 +86,7 @@ const RECURRING_CRON_JOBS = Object.entries(CRON_KEYS)
  * work is found within the minute, and an idle server queues nothing. The
  * cron key keeps one occurrence active, as for the recurring jobs above.
  */
-const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(upkeep: UpkeepDue | null): boolean }> = {
+const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; onTheMark?: true; due(upkeep: UpkeepDue | null): boolean }> = {
   // Cron triggers (Task 8.7), once a kind's hour has come.
   'trigger-dispatch': { cronKey: SCAN_CRON_KEYS.cronTriggers, everyMs: 60_000, due: (upkeep) => upkeep?.cronTriggers ?? cronTriggerDue() },
   'ics-sync': { cronKey: SCAN_CRON_KEYS.calendarFeeds, everyMs: 60_000, due: (upkeep) => upkeep?.calendarFeeds ?? true },
@@ -94,6 +94,8 @@ const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(up
     cronKey: SCAN_CRON_KEYS.appKnowledge, everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
   },
   'agent-schedule-scan': { cronKey: SCAN_CRON_KEYS.agentSchedules, everyMs: 10_000, due: (upkeep) => upkeep?.agentSchedules ?? true },
+  // On the quarter hour, so that 9:00 is 9:00 in every time zone.
+  'app-date-reminders': { cronKey: SCAN_CRON_KEYS.appDateReminders, everyMs: 15 * 60_000, onTheMark: true, due: (upkeep) => upkeep?.appDateReminders ?? true },
   // Off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
   [GITHUB_SYNC_SCAN_JOB]: {
     cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
@@ -107,16 +109,20 @@ const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(up
 /** When each on-demand scan last ended (performance.now()). */
 const scanEndedAt = new Map<string, number>();
 
-/** How long until this scan may run again. */
-function scanWaitMs(jobName: string, everyMs: number): number {
+/** How long until this scan may run again; `onTheMark`: at the next whole `everyMs` of the clock. */
+function scanWaitMs(jobName: string, everyMs: number, onTheMark = false): number {
   const endedAt = scanEndedAt.get(jobName);
+  if (onTheMark && endedAt !== undefined) {
+    const next = (Math.floor((Date.now() - (performance.now() - endedAt)) / everyMs) + 1) * everyMs;
+    return Math.max(0, next - Date.now());
+  }
   return endedAt === undefined ? 0 : Math.ceil(Math.max(0, endedAt + everyMs - performance.now()));
 }
 
 async function queueDueScans(upkeep: UpkeepDue | null): Promise<void> {
   for (const [jobName, scan] of Object.entries(ON_DEMAND_SCANS)) {
     if (!scan.due(upkeep)) continue;
-    await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, jobName, scan.cronKey, {}, scanWaitMs(jobName, scan.everyMs));
+    await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, jobName, scan.cronKey, {}, scanWaitMs(jobName, scan.everyMs, scan.onTheMark));
   }
   // Its row carries the traversal's progress, so it has its own insert.
   if (!upkeep || upkeep.automations) {
@@ -560,6 +566,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'message-alerts': {
       const mod = await import('./handlers/message-alerts.js');
       return mod.handleMessageAlerts;
+    }
+    case 'app-date-reminders': {
+      const mod = await import('./handlers/app-date-reminders.js');
+      return mod.handleAppDateReminders;
     }
     case 'missed-mail': {
       const mod = await import('./handlers/missed-mail.js');
