@@ -39,7 +39,6 @@ import {
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
   reconcileProposalTextBlocks,
-  sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
 import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
@@ -1697,13 +1696,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
   try {
     // Load space context — type drives both threading behavior and the
     // system-prompt hint so the agent adapts tone (DM vs channel).
-    const [space] = await db
+    const spaceOfAsker = (executor: Pick<typeof db, 'select'>) => executor
       .select({ type: spaces.type, name: spaces.name })
       .from(spaces)
       .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
       .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true)))
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId), eq(spaces.is_archived, false)))
       .limit(1);
+    const [space] = await spaceOfAsker(db);
     if (!space) return;
     const [trigger] = await db.select({ created_at: messages.created_at, content: messages.content }).from(messages).where(and(
       eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId),
@@ -2633,15 +2633,17 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const fallback = await db.transaction(async (tx) => {
         const existing = await replyGuard(tx);
         if (existing) return { message: existing, replayed: true };
+        if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
         const [inserted] = await tx.insert(messages).values({
           org_id: orgId,
           space_id: spaceId,
           user_id: agentUserId,
           content: failedApprovalContent,
           parent_id: threadParentId,
+          // Nothing of the answer is kept: it was not given.
           metadata: {
-            ...sanitizeAgentReplyActionMetadata(replyMetadata),
-            pending_actions: undefined,
+            is_agent_reply: true, reply_to_message_id: messageId, model: result.model, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
+            ...(replyDocumentEdits.length > 0 ? { document_edits: replyDocumentEdits } : {}),
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,
