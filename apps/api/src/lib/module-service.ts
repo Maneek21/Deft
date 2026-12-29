@@ -407,7 +407,7 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
         eq(moduleInstallations.id, moduleRecords.installation_id),
       ))
       .innerJoin(moduleVersions, installationJoinCondition())
-      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId), eq(moduleInstallations.is_deleted, false)))
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
       .orderBy(asc(moduleRecords.id))
       .limit(batchSize);
     if (rows.length === 0) return updated;

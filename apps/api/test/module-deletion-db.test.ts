@@ -457,7 +457,7 @@ test('the log tells owners and admins once of each, with numbers and no value of
   assert.equal((await ask(people.member, 'member', 'GET', '/audit')).status, 403);
 });
 
-test('a deleted app is left out of a card’s name, of an agent’s run report and of the titles that are filled in later', opts, async () => {
+test('a deleted app is left out of a card’s name and of an agent’s run report, but its records get the titles that are filled in later', opts, async () => {
   await db.execute(sql`UPDATE agent_employees SET trust_level = 'conservative' WHERE id = ${agent.id}`);
   const app = await install('readers');
   await updateModuleInstallation(actor(), 'readers', { agent_access: 'write' });
@@ -482,8 +482,7 @@ test('a deleted app is left out of a card’s name, of an agent’s run report a
 
   assert.equal((await remove(app)).status, 200);
   await backfillDefaultModuleRecordSearch();
-  assert.deepEqual([await run(), /The readers/.test(await named()), await title()], [[], false, '']);
+  assert.deepEqual([await run(), /The readers/.test(await named()), await title()], [[], false, 'Untitled yet']);
   assert.equal((await bringBack(app)).status, 200);
-  await backfillDefaultModuleRecordSearch();
   assert.deepEqual([await run(), /The readers/.test(await named()), await title()], [['readers'], true, 'Untitled yet']);
 });
