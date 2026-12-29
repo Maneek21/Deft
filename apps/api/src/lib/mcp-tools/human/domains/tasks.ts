@@ -10,7 +10,7 @@ import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, us
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, toldTaskActivitySql, visibleTaskSql } from '../../../task-visibility.js';
 import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
-import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
+import { projectAliasColumns, toldProjectDescriptionSql, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
@@ -292,7 +292,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
   if (!(await userCanSeeProject(ctx, args.project_id))) return errorResult('project_get: project not found');
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.description, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.prefix, ${toldProjectDescriptionSql(ctx.user_id, ctx.org_id, 'p')} AS description, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false)::int AS total_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status = 'done')::int AS done_tasks

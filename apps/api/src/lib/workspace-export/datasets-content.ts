@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { labelNamedSql } from '../guest-names.js';
 import { readableSpaceSql } from '../space-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
-import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
+import { projectAliasColumns, toldProjectDescriptionSql, visibleProjectSql } from '../project-visibility.js';
 import { col, type Dataset } from './datasets.js';
 import { unmovedLegacySourceSql } from './datasets-documents.js';
 import { exportPeopleViewer, memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
@@ -36,6 +36,12 @@ export function exportableTask(ctx: ExportContext, ref: SQL): SQL {
 export function exportableProject(ctx: ExportContext): SQL {
   const userId = memberId(ctx);
   return userId ? visibleProjectSql(userId, projectAliasColumns('export_project')) : sql`true`;
+}
+
+/** A guest's own export tells the description of a project only where they read its updates. For a query on `projects export_project`. */
+function exportedProjectDescription(ctx: ExportContext): SQL {
+  const userId = memberId(ctx);
+  return userId ? toldProjectDescriptionSql(userId, ctx.orgId, 'export_project') : col('export_project.description');
 }
 
 export const MESSAGES_AND_TASKS: readonly Dataset[] = [
@@ -85,7 +91,7 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
     // Every live project, and a deleted one only when an exported task is in
     // it; for a guest member, only connected projects.
     path: 'data/projects.jsonl',
-    query: (ctx) => sql`SELECT export_project.id, export_project.name, export_project.description, export_project.prefix,
+    query: (ctx) => sql`SELECT export_project.id, export_project.name, ${exportedProjectDescription(ctx)} AS description, export_project.prefix,
         export_project.icon, export_project.color, ${workspaceAuthor(ctx, col('export_project.lead_id'))} AS lead_id,
         export_project.is_archived, export_project.is_deleted, export_project.created_at, export_project.updated_at
       FROM projects export_project

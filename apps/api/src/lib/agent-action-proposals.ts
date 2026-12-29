@@ -122,7 +122,7 @@ type PersistReplyWithActionsParams = {
   metadata: Record<string, any>;
   pendingActions: ProposedAgentAction[];
   inlineLimitExceeded?: boolean;
-  /** Said in `content` of a step that was not carried out: kept when the text is replaced. */
+  /** Said in `content` of a step that was not carried out, or of something that was done: kept when the text is replaced. */
   stepNotMade?: string;
   /** Runs first inside the reply transaction. Returning a row means this
    * reply already exists: nothing is inserted and that row is returned. */

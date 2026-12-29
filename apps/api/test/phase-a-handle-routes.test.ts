@@ -302,6 +302,7 @@ mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
   namedExports: {
     conversationReadersQuery: () => undefined,
     deftyConversationAudience: async () => null,
+    audienceIsWider: () => false,
     sharedAudience: () => null,
     answersAsDefty: async () => true,
     withLeftOutLine: (text: string) => text,

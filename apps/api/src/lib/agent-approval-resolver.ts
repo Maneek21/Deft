@@ -1786,7 +1786,9 @@ async function approveActionLocked(
   let caughtError: Error | null = null;
   let personalRefusal: string | null = null;
   try {
-    const actionParams = (row.params ?? {}) as Record<string, unknown>;
+    let actionParams = (row.params ?? {}) as Record<string, unknown>;
+    // A card made from a chat message took its name and its id from one project, which may have another name by now.
+    if (row.source === CAPTURE_ACTION_SOURCE && actionParams.project_id) actionParams = { ...actionParams, project_name: undefined };
     const sourceReaderUserId = captureSourceUserId(row);
     if (!await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)
       || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {

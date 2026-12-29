@@ -1,6 +1,7 @@
 import { and, eq, inArray, lt, notInArray, sql } from 'drizzle-orm';
 import { agentActions, attentionItems } from '@deft/db/schema';
 import { db } from './db.js';
+import { keepEndedModuleProposalDigests } from './agent-actions.js';
 import { againAfterDeadlock } from './deadlock.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 import { resolveApprovalItemsWithoutReviewer, resolveAttentionBySource, transitionAttentionItem } from './attention.js';
@@ -84,7 +85,12 @@ export async function maintainAttentionSystem(
         org_id: agentActions.org_id,
         action: agentActions.action,
         params: agentActions.params,
+        user_id: agentActions.user_id,
+        agent_employee_id: agentActions.agent_employee_id,
+        source: agentActions.source,
       });
+    // A bulk create and a task link keep digests only, as on rejection.
+    await keepEndedModuleProposalDigests(tx, rows);
     // M7 fix round 3 (I3): and its approval items name nothing, in this same commit.
     await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
     // As on rejection, clear the hidden comment only when this transaction claimed the action.

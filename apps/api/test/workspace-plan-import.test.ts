@@ -11,6 +11,7 @@ import {
   compileMessageWorkspacePlanImport,
   parseWorkspacePlanTable,
   parseWorkspacePlanXlsx,
+  sanitizeWorkspacePlanImportParams,
   WORKSPACE_PLAN_IMPORT_ACTION,
 } from '../src/lib/workspace-plan-import.js';
 
@@ -262,6 +263,70 @@ test('Hermes queues one replay-safe full-review preview and project-scoped emplo
     `UPDATE agent_employees SET project_ids = ARRAY[]::text[] WHERE id = $1`,
     [employeeId],
   ));
+});
+
+test('a plan that names one of two projects of one name says so, also when the agent works in only one of them', async () => {
+  const content = (text: string) => withClient((client) => client.query('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, text]));
+  const rows = (project: string, prefix: string) => `Project,Project Prefix,Task\n${project},${prefix},Audit launch plan`;
+  const [other, before] = await withClient(async (client) => [
+    (await client.query<{ id: string }>(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+      VALUES (gen_random_uuid()::text, $1, 'Existing plan', 'TWO', $2, 0) RETURNING id`, [orgId, humanUserId])).rows[0]!.id,
+    (await client.query<{ content: string }>('SELECT content FROM attachment_derivatives WHERE file_id = $1', [fileId])).rows[0]!.content]);
+  const ask = (scope: string) => compileMessageWorkspacePlanImport({
+    orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
+    // An agent with chosen projects is in the room; everybody there can open both.
+    audience: { orgId, conversationId: spaceId, askerId: humanUserId, shared: true, readerIds: [humanUserId], narrowReaderIds: [], agentProjectScopes: [[scope]] },
+  });
+  try {
+    await content(rows('Existing Plan', ''));
+    for (const scope of [existingProjectId, other]) {
+      const draft = await ask(scope);
+      assert.deepEqual(draft?.actions, [], scope);
+      assert.match(draft?.clarification ?? '', /ambiguous; use one active exact name and prefix/);
+    }
+    // An agent with neither gets what a name that nobody has gets.
+    const neither = await ask(randomUUID());
+    await content(rows('Nobody has this', ''));
+    const nobody = await ask(randomUUID());
+    assert.deepEqual([neither?.actions.length, neither?.clarification], [1, nobody?.clarification]);
+    assert.equal(nobody?.actions.length, 1);
+    // The prefix says which one is meant, and only that one is taken.
+    await content(rows('Existing Plan', 'EX'));
+    assert.equal((await ask(existingProjectId))?.actions.length, 1);
+    assert.match((await ask(other))?.clarification ?? '', /ambiguous; use one active exact name and prefix/);
+    // An archived one is not meant.
+    await withClient((client) => client.query('UPDATE projects SET is_archived = true WHERE id = $1', [other]));
+    await content(rows('Existing Plan', ''));
+    assert.equal((await ask(existingProjectId))?.actions.length, 1);
+  } finally {
+    await content(before);
+    await withClient((client) => client.query('DELETE FROM projects WHERE id = $1', [other]));
+  }
+});
+
+test('a plan for a project that exists says of it only what the file says', async () => {
+  const run = (text: string, values: unknown[]) => withClient((client) => client.query(text, values));
+  const before = (await withClient((client) => client.query<{ content: string }>('SELECT content FROM attachment_derivatives WHERE file_id = $1', [fileId]))).rows[0]!.content;
+  const told = async (content: string) => {
+    await run('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, content]);
+    const draft = await compileMessageWorkspacePlanImport({
+      orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
+    });
+    assert.equal(draft?.clarification, undefined);
+    const { params } = draft!.actions[0]!;
+    const [project] = params.projects as Array<{ id: string; create_project: boolean; description: string | null }>;
+    assert.deepEqual([project!.id, project!.create_project], [existingProjectId, false]);
+    assert.ok(!JSON.stringify([params, sanitizeWorkspacePlanImportParams(params)]).includes('What the project is about'));
+    return project!.description;
+  };
+  await run('UPDATE projects SET description = $2 WHERE id = $1', [existingProjectId, 'What the project is about']);
+  try {
+    assert.equal(await told('Project,Project Prefix,Task\nExisting Plan,EX,Audit launch plan'), null);
+    assert.equal(await told('Project,Project Prefix,Project Description,Task\nExisting Plan,EX,Words of the file,Audit launch plan'), 'Words of the file');
+  } finally {
+    await run('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, before]);
+    await run('UPDATE projects SET description = NULL WHERE id = $1', [existingProjectId]);
+  }
 });
 
 test('Defty preview writes nothing before approval and approved execution is atomic and replay-safe', async () => {

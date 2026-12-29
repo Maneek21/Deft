@@ -119,11 +119,12 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
   const targetPreference=useMemo(()=>createExperienceTargetPreference({getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)}),[]);
   const targetPreferenceScope=useMemo(()=>user&&org?{orgId:org.id,userId:user.id,installationId}:null,[user?.id,org?.id,installationId]);
   const [resourceTargets, setResourceTargets] = useState<ExperienceAccountTarget[]>([]);
+  const [schedulerOff, setSchedulerOff] = useState(false);
   const accountLabelScope=JSON.stringify([sessionCacheScope,org?.id,user?.id,installationId,session?.pin.app_version_id,session?.pin.grant_snapshot_id,session?.pin.lifecycle_epoch,session?.pin.grant_epoch]);
   const [accountLabels,setAccountLabels]=useState<{scope:string;labels:{key:string;label:string}[]}|null>(null);
   const receiveAccountLabels=useCallback((labels:{key:string;label:string}[])=>setAccountLabels({scope:accountLabelScope,labels}),[accountLabelScope]);
   const settingsAccounts=experienceSettingsAccounts(resourceTargets,accountLabels?.scope===accountLabelScope?accountLabels.labels:[]);
-  const settingsAccountHealth=resourceTargets.map(target=>target.health?{key:target.key,connection:target.health.connection,...(target.health.background?{background:target.health.background}:{})}:{key:target.key});
+  const settingsAccountHealth=resourceTargets.map(target=>target.health?{key:target.key,connection:target.health.connection,...(target.health.background?{background:target.health.background}:{}),...(schedulerOff?{schedulerOff}:{})}:{key:target.key});
 
   const [visibleEpoch, setVisibleEpoch] = useState(0);
   const [suspended, setSuspended] = useState(false);
@@ -346,6 +347,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
         targets.targets = parsedTargets;
         if (!openingCurrent()) return;
         setResourceTargets(parsedTargets);
+        setSchedulerOff(targets.scheduler_off === true);
         const preferenceScope={orgId:org.id,userId:user.id,installationId};
         const preferenceKey=experienceTargetPreferenceKey(preferenceScope);
         const selectedTarget=targetPreference.select(preferenceScope,targets.targets,openingCurrent,

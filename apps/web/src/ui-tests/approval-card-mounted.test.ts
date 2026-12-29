@@ -33,7 +33,7 @@ window.__mount = (action, variant) => { root = createRoot(document.getElementByI
 window.__show = (action, variant, again) => root.render(
   createElement(AuthContext.Provider, { value: { user: { id: 'u1', name: 'Nadia' }, org: { id: 'org' }, sessionCacheScope: 'org:u1:s:0' } }, createElement(ChatContext.Provider, { value: { spaces: [], orgMembers: [] } },
     createElement('main', { style: { padding: 12 } }, createElement(AgentActionCard, { key: again ? ++turn : turn, action, variant,
-      onApprove: () => { window.__approved += 1; window.__sent = JSON.stringify(action.params); return { status: 'approved', success: true }; },
+      onApprove: () => { window.__approved += 1; window.__sent = JSON.stringify(action.params); return window.__answer ?? { status: 'approved', success: true }; },
       onReject: () => { window.__dismissed += 1; return { status: 'rejected' }; } })))));`;
 
 let css = '';
@@ -114,6 +114,16 @@ const cutBoxes = (card: any): Promise<string[]> => card.evaluate((root: HTMLElem
   .map((el) => `${el.tagName} ${el.className}`));
 /** A press this soon after the card opened belongs to the button that opened it. */
 const settle = (page: any) => page.waitForTimeout(700);
+
+test('an approval that failed says why, not what was noted while it waited', async (t) => {
+  const { page } = await open(t, post('Ten.', { error: 'Bulk create requires full human approval. No records have been created.' }), 'compact', 1440);
+  await page.evaluate(() => { (window as any).__answer = { status: 'failed', error: 'The channel is archived.' }; });
+  await press(page, 'Post message').click();
+  const line = page.getByText(/did not complete\./).locator('..');
+  await line.waitFor();
+  assert.match(await line.innerText(), /The channel is archived\./);
+  assert.doesNotMatch(await line.innerText(), /No records have been created/);
+});
 
 for (const width of [1440, 390]) {
   test(`${width} px: a short message is approved in one press, because all of it is on the card`, async (t) => {

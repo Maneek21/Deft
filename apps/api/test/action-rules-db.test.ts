@@ -1,6 +1,7 @@
 /**
  * Who sees an agent action and who reads its content, held row by row to the rules as they were before their targets
- * were looked up by id (fixtures/action-rules-reference.ts), and before a statement planned only the checks its rows
+ * were looked up by id (fixtures/action-rules-reference.ts; what names a task beside `task_id` is written there
+ * a second way), and before a statement planned only the checks its rows
  * need (lib/agent-action-rule-scope.ts). A few thousand actions: every way an action can name an
  * object, in each of its four JSON columns, by every kind of value, for every kind of agent; read by every kind of
  * person, in the workspace and out of it.
@@ -65,8 +66,15 @@ const rooms: Array<[string, string, string, boolean]> = [
 
 /** The values a key of `targets` can hold: things a reader can open, things they cannot, and what is no id at all. */
 const none: unknown[] = ['missing', 123, true, {}, [], '', ' ', null];
+const taskIds = ['task-open', 'task-restricted', 'task-ann', 'task-deleted', 'task-other'].map(id);
+const [prefix, otherPrefix] = [`R${run.slice(0, 5)}`, `S${run.slice(0, 5)}`];
+/** The tasks above by their keys, a key no task has, and one of no project. */
+const taskKeys = [...[1, 2, 3, 4, 99].map((number) => `${prefix}-${number}`), `${otherPrefix}-5`, 'NONE-1'];
+const taskLists = [...[...taskIds, ...taskKeys].map((name) => [name]), [taskIds[0], taskKeys[0]], [taskKeys[0], taskKeys[1]], [taskKeys[2], null, ''], [taskKeys[0], 'missing'], [7], [null]];
 const targets: Record<string, unknown[]> = {
-  task_id: ['task-open', 'task-restricted', 'task-ann', 'task-deleted', 'task-other'].map(id),
+  task_id: [...taskIds, ...taskKeys],
+  ...Object.fromEntries(['resolved_task_id', 'task_identifier', 'source_task_identifier', 'target_task_identifier', 'source_task_id', 'target_task_id'].map((key) => [key, [...taskIds, ...taskKeys]])),
+  task_identifiers: taskLists, task_ids: taskLists, id: taskIds,
   note_id: ['note-mine', 'note-org', 'note-room', 'note-moved', 'note-moved-away', 'note-other', 'doc-open', 'doc-private', 'doc-shared', 'doc-deleted', 'doc-other'].map(id),
   page_id: ['page-org', 'page-ann', 'page-ops', 'page-other'].map(id),
   slug: ['page-org', 'page-ann', 'page-ops', 'page-other', 'page-twice'].map(id),
@@ -106,8 +114,13 @@ function action(content: Partial<Record<(typeof COLUMNS)[number], unknown>>, res
     conversation_id: chance(0.6) ? id(chance(0.75) ? 'launch' : pick(['plan', 'old', 'dm', 'ops', 'room-other'])) : null,
     message_id: chance(0.4) ? id(chance(0.75) ? 'msg-launch' : pick(['msg-plan', 'msg-old', 'msg-ops', 'msg-other'])) : null,
     plan_id: chance(0.1) ? id(pick(['plan-launch', 'plan-ops', 'plan-none', 'plan-missing'])) : null,
-    action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'external_decision']),
-    approval_tier: 'quick', approval_status: pick(['pending', 'approved', 'rejected']), created_at: chance(0.4) ? later : at, updated_at: at,
+    action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'external_decision', 'chat_mention',
+      'task_update', 'task_update', 'message_post', 'memory_update']),
+    // Most are done, so that the target decides.
+    approval_tier: 'quick', ...pick<Record<string, unknown>>([
+      { approval_status: 'approved', executed_at: at }, { approval_status: 'approved', executed_at: at }, { approval_status: 'approved', executed_at: at }, { approval_status: 'pending' }, { approval_status: 'pending' },
+      { approval_status: 'approved' }, { approval_status: 'approved', executed_at: at, error: 'x' }, { approval_status: 'rejected', executed_at: at },
+    ]), created_at: chance(0.4) ? later : at, updated_at: at,
     result: null, before_state: null, after_state: null, ...content, params, ...kind, ...rest,
   });
 }
@@ -156,7 +169,7 @@ before(async () => {
   }
   await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id,created_at) VALUES($1,$4,$5,'p','[]',$6,$8),($2,$4,$5,'p','[]',$7,$8),($3,$4,$5,'p','[]',NULL,$9)",
     [id('plan-launch'), id('plan-ops'), id('plan-none'), org, id('ann'), id('launch'), id('ops'), at, later]);
-  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'P',$3,$4),($5,$6,'P',$7,$8)", [id('project'), org, `R${run.slice(0, 5)}`, id('admin'), id('project-other'), otherOrg, `S${run.slice(0, 5)}`, id('stranger')]);
+  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'P',$3,$4),($5,$6,'P',$7,$8)", [id('project'), org, prefix, id('admin'), id('project-other'), otherOrg, otherPrefix, id('stranger')]);
   let number = 0;
   for (const [name, inOrg, project, by, metadata, deleted] of [
     ['task-open', org, 'project', 'bo', {}, false], ['task-restricted', org, 'project', 'bo', { visibility: 'restricted' }, false], ['task-ann', org, 'project', 'ann', { visibility: 'restricted' }, false],
@@ -194,6 +207,14 @@ before(async () => {
   for (const value of targets.wiki_page_id!) for (let times = 0; times < 6; times += 1) action({ params: { _approval_guard: { page_id: value } } });
   for (const value of spaceNames) for (let times = 0; times < 6; times += 1) action({ params: { space_name: value } });
   for (const column of COLUMNS.slice(1)) for (const value of spaceNames) action({ [column]: { space_name: value } });
+  // What agents did by themselves or after a yes, each kind with each thing its result can name.
+  for (const [kind, key] of [['task_create', 'task_id'], ['task_update', 'task_id'], ['task_update', 'id'], ['message_post', 'space_id'], ['send_message', 'space_id'],
+    ['wiki_create', 'page_id'], ['wiki_update', 'page_id'], ['memory_update', 'slug'], ['bulk_update_tasks', 'task_id'], ['another_kind', 'space_id']] as const) {
+    for (const value of [...targets[key]!, 'missing', null]) for (const agent of ['bot', 'theirs']) for (const by of ['bot', 'ann']) {
+      action({ result: { [key]: value } }, { action: kind, agent_employee_id: id(agent), source: 'mcp', user_id: id(by), channel_event_id: null, message_id: id('msg-launch'), conversation_id: null, plan_id: null,
+        approval_status: 'approved', executed_at: at, error: null });
+    }
+  }
   for (let n = 0; n < 1200; n += 1) {
     const content: Partial<Record<(typeof COLUMNS)[number], Record<string, unknown>>> = {};
     for (let named = Math.floor(random() * 3); named > 0; named -= 1) {

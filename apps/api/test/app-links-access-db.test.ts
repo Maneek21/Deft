@@ -1,20 +1,24 @@
 // Who may read the name of a linked record: one check of every way in, for each thing that can close it.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import pg from 'pg';
+import type { DeftModuleManifest } from '@deft/shared/modules';
 import { closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { humanFetch, humanSearch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
+import { createModuleRecord, installModuleFromManifest } from '../src/lib/module-service.js';
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { searchRoutes } from '../src/routes/search.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { addRecord, archive, dropLinkOrg, INVOICES_ID, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { damageAppFile } from './fixtures/damaged-app-file.js';
+import { addRecord, archive, CONTACTS_ID, dropLinkOrg, INVOICES_ID, link, ref, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -140,4 +144,64 @@ test('an archived record reads as not available, and no notice ever named it', {
   assert.match(await said(() => executeToolCall('module_record_get', { record_id: invoice }, org.orgId, org.member)), /"records":\[\],"not_available":true/);
   const { rows } = await client.query('SELECT to_jsonb(n)::text AS text FROM notifications n WHERE org_id = $1', [org.orgId]);
   assert.ok(rows.every((row) => !/zanzibar/i.test(row.text)));
+});
+
+test('a link to an app whose stored file is damaged is one "not available" on the page, and the other links stay', { skip }, async () => {
+  const yards = await installModuleFromManifest(org.actor, { schema_version: '1', id: 'org.example.yards', slug: 'yards', version: '1.0.0', name: 'Yards',
+    collections: [{ key: 'yards', name: 'Yards', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }],
+      search: { title_field: 'name', subtitle_fields: [], fields: ['name'] } }] } as unknown as DeftModuleManifest, { source: 'sideloaded' });
+  const trips = await installModuleFromManifest(org.actor, { schema_version: '2', id: 'org.example.trips', slug: 'trips', version: '1.0.0', name: 'Trips',
+    collections: [{ key: 'trips', name: 'Trips', fields: [{ key: 'name', label: 'Name', type: 'text', required: true },
+      { key: 'company', label: 'Company', type: 'resource_ref', target: { module_id: CONTACTS_ID, resource_type: 'companies' } },
+      { key: 'yard', label: 'Yard', type: 'resource_ref', target: { module_id: 'org.example.yards', resource_type: 'yards' } }],
+    search: { title_field: 'name', subtitle_fields: [], fields: ['name'] } }] } as unknown as DeftModuleManifest, { source: 'sideloaded' });
+  const add = async (app: typeof yards, collection: string, name: string) => (await createModuleRecord(org.actor, { module_id: app.module_id, collection_key: collection,
+    data: { name }, relations: {}, expected_manifest_digest: app.manifest_digest, idempotency_key: randomUUID() })).record!.id;
+  const [yard, trip] = [await add(yards, 'yards', 'North yard'), await add(trips, 'trips', 'Trip 1')];
+  const page = (field: string) => `/trips/records/${trip}/resource-relations/${field}`;
+  const save = (field: string, to: ReturnType<typeof ref>, revision: number) => web(org)(page(field), { method: 'PUT', body: { refs: [to], expected_revision: revision, idempotency_key: randomUUID() } });
+  const linked = await addRecord(org, 'contacts', 'Yukon Freight');
+  const toCompany = ref(org.contacts, 'companies', linked);
+  assert.equal((await save('company', toCompany, 0)).status, 200);
+  assert.equal((await save('yard', ref(yards.id, 'yards', yard), 0)).status, 200);
+  const open = await web(org)(page('company'));
+  assert.equal(open.body.relation.items[0].resource.label, 'Yukon Freight');
+
+  await setApp(org, 'contacts', { enabled: false });
+  const off = await web(org)(page('company'));
+  await setApp(org, 'contacts', { enabled: true });
+  assert.deepEqual(off.body.relation.items, [{ state: 'unavailable', ref: toCompany }]);
+
+  for (const how of ['unreadable', 'digest'] as const) {
+    const restore = await damageAppFile(org.contacts, how);
+    try {
+      for (const role of ['owner', 'member'] as const) {
+        const damaged = await web(org, role)(page('company'));
+        assert.deepEqual([damaged.status, damaged.body], [200, off.body], `${how}, ${role}: as an app that is turned off`);
+        assert.equal((await web(org, role)(page('yard'))).body.relation.items[0].resource.label, 'North yard', how);
+      }
+      // Saving the link again is still refused, and the picker still says that it failed.
+      const refused = await save('company', toCompany, 1);
+      assert.deepEqual([refused.status, refused.body.code], [404, 'RESOURCE_RELATION_NOT_FOUND'], how);
+      assert.notEqual((await web(org)(`${page('company')}/options`)).status, 200, how);
+      const own = await damageAppFile(trips.id, how);
+      try { assert.notEqual((await web(org)(page('company'))).status, 200, `${how}: the record's own app`); } finally { await own(); }
+    } finally { await restore(); }
+  }
+
+  // A database that does not answer about the linked app is an error, never "not available".
+  const database = pg.Client.prototype as any, query = database.query;
+  let broken = 0;
+  database.query = function (this: unknown, asked: any, values: unknown, ...rest: unknown[]) {
+    const held = Array.isArray(values) ? values : asked.values ?? [];
+    if (/from "module_records"/i.test(String(asked.text ?? asked)) && held.includes(linked)) { broken += 1; return query.call(this, 'SELECT 1/0', typeof values === 'function' ? values : [], ...rest); }
+    return query.call(this, asked, values, ...rest);
+  };
+  try {
+    const failed = await web(org)(page('company'));
+    assert.ok(broken > 0);
+    assert.notEqual(failed.status, 200);
+    assert.deepEqual([failed.body.relation, failed.body.code], [undefined, 'RESOURCE_RELATION_NOT_FOUND']);
+  } finally { database.query = query; }
+  assert.deepEqual((await web(org)(page('company'))).body, open.body);
 });

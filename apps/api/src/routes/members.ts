@@ -40,6 +40,7 @@ import { employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
 import { generalGuestsFor, generalRoomOf, keepGeneralGuests } from '../lib/general-guests.js';
+import { guestsWhoLead } from '../lib/guest-leads.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
@@ -1379,6 +1380,47 @@ memberRoutes.post('/general-guests/keep', async (c) => {
   } catch (err) {
     console.error('Failed to keep guests in the general room:');
     return c.json({ error: 'Failed to save your choice', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/members/leading-guests - guests who lead a project or a team, with what they lead.
+memberRoutes.get('/leading-guests', async (c) => {
+  try {
+    const user = c.get('user');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+    const guests = await guestsWhoLead(user.org_id);
+    return c.json({ guests: guests.map((guest) => ({ ...guest, avatar_url: avatarFor(c, guest.id, guest.avatar_url) })) });
+  } catch (err) {
+    console.error('Failed to fetch guests who lead:');
+    return c.json({ error: 'Failed to fetch guests', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// POST /api/members/:id/end-leads - this guest leads nothing any more. Tasks that name them, and their places in teams, stay.
+memberRoutes.post('/:id/end-leads', async (c) => {
+  try {
+    const user = c.get('user');
+    const guestId = c.req.param('id');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+    const ended = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      const { membership } = await lockMembership(tx, { orgId: user.org_id, targetUserId: guestId });
+      if (!membership?.is_active || membership.role !== 'guest') return false;
+      await endLeadsInTx(tx, user.org_id, guestId);
+      return true;
+    }));
+    if (!ended) return c.json({ error: 'This person is not a guest any more. Reload the page.', code: 'NOT_A_GUEST' }, 409);
+    return c.json({ success: true });
+  } catch (err) {
+    console.error('Failed to end the leads of a guest:');
+    return c.json({ error: 'Failed to end the lead', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 

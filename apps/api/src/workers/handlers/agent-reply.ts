@@ -15,7 +15,7 @@ import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  audienceIsWider, deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -43,7 +43,6 @@ import {
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
   reconcileProposalTextBlocks,
-  sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
 import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
@@ -61,7 +60,7 @@ import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition, writableWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 import {
-  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
+  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, PARTLY_DONE_LINE, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
   chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY, WRITE_SHEET_CELLS_ACTION,
@@ -175,6 +174,9 @@ export function hasAppBindingInvokeAttempt(
 ): boolean {
   return (actions ?? []).some((action) => action?.action === 'app_binding_invoke');
 }
+
+/** The runner keeps these as reads (agent-runner.ts), though each leaves something behind. */
+const DONE_THOUGH_KEPT_AS_READ: ReadonlySet<string> = new Set(['app_binding_invoke', 'wiki_suggest_update', 'remember']);
 
 /**
  * A write the runner settled itself: an App binding call, or a document edit
@@ -821,6 +823,9 @@ export async function resolvePendingActionTargets(
 }
 
 const isDocumentEdit = (action: unknown): boolean => action === DOCUMENT_EDIT_ACTION || action === WRITE_SHEET_CELLS_ACTION;
+/** Said when the answer that would have told it is not there. Document edits have lines of their own. */
+const partlyDoneLines = (executed: ReadonlyArray<{ action?: unknown; success?: unknown; readOnly?: unknown }>): string[] => executed.some((action) => action.success
+  && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(String(action.action))) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [];
 
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
@@ -1695,11 +1700,11 @@ export function _setAgentReplyTimeoutMsForTest(ms: number | null): void {
 /** How long a reply whose run timed out waits for the runner to settle before it reads what the run did (M7 confirm C3). */
 const RUNNER_SETTLE_WAIT_MS = 3_000;
 
-/** Waits until `settled` settles (its outcome ignored) or `ms` pass, whichever is first. */
-async function waitBriefly(settled: Promise<unknown>, ms: number): Promise<void> {
+/** What `settled` came to, or null when it failed or `ms` passed first. */
+async function settledWithin<T>(settled: Promise<T>, ms: number): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([settled.then(() => undefined, () => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    return await Promise.race([settled.catch(() => null), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); })]);
   } finally {
     clearTimeout(timer);
   }
@@ -1739,13 +1744,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
   try {
     // Load space context — type drives both threading behavior and the
     // system-prompt hint so the agent adapts tone (DM vs channel).
-    const [space] = await db
+    const spaceOfAsker = (executor: Pick<typeof db, 'select'>) => executor
       .select({ type: spaces.type, name: spaces.name })
       .from(spaces)
       .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
       .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true)))
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId), eq(spaces.is_archived, false)))
       .limit(1);
+    const [space] = await spaceOfAsker(db);
     if (!space) return;
     const [trigger] = await db.select({ created_at: messages.created_at, content: messages.content }).from(messages).where(and(
       eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId),
@@ -2104,7 +2110,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // M7 consult O-F3: set when the run failed or timed out and its reply is the error text.
     let runFailed = false;
     // M7 confirm C3: the runner's own promise, so a timed-out reply can wait for an edit still committing.
-    const runner: { settled: Promise<unknown> | null } = { settled: null };
+    const runner: { settled: ReturnType<typeof runAgentQuery> | null } = { settled: null };
     // A09: the worker aborts job.signal on lease loss or job timeout.
     const forwardJobAbort = () => abort.abort(job.signal?.reason);
     if (job.signal?.aborted) forwardJobAbort();
@@ -2262,9 +2268,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // refusal, which ends the batch after every call in it ran: an edit that
     // went in there is told the same way, after the refusal's own words.
     // Confirm C3: after a timeout the runner may still be committing an edit
-    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS, its
-    // outcome ignored) so an edit that commits just after the abort is told too.
-    if (runFailed && runner.settled) await waitBriefly(runner.settled, RUNNER_SETTLE_WAIT_MS);
+    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS) so an
+    // edit that commits just after the abort is told too. Of its outcome only
+    // what it had done by then is used.
+    const settledRun = runFailed && runner.settled ? await settledWithin(runner.settled, RUNNER_SETTLE_WAIT_MS) : null;
     const triggerEdits = runFailed || result.providerFailed === true || result.sharedConversationRefused === true
       ? await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]) : null;
     if (triggerEdits) {
@@ -2277,6 +2284,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         result = { ...result, executedActions: [...result.executedActions, ...triggerEdits.executed] as typeof result.executedActions };
       }
     }
+    // What else was done stays, and no answer of the model is there to say so.
+    const doneUntold = triggerEdits || !result.text ? partlyDoneLines(settledRun?.executedActions ?? result.executedActions) : [];
 
     if (!result.text) {
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
@@ -2599,8 +2608,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       : primaryReply;
     const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
-    // And a step that was not carried out, when the text above took the place of the answer that said so.
-    const afterwards = [...triggerEdits?.lines ?? [], ...(result.stepNotMade && !replyText.includes(result.stepNotMade) ? [result.stepNotMade] : [])];
+    // And that something else was done, and a step that was not carried out, when the text above took the place of the answer that said so.
+    const afterwards = [...doneUntold, ...triggerEdits?.lines ?? [], ...(result.stepNotMade && !replyText.includes(result.stepNotMade) ? [result.stepNotMade] : [])];
     const replyWithEdits = afterwards.length > 0 ? [replyText, ...afterwards].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
@@ -2638,9 +2647,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer || restCannotBeDone
-        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
-        : result.assistantBlocks) ?? undefined,
+      // They say what the message says: when other words took the place of the model's, those are not kept.
+      agent_blocks: reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
@@ -2680,12 +2688,16 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         metadata: replyMetadata,
         pendingActions,
         inlineLimitExceeded,
-        stepNotMade: result.stepNotMade,
+        stepNotMade: [...doneUntold, result.stepNotMade].filter(Boolean).join('\n\n') || undefined,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {
+          // The people are looked at once more: the answer may have taken a minute. An asker who has left gets none, and
+          // what was read for these people is not said to one who came since.
+          if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
           const changed = await documentsNoLongerShown(orgId, spaceId, userId, shownDocuments, tx);
-          if (changed.length > 0) throw new DocumentAudienceChangedError(changed);
+          const wider = audienceIsWider(audience, await deftyConversationAudience(orgId, spaceId, userId, tx));
+          if (wider || changed.length > 0) throw new DocumentAudienceChangedError(changed);
           await queueDocumentNotice(tx, withheldDocuments);
           await assertDeliveryOwnedBeforeCommit(tx, delivery);
         },
@@ -2696,18 +2708,22 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
       agentMessage = persisted.message;
     } catch (err) {
+      if (!(err instanceof DocumentAudienceChangedError)
+        && (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err))) throw err;
+      // The answer is not given, so nothing of it is kept with the message that takes its place.
+      // M7 consult O-F3: what this request's edits already did is still told (no document named), and so is that something else was done.
+      const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
+      const alreadyDone = [...doneUntold.length ? doneUntold : partlyDoneLines(result.executedActions), ...editsNow.lines];
+      // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
+      const insteadEdits = directDocumentEditRefs(editsNow.executed);
+      const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+        ...(insteadEdits.length > 0 ? { document_edits: insteadEdits } : {}) };
       if (err instanceof DocumentAudienceChangedError) {
         // Who can see something the model read changed after it read it: the
         // generated reply (and anything it proposed) is dropped, not
         // regenerated. The room gets a reply with no document content.
         console.warn('[agent-reply] The conversation\'s audience changed after its documents were read; reply withheld');
-        // M7 consult O-F3: what this request's edits already did is still told
-        // (no document named), and an edit left as a suggestion is linked here.
-        const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
-        // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
-        const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
-          ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
+        const changedMetadata = { ...insteadMetadata, web_search: webSearchForStorage(webSearch) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
           if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
@@ -2715,7 +2731,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             org_id: orgId,
             space_id: spaceId,
             user_id: agentUserId,
-            content: [AUDIENCE_CHANGED_REPLY, ...editsNow.lines].join('\n\n'),
+            content: [AUDIENCE_CHANGED_REPLY, ...alreadyDone].join('\n\n'),
             parent_id: threadParentId,
             metadata: changedMetadata as never,
           }).returning();
@@ -2748,7 +2764,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         }
         return;
       }
-      if (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
         'I drafted the action, but I could not create the approval card.',
@@ -2757,15 +2772,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const fallback = await db.transaction(async (tx) => {
         const existing = await replyGuard(tx);
         if (existing) return { message: existing, replayed: true };
+        if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
         const [inserted] = await tx.insert(messages).values({
           org_id: orgId,
           space_id: spaceId,
           user_id: agentUserId,
-          content: failedApprovalContent,
+          content: [failedApprovalContent, ...alreadyDone].join('\n\n'),
           parent_id: threadParentId,
           metadata: {
-            ...sanitizeAgentReplyActionMetadata(replyMetadata),
-            pending_actions: undefined,
+            ...insteadMetadata, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,

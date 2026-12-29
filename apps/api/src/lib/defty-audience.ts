@@ -190,6 +190,17 @@ export async function deftyConversationAudience(
   return audienceFromReaders(orgId, conversationId, askerId, rows);
 }
 
+/** Whether somebody reads the conversation `now` who did not read it `before`, or who sees less of the workspace than then. */
+export function audienceIsWider(before: DeftyAudience, now: DeftyAudience): boolean {
+  const added = (was: readonly string[], is: readonly string[]) => {
+    const known = new Set(was);
+    return is.some((id) => !known.has(id));
+  };
+  // An agent that was given one project more still sees all that was read within its choice of then.
+  const newScope = now.agentProjectScopes.some((scope) => !before.agentProjectScopes.some((was) => was.every((id) => scope.includes(id))));
+  return added(before.readerIds, now.readerIds) || added(before.narrowReaderIds, now.narrowReaderIds) || newScope;
+}
+
 /** deftyConversationAudience for each of `conversationIds`, in their order, with one query. */
 export async function deftyConversationAudiences(
   orgId: string, conversationIds: readonly string[], askerId: string, executor: Executor = db,

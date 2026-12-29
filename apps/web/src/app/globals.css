@@ -1570,6 +1570,9 @@ textarea.deft-input { padding-block: 7px; }
 
 /* ── Message Content (sent messages) ─────────────────────────── */
 .message-content { font-family: var(--font-sans); font-size: 0.875rem; line-height: 1.5; }
+/* A message stays in its own row: 4px above and below for the focus ring of a link, and no edge at the sides, where the
+   numbers of a long list stand. Not `overflow`: Safari has no room for the ring there. */
+.message-content { display: block; clip-path: inset(-4px -100vw); }
 .message-content strong { font-weight: 600; }
 .message-content em { font-style: italic; }
 .message-content s { text-decoration: line-through; }

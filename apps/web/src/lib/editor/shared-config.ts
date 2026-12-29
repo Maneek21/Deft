@@ -1,4 +1,4 @@
-import StarterKit from '@tiptap/starter-kit';
+import { StarterKitWithOwnClasses } from '@deft/doc-schema/own-classes';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { Extensions } from '@tiptap/core';
 import { SlashMenu } from './slash-menu-extension';
@@ -39,7 +39,7 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
   const headingLevels: HeadingLevel[] = opts.headingLevels ?? [1, 2, 3];
 
   return [
-    StarterKit.configure({
+    StarterKitWithOwnClasses.configure({
       heading: disable.has('heading') ? false : { levels: headingLevels },
       codeBlock: disable.has('codeBlock')
         ? false

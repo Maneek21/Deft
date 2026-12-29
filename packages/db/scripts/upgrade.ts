@@ -434,6 +434,9 @@ export async function main(argv = process.argv.slice(2)) {
     const appliedBefore = await readApplied(client);
     if (appliedBefore.length > 0) {
       await runLedgeredUpgrade(client, options);
+      if (!options.status && !options.dryRun) {
+        console.log(`[OK] Database is current at ${(await readApplied(client)).at(-1)?.version || upgradeManifest.baseline.version}.`);
+      }
       return;
     }
     const migrationChecksums = loadMigrationChecksums();

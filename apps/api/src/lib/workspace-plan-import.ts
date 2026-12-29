@@ -389,12 +389,13 @@ async function resolveWorkspacePlan(params: {
   const currentProjects = await db.select({
     id: projects.id,
     name: projects.name,
-    description: projects.description,
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
     // Seeing a task in a project does not let a guest add more tasks.
     visible: sql<boolean>`${canAddTasksToProjectSql(params.actorUserId)} AND ${projectVisibleToAudienceSql(params.audience)}`,
+    // For a second project of a name the people there count, not the projects that agents were given.
+    beside: sql<boolean>`${canAddTasksToProjectSql(params.actorUserId)} AND ${projectVisibleToAudienceSql(params.audience && { ...params.audience, agentProjectScopes: [] })}`,
   }).from(projects).where(eq(projects.org_id, params.orgId));
   const guestImporter = (await peopleViewer(params.orgId, params.actorUserId)).guest;
   const access = params.employeeId
@@ -435,7 +436,10 @@ async function resolveWorkspacePlan(params: {
     const named = currentProjects.filter((project) => project.visible && normalizeIdentity(project.name) === projectKey);
     const active = named.filter((project) => !project.is_archived && !project.is_deleted);
     const suppliedPrefix = suppliedPrefixes[0];
-    const matched = active.length === 1
+    // Said only of a name that is open here: a project that an agent here was not given is not told by it.
+    const another = active.length > 0 && currentProjects.some((project) => project.beside && !project.visible && !project.is_archived && !project.is_deleted
+      && normalizeIdentity(project.name) === projectKey);
+    const matched = active.length === 1 && !another
       ? active[0]
       : suppliedPrefix ? active.find((project) => project.prefix.toUpperCase() === suppliedPrefix) : null;
     if (named.length > 0 && !matched) {
@@ -490,7 +494,8 @@ async function resolveWorkspacePlan(params: {
     result.push({
       id: projectId,
       name: matched?.name ?? first.projectName,
-      description: descriptions[0] ?? matched?.description ?? null,
+      // What the file says. A project that exists keeps its own description, and the plan does not repeat it.
+      description: descriptions[0] ?? null,
       prefix,
       create_project: createProject,
       tasks: projectTasks,
