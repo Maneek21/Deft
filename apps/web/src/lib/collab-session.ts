@@ -13,6 +13,7 @@
 // whoever comes next.
 
 import * as Y from 'yjs';
+import { plainWords } from '@deft/doc-schema/live-text';
 import { SHEET_CELLS_KEY } from '@deft/sheet-schema';
 import { hasStoredSessionChanged } from './api';
 import { createDocumentProvider, type CollabStatus, type DocumentProviderSeams } from './collab-provider';
@@ -64,7 +65,7 @@ function textOf(ydoc: Y.Doc): string {
   const read = (node: Y.XmlFragment) => {
     for (const child of node.toArray()) {
       if (child instanceof Y.XmlText) {
-        for (const { insert } of child.toDelta() as Array<{ insert: unknown }>) if (typeof insert === 'string') lines[lines.length - 1] += insert;
+        lines[lines.length - 1] += plainWords(child);
       } else if (child instanceof Y.XmlElement) {
         // As the editor itself copies it.
         if (child.nodeName === 'nativeMention') lines[lines.length - 1] += `[[deft:${child.getAttribute('kind')}:${child.getAttribute('id')}]]`;
