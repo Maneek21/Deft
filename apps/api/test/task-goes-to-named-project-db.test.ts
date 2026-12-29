@@ -648,4 +648,13 @@ test('a card made from a chat message names the named project, or the only one, 
   assert.equal(await card(room), 'project_missing', 'the room has two');
   await ws.run(sql`UPDATE projects SET is_archived = true WHERE id = ${acme}`);
   assert.deepEqual([await card(room), await card(room, 'Acme search')], [birch, 'project_missing']);
+
+  // Renamed while the card waits: it is still the project that was approved.
+  const content = `Order the paper ${randomUUID()}`;
+  const waiting = await queueDeftyCreateTaskCapture({
+    orgId: ws.orgId, sourceUserId: mia, spaceId: room, messageId: await ws.say(room, mia, content), content, title: content, captureKind: 'task_candidate',
+  });
+  await ws.run(sql`UPDATE projects SET name = 'Birch shop' WHERE id = ${birch}`);
+  const answer = await approveAction(waiting.actionId!, mia);
+  assert.deepEqual((await tasksMade()).map((task) => task.project_id), [birch], JSON.stringify(answer));
 });

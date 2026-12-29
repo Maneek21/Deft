@@ -307,7 +307,7 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     const second = await made();
     const refused = await moves.yes();
     assert.equal(refused.success, false, JSON.stringify(refused));
-    assert.equal(refused.error, `The space "${name}" is not the one this was proposed for. Ask for the proposal again.`);
+    assert.equal(refused.error, `Another space is called "${name}" now. Ask for this again.`);
     assert.deepEqual(await at(`Moves ${run}`), []);
     assert.deepEqual(await moves.target(), { kind: 'space', id: '', name: null }, 'the card does not name the other one');
 

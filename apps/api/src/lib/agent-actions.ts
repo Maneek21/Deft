@@ -2707,7 +2707,7 @@ export async function executeAction(
         const [proposal] = await db.select({ source: agentActions.source, before_state: agentActions.before_state }).from(agentActions)
           .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1);
         if (proposedForAnotherSpace(proposal?.before_state, params.resolved_space_id)) {
-          return { success: false, result: null, error: `The space "${params.space_name}" is not the one this was proposed for. Ask for the proposal again.` };
+          return { success: false, result: null, error: `Another space is called "${params.space_name}" now. Ask for this again.` };
         }
         const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId, source: proposal?.source }, (params.content as string) || (params.title as string) || '');
         if (isKnowledgePageTooLong(text)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
