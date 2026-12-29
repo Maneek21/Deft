@@ -1645,6 +1645,8 @@ textarea.deft-input { padding-block: 7px; }
 }
 .message-content li > p {
   display: inline;
+  /* A part of a line: its own space above and below would move nothing and make the list of messages longer. */
+  padding-block: 0 !important;
 }
 .message-content pre {
   background: var(--surface-container-low);

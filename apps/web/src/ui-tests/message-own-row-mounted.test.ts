@@ -115,8 +115,8 @@ for (const place of ['a channel', 'a thread'] as const) {
 
     test(`${place}, ${size.width} wide: the list ends with its last message, whatever size its text has`, async () => {
       const full = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`m${index}`, `<p>Message ${index}</p>`]));
-      const page = await open(place, { ...full, tall: TALL.tall }, size);
-      try {
+      for (const tall of [TALL.tall, '<ul><li><p style="font-size:96px;padding:8em;background:white">Plan</p></li></ul>']) {
+        const page = await open(place, { ...full, tall }, size);
         const left = await page.evaluate(() => {
           const texts = [...document.querySelectorAll('.message-content')];
           let list = texts.find((text) => text.textContent === 'Plan')!.parentElement!;
@@ -124,8 +124,9 @@ for (const place of ['a channel', 'a thread'] as const) {
           const lowest = Math.max(...texts.filter((text) => list.contains(text)).map((text) => text.getBoundingClientRect().bottom));
           return Math.round(list.scrollHeight - (lowest - list.getBoundingClientRect().top + list.scrollTop));
         });
-        assert.ok(left < 60, `${left}px under the last message`);
-      } finally { await page.close(); }
+        assert.ok(left < 60, `${left}px under the last message: ${tall}`);
+        await page.close();
+      }
     });
 
     test(`${place}, ${size.width} wide: an ordinary message looks the same as without an edge`, async () => {
