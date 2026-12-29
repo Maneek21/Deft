@@ -8,17 +8,23 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
+import { Hono } from 'hono';
 import type { DeftModuleManifest, ModuleRecordQueryRequest } from '@deft/shared/modules';
 import { closeDb } from '../src/lib/db.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { NO_RECORD_CHANGES } from '../src/lib/agent-document-access.js';
 import { approveAction, rejectAction } from '../src/lib/agent-approval-resolver.js';
+import { maintainAttentionSystem } from '../src/lib/attention-maintenance.js';
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { terminalizePendingModuleActions } from '../src/lib/module-action-terminalization.js';
 import { humanActivityQuery } from '../src/lib/mcp-tools/human.js';
 import { MODULE_MCP_READ_TOOLS, MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from '../src/lib/module-tool-descriptions.js';
 import { createModuleRecord, employeeModuleActor, humanModuleActor, installModuleFromManifest, queryModuleRecords, updateModuleInstallation, updateModuleRecord } from '../src/lib/module-service.js';
+import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.js';
+import { agentRoutes } from '../src/routes/agent.js';
+import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { dropAppRecords } from './fixtures/app-records.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -92,6 +98,7 @@ before(async () => {
 after(async () => {
   if (ws) {
     await ws.run(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
+    await ws.run(sql`DELETE FROM cross_references WHERE org_id = ${ws.orgId}`);
     await dropAppRecords(ws);
     await ws.drop();
   }
@@ -348,6 +355,232 @@ test('a rejected link to a task is not proposed again under its key', options, a
   assert.match(said(again), REJECTED);
   const links = await ws.run(sql`SELECT count(*)::int AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = 'module_record_task_link'`);
   assert.equal(links.rows[0]!.n, 1);
+});
+
+/** Decides a card through the route of the web page, as the owner. */
+async function onTheWeb(actionId: string, decision: 'approve' | 'reject') {
+  const sid = randomUUID();
+  await ws.run(sql`INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES (${sid}, ${ownerId}, ${ws.orgId}, 'synthetic', now() + interval '1 hour')`);
+  const web = new Hono();
+  web.use('*', async (c, next) => {
+    c.set('user', { id: ownerId, email: `${ownerId}@test.invalid`, org_id: ws.orgId, role: 'owner', sid } as never);
+    await next();
+  });
+  web.route('/api/agent', agentRoutes);
+  const response = await web.request(`/api/agent/actions/${actionId}/${decision}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decision === 'reject' ? { reason: 'Not these' } : {}),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  await ws.run(sql`DELETE FROM web_sessions WHERE id = ${sid}`);
+}
+
+/** The owner's own AI connection, through the route it calls. */
+async function ownConnection() {
+  const token = (await issuePersonalMcpToken({ orgId: ws.orgId, userId: ownerId, name: 'Own connection', scopes: ['write:modules'], createdBy: ownerId })).raw;
+  const mcp = new Hono();
+  mcp.route('/api/mcp/v1', mcpServerV1Routes);
+  return async (tool: string, args: Record<string, unknown>) => (await (await mcp.request('/api/mcp/v1/tools/call', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: tool, arguments: args }),
+  })).json()) as ToolResult;
+}
+
+type Asked = { card: string | null; said: string };
+const cardsOf = async (action: string) => Number((await ws.run(sql`SELECT count(*) AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = ${action}`)).rows[0]!.n);
+const paramsOf = async (id: string) => (await ws.run(sql`SELECT params FROM agent_actions WHERE id = ${id}`)).rows[0]!.params as Record<string, any>;
+const heldRecords = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM module_records WHERE org_id = ${ws.orgId}`)).rows[0]!.n);
+/** What is left of a card that ended: digests, never the key, the rows or a value. */
+async function assertDigestsOnly(id: string, key: string, value: string) {
+  const params = await paramsOf(id);
+  for (const name of ['idempotency_digest', 'input_digest']) assert.match(String(params[name]), /^sha256:[a-f0-9]{64}$/, name);
+  assert.ok(!('idempotency_key' in params) && !('rows' in params), JSON.stringify(params));
+  assert.ok(!JSON.stringify(params).includes(key) && !JSON.stringify(params).includes(value), 'neither the key nor a value');
+}
+const expireCards = async (id: string) => {
+  await ws.run(sql`UPDATE agent_actions SET created_at = now() - interval '2 days' WHERE id = ${id}`);
+  await maintainAttentionSystem();
+};
+const byDefty = (action: string, args: Record<string, unknown>) => executeActionDirect(action, args, ws.orgId, ownerId, null, 'full', { source: 'background' });
+/** Defty's card in a chat. */
+async function deftyCardInChat(action: string, args: Record<string, unknown>) {
+  const { actions } = await persistAgentReplyWithActions({
+    orgId: ws.orgId, spaceId: await ws.room('dm', [ownerId, agent.userId]), userId: ownerId, agentUserId: agent.userId, content: 'Shall I?', metadata: {},
+    pendingActions: [{ action, params: args, approval_tier: 'full' }] as never,
+  });
+  return actions[0]!.id;
+}
+
+/** The three who can propose a batch, each asking in its own way. */
+async function batchCallers(): Promise<Array<[string, (args: Record<string, unknown>) => Promise<Asked>]>> {
+  const mine = await ownConnection();
+  return [
+    ['an agent employee', async (args) => {
+      const answer = await bulk(args);
+      return { card: answer.isError ? null : parsed(answer).approval_id, said: said(answer) };
+    }],
+    ['Defty', async (args) => {
+      const answer = await byDefty('module_record_bulk_create', args);
+      return { card: answer.requiresApproval ? answer.actionId : null, said: answer.error ?? '' };
+    }],
+    ['a person\'s own connection', async (args) => {
+      const answer = await mine('module_record_bulk_create', args);
+      return { card: answer.isError ? null : parsed(answer).action_id, said: said(answer) };
+    }],
+  ];
+}
+
+test('a batch rejected on the web or expired is known by its key, whoever proposed it', options, async () => {
+  for (const [who, ask] of await batchCallers()) {
+    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [expireCards, EXPIRED]] as const) {
+      const batch = batchOf('Tess', 'Umar');
+      const first = (await ask(batch)).card;
+      assert.ok(first, who);
+      const principal = (await paramsOf(first)).__deft_human_mcp_principal;
+      const before = [await bulkCards(), await heldRecords()];
+      await end(first);
+      const again = await ask(batch);
+      assert.deepEqual([again.card, await bulkCards(), await heldRecords()], [null, ...before], `${who}: no second card, no record`);
+      assert.match(again.said, told, who);
+      await assertDigestsOnly(first, batch.idempotency_key, 'Tess');
+      assert.deepEqual((await paramsOf(first)).__deft_human_mcp_principal, principal, `${who}: whose import it was stays`);
+
+      // Other content under the key is a new proposal, and the first one is still known behind it.
+      const other = (await ask({ ...batch, rows: [{ data: { name: 'Vera' } }] })).card;
+      assert.ok(other && other !== first, `${who}: other content`);
+      await onTheWeb(other, 'reject');
+      assert.equal((await ask(batch)).card, null, `${who}: still known`);
+      const fresh = (await ask({ ...batch, idempotency_key: randomUUID() })).card;
+      assert.ok(fresh && fresh !== first, `${who}: a new key is a new proposal`);
+      await onTheWeb(fresh, 'reject');
+    }
+    const batch = batchOf('Wim', 'Xena');
+    const card = (await ask(batch)).card!;
+    const records = await heldRecords();
+    await onTheWeb(card, 'approve');
+    const count = await bulkCards();
+    const answered = await ask(batch);
+    assert.match(answered.said, /"created":2|^$/, `${who}: answered as done`);
+    assert.deepEqual([await bulkCards(), await heldRecords()], [count, records + 2], `${who}: approved once, made once`);
+  }
+});
+
+const turnOffAndOn = async () => {
+  await updateModuleInstallation(owner, 'hiring', { enabled: false });
+  await updateModuleInstallation(owner, 'hiring', { enabled: true });
+};
+
+test('a batch that ended because its app was turned off is known by its key, whoever proposed it', options, async () => {
+  for (const [who, ask] of await batchCallers()) {
+    for (const retried of [false, true]) {
+      const batch = batchOf('Yara', 'Zoe');
+      const first = (await ask(batch)).card;
+      assert.ok(first, who);
+      if (retried) await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${first}`);
+      const waiting = retried ? (await ask(batch)).card : first;
+      assert.ok(waiting && (waiting !== first) === retried, who);
+      const principal = (await paramsOf(waiting)).__deft_human_mcp_principal;
+      const before = [await bulkCards(), await heldRecords()];
+      await turnOffAndOn();
+      const again = await ask(batch);
+      assert.deepEqual([again.card, await bulkCards(), await heldRecords()], [null, ...before], `${who}: no second card, no record`);
+      assert.match(again.said, EXPIRED, who);
+      await assertDigestsOnly(waiting, batch.idempotency_key, 'Yara');
+      const kept = await paramsOf(waiting);
+      assert.deepEqual([kept.__deft_human_mcp_principal, kept.__deft_bulk_retry_of_action_id], [principal, retried ? first : undefined], `${who}: whose import it was and what it retries stay`);
+    }
+    // One that was approved and not carried out yet stays as it is.
+    const approved = (await ask(batchOf('Abe'))).card!;
+    await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved' WHERE id = ${approved}`);
+    const row = async () => (await ws.run(sql`SELECT approval_status, executed_at, error, params FROM agent_actions WHERE id = ${approved}`)).rows[0];
+    const untouched = await row();
+    await turnOffAndOn();
+    assert.deepEqual(await row(), untouched, who);
+  }
+});
+
+test('a card whose rows and key are gone already is still known by its key when it is dismissed or its app is turned off', options, async () => {
+  for (const [who, ask] of await batchCallers()) {
+    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [turnOffAndOn, EXPIRED]] as const) {
+      const batch = batchOf('Bo');
+      const first = (await ask(batch)).card!;
+      await ws.run(sql`UPDATE agent_actions SET params = params - 'rows' - 'idempotency_key' WHERE id = ${first}`);
+      const { input_digest } = await paramsOf(first);
+      const count = await bulkCards();
+      await end(first);
+      const again = await ask(batch);
+      assert.deepEqual([again.card, await bulkCards()], [null, count], `${who}: no second card`);
+      assert.match(again.said, told, who);
+      await assertDigestsOnly(first, batch.idempotency_key, 'Bo');
+      assert.equal((await paramsOf(first)).input_digest, input_digest, `${who}: the digest of its rows stays`);
+    }
+  }
+});
+
+test('the same key at Defty and at two connections of one person: none meets the card of another', options, async () => {
+  const [, defty, one] = await batchCallers();
+  const two = (await batchCallers())[2]!;
+  // First with the same content, then each with its own.
+  for (const same of [true, false]) {
+    const batch = batchOf('Cy');
+    // Defty asks last, while both connections wait under the key.
+    const asked = [one!, two, defty!].map(([, ask], index) => {
+      const args = same ? batch : { ...batch, rows: [{ data: { name: `Cy ${index}` } }] };
+      return () => ask(args);
+    });
+    const cards: Array<string | null> = [];
+    for (const ask of asked) cards.push((await ask()).card);
+    assert.ok(cards.every(Boolean) && new Set(cards).size === 3, `${same ? 'same' : 'other'} content: ${JSON.stringify(cards)}`);
+    for (const [index, ask] of asked.entries()) assert.equal((await ask()).card, cards[index], 'each hears of its own card');
+    // One ends; the others still wait.
+    await onTheWeb(cards[0]!, 'reject');
+    assert.match((await asked[0]!()).said, REJECTED);
+    assert.deepEqual([(await asked[1]!()).card, (await asked[2]!()).card], [cards[1], cards[2]]);
+    await onTheWeb(cards[2]!, 'reject');
+    assert.match((await asked[2]!()).said, REJECTED);
+    assert.equal((await asked[1]!()).card, cards[1]);
+    await onTheWeb(cards[1]!, 'reject');
+  }
+});
+
+test('a link to a task that was rejected on the web or expired is known by its key', options, async () => {
+  const scopes = { scopes: ['read:modules', 'write:modules', 'write:tasks'] };
+  const tool = 'module_record_task_link';
+  const employee = async (args: Record<string, unknown>): Promise<Asked> => {
+    const answer = await write(tool, args, scopes);
+    return { card: answer.isError ? null : parsed(answer).approval_id, said: said(answer) };
+  };
+  // Defty proposes a link in a chat; what it does by itself later is the same call without a card.
+  for (const [who, propose, repeat] of [
+    ['an agent employee', async (args: Record<string, unknown>) => (await employee(args)).card, employee],
+    ['Defty', (args: Record<string, unknown>) => deftyCardInChat(tool, args), async (args: Record<string, unknown>) => {
+      const answer = await byDefty(tool, args);
+      return { card: answer.success ? answer.actionId : null, said: answer.error ?? '' };
+    }],
+  ] as const) {
+    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [expireCards, EXPIRED]] as const) {
+      const [taskId, otherTask] = [await ws.task(agent.userId, { assigneeId: agent.userId }), await ws.task(agent.userId, { assigneeId: agent.userId })];
+      const args = { resource_id: `module_record:${ids.ana}`, task_identifier: taskId, idempotency_key: randomUUID() };
+      const links = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM cross_references WHERE org_id = ${ws.orgId} AND (source_id = ${taskId} OR target_id = ${taskId})`)).rows[0]!.n);
+      const first = await propose(args);
+      assert.ok(first, who);
+      const count = await cardsOf(tool);
+      await end(first);
+      const again = await repeat(args);
+      assert.deepEqual([again.card, await cardsOf(tool), await links()], [null, count, 0], `${who}: no second card, no link`);
+      assert.match(again.said, told, who);
+      await assertDigestsOnly(first, args.idempotency_key, 'no such value');
+      const other = await propose({ ...args, task_identifier: otherTask });
+      assert.ok(other && other !== first, `${who}: other content is a new proposal`);
+      await onTheWeb(other, 'reject');
+      assert.match((await repeat(args)).said, told, `${who}: still known`);
+      const renewed = { ...args, idempotency_key: randomUUID() };
+      const fresh = await propose(renewed);
+      assert.ok(fresh && fresh !== first, `${who}: a new key is a new proposal`);
+      await onTheWeb(fresh, 'approve');
+      const cards = await cardsOf(tool);
+      assert.match((await repeat(renewed)).said, /"created":true|^$/, `${who}: answered as done`);
+      assert.deepEqual([await links(), await cardsOf(tool)], [1, cards], `${who}: approved once, linked once`);
+    }
+  }
 });
 
 test('with No access, a record that exists and one that does not get the same answer', options, async () => {

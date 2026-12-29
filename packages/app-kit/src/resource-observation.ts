@@ -64,6 +64,8 @@ export function createResourceObservationClient(options:ResourceSyncClientOption
 
 /** Observation v1 projects scalar metadata only; attachment transfer is not admitted. */
 export const ResourceObservationContextSchema=z.strictObject({schema_version:z.literal('deft.app_resource_observation_context.v1'),
+ // Present only while the server's scheduler is off: then nothing is refreshed in the background.
+ scheduler_off:z.literal(true).optional(),
  installation_id:id,org_id:id,owner_user_id:id,targets:z.array(z.strictObject({target_key:z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u),
  scope:AppConnectionSessionScopeSchema,connection_session_id:id,
  account:ResourceObservationReviewSchema.shape.account,min_interval_seconds:z.number().int().min(60).max(86400),

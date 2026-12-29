@@ -203,6 +203,14 @@ test('scenario 1: lease lifecycle on connected account', { skip: !safe, timeout:
   })();
   console.log('S1 HEALTH1 (after BA)', JSON.stringify(healthOf(t1)));
   assert.equal(healthOf(t1)?.background?.state, 'healthy');
+  // The lease is healthy whether or not the server's scheduler runs; the answer says when it is off, and only then.
+  assert.equal(t1.scheduler_off, true);
+  process.env.DEFT_APP_RESOURCE_SYNC_SCHEDULER_ENABLED = 'true';
+  try {
+    const r = await app.request(`/api/app-experiences/${installation}/main/targets`, { headers: { authorization: 'Bearer ' + ownerWeb.accessToken } });
+    const on = await r.json();
+    assert.deepEqual([healthOf(on)?.background?.state, 'scheduler_off' in on], ['healthy', false]);
+  } finally { delete process.env.DEFT_APP_RESOURCE_SYNC_SCHEDULER_ENABLED; }
 
   // age lease past grace: age created_at and expires_at together so the
   // renewal check constraint (expires_at > created_at) still holds.

@@ -427,6 +427,12 @@ export function normalizeInstalledModulesResponse(value: unknown): ModuleInstall
   return rows.map(normalizeModuleInstallation).filter((module): module is ModuleInstallation => Boolean(module));
 }
 
+/** The short names of installed apps whose stored file the server cannot use; it says so to owners and admins only. */
+export function unreadableModuleSlugs(value: unknown): string[] {
+  const rows = asRecord(value).unreadable_modules;
+  return Array.isArray(rows) ? rows.map((row) => asString(asRecord(row).slug)).filter((slug): slug is string => Boolean(slug)) : [];
+}
+
 export function normalizeBundledModule(value: unknown): BundledModule | null {
   const row = asRecord(value);
   const slug = asString(row.slug) ?? asString(row.module_slug);

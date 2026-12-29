@@ -133,8 +133,9 @@ before(async () => {
 
 after(async () => {
   await teardownFixtures();
-  // Force-exit: db pool keeps the test runner alive after all assertions.
-  setTimeout(() => process.exit(0), 100).unref();
+  // The handler's database pool would keep the process alive after the last test.
+  const { closeDb } = await import('../src/lib/db.js');
+  await closeDb();
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

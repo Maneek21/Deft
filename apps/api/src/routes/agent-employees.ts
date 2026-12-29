@@ -85,6 +85,7 @@ import {
 } from '../lib/agent-channel.js';
 import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
+import { keepEndedModuleProposalDigests } from '../lib/agent-actions.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { accessAudienceChange } from '../lib/agent-access-audience.js';
@@ -3201,7 +3202,10 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
             notInArray(agentActions.action, [...MODULE_WRITE_ACTION_NAMES]),
           ),
         )
-        .returning({ id: agentActions.id, action: agentActions.action, params: agentActions.params });
+        .returning({ id: agentActions.id, action: agentActions.action, params: agentActions.params,
+          org_id: agentActions.org_id, user_id: agentActions.user_id, agent_employee_id: agentActions.agent_employee_id, source: agentActions.source });
+      // A bulk create and a task link keep digests only, as on rejection.
+      await keepEndedModuleProposalDigests(tx, rows);
       await syncSuggestionsWithActions(tx, rows.filter(row => row.action === DOCUMENT_EDIT_ACTION).map(row => row.id), 'cancelled');
       // M7 fix round 3 (I3): an expired document draft's approval items name nothing, in this commit.
       await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
