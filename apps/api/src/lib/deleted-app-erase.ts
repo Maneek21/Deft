@@ -90,7 +90,8 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * Takes the values of all app records out of the plans that used the app, and ends those that had not ended. A plan
  * used it when a step names the app or a version of it, or when its steps or results hold the id of the app or of a
  * record of it. On purpose the whole plan, not only its steps in this app: they refer to each other, and a read of one
- * app names records of others.
+ * app names records of others. A plan that such a plan made can look at a value without naming the app: with one it is
+ * treated the same, and without one it stays as it is.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
   const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
@@ -103,19 +104,29 @@ async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ 
       JOIN module_records record ON record.id = named.ids[1] AND record.org_id = ${app.org_id} AND record.installation_id = ${app.id}`)).rows;
   const conversations = new Set<string>();
   let count = 0;
-  for (const { id } of await using(sql`true`)) {
+  const made = new Set<string>();
+  const ids = new Set((await using(sql`true`)).map(({ id }) => id));
+  // It grows while it is read: a plan that was made comes after its maker.
+  for (const id of ids) {
     // The app then stays deleted as it is, and the next daily run tries again.
     if (!await holdPlan(tx, app.org_id, id)) throw new Error('A plan that used the app is being carried out');
     const itself = and(eq(agentPlans.id, id), eq(agentPlans.org_id, app.org_id))!;
     const [plan] = await tx.select().from(agentPlans).where(itself).for('update');
     // It may have been edited until it was locked.
-    if (!plan || (await using(itself)).length === 0) continue;
+    const usesApp = plan !== undefined && (await using(itself)).length > 0;
+    if (!plan || !(usesApp || made.has(id))) continue;
+    for (const step of Array.isArray(plan.steps) ? plan.steps : []) {
+      if (step?.tool !== 'create_plan' || typeof step.result?.plan_id !== 'string') continue;
+      made.add(step.result.plan_id);
+      ids.add(step.result.plan_id);
+    }
+    if (!usesApp && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
     count += 1;
     if (plan.conversation_id) conversations.add(plan.conversation_id);
     const ended = plan.status === 'completed' || plan.status === 'failed';
     await tx.update(agentPlans).set({
       // A plan that ends keeps no literal text of a document either.
-      steps: planStepsForHistory(ended ? plan.steps : planWithDocumentReferences({ steps: plan.steps }, { freeText: true }).steps),
+      steps: planStepsForHistory(ended ? plan.steps : planWithDocumentReferences({ steps: plan.steps }, { freeText: true }).steps, true),
       // What is an object there is a second copy of a step's result.
       ...(plan.context === null ? {} : { context: Object.fromEntries(Object.entries(plan.context as object).filter(([, entry]) => entry === null || typeof entry !== 'object')) }),
       ...(ended ? { updated_at: sql`${agentPlans.updated_at}` } : { status: 'failed' as const, error: PLAN_LOST_ITS_APP_ERROR, updated_at: new Date() }),

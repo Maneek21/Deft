@@ -231,7 +231,7 @@ test('the steps of a plan as history keeps them hold no value of an app record, 
   const steps = [
     { id: 'a', tool: 'module_record_create', params: { module_id: 'test.boats', data: { name: 'Private name' } }, result: changed, condition: { field: '$step.b.result', operator: 'eq', value: 'Private name' } },
     { id: 'b', tool: 'other_tool', params: { words: 'kept' }, result: { hits: [{ id: 'module_record:one', title: 'Private name' }] } },
-    { id: 'c', tool: 'other_tool', params: { words: 'kept' }, result: { hits: ['kept'] }, condition: { field: 'x', operator: 'empty' } },
+    { id: 'c', tool: 'other_tool', params: { words: 'kept' }, result: { hits: ['kept'] }, condition: { field: '$step.b.result.hits', operator: 'empty' } },
     { id: 'd', tool: 'create_task', params: { title: 'Kept' }, result: null },
   ];
   const once = planStepsForHistory(steps) as any[];
@@ -246,5 +246,5 @@ test('the steps of a plan as history keeps them hold no value of an app record, 
   const later = { id: 'e', tool: 'create_plan', params: { title: 'Later', steps: withoutApps } };
   assert.deepEqual(planStepsForHistory([later]), [later]);
   const [, made] = planStepsForHistory([{ id: 'r', tool: 'module_record_search', params: { query: 'x' } }, later]) as any[];
-  assert.deepEqual(made.params.steps, [{ ...steps[3], condition: { field: 'x', operator: 'eq' } }]);
+  assert.deepEqual(made.params.steps, [{ ...steps[3], condition: { operator: 'eq' } }]);
 });

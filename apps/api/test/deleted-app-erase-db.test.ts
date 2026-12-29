@@ -483,6 +483,26 @@ test('a plan that read another app keeps no title of a record of this one that w
   assert.deepEqual([after.status, after.error, after.updated_at], ['completed', null, before.updated_at]);
 });
 
+test('a plan that another plan made keeps nothing its maker read in the app; one that looks at no such value goes on', { skip }, async () => {
+  const app = await install('vendors', 'keeper');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: 'Quillfeather' });
+  const call = step('call', 'create_task', { title: 'Call them' });
+  const looks = { ...call, condition: { field: '$step.find.result.items.0.title', operator: 'eq', value: 'Quillfeather' } };
+  const maker = await plan([step('find', 'module_record_search', { query: 'Quillfeather' }),
+    step('looks', 'create_plan', { title: 'Looks', steps: [looks] }), step('plain', 'create_plan', { title: 'Plain', steps: [call] })]);
+  const makerBefore = await planRow(maker.id);
+  assert.equal(makerBefore.status, 'completed', JSON.stringify(makerBefore));
+  const [looking, plain] = await Promise.all(makerBefore.steps.slice(1).map(({ result }: PlanStep) => planRow(result.plan_id)));
+  assert.deepEqual(looking.steps[0].condition, { field: 'Quillfeather', operator: 'eq', value: 'Quillfeather' });
+  await deleteApp(app);
+  await run();
+  assert.deepEqual(await planRow(plain.id), plain);
+  const after = await planRow(looking.id);
+  assert.deepEqual([after.status, after.error, after.steps[0].condition], ['failed', ENDED, { operator: 'eq' }]);
+  assert.doesNotMatch(JSON.stringify([after, await planRow(maker.id), await messageRow(maker.message)]), /Quillfeather/);
+});
+
 test('a plan keeps no title of a record that it linked a task to, and no result whose step was edited away', { skip }, async () => {
   const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
   for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });

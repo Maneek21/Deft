@@ -106,7 +106,7 @@ export function moduleToolResultForHistory(tool: string, result: unknown): Recor
 /**
  * The steps of a plan without a value of any app record, also inside a step that makes a plan. A step that is no
  * module call keeps its params, and its result unless that names app records. Where a step uses an app, a condition
- * says what it looks at and not what it compares that with, also in a plan that such a plan makes.
+ * keeps which result it looks at and not what it compares that with, also in a plan that such a plan makes.
  */
 export function planStepsForHistory(steps: unknown, madeByPlanWithApps = false): unknown {
   if (!Array.isArray(steps)) return steps;
@@ -118,14 +118,15 @@ export function planStepsForHistory(steps: unknown, madeByPlanWithApps = false):
     return {
       ...step,
       ...(params === undefined ? {} : { params: kept }),
-      ...(usesApps && isRecord(condition) ? { condition: withoutValue(condition) } : {}),
+      ...(usesApps && isRecord(condition) ? { condition: conditionForHistory(condition) } : {}),
       ...(result === undefined || result === null ? {} : { result: stepResultForHistory(tool, result) }),
     };
   });
 }
 
-function withoutValue({ value: _value, ...condition }: Record<string, unknown>): Record<string, unknown> {
-  return condition;
+/** In a plan that another plan made, what its maker had read stands in the place of `field`. */
+function conditionForHistory({ field, value: _value, ...condition }: Record<string, unknown>): Record<string, unknown> {
+  return { ...(typeof field === 'string' && /^\$step\.\S+$/.test(field) ? { field } : {}), ...condition };
 }
 
 function stepResultForHistory(tool: unknown, result: unknown): unknown {
