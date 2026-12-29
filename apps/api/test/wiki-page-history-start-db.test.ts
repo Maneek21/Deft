@@ -446,21 +446,34 @@ test('an action that names a page is told in full since the page has its readers
     'the page its approval names': ({ id }) => ({ name: 'memory_update', params: { patch: { body: 'Words' }, _approval_guard: { page_id: id, version: 2 } } }),
     'the decision': ({ id }) => ({ name: 'link_decision_to_tasks', params: { decision_id: id, context: 'Words' } }),
   };
+  const told = async (reader: string, named: (page: Page) => Partial<Action>, expected: boolean[]) => {
+    assert.equal(await holds(reader, await act({ ...named(page), day: 1 })), expected[0], 'from before');
+    assert.equal(await holds(reader, await act({ ...named(page), day: 3.5 })), expected[1], 'since');
+    assert.equal(await holds(reader, await act({ ...named(whole), day: 1 })), expected[2], 'a page made for the workspace');
+  };
   for (const [how, named] of Object.entries(names)) await t.test(how, async () => {
-    for (const reader of [cleo, olga, ada]) {
-      assert.equal(await holds(reader, await act({ ...named(page), day: 1 })), false, 'from before');
-      assert.equal(await holds(reader, await act({ ...named(page), day: 3.5 })), true, 'since');
-      assert.equal(await holds(reader, await act({ ...named(whole), day: 1 })), true, 'a page made for the workspace');
-    }
+    for (const reader of [olga, ada]) await told(reader, named, [false, true, true]);
+    // A member who did not ask reads what an agent did to a page only when its result says which page it was.
+    assert.equal(await holds(cleo, await act({ ...named(whole), day: 1 })), false, 'a member, for a page everybody reads');
+  });
+  const done: Record<string, (page: Page) => Partial<Action>> = {
+    'made, with the slug in the result': ({ slug }) => ({ name: 'wiki_create', params: { title: 'Words' }, result: { slug } }),
+    'changed, with the id in the result': ({ id, slug }) => ({ params: { slug, patch: { body: 'Words' } }, result: { page_id: id } }),
+    'changed over the memory tool': ({ slug }) => ({ name: 'memory_update', params: { slug, patch: { body: 'Words' } }, result: { slug } }),
+  };
+  for (const [how, named] of Object.entries(done)) await t.test(`for a member too: ${how}`, async () => {
+    await told(cleo, named, [false, true, true]);
   });
   await t.test('no object, and no page', async () => {
-    for (const value of [[], null, 'slug']) assert.equal(await holds(cleo, await act({ params: value ?? {}, result: value as object, before: value as object, after: value as object, day: 1 })), true);
-    assert.equal(await holds(cleo, await act({ params: { slug: 'no-such-page' }, day: 1 })), true);
+    for (const [reader, expected] of [[olga, true], [cleo, false]] as const) {
+      for (const value of [[], null, 'slug']) assert.equal(await holds(reader, await act({ params: value ?? {}, result: value as object, before: value as object, after: value as object, day: 1 })), expected);
+      assert.equal(await holds(reader, await act({ params: { slug: 'no-such-page' }, day: 1 })), expected);
+    }
   });
   await t.test('without a starting entry', async () => {
-    const unknown = await seed({ row: roomPage, kept: roomKept, rule: [] });
-    assert.equal(await holds(cleo, await act({ params: { slug: unknown.slug }, day: 3.5 })), false);
-    assert.equal(await holds(cleo, await act({ params: { slug: unknown.slug }, day: 4.5 })), true);
+    const { slug } = await seed({ row: roomPage, kept: roomKept, rule: [] });
+    assert.equal(await holds(cleo, await act({ params: { slug }, result: { slug }, day: 3.5 })), false);
+    assert.equal(await holds(cleo, await act({ params: { slug }, result: { slug }, day: 4.5 })), true);
   });
   await t.test('the person who asked for it, and a reviewer it was given to', async () => {
     const id = await act({ by: ana, employee: null, name: 'wiki_write', params: { slug: page.slug, content: 'Words' }, day: 1, place: room });
