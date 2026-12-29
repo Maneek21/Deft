@@ -12,7 +12,7 @@ const PROJECT_KEYS = ['resolved_project_id', 'project_id'];
 const ROOM_KEYS = ['resolved_space_id', 'space_id'];
 /** Said by a task, so never without knowing which. */
 const SAID_BY_TASK: ReadonlySet<string> = new Set(['create_task', 'task_create', 'task_update', 'update_task_status', 'assign_task', 'comment_on_task', 'set_due_date',
-  'add_dependency']);
+  'set_priority', 'add_label', 'add_dependency']);
 /** Once done, their lines name nothing in a room (agent-action-confirmation.ts), but may need what was done: a time, a count, a link. */
 const SAID_WITHOUT_NAMES: ReadonlySet<string> = new Set(['create_reminder', 'app_reminder_propose', 'link_decision_to_tasks', 'mark_decision_implemented', 'post_thread_reply',
   'wiki_write', 'add_knowledge', 'note_to_wiki', 'create_note', 'create_document', 'comment_on_document', 'edit_document', 'write_canvas']);

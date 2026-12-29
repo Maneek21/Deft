@@ -267,6 +267,23 @@ test('the line names a task or a room only when everybody in the room can open i
   }
 });
 
+test('a declined or failed change of a task is said with the task when everybody can open it', { skip }, async () => {
+  const { member, owner } = fx.people;
+  const changes = ['set_priority', 'add_label'].flatMap((action) => ['QRY', 'VLT'].map((prefix) => ({ action, prefix })));
+  const made: Record<string, { project: string; task: string }> = {};
+  for (const prefix of ['QRY', 'VLT']) {
+    made[prefix] = { project: randomUUID(), task: randomUUID() };
+    await q('INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, $3, $3, $4, 1)', [made[prefix]!.project, fx.orgId, prefix, owner]);
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status) VALUES ($1, $2, $3, 1, 'Known', $4, 'todo')`, [made[prefix]!.task, fx.orgId, made[prefix]!.project, owner]);
+  }
+  const { room, source, ids } = await propose(changes.map(({ action, prefix }) => ({ action, params: { task_identifier: `${prefix}-1`, resolved_task_id: made[prefix]!.task, priority: 'p1', label_name: 'Later' } })));
+  await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), made.QRY!.project, room]);
+  for (const id of ids) assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${id}/reject`, {})).status, 200);
+  assert.deepEqual((await lineOf(source)).split('\n').slice(1), ['- set priority "QRY-1".', '- set priority.', '- add label "QRY-1".', '- add label.']);
+  const failed = changes.map(({ action, prefix }, at) => ({ id: ids[at]!, action, approval_status: 'approved', params: { task_identifier: `${prefix}-1` }, result: null, error: 'It did not work' }));
+  assert.deepEqual([...await actionsNamedToAll(db, await deftyConversationAudience(fx.orgId, room, member), failed)], [ids[0], ids[2]]);
+});
+
 test('a task that was not made is named only when everybody can open the tasks of its project', { skip }, async () => {
   const { member, guest, owner } = fx.people;
   const [mast, theirs] = [randomUUID(), randomUUID()];
