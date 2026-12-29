@@ -10,6 +10,23 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.13] — 2026-12-29 (prerelease)
+
+A small update for installations that stay on 171.12 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your team works with many documents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.12 runs on the same database.
+- **Reload open pages** after the update.
+
+### Fixed
+
+- **A document that nobody has open leaves the server's memory every time.** Before, some stayed, and after many opened documents the page could say "Busy, try again" and show only a copy to read, until Deft was restarted. When the server is full now, the document that was closed longest ago is saved and makes room.
+- **Opening a busy room stays quick in a new workspace,** also when many people open it at the same moment with many unread mentions.
+
 ## [0.3.0-preview.171.12] — 2026-12-29 (prerelease)
 
 A small update for installations that stay on 171.11 for now. **If you already run preview.172 or later, do not install this version:** it is older.
