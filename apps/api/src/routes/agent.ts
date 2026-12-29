@@ -18,7 +18,7 @@ import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
-import { eq, and, asc, desc, sql, inArray, isNull, ne, notInArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, ne, notInArray, isNotNull } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
@@ -93,6 +93,7 @@ import {
 } from '../lib/agent-action-execution-lease.js';
 import { WIKI_PROPOSAL_REFUSALS, wikiProposalRefusal, wikiProposalRefusalCode } from '../lib/wiki-proposal-target.js';
 import {
+  canonicalDeftyActionSql,
   isModuleWriteActionName,
   moduleActionCandidateSql,
   redactActionContent,
@@ -126,6 +127,9 @@ import {
 } from '../lib/document-draft-params.js';
 
 export const agentRoutes = new Hono();
+
+/** Their line in a room never names the document (lib/agent-action-confirmation.ts): it says whether an edit went in whole, and links what only those who may open it can open. */
+const DOCUMENT_LINE_ACTIONS: ReadonlySet<string> = new Set(['create_document', 'create_note', 'comment_on_document', 'edit_document', 'write_canvas']);
 
 async function maybePostApprovalConfirmation(params: {
   orgId: string;
@@ -219,10 +223,16 @@ async function maybePostApprovalConfirmation(params: {
     const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
       && (await tx.select({ user_id: spaceMembers.user_id }).from(spaceMembers)
         .where(and(eq(spaceMembers.space_id, approvalMessage.space_id), ne(spaceMembers.user_id, approvalMessage.user_id))).limit(2)).length === 1;
+    // What a connected agent asked for is on its card, for those who may read it. A room reads what kind of thing it was.
+    const unnamed = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
+      .where(and(inArray(agentActions.id, siblingActions.map((row) => row.id)), isNotNull(agentActions.agent_employee_id), sql`NOT ${canonicalDeftyActionSql()}`)))
+      .map((row) => row.id));
+    const said = <T extends (typeof siblingActions)[number]>(row: T) => unnamed.has(row.id)
+      ? { ...row, params: null, result: DOCUMENT_LINE_ACTIONS.has(row.action) ? row.result : null } : row;
     const rejectedCountSummary = `${rejectedActions.length} proposed action${rejectedActions.length === 1 ? '' : 's'}`;
     const rejectedDetails = rejectedActions.length === 0
       ? ''
-      : `\n${rejectedActions.map((row) => `- ${rejectedActionLabel(row, ownChat)}.`).join('\n')}`;
+      : `\n${rejectedActions.map((row) => `- ${rejectedActionLabel(said(row), ownChat)}.`).join('\n')}`;
     const rejectedSummary = rejectedActions.length === 0
       ? ''
       : `Rejected ${rejectedCountSummary}.${rejectedDetails}`;
@@ -234,7 +244,7 @@ async function maybePostApprovalConfirmation(params: {
         : `Approved ${releasedAppActions.length} app actions and queued them for execution.`;
     const reminder = executedApprovedActions.find((row) => row.action === 'create_reminder');
     const approvedSummary = [
-      executedApprovedActions.length > 0 ? formatApprovalConfirmation(executedApprovedActions, {
+      executedApprovedActions.length > 0 ? formatApprovalConfirmation(executedApprovedActions.map(said), {
         timezone: reminder ? await resolveViewerTimezone({ userId: reminder.user_id, orgId: params.orgId, reader: tx }) : undefined,
         ownChat,
       }) : '',

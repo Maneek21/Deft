@@ -364,8 +364,10 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
     return [action.id, {
       approved_by_name: nameOf(approvers.get(action.id)),
       ran_without_approval: action.approval_status === 'approved' && action.executed_at !== null && !approved.has(action.id),
-      // Some rejected actions carry the time they were closed there.
-      executed_at: action.approval_status === 'rejected' ? null : action.executed_at?.toISOString() ?? null,
+      // Some rejected actions carry the time they were closed there. A decision on something outside Deft
+      // is run when its agent reports back, hours after the yes that its receipt names.
+      executed_at: action.approval_status === 'rejected' ? null
+        : (action.action === 'external_decision' && action.executed_at ? action.approved_at ?? action.executed_at : action.executed_at)?.toISOString() ?? null,
       undone_at: action.undone_at?.toISOString() ?? null,
       undone_by_name: nameOf(undoers.get(action.id)),
       can_undo: canUndo,

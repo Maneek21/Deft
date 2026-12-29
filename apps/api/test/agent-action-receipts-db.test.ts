@@ -96,6 +96,15 @@ test("everyone who can read the room gets a connected agent's receipt, without U
   assert.deepEqual(await settled(f.otherId), [], 'not for someone who cannot read the room');
 });
 
+test('the receipt of a decision on something outside Deft has the time of the yes, not of the report', skip, async () => {
+  const { id } = await post('Publish the April price list');
+  const times = ['2026-12-14T09:00:00.000Z', '2026-12-14T16:00:00.000Z'];
+  await f.client.query(`UPDATE agent_actions SET approved_at=$2::timestamptz AT TIME ZONE 'UTC', executed_at=$3::timestamptz AT TIME ZONE 'UTC' WHERE id=$1`, [id, ...times]);
+  assert.equal((await receiptOf(id)).executed_at, times[1], 'any other action: when it ran');
+  await f.client.query(`UPDATE agent_actions SET action='external_decision' WHERE id=$1`, [id]);
+  assert.equal((await receiptOf(id)).executed_at, times[0]);
+});
+
 test('a failed action has no receipt and is not in the list of the room, so nobody reads it as done', skip, async () => {
   for (const approver of [f.adminId, null]) {
     const { id } = await post('Never arrived', approver);
