@@ -428,7 +428,8 @@ async function findInstallation(
 ): Promise<InstallationVersionRow> {
   assertNotGuestLookup(actor);
   // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
-  // path asks to go on past it (and treats it as declaring nothing). Every other caller still refuses it.
+  // path asks to go on past it (and treats it as declaring nothing), and an export only leaves its names out. Every
+  // other caller still refuses it.
   const checkStoredFile = async (version: VersionRow, installationId: string) => {
     if (!options?.allowUnusableStoredFile) {
       await verifyManifest(version);
@@ -4658,13 +4659,14 @@ async function resourceLabelsByRecord(
   const names = new Map<string, string>();
   const linked = edges.filter((edge) => edge.provider === 'module');
   for (const target of new Set(linked.map((edge) => edge.installation))) {
-    let manifest: DeftModuleManifestV1;
+    let manifest: DeftModuleManifestV1 | null;
     try {
-      manifest = await verifyManifest((await findInstallation(executor, actor, { installationId: target }, 'read')).version);
+      manifest = await readableManifest((await findInstallation(executor, actor, { installationId: target }, 'read', { allowUnusableStoredFile: true })).version);
     } catch (error) {
       if (isModuleError(error)) continue;
       throw error;
     }
+    if (!manifest) continue;
     const targetIds = [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))];
     const rows = await askInParts(targetIds, EXPORT_IDS_AT_ONCE, (part) => executor.select().from(moduleRecords).where(and(
       eq(moduleRecords.org_id, actor.org_id),
