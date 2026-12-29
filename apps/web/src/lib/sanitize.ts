@@ -290,6 +290,21 @@ const TASK_CLASSES: Record<string, string[]> = {
   code: ['deft-inline-code'],
 };
 
+// Everywhere else (messages, answers of Defty) the text keeps the classes that the message box, the Markdown
+// renderer and the mention chips write, and no others, for the same reason.
+const TEXT_CLASSES = new Set([
+  'deft-quote', 'deft-link', 'deft-code-block', 'deft-inline-code',
+  'px-1', 'px-1.5', 'py-0.5', 'rounded', 'text-[12px]', 'text-[13px]', 'font-medium', 'inline-flex', 'items-center', 'gap-1', 'underline',
+]);
+
+function keepClasses(fragment: DocumentFragment, isAllowed: (name: string, element: Element) => boolean | undefined) {
+  for (const element of fragment.querySelectorAll('[class]')) {
+    const classes = (element.getAttribute('class') ?? '').split(/\s+/).filter(name => isAllowed(name, element));
+    if (classes.length) element.setAttribute('class', classes.join(' '));
+    else element.removeAttribute('class');
+  }
+}
+
 /** Puts a picture's description in its place. */
 function describePicture(image: Element) {
   image.parentNode?.replaceChild(image.ownerDocument.createTextNode(pictureWords(image.getAttribute('alt'))), image);
@@ -306,12 +321,7 @@ function linkPicture(image: Element) {
 }
 
 function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null) {
-  for (const element of fragment.querySelectorAll('[class]')) {
-    const allowed = TASK_CLASSES[element.localName];
-    const classes = element.className.split(/\s+/).filter(name => allowed?.includes(name));
-    if (classes.length) element.setAttribute('class', classes.join(' '));
-    else element.removeAttribute('class');
-  }
+  keepClasses(fragment, (name, element) => TASK_CLASSES[element.localName]?.includes(name));
   for (const image of fragment.querySelectorAll('img')) {
     const src = image.getAttribute('src')?.trim();
     if (src && origin && !src.startsWith('//')) {
@@ -372,6 +382,7 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
   fragment.querySelectorAll('[colwidth]').forEach(normalizeColwidth);
   const currentOrigin = httpOrigin(win.location?.origin);
   if (task) normalizeTaskPreview(fragment, currentOrigin);
+  else keepClasses(fragment, name => TEXT_CLASSES.has(name));
   if (mode === 'own-pictures') {
     for (const image of fragment.querySelectorAll('img')) if (!isOwnPicture(image.getAttribute('src'), currentOrigin ?? undefined)) linkPicture(image);
   }
