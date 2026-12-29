@@ -1,8 +1,8 @@
 # Writing for connected apps
 
-An app that somebody connects to their own Deft account, such as Email, can ask
-Defty to write something from a text the app sends along: a draft of a reply, or
-an answer to "what was agreed?". This is off until an owner or admin turns it on.
+An app that somebody connects to their own Deft account can ask Defty to write
+something from a text the app sends along: a draft of a reply, or an answer to
+"what was agreed?". This is off until an owner or admin turns it on.
 
 ## Turn it on
 

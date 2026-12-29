@@ -888,7 +888,7 @@ async function proposals() {
     approve: async (person: string, id: string) => (await fx.request(person, 'POST', `/api/agent/actions/${id}/approve`, {})),
     ask: (person: string, changes: Record<string, unknown> = {}, spaceId = fx.spaces.team) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId, userId: person, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {},
       pendingActions: [{ action: 'app_reminder_propose', params: { ...params, ...changes }, approval_tier: 'quick', source: 'agent_chat' }] }),
-    askAll: (all: Array<Record<string, unknown>>) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {},
+    askAll: (all: Array<Record<string, unknown>>, spaceId = fx.spaces.team) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId, userId: fx.people.owner, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {},
       pendingActions: all.map((one) => ({ action: 'app_reminder_propose', params: one, approval_tier: 'quick' as const, source: 'agent_chat' })) }),
   };
 }
@@ -1058,7 +1058,7 @@ test('people who share a name are shown with their email address, and asked for 
   await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [[twin, other]]);
   const [{ email }] = await q('SELECT email FROM users WHERE id = $1', [twin]) as [{ email: string }];
   try {
-    const reply = await ask(fx.people.member, { person: 'priya shah' });
+    const reply = await ask(fx.people.member2, { person: 'priya shah' }, fx.spaces.other);
     assert.equal(reply.actions.length, 0);
     assert.match(reply.message.content, /Several people are called priya shah\. Give the person’s email address\./);
     assert.doesNotMatch(reply.message.content, /manifest|Verify the exact targets|Not prepared/);
@@ -1113,7 +1113,7 @@ test('an agent that may not change records puts up no card, by its tool, a step 
   const { params, employeeId, ctx, rows } = await proposals();
   const [{ user_id: agentUser }] = await q('SELECT user_id FROM agent_employees WHERE id = $1', [employeeId]) as [{ user_id: string }];
   const step = () => executeActionDirect('app_reminder_propose', params, fx.orgId, fx.people.owner, null, 'full', { source: 'plan', agentEmployeeId: employeeId });
-  const chat = () => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: agentUser, content: 'I prepared it.', metadata: {},
+  const chat = () => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.other, userId: fx.people.owner, agentUserId: agentUser, content: 'I prepared it.', metadata: {},
     pendingActions: [{ action: 'app_reminder_propose', params, approval_tier: 'full', source: 'agent_chat', agent_employee_id: employeeId }] });
   await q(`UPDATE mcp_tokens SET scopes = '{read:modules}' WHERE agent_employee_id = $1`, [employeeId]);
   await assert.rejects(step(), { message: NO_RECORD_CHANGES });
@@ -1205,11 +1205,32 @@ test('two apps with the same words are two proposals in one reply; the same one 
 
 test('a reply with a reminder that waits already still says why another one was refused', opts, async () => {
   const { params, ask, askAll } = await proposals();
-  await ask(fx.people.owner);
-  const reply = await askAll([params, { ...params, person: 'Nobody Here' }]);
+  await ask(fx.people.owner, {}, fx.spaces.other);
+  const reply = await askAll([params, { ...params, person: 'Nobody Here' }], fx.spaces.other);
   assert.deepEqual([reply.actions.length, reply.duplicates.length], [0, 1]);
   assert.match(reply.message.content, /already drafted this request/);
   assert.match(reply.message.content, /Nobody Here is not somebody in this workspace who can be reminded\./);
+});
+
+test('why a reminder was refused is said in a room without guests; where a guest reads, one sentence that tells nothing', opts, async () => {
+  const { params, rows, askAll } = await proposals();
+  await remind({ recipient_field: null, recipient_user_id: fx.people.member });
+  const twins = [await fx.addPerson(), await fx.addPerson()];
+  await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [twins]);
+  const refused = [params, { ...params, person: 'Priya Shah' }];
+  try {
+    const members = await askAll(refused, fx.spaces.other);
+    assert.match(members.message.content, /This app already has this reminder\./);
+    assert.match(members.message.content, /Several people are called Priya Shah\./);
+    const withGuest = await askAll(refused, fx.spaces.team);
+    assert.equal(withGuest.message.content, 'I could not prepare any approval proposals.\n\nThe reminder could not be prepared.');
+    assert.doesNotMatch(JSON.stringify(withGuest.message), /already has|Several people|Priya|Vendors/);
+    assert.equal((await rows()).length, 0);
+    const beside = await askAll([{ ...params, days_before: 3 }, params], fx.spaces.team);
+    assert.equal(beside.message.content, 'I prepared 1 proposal for review.\n\nThe reminder could not be prepared.');
+    const again = await askAll([{ ...params, days_before: 3 }, params], fx.spaces.team);
+    assert.equal(again.message.content, 'I already drafted this request. Use the existing approval card to review it.\n\nThe reminder could not be prepared.');
+  } finally { await q(`UPDATE users SET name = id WHERE id = ANY($1::text[])`, [twins]); }
 });
 
 test('an app that is switched off between the check and the saving of a proposal leaves no card', opts, async () => {
@@ -1228,7 +1249,7 @@ test('an app that is switched off between the check and the saving of a proposal
   };
   const ways: Array<[string, () => Promise<void>]> = [
     ['Defty', async () => {
-      const reply = await ask(fx.people.owner);
+      const reply = await ask(fx.people.owner, {}, fx.spaces.other);
       assert.equal(reply.actions.length, 0);
       assert.match(reply.message.content, /^I could not prepare any approval proposals\.\n\n.*app/i);
       assert.doesNotMatch(reply.message.content, /manifest/);
