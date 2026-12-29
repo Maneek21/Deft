@@ -200,6 +200,46 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
   }
 });
 
+test('Apps page: owners and admins are told which app cannot be read; the others stay, and a member is told nothing', { timeout: 180_000 }, async () => {
+  const script = await bundle();
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const me = fixture.answers.auth_me.body as { user: { id: string }; org: { id: string } };
+  const LINE = /can't be read by this version of Deft/;
+  try {
+    for (const [role, unreadable, lines] of [
+      ['admin', ['vendor-tracker', 'boat-register'], ['"vendor-tracker" can\'t be read by this version of Deft. Its records are kept.', '"boat-register" can\'t be read by this version of Deft. Its records are kept.']],
+      ['owner', [], []],
+      ['owner', undefined, []], // an older server
+      ['member', ['vendor-tracker'], []],
+    ] as const) {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      tab.setDefaultTimeout(15_000);
+      await tab.route('**/*', async (route: any) => {
+        const url = new URL(route.request().url()), p = url.pathname;
+        const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+        if (url.origin !== ORIGIN) return route.abort();
+        if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
+        if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+        if (p === '/api/auth/me') return reply(200, { ...me, user: { ...me.user, role } });
+        if (p === '/api/modules') return reply(200, { modules: [installation(hiring('1.0.0'), 'sha256:active')],
+          ...(unreadable && { unreadable_modules: unreadable.map((slug) => ({ id: `inst-${slug}`, slug, module_id: `workspace.${slug}`, source: 'sideloaded', enabled: true })) }) });
+        if (p === '/api/modules/bundled') return reply(200, { modules: [] });
+        if (p === '/api/apps') return reply(200, { apps: [], developer_pairing: { available: false } });
+        return reply(404, { error: 'Not found', code: 'NOT_FOUND' });
+      });
+      await tab.goto(`${ORIGIN}/settings/apps`);
+      const access = `header.${Buffer.from(JSON.stringify({ id: me.user.id, org_id: me.org.id, sid: 's', jti: 'j' })).toString('base64url')}.signature`;
+      await tab.evaluate((token: string) => { localStorage.setItem('deft-access-token', token); localStorage.setItem('deft-refresh-token', token); }, access);
+      await tab.reload();
+      await tab.getByText('Hiring pipeline').first().waitFor();
+      assert.deepEqual(await tab.getByText(LINE).allTextContents(), lines, `${role} ${unreadable}`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Apps page: a guest gets a plain no-access state and the page asks for no app lists', { timeout: 180_000 }, async () => {
   const script = await bundle();
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });

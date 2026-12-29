@@ -170,6 +170,9 @@ export type ModuleInstallationView = {
   updated_at: string;
 };
 
+/** An app left out of the list because its stored file cannot be used: only what its installation row says. */
+export type UnreadableModuleView = Pick<ModuleInstallationView, 'id' | 'slug' | 'module_id' | 'source' | 'enabled'>;
+
 export type BundledModuleView = {
   slug: string;
   module_id: string;
@@ -350,6 +353,14 @@ function reportUnreadableAppFile(installationId: string): void {
   unreadableAppFilesReported.add(installationId);
   console.warn(`[modules] the stored app file of installation ${logId(installationId)} could not be used; `
     + 'its records are named from their data and left out of search until the app is updated');
+}
+
+/** The stored app file, or null, said once in the log, when it cannot be read or does not match its digest. It asks
+ * the database nothing, so a database error is never taken for a damaged file. */
+async function readableManifest(version: VersionRow): Promise<DeftModuleManifestV1 | null> {
+  const manifest = await verifyManifest(version).catch(() => null);
+  if (!manifest) reportUnreadableAppFile(version.installation_id);
+  return manifest;
 }
 
 /** Gives records saved with an empty search title their default title once
@@ -1753,6 +1764,15 @@ export async function listModuleInstallations(
   actorValue: ModuleActor,
   options?: { includeDisabled?: boolean },
 ): Promise<ModuleInstallationView[]> {
+  return (await listModuleInstallationsAndUnreadable(actorValue, options)).modules;
+}
+
+/** The list, and with `includeDisabled`, so for owners and admins only, the apps left out of it because their stored
+ * file cannot be used. */
+export async function listModuleInstallationsAndUnreadable(
+  actorValue: ModuleActor,
+  options?: { includeDisabled?: boolean },
+): Promise<{ modules: ModuleInstallationView[]; unreadable: UnreadableModuleView[] }> {
   const actor = validatedActor(actorValue);
   assertBaseReadAccess(actor);
   const includeDisabled = options?.includeDisabled === true && isAdmin(actor);
@@ -1778,11 +1798,18 @@ export async function listModuleInstallations(
     actor.org_id,
     rows.map((row) => row.installation.id),
   );
-  return Promise.all(rows.map(async (row) => toInstallationView(
-    row,
-    await verifyManifest(row.version),
-    owners.get(row.installation.id) ?? null,
-  )));
+  const modules: ModuleInstallationView[] = [];
+  const unreadable: UnreadableModuleView[] = [];
+  const manifests = await Promise.all(rows.map((row) => readableManifest(row.version)));
+  rows.forEach((row, index) => {
+    const manifest = manifests[index], { installation } = row;
+    if (manifest) modules.push(toInstallationView(row, manifest, owners.get(installation.id) ?? null));
+    else if (includeDisabled) {
+      unreadable.push({ id: installation.id, slug: installation.slug, module_id: installation.module_id,
+        source: installation.source, enabled: installation.is_enabled });
+    }
+  });
+  return { modules, unreadable };
 }
 
 export async function listModuleSummaries(actorValue: ModuleActor): Promise<ModuleSummary[]> {

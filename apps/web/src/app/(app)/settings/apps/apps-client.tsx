@@ -34,6 +34,7 @@ import {
   moduleUpdateError,
   normalizeModuleInstallation,
   previewModuleManifestJson,
+  unreadableModuleSlugs,
   type BundledModule,
   type ModuleInstallation,
   type ModuleManifestPreview,
@@ -377,6 +378,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 Some apps did not load, so this list may be incomplete.
                 <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
+              {canManage && unreadableModuleSlugs(installedModules.data).map((slug) => <p key={slug} className="break-words rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>&quot;{slug}&quot; can&apos;t be read by this version of Deft. Its records are kept.</p>)}
               {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
