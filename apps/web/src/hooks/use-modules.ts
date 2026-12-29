@@ -5,8 +5,8 @@ import useSWR, { mutate as mutateSWR } from 'swr';
 import useSWRInfinite, { unstable_serialize } from 'swr/infinite';
 import { ModuleRelatedLatestResponseSchema } from '@deft/shared/modules';
 import { api } from '@/lib/api';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
-import { onRejoined } from '@/lib/socket-rejoin';
 import { DELETED_APPS_PATH, type DeletedApp } from '@/lib/deleted-apps';
 import { createCoalescedRefetch, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { useAuth } from '@/lib/auth-context';
@@ -463,6 +463,20 @@ export function invalidateModuleRealtimeCaches(
   return refreshModuleCaches(slug);
 }
 
+/** Each connection's one read after it was lost, however many parts of the page listen: the sidebar and the page do. */
+const returnReads = new Map<object, { parts: number; stop: () => void }>();
+function readModulesOnReturn(socket: Parameters<typeof onConnectionReturn>[0]): () => void {
+  const held = returnReads.get(socket) ?? { parts: 0, stop: onConnectionReturn(socket, () => { void refreshModuleCaches(); }) };
+  held.parts += 1;
+  returnReads.set(socket, held);
+  return () => {
+    held.parts -= 1;
+    if (held.parts > 0) return;
+    held.stop();
+    returnReads.delete(socket);
+  };
+}
+
 export function useModuleRealtime(slug?: string) {
   const { sessionCacheScope } = useAuth();
   useEffect(() => {
@@ -491,9 +505,9 @@ export function useModuleRealtime(slug?: string) {
     const taskEvents = ['task:created', 'task:updated', 'task:bulk_updated', 'task:deleted'] as const;
     taskEvents.forEach((event) => socket.on(event, invalidateTasks));
     events.forEach((event) => socket.on(event, invalidate));
-    const stopRejoin = onRejoined(socket, () => invalidate());
+    const stopReturn = readModulesOnReturn(socket);
     return () => {
-      stopRejoin();
+      stopReturn();
       taskRefetch.cancel();
       events.forEach((event) => socket.off(event, invalidate));
       taskEvents.forEach((event) => socket.off(event, invalidateTasks));

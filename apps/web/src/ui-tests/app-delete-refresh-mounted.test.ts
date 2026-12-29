@@ -12,7 +12,12 @@ let inbox = '';
 let reminders = '';
 const HEAR = `import { getSocket } from '@/lib/socket';
 import { useModuleRealtime, useInstalledModules } from '@/hooks/use-modules';
-window.hear = (event, payload) => getSocket(localStorage.getItem('deft-access-token')).listeners(event).forEach((listener) => listener(payload));
+window.hear = (event, payload) => {
+  const socket = getSocket(localStorage.getItem('deft-access-token'));
+  // There is no server here: the test alone says when the connection is lost and back.
+  socket.io.reconnection(false);
+  socket.listeners(event).forEach((listener) => listener(payload));
+};
 // The sidebar, which is beside every page: the apps by name, and one listener for all of them.
 const Sidebar = () => { useModuleRealtime(); const { modules } = useInstalledModules(); return <nav aria-label="Apps">{modules.map((module) => <p key={module.id}>{module.manifest.name}</p>)}</nav>; };
 `;
@@ -106,6 +111,34 @@ for (const [how, happens] of [['the event', changed], ['a lost connection', reco
     await happens(tab);
     await tab.getByText('Add a client?').waitFor({ state: 'detached' });
     await tab.getByText('Badge 0').waitFor();
+  });
+}
+
+// The connection was lost before the page opened, too: its failed attempts count.
+const neverConnected = (tab: any) => tab.evaluate(() => { (window as any).hear('connect_error', new Error('no server')); (window as any).hear('connect_error', new Error('no server')); (window as any).hear('presence:init', {}); });
+for (const [how, happens] of [['a lost connection', reconnected], ['a page that opened without one', neverConnected]] as const) {
+  test(`after ${how} everything is read once`, async () => {
+    const answers = server({ deleted: false });
+    const item = { id: 'a1', title: 'Add a client?', lane: 'needs_you' };
+    const [list, box] = await Promise.all([
+      openPage(browser, workspace, '/modules/invoices/rows?view=all', answers, { slug: 'invoices', collectionKey: 'rows' }),
+      openPage(browser, inbox, '/inbox', ({ path, query }) => path === '/api/agent/actions/pending' ? { body: { actions: [] } } : path !== '/api/attention' ? null
+        : { body: { items: query.count_only ? [] : [item], counts: { needs_you: { count: 1, unseen: 1 }, updates: { count: 0, unseen: 0 } }, next_cursor: null } }),
+    ]);
+    await list.tab.getByText('First', { exact: true }).first().waitFor();
+    await box.tab.getByText('Add a client?').waitFor();
+    await list.tab.waitForTimeout(1_000);
+    const [before, boxBefore] = [list.sent.length, box.sent.length];
+    await Promise.all([happens(list.tab), happens(box.tab)]);
+    // Longer than the time that such reads are spread over.
+    await list.tab.waitForTimeout(5_000);
+    const reads = (sent: Sent[], from: number) => sent.slice(from).map(({ path, query }) => `${path}${query.count_only ? ' count' : ''}`).sort();
+    const again = reads(list.sent, before);
+    assert.ok(again.includes('/api/modules') && again.some((path) => /\/records(\/query)?$/.test(path)), again.join(', '));
+    assert.deepEqual(again, [...new Set(again)]);
+    const inboxAgain = reads(box.sent, boxBefore);
+    assert.ok(inboxAgain.includes('/api/attention'), inboxAgain.join(', '));
+    assert.deepEqual(inboxAgain, [...new Set(inboxAgain)]);
   });
 }
 

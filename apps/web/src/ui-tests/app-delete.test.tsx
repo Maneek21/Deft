@@ -6,7 +6,6 @@ import { isModuleCacheKey } from '@/hooks/use-modules';
 import { broughtBackText, deleteFailureText, deletionLines, eraseText, nameMatches } from '@/lib/deleted-apps';
 import { isModuleGoneError, moduleApiError, modulePageTrouble, ModuleRequestError, normalizeBundledModule, unreadableModules } from '@/lib/modules';
 import { sessionSWRKey, setActiveSessionCacheScope } from '@/lib/session-cache';
-import { onRejoined } from '@/lib/socket-rejoin';
 
 const none = { records: 0, archived_records: 0, linked_tasks: 0, links_from_other_apps: 0, reminders: 0, waiting_requests: 0 };
 
@@ -73,19 +72,4 @@ test('a change without a slug reads the deleted apps again', () => {
     assert.equal(isModuleCacheKey(key), true);
     assert.equal(isModuleCacheKey(key, 'contacts'), false);
   } finally { setActiveSessionCacheScope(null); }
-});
-
-test('a connection that comes back is told once, the first one is not', async () => {
-  const heard = new Map<string, () => void>();
-  const socket = { on: (event: string, listener: () => void) => heard.set(event, listener), off: (event: string) => heard.delete(event) };
-  let again = 0;
-  const stop = onRejoined(socket, () => { again += 1; }, 0);
-  const settle = () => new Promise((done) => setTimeout(done, 10));
-  heard.get('presence:init')!(); await settle();
-  assert.equal(again, 0);
-  heard.get('disconnect')!(); heard.get('presence:init')!(); heard.get('presence:init')!(); await settle();
-  assert.equal(again, 1);
-  heard.get('disconnect')!(); heard.get('presence:init')!(); stop(); await settle();
-  assert.equal(again, 1);
-  assert.equal(heard.size, 0);
 });

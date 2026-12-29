@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { Boxes, Link2, Loader2, Plus, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
-import { onRejoined } from '@/lib/socket-rejoin';
 import { groupReloads } from '@/lib/visible-refresh';
 import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
@@ -110,9 +110,9 @@ export function TaskModuleRecordLinks({
     const socket = getSocket(token);
     const reloads = groupReloads(() => { void load({ quiet: true }); }, 3_000);
     socket.on('module:changed', reloads.ask);
-    const stopRejoin = onRejoined(socket, reloads.ask);
+    const stopReturn = onConnectionReturn(socket, reloads.ask);
     return () => {
-      stopRejoin();
+      stopReturn();
       reloads.stop();
       socket.off('module:changed', reloads.ask);
     };

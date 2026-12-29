@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
-import { onRejoined } from '@/lib/socket-rejoin';
 import { groupReloads } from '@/lib/visible-refresh';
 import { publishInboxCount } from '@/hooks/use-inbox-count';
 import { useAuth } from '@/lib/auth-context';
@@ -139,9 +139,9 @@ export function useAttention(options: {
     socket.on('attention:updated', reloads.ask);
     // An app that is deleted, turned off or brought back takes its requests and notices with it.
     socket.on('module:changed', reloads.ask);
-    const stopRejoin = onRejoined(socket, reloads.ask);
+    const stopReturn = onConnectionReturn(socket, reloads.ask);
     return () => {
-      stopRejoin();
+      stopReturn();
       reloads.stop();
       socket.off('attention:new', reloads.ask);
       socket.off('attention:updated', reloads.ask);
