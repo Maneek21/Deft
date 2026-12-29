@@ -7,6 +7,18 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.174
+
+This release has three database upgrades. They only add tables. Make a backup before you upgrade: to go back to 173, you restore it.
+
+- Nine starter apps, each with sample records to look at before you add it. Reminders for a date in an app, and a CSV export of a list.
+- A task from an agent or a connected AI app goes to the project that is named. When it is not clear which one is meant, they are asked.
+- Somebody who is made a guest no longer leads projects and teams. Guests see less of agents.
+- Two people who edit one app record no longer lose what they typed.
+- With your OpenAI key, answers use GPT-6.3 Astra. Summaries and finding tasks use GPT-6 Luna.
+
+If your workspace has guests or AI agents, install it soon.
+
 ## What changed in preview.173
 
 This release repairs 172. It has no new settings and no database upgrade of its own.
@@ -44,7 +56,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.173** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.174** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -57,7 +69,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.173 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.174 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |
