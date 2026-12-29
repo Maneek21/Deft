@@ -17,8 +17,10 @@ test('a link is drawn with the app\'s own class or none, and the stored link kee
   assert.match(jsonToHtml(stored), /href="https:\/\/example\.com\/"/);
   assert.equal(schema.nodeFromJSON(stored).firstChild?.marks[0].attrs.class, 'absolute left-0 top-0');
 
-  const imported = htmlToJson('<p><a class="absolute left-0" href="https://example.com/">Brief</a></p>').json;
-  assert.equal(imported.content?.[0].content?.[0].marks?.[0].attrs?.class, null);
+  for (const [written, kept] of [['absolute left-0', null], ['extra deft-link', 'deft-link']] as const) {
+    const imported = htmlToJson(`<p><a class="${written}" href="https://example.com/">Brief</a></p>`).json;
+    assert.equal(imported.content?.[0].content?.[0].marks?.[0].attrs?.class, kept);
+  }
 });
 
 test('a code block is drawn with the first word of its language', () => {
