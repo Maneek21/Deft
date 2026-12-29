@@ -369,8 +369,9 @@ dashboardRoutes.get('/', async (c) => {
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
-          source_space_id: sql<string | null>`COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id')`,
-          source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
+          // Where a capture came from, for its link below. Of any other action these are part of its content.
+          source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
+          source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
           employee_name: agentEmployees.name,
           employee_slug: agentEmployees.slug,
         })

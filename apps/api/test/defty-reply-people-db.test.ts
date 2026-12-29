@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { closeDb } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { AUDIENCE_CHANGED_REPLY, PARTLY_DONE_LINE } from '../src/lib/document-audience.js';
-import { handleAgentReply } from '../src/workers/handlers/agent-reply.js';
+import { _setAgentReplyTimeoutMsForTest, handleAgentReply } from '../src/workers/handlers/agent-reply.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -30,13 +30,13 @@ after(closeDb);
 const SECRET = 'The Birch budget is 4,200.';
 
 /** Mia asks, and `meanwhile` happens while Defty works on the answer. */
-async function askWhile(meanwhile: () => Promise<unknown>, content = '@Defty what is the Birch budget?', made: Record<string, unknown> = {}) {
+async function askWhile(meanwhile: (run: any) => Promise<unknown>, content = '@Defty what is the Birch budget?', made: Record<string, unknown> = {}) {
   const messageId = await ws.say(room, mia, content);
   const job = { id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId: ws.orgId, spaceId: room, messageId, userId: mia, content, parentId: null } } as any;
   let runs = 0;
-  const reply = () => handleAgentReply(job, { io: null, runQuery: async () => {
+  const reply = () => handleAgentReply(job, { io: null, runQuery: async (run: any) => {
     runs += 1;
-    await meanwhile();
+    await meanwhile(run);
     return { text: SECRET, pendingActions: [], executedActions: [], ...structuredClone(made), citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false } as any;
   } });
   // The queue tries again after an error.
@@ -157,4 +157,52 @@ test('what was done at once is not left unsaid when the answer is not given', op
   const looked = { executedActions: [{ ...done.executedActions[0], action: 'search_tasks' }, { ...done.executedActions[0], success: false }] };
   await leaves(gus);
   assert.deepEqual((await askWhile(() => ws.join(room, gus), undefined, looked)).said.at(-1), AUDIENCE_CHANGED_REPLY);
+});
+
+const FAILED = 'I could not complete this lookup. Please retry.';
+for (const [name, executed, says] of [
+  ['a note was saved', [{ action: 'remember', success: true, readOnly: true }], `${FAILED}\n\n${PARTLY_DONE_LINE}`],
+  ['a change to a page was suggested', [{ action: 'wiki_suggest_update', success: true, readOnly: true }], `${FAILED}\n\n${PARTLY_DONE_LINE}`],
+  ['a reminder was set', [{ action: 'create_reminder', success: true, readOnly: false }], `${FAILED}\n\n${PARTLY_DONE_LINE}`],
+  ['records were only read', [{ action: 'search_tasks', success: true, readOnly: true }], FAILED],
+  ['a note could not be saved', [{ action: 'remember', success: false, readOnly: true }], FAILED],
+] as Array<[string, Array<Record<string, unknown>>, string]>) test(`when the AI service stops before the answer, it says that something was done only if it was: ${name}`, options, async () => {
+  const { said } = await askWhile(asItIs, '@Defty what is the Birch budget?', { text: FAILED, providerFailed: true,
+    assistantBlocks: [{ type: 'text', text: FAILED }], executedActions: executed.map((action) => ({ actionId: null, params: {}, result: {}, ...action })) });
+  assert.deepEqual(said, [says]);
+});
+
+test('when Defty runs out of time or has no answer, it says that something was done', options, async () => {
+  const done = { providerFailed: true, executedActions: [{ actionId: null, action: 'remember', params: {}, success: true, result: {}, readOnly: true }] };
+  const looked = { ...done, executedActions: [{ ...done.executedActions[0], action: 'search_tasks' }] };
+  const outOfTime = (run: any) => new Promise((resolve) => { run.abortSignal.addEventListener('abort', resolve, { once: true }); });
+  _setAgentReplyTimeoutMsForTest(200);
+  try {
+    for (const [made, times] of [[done, 1], [looked, 0]] as const) {
+      const last = (await askWhile(outOfTime, undefined, { ...made, text: FAILED })).said.at(-1)!;
+      assert.match(last, /Please retry/);
+      assert.equal(last.split(PARTLY_DONE_LINE).length - 1, times, last);
+    }
+  } finally {
+    _setAgentReplyTimeoutMsForTest(null);
+  }
+  for (const [made, times] of [[done, 1], [looked, 0]] as const) {
+    const last = (await askWhile(asItIs, undefined, { ...made, providerFailed: undefined, text: '' })).said.at(-1)!;
+    assert.match(last, /I could not finish this lookup/);
+    assert.equal(last.split(PARTLY_DONE_LINE).length - 1, times, last);
+  }
+});
+
+test('that something was done stays said, once, when the card it stands beside is there already', options, async () => {
+  const project = randomUUID();
+  await ws.run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${project}, ${ws.orgId}, 'Boathouse', 'BOA')`);
+  await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${project}, ${room})`);
+  const made = { text: FAILED, providerFailed: true, pendingActions: [{ action: 'create_task', params: { title: 'Check the page titles', project_name: 'Boathouse', idempotency_key: 'page-titles' } }],
+    executedActions: [{ actionId: null, action: 'remember', params: {}, success: true, result: {}, readOnly: true }] };
+  for (const [asked, says] of [['first', /Check the page titles/], ['again', /already drafted/]] as const) {
+    const last = (await askWhile(asItIs, '@Defty create a task to check the page titles in project "Boathouse"', made)).said.at(-1)!;
+    assert.match(last, says, asked);
+    assert.equal(last.split(PARTLY_DONE_LINE).length, 2, `${asked}: ${last}`);
+  }
+  await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${project}`);
 });

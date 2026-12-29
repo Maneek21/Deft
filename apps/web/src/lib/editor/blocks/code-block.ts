@@ -9,6 +9,7 @@
 import { CodeBlock as PlainCodeBlock } from '@tiptap/extension-code-block';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { withPlainLanguage } from '@deft/doc-schema/own-classes';
 import { loadPart } from '@/lib/load-part';
 
 function holds(doc: ProseMirrorNode, name: string): boolean {
@@ -20,7 +21,7 @@ function holds(doc: ProseMirrorNode, name: string): boolean {
   return found;
 }
 
-export const CodeBlock = PlainCodeBlock.extend({
+export const CodeBlock = withPlainLanguage(PlainCodeBlock.extend({
   addProseMirrorPlugins() {
     const { editor, name, options } = this;
     let asked = false;
@@ -46,4 +47,4 @@ export const CodeBlock = PlainCodeBlock.extend({
 }).configure({
   HTMLAttributes: { class: 'deft-code-block' },
   defaultLanguage: 'plaintext',
-});
+}));

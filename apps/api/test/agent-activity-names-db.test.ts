@@ -111,7 +111,7 @@ test('a deleted task, or one of a deleted project, has no name in the activity o
   assert.deepEqual(gone.map((id) => log.find((row) => row.entity_id === id)?.entity_title), ['GONA-1 Sold the boat', 'GONB-2 Sold the boat']);
 });
 
-test('the title of a task an agent asks to make is read by the person who asked and those who can see its project', { skip }, async () => {
+test('the title of a task an agent asks to make is read by the person who asked and by owners', { skip }, async () => {
   const { owner, member, member2, guest, agentUser } = fx.people;
   const project = async (name: string, options: { space?: string; deleted?: boolean } = {}) => {
     const id = randomUUID();
@@ -143,15 +143,14 @@ test('the title of a task an agent asks to make is read by the person who asked 
 
   const titles = async (id: string, role: string) => (await loadAgentActivity({ orgId: fx.orgId, employeeId, viewer: { id, role }, limit: 100 }))
     .flatMap((item) => item.kind === 'action' && item.label === 'task create' && item.subject && !item.subject.startsWith('HRB-') ? [item.subject] : []).sort();
-  const inShared = ['In shared', 'In shared, failed', 'In shared, refused'];
-  assert.deepEqual(await titles(guest, 'guest'), ['Asked by guest', ...inShared]);
-  assert.deepEqual(await titles(member2, 'member'), ['Asked by member2', 'Asked by member2, nowhere named', 'In closed', ...inShared]);
-  // Everyone but a guest sees every project of the workspace.
-  assert.deepEqual(await titles(member, 'member'), ['In closed', ...inShared]);
-  assert.deepEqual(await titles(owner, 'owner'), ['In closed', ...inShared]);
+  assert.deepEqual(await titles(guest, 'guest'), ['Asked by guest']);
+  assert.deepEqual(await titles(member2, 'member'), ['Asked by member2', 'Asked by member2, nowhere named']);
+  // Seeing the project is not enough for a request, and is needed all the same.
+  assert.deepEqual(await titles(member, 'member'), []);
+  assert.deepEqual(await titles(owner, 'owner'), ['In closed', 'In shared', 'In shared, failed', 'In shared, refused']);
 });
 
-test('a guest reads the title of a task an agent asks to make in a project they lead or share a room with', { skip }, async () => {
+test('nobody but the person who asked and owners reads the title of a task an agent asks to make, whoever leads the project or shares a room with it', { skip }, async () => {
   const { owner, member, member2, agentUser } = fx.people;
   const guests = { task: await fx.addPerson({ role: 'guest' }), room: await fx.addPerson({ role: 'guest' }), lead: await fx.addPerson({ role: 'guest' }), asker: await fx.addPerson({ role: 'guest' }) };
   // Everyone here is in `team`, where the agent was asked; the project is linked to `other`.
@@ -178,5 +177,5 @@ test('a guest reads the title of a task an agent asks to make in a project they 
   assert.deepEqual({
     task: await titles(guests.task, 'guest'), asker: await titles(guests.asker, 'guest'), room: await titles(guests.room, 'guest'),
     lead: await titles(guests.lead, 'guest'), member: await titles(member2, 'member'), owner: await titles(owner, 'owner'),
-  }, { task: [], asker: ['Guest asks in Pier'], room: both, lead: both, member: both, owner: both });
+  }, { task: [], asker: ['Guest asks in Pier'], room: [], lead: [], member: [], owner: both });
 });
