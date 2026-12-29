@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { ArrowRight, Play, Pause, FileText, Check, AlertTriangle, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '@/lib/api';
+import { sessionHeld } from '@/lib/session-writer';
 import { ChatLoadError } from './chat-load-error';
 
 type ClipSummary = {
@@ -54,6 +55,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   const [currentTime, setCurrentTime] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadingAudio = useRef<Promise<HTMLAudioElement | null> | null>(null);
+  const onPage = useRef(false);
   const progressInterval = useRef<ReturnType<typeof setInterval>>(undefined);
 
   // Status from metadata or fetched clip
@@ -101,6 +103,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   // auth-aware api helper, then play from a blob: URL. Once for each card:
   // Play and the position line both ask for it.
   const loadAudio = useCallback((): Promise<HTMLAudioElement | null> => {
+    const held = sessionHeld();
     const load = async () => {
       try {
         const res = await api.get(`/api/clips/${clipId}/audio`);
@@ -109,6 +112,8 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           return null;
         }
         const blob = await res.blob();
+        // The card may be gone by now, and with it the button that stops the sound; or somebody else is signed in.
+        if (!onPage.current || !held()) return null;
         const blobUrl = URL.createObjectURL(blob);
         const audio = new Audio(blobUrl);
         audioRef.current = audio;
@@ -149,28 +154,32 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
     return loadingAudio.current;
   }, [clipId]);
 
-  const togglePlay = useCallback(async () => {
+  /** Plays from `seconds`, or from where the message stands. */
+  const play = useCallback(async (seconds?: number) => {
     setPlayFailed(false);
     const audio = await loadAudio();
     if (!audio) return;
-
-    if (playing) {
-      audio.pause();
-      setPlaying(false);
-    } else {
-      try {
-        await audio.play();
-        setPlaying(true);
-      } catch (err) {
-        console.error('[clip-card] play failed', err);
-        setPlayFailed(true);
-      }
+    if (seconds !== undefined) audio.currentTime = seconds;
+    try {
+      await audio.play();
+      setPlaying(true);
+    } catch (err) {
+      console.error('[clip-card] play failed', err);
+      setPlayFailed(true);
     }
-  }, [loadAudio, playing]);
+  }, [loadAudio]);
+
+  const togglePlay = () => {
+    if (!playing) { void play(); return; }
+    audioRef.current?.pause();
+    setPlaying(false);
+  };
 
   // Free the blob URL when this card unmounts so we don't leak the audio buffer.
   useEffect(() => {
+    onPage.current = true;
     return () => {
+      onPage.current = false;
       if (audioRef.current?.src.startsWith('blob:')) {
         URL.revokeObjectURL(audioRef.current.src);
       }
@@ -377,12 +386,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
                     aria-label={`Play from ${formatTime(seg.start)}`}
                     className="deft-control deft-num min-w-9 flex-shrink-0 self-start rounded-[var(--radius-sm)] text-left text-[12px] leading-[18px] hover:underline"
                     style={{ color: 'var(--primary)' }}
-                    onClick={() => {
-                      if (audioRef.current) {
-                        audioRef.current.currentTime = seg.start;
-                        if (!playing) { audioRef.current.play(); setPlaying(true); }
-                      }
-                    }}
+                    onClick={() => { void play(seg.start); }}
                   >
                     {formatTime(seg.start)}
                   </button>

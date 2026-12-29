@@ -355,7 +355,7 @@ describe('search_decisions + search_knowledge migrate to retrieveContext', () =>
     const src = readFileSync(contextPath, 'utf8');
 
     const caseStart = src.indexOf("case 'search_knowledge':");
-    const caseEnd = src.indexOf("case 'add_knowledge':", caseStart);
+    const caseEnd = src.indexOf('\n    case ', caseStart + 1);
     const caseBlock = src.slice(caseStart, caseEnd);
 
     assert.ok(

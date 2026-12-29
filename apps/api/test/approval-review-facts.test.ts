@@ -226,8 +226,11 @@ test('a post goes to the room its executor posts to', () => {
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { space_id: 'asked' }, resolved_space_id: 'resolved' } })), { kind: 'space', id: 'resolved' });
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { space_id: 'asked' } } })), { kind: 'space', id: 'asked' });
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { thread_id: 'm1' }, resolved_space_id: 'r', parent_id: 'm1' } })), { kind: 'thread', message_id: 'm1', space_id: 'r' });
-  // The person an agent meant is only a claim about the room: whether it is their conversation is looked up.
-  assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { user_id: 'u' }, resolved_space_id: 'dm' } })), { kind: 'space', id: 'dm', person: 'u' });
+  // Until it is sent, a message to a person goes to the person. Afterwards whom the agent meant is only a claim about the room.
+  for (const named of [{ target: { user_id: 'u' } }, { user_id: 'u' }]) for (const executed_at of [null, new Date()]) {
+    assert.deepEqual(approvalTargetRef(row('send_message', { params: { ...named, resolved_space_id: 'dm' }, executed_at })), { kind: 'person', id: 'u' }, executed_at ? 'it failed' : 'it waits');
+  }
+  assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { user_id: 'u' }, resolved_space_id: 'dm' }, executed_at: new Date(), result: { space_id: 'then' } })), { kind: 'space', id: 'then', person: 'u' });
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { thread_id: 'm1' }, resolved_space_id: 'r' } })), { kind: 'space', id: 'r' }, 'without parent_id it is posted in the room');
   for (const target of [{ user_id: 'u' }, { thread_id: 'm1' }]) {
     assert.deepEqual(approvalTargetRef(row('send_message', { params: { target } })), { kind: 'unknown', of: 'space' }, 'no room: it cannot be sent');

@@ -44,6 +44,8 @@ after(async () => {
   if (seeded && client) {
     await client.query('DELETE FROM agent_actions WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM agent_employees WHERE org_id=$1', [orgId]);
+    await client.query('DELETE FROM tasks WHERE org_id=$1', [orgId]);
+    await client.query('DELETE FROM projects WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM messages WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM space_members WHERE space_id=ANY($1::text[])', [[privateRoom, archivedPublic]]);
     await client.query('DELETE FROM spaces WHERE org_id=$1', [orgId]);
@@ -67,6 +69,28 @@ test('heartbeat prompt names only messages the employee can read, and never copi
   assert.ok(member.prompt.includes(privateMessage), 'a member room is still listed by message id');
   assert.ok(!member.prompt.includes('CANARY-HEARTBEAT-PRIVATE'), 'the stored prompt carries no chat text');
   assert.ok(!member.prompt.includes(archivedMessage), 'archived public needs membership');
+});
+
+test('a check-in names only tasks of the projects the agent works in', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { buildHeartbeatPrompt } = await import('../src/lib/heartbeat-prompt.js');
+  const [atlas, borealis] = [randomUUID(), randomUUID()];
+  for (const [id, name, prefix] of [[atlas, 'Atlas', 'HBA'], [borealis, 'Borealis', 'HBB']]) {
+    await client!.query('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$3,$4)', [id, orgId, name, prefix]);
+    await client!.query("INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by,assignee_id) VALUES($1,$2,$3,1,$4,'todo',$5,$6),($7,$2,$3,2,$8,'todo',$6,NULL)",
+      [randomUUID(), orgId, id, `${name} given`, owner, shadow, randomUUID(), `${name} made`]);
+  }
+  const named = async (projects: string[] | null) => {
+    await client!.query('UPDATE agent_employees SET project_ids=$2 WHERE id=$1', [employeeId, projects]);
+    const { prompt, context } = await buildHeartbeatPrompt(employeeId);
+    const titles = [...context.open_tasks, ...context.tasks_created_24h].map((task) => task.title).sort();
+    assert.deepEqual(['Atlas given', 'Atlas made', 'Borealis given', 'Borealis made'].filter((title) => prompt.includes(title)), titles);
+    return titles;
+  };
+  assert.deepEqual(await named([atlas]), ['Atlas given', 'Atlas made']);
+  for (const every of [[], null]) assert.deepEqual(await named(every), ['Atlas given', 'Atlas made', 'Borealis given', 'Borealis made']);
+  await client!.query('UPDATE projects SET is_deleted=true WHERE id=$1', [borealis]);
+  assert.deepEqual(await named(null), ['Atlas given', 'Atlas made'], 'a deleted project');
 });
 
 test('older heartbeat ticks lose their copied chat text, even when the heartbeat is now off', async (t) => {

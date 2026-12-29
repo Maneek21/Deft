@@ -356,9 +356,9 @@ test('a waiting card says when a guest will read what it posts, in a room, a thr
   assert.equal('guests' in (await facts(posted)).target!, false, 'only while it waits');
 });
 
-test("a connected agent's task names its default project, and lands there after the default changes", skip, async () => {
+test("a connected agent's task names the project it is for, and lands there after the agent's list changes", skip, async () => {
   const title = `Order the badges ${s}`;
-  const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title },
+  const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title, project_name: 'website' },
     { org_id: orgId, employee_id: helper, employee_slug: `helper-${s}`, trust_level: 'conservative' });
   assert.equal(queued.isError ?? false, false, queued.content[0]?.text);
   const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
@@ -379,7 +379,7 @@ test('a task asked for through a general approval request is settled the same wa
   const setDefault = (first: string, second: string) => q('UPDATE agent_employees SET project_ids=ARRAY[$1,$2]::text[] WHERE id=$3', [first, second, helper]);
   await setDefault(project.first, project.second);
   const title = `Book the hall ${s}`;
-  const asked = await ask({ title });
+  const asked = await ask({ title, project_name: 'website' });
   assert.equal(asked.isError ?? false, false, asked.content[0]?.text);
   const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
   assert.equal(row.params.project_id, project.first);
@@ -393,20 +393,25 @@ test('a task asked for through a general approval request is settled the same wa
   assert.equal((await q(`SELECT 1 FROM agent_actions WHERE org_id=$1 AND params->>'title'='Nowhere'`, [orgId])).rowCount, 0);
 });
 
-test('a message is named by the room it is posted in, whomever the agent says it is for', skip, async () => {
+test('a waiting message is named by the person it goes to, a sent one by the room it is in', skip, async () => {
   const dm = randomUUID();
   await q(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'DM','dm',$3)`, [dm, orgId, asker]);
   for (const user of [asker, helperUser]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), dm, user]);
-  const send = async (params: Record<string, unknown>) => {
+  const send = async (params: Record<string, unknown>, sentTo?: string) => {
     const id = await action('send_message', { content: 'Hi', ...params }, { employee: helper, source: 'mcp', user: helperUser });
+    if (sentTo) await q("UPDATE agent_actions SET approval_status='approved', executed_at=now(), result=jsonb_build_object('space_id', $2::text) WHERE id=$1", [id, sentTo]);
     // As a real proposal of the agent's own gets: the admin is asked to decide it.
     await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)', [randomUUID(), orgId, id, admin]);
     return facts(id, admin);
   };
   assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: dm, parent_id: null })).target, { kind: 'person', id: asker, name: 'Asha' },
     'their own conversation, also for someone who cannot open it');
-  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: room.launch })).target, { kind: 'space', id: room.launch, name: 'beacon-2-launch' });
-  assert.deepEqual((await send({ target: { user_id: admin }, resolved_space_id: dm })).target, { kind: 'space', id: '', name: null }, 'a conversation with somebody else');
+  for (const named of [{ target: { user_id: asker } }, { user_id: asker }]) {
+    assert.deepEqual((await send({ ...named, resolved_space_id: room.launch })).target, { kind: 'person', id: asker, name: 'Asha' }, 'the conversation is looked up when it is sent');
+  }
+  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: dm }, dm)).target, { kind: 'person', id: asker, name: 'Asha' });
+  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: room.launch }, room.launch)).target, { kind: 'space', id: room.launch, name: 'beacon-2-launch' });
+  assert.deepEqual((await send({ target: { user_id: admin }, resolved_space_id: dm }, dm)).target, { kind: 'space', id: '', name: null }, 'a conversation with somebody else');
   const message = randomUUID();
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'When?')`, [message, orgId, room.launch, asker]);
   assert.deepEqual((await send({ target: { thread_id: message }, resolved_space_id: room.other })).target, { kind: 'space', id: room.other, name: 'beacon-old' });
@@ -523,7 +528,7 @@ test('what a connected agent did on its own from a message shows its receipt in 
   await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key)
     VALUES($1,$2,$3,'message.created','message',$4,$5,$6,$1)`, [delivery, orgId, helper, asked, room.launch, asker]);
   const handling = { ...ctx, channel_event_id: delivery };
-  const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, source_message_id: asked }, handling);
+  const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, project_id: project.first, source_message_id: asked }, handling);
   assert.equal(made.isError ?? false, false, made.content[0]?.text);
   const said = await sendMessage({ caller_employee_slug: ctx.employee_slug, target: { space_id: room.launch }, content: `Done ${s}`, source_message_id: asked } as never, handling);
   assert.equal(said.isError ?? false, false, said.content[0]?.text);

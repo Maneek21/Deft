@@ -76,6 +76,7 @@ import {
 import type { ToolContext, ToolResult } from './mcp-tools/types.js';
 import type { TrustLevel } from './agent-approval.js';
 import {
+  approvedMessageChat,
   executeTaskCreate,
   executeTaskUpdate,
   executeMessagePost,
@@ -1222,7 +1223,7 @@ async function dispatchAction(
         parent_id?: string | null;
       };
       const target = (p.target ?? {}) as Partial<{ space_id: string }>;
-      const spaceId =
+      let spaceId =
         p.resolved_space_id ??
         target.space_id;
       if (!spaceId) {
@@ -1233,6 +1234,11 @@ async function dispatchAction(
           }],
           isError: true,
         };
+      }
+      if (p.resolved_space_id) {
+        const chat = await approvedMessageChat(normalized.params, p.resolved_space_id, ctx);
+        if ('refusal' in chat) return { content: [{ type: 'text', text: chat.refusal }], isError: true };
+        spaceId = chat.spaceId;
       }
       return executeSendMessage(
         {

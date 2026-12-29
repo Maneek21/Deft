@@ -594,8 +594,8 @@ legacyTest('a connected tool is used through an agent it is given to, and by nob
   const calls = stubProvider(t);
   for (const person of [MEMBER, OWNER]) {
     const [read, unknown] = [await executeToolCall(MCP_READ, { id: 'c-1' }, ORG, person), await executeToolCall(MCP_READ.replace(SLUG, 'none'), { id: 'c-1' }, ORG, person)];
-    assert.deepEqual(read.result, { error: `MCP connection '${SLUG}' is unavailable` });
-    assert.deepEqual(unknown.result, { error: "MCP connection 'none' is unavailable" });
+    assert.deepEqual(read.result, { error: `MCP connection '${SLUG}' is unavailable`, code: 'MCP_TOOL_UNAVAILABLE' });
+    assert.deepEqual(unknown.result, { error: "MCP connection 'none' is unavailable", code: 'MCP_TOOL_UNAVAILABLE' });
     const write = await executeActionDirect(MCP_WRITE, { id: 'c-1' }, ORG, person, null, 'auto', { source: 'runner' });
     assert.equal(write.success, false, JSON.stringify(write));
   }

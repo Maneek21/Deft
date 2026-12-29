@@ -12,7 +12,7 @@ import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
-import { canTakeWorkSql, remainingWorkSlots, unansweredWorkSql } from './agent-daily-limit.js';
+import { answeredRequestSql, canTakeWorkSql, payloadHandedOutSql, remainingWorkSlots } from './agent-daily-limit.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
@@ -740,7 +740,7 @@ export async function updateAgentChannelCursor(params: {
 /** A waiting event must be available to the worker under the same rules as a claim. */
 export function claimableChannelEventSql(): SQL {
   return sql`(
-    ${unansweredWorkSql(sql`agent_channel_events`)}
+    NOT ${answeredRequestSql(sql`agent_channel_events`)}
     AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
     AND EXISTS (
       SELECT 1
@@ -851,7 +851,7 @@ export async function listPendingChannelEvents(params: {
        AND agent_ctx.org_id = agent_channel_events.org_id
       WHERE agent_channel_events.org_id = ${params.principal.org_id}
         AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
-        AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`)}
+        AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`, sql`NOT ${answeredRequestSql(sql`agent_channel_events`)}`)}
         ${stateFilter}
         ${slots ? kindFilter : sql`AND agent_channel_events.kind = 'certification.challenge'`}
         ${leaseFilter}
@@ -871,6 +871,7 @@ export async function listPendingChannelEvents(params: {
         claim_token = ${claimToken},
         claimed_at = now(),
         lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),
+        payload = ${payloadHandedOutSql(sql`event`)},
         updated_at = now()
     FROM claimable
     WHERE event.id = claimable.id

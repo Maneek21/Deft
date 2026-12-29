@@ -4,6 +4,7 @@ import { logId, logNumber } from '../../lib/log-metadata.js';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import {
+  agentActions,
   agentEmployees,
   tasks,
   projects,
@@ -13,10 +14,11 @@ import {
   orgMembers,
   taskComments,
 } from '@deft/db/schema';
-import { eq, and, lt, sql, gte, inArray, isNotNull, type SQL } from 'drizzle-orm';
+import { eq, and, lt, sql, gte, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
+import { triggerTaskSql } from '../../lib/agent-work-lease.js';
 import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -272,7 +274,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
             `${task.project_prefix}-${task.number}`,
           ),
         });
-        continue;
+        if (!await leftByAgent(subscribed.id, NUDGE_STALLED_KIND, task)) continue;
       }
       await processNudge({
         taskId: task.id,
@@ -332,7 +334,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
             `${task.project_prefix}-${task.number}`,
           ),
         });
-        continue;
+        if (!await leftByAgent(subscribed.id, NUDGE_OVERDUE_KIND, task)) continue;
       }
       await processNudge({
         taskId: task.id,
@@ -407,6 +409,17 @@ interface NudgeParams {
   taskIdentifier: string;
   message: string;
   since: Date;
+}
+
+/** Whether the agent took up nothing for a day of what it was asked about this task in the last week. Then nobody has heard of it, so the person is told as well. */
+async function leftByAgent(employeeId: string, triggerKind: string, task: { id: string; org_id: string }): Promise<boolean> {
+  const [row] = await db.select({ id: agentActions.id }).from(agentActions)
+    .where(and(eq(agentActions.org_id, task.org_id), eq(agentActions.agent_employee_id, employeeId), eq(agentActions.action, 'trigger_dispatch'),
+      isNull(agentActions.runtime_request_key), inArray(agentActions.approval_status, ['pending', 'expired']),
+      sql`${agentActions.params}->>'trigger_kind' = ${triggerKind}`, sql`${triggerTaskSql} = ${task.id}`,
+      sql`${agentActions.created_at} BETWEEN now() - interval '7 days' AND now() - interval '23 hours'`))
+    .limit(1);
+  return Boolean(row);
 }
 
 /** Whether this kind of nudge for the task went out since then, to `whom`. */

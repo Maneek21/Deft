@@ -484,6 +484,11 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   const post = await client.query('SELECT space_id FROM messages WHERE org_id = $1 AND content = $2', [orgId, `sibling post ${suffix}`]);
   assert.deepEqual(post.rows.map((r) => r.space_id), [openId]);
 
+  // A part of a space's name is not the space.
+  const part = { space_name: base.slice(0, -2), title: `partial knowledge ${suffix}`, content: 'k' };
+  const partial = await insertAction({ userId: otherMemberId, action: 'add_knowledge', params: part, status: 'pending', executed: false });
+  assert.equal((await executeAction(partial, 'add_knowledge', part, orgId, otherMemberId)).error, `Space "${part.space_name}" not found`);
+
   // A name only an inaccessible space carries reads as missing, without naming it.
   const hiddenOnly = await insertAction({ userId: otherMemberId, action: 'post_message', params: { space_name: `${base}-private`, content: 'x' }, status: 'pending', executed: false });
   const refused = await executeAction(hiddenOnly, 'post_message', { space_name: `${base}-private`, content: 'x' }, orgId, otherMemberId);

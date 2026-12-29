@@ -6,12 +6,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
 import { agentActions, agentEmployees, agentPlans, events, messages, nativeMentionDeliveries, notes, orgMembers, spaceMembers, tasks, users, wikiPages } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
-import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
+import { assertPlanStepsAllowedFor, createPlanRow, executePlan, PLAN_CONNECTED_STEP_NEEDS_AGENT_ERROR } from '../src/lib/agent-plans.js';
 import {
   ACTION_TOOLS, AGENT_TOOLS, CALENDAR_READ_TOOLS, GITHUB_TOOLS, MANAGER_TOOLS, SUPERINTENDENT_ACTION_TOOLS, SUPERINTENDENT_TOOLS,
 } from '../src/lib/agent-tools.js';
@@ -180,6 +180,98 @@ test('what both may see still comes through the agent', { skip }, async () => {
   // A person's own calendar is theirs to read; through an agent it shows what is on both.
   assert.match(JSON.stringify(await read('check_calendar', { date: today }, f.samId)), /dentist/);
   assert.doesNotMatch(JSON.stringify(await read('check_calendar', { date: today }, f.samId, f.employeeId)), /dentist/);
+  assert.match(JSON.stringify(await read('check_calendar', { date: today }, f.samId, f.employee2Id)), /dentist/, 'Defty has no calendar of its own');
+});
+
+test('a search of the Knowledge fills its list with pages that belong on it', { skip }, async () => {
+  const word = 'zqledger';
+  const page = (type: 'procedure' | 'fact', name: string, times: number) => ({ org_id: f.orgId, type, user_id: f.ownerId, title: `${word} ${name}`,
+    slug: `${name}-${f.orgId}`, content: `${word} `.repeat(times), scope: 'org' as const });
+  await db.insert(wikiPages).values([page('procedure', 'one', 9), page('procedure', 'two', 9), page('procedure', 'three', 9), page('fact', 'four', 1)]);
+  const found = async (params: object) => (await read('wiki_search', { query: word, ...params }, f.samId)).pages.map((hit: { slug: string }) => hit.slug);
+  assert.equal((await found({ limit: 2 })).length, 2, 'no more than were asked for');
+  assert.deepEqual(await found({ limit: 1, type: 'fact' }), [`four-${f.orgId}`]);
+});
+
+/** Runs a plan of Sam's and returns what is stored of it, with the reasons its live events gave. */
+async function runPlan(steps: Array<Record<string, unknown>>, options: { agent?: string; fail_fast?: boolean; running?: boolean } = {}) {
+  const { plan_id } = await createPlanRow({ org_id: f.orgId, user_id: f.samId, title: 'Look it up', agent_employee_id: options.agent, created_via: 'api', fail_fast: options.fail_fast, steps } as Parameters<typeof createPlanRow>[0]);
+  const [made] = await db.select().from(agentPlans).where(eq(agentPlans.id, plan_id));
+  await db.update(agentPlans).set(options.running ? { status: 'executing', steps: (made!.steps as object[]).map((step) => ({ ...step, status: 'running' })) } : { status: 'approved' }).where(eq(agentPlans.id, plan_id));
+  return { run: async () => {
+    const reasons: unknown[] = [];
+    await executePlan(plan_id, f.orgId, f.samId, (event) => { if (event.type === 'plan:pause') reasons.push((event.data as { reason: string }).reason); });
+    const [plan] = await db.select().from(agentPlans).where(eq(agentPlans.id, plan_id));
+    return { status: plan!.status, error: plan!.error, steps: plan!.steps as Array<{ status: string; error?: string }>, reasons };
+  } };
+}
+
+test('a lookup that was not allowed is a step that failed, and one that found nothing is not', { skip }, async () => {
+  const steps = [{ id: 'look', description: 'Look', tool: 'list_projects', params: {} }, { id: 'then', description: 'Then', tool: 'list_spaces', params: {} }];
+  await db.update(agentEmployees).set({ disabled_tools: ['list_projects'] }).where(eq(agentEmployees.id, f.employeeId));
+  try {
+    const stopped = await (await runPlan(steps, { agent: f.employeeId, fail_fast: true })).run();
+    assert.deepEqual([stopped.status, stopped.steps.map((step) => step.status)], ['failed', ['failed', 'skipped_due_to_failure']]);
+    assert.match(stopped.steps[0]!.error!, /disabled for this agent/);
+  } finally {
+    await db.update(agentEmployees).set({ disabled_tools: [] }).where(eq(agentEmployees.id, f.employeeId));
+  }
+  // The limit for the day, a tool of a connection the agent does not have, the workspace's memory, and what only an owner or admin is told.
+  const refused = async (tool: string, params: object, says: RegExp) => {
+    const plan = await (await runPlan([{ id: 'look', description: 'Look', tool, params }], { agent: f.employeeId, fail_fast: true })).run();
+    assert.deepEqual([tool, plan.status, plan.steps[0]!.status], [tool, 'failed', 'failed'], String(plan.error));
+    assert.match(plan.steps[0]!.error!, says);
+  };
+  await refused('mcp__none__get_contact', {}, /is unavailable/);
+  await refused('remember', { key: 'Plan', value: 'Ship on Friday', scope: 'org' }, /does not save team-wide memory/);
+  await refused('get_burnout_risks', {}, /Manager role required/);
+  await refused('prep_oneone', { person: 'Sam' }, /Manager role required/);
+  const [limit] = await db.select({ value: agentEmployees.max_daily_actions }).from(agentEmployees).where(eq(agentEmployees.id, f.employeeId));
+  await db.update(agentEmployees).set({ max_daily_actions: 0 }).where(eq(agentEmployees.id, f.employeeId));
+  try {
+    await refused('list_projects', {}, /Daily action limit reached/);
+  } finally {
+    await db.update(agentEmployees).set({ max_daily_actions: limit!.value }).where(eq(agentEmployees.id, f.employeeId));
+  }
+  const none = await (await runPlan([{ id: 'look', description: 'Look', tool: 'wiki_read', params: { slug: 'no-such-page' } }], { agent: f.employeeId, fail_fast: true })).run();
+  assert.deepEqual([none.status, none.steps[0]!.status], ['completed', 'completed']);
+});
+
+test('a plan whose agent is closed to its maker says so, and its step waits again', { skip }, async () => {
+  const plan = await runPlan([{ id: 'look', description: 'Look', tool: 'list_projects', params: {} }], { agent: f.employeeId, running: true });
+  const [before] = await db.select({ overrides: agentEmployees.heartbeat_overrides }).from(agentEmployees).where(eq(agentEmployees.id, f.employeeId));
+  await db.update(agentEmployees).set({ heartbeat_overrides: { access_policy: { preset: 'private' } }, created_by: f.ownerId }).where(eq(agentEmployees.id, f.employeeId));
+  try {
+    const stopped = await plan.run();
+    assert.deepEqual([stopped.status, stopped.reasons, stopped.steps[0]!.status], ['paused', ['agent_unavailable'], 'pending'], String(stopped.error));
+  } finally {
+    await db.update(agentEmployees).set({ heartbeat_overrides: before!.overrides }).where(eq(agentEmployees.id, f.employeeId));
+  }
+});
+
+test('a plan whose agent answers only its owner from now on is paused before the next step', { skip }, async () => {
+  const look = { description: 'Look', tool: 'list_projects', params: {} };
+  const plan = await runPlan([{ ...look, id: 'one' }, { ...look, id: 'two' }], { agent: f.employeeId });
+  const [before] = await db.select({ runtime: agentEmployees.runtime_kind, maker: agentEmployees.created_by }).from(agentEmployees).where(eq(agentEmployees.id, f.employeeId));
+  // The change comes with the first step's result, so that it is there when the second one starts.
+  const name = `one_step_done_${randomUUID().replaceAll('-', '')}`;
+  await db.execute(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    UPDATE agent_employees SET runtime_kind = 'claude_code', created_by = '${f.ownerId}' WHERE id = '${f.employeeId}'; RETURN NEW; END $$`));
+  await db.execute(sql.raw(`CREATE TRIGGER ${name} AFTER UPDATE ON agent_plans FOR EACH ROW WHEN (NEW.org_id = '${f.orgId}' AND NEW.current_step = 1) EXECUTE FUNCTION ${name}()`));
+  try {
+    const stopped = await plan.run();
+    assert.deepEqual([stopped.status, stopped.reasons, stopped.steps.map((step) => step.status)], ['paused', ['agent_unavailable'], ['completed', 'pending']], String(stopped.error));
+  } finally {
+    await db.execute(sql.raw(`DROP FUNCTION ${name}() CASCADE`));
+    await db.update(agentEmployees).set({ runtime_kind: before!.runtime, created_by: before!.maker }).where(eq(agentEmployees.id, f.employeeId));
+  }
+});
+
+test('a step with a connected tool is taken into a plan only with the agent whose tool it is', { skip }, async () => {
+  await assert.rejects(runPlan([{ id: 'look', description: 'Look', tool: 'mcp__crm__get_contact', params: {} }]), { message: PLAN_CONNECTED_STEP_NEEDS_AGENT_ERROR });
+  await assert.rejects(assertPlanStepsAllowedFor(f.orgId, f.samId, [{ id: 'look', tool: 'mcp__crm__get_contact' }], f.employee2Id), { message: PLAN_CONNECTED_STEP_NEEDS_AGENT_ERROR }, 'the row of Defty itself');
+  // One that was done already does not keep an older plan from going on.
+  await assertPlanStepsAllowedFor(f.orgId, f.samId, [{ id: 'look', tool: 'mcp__crm__get_contact', status: 'completed' }, { id: 'then', tool: 'list_spaces', status: 'pending' }], null);
 });
 
 test('the step of a plan shows its maker no more than they may see', { skip }, async () => {
@@ -206,7 +298,8 @@ test("an agent's own mentions are offered to nobody else and refused for everybo
   }
 });
 
-test('pull requests are shown to members, not to a guest', { skip }, async () => {
-  assert.match(JSON.stringify(await read('check_github_prs', {}, f.samId)), /pull request/);
+test('pull requests are shown to the person who connected them, and never to a guest', { skip }, async () => {
+  assert.match(JSON.stringify(await read('check_github_prs', {}, f.ownerId)), /pull request/);
+  assert.deepEqual(await read('check_github_prs', {}, f.samId), []);
   assert.equal((await read('check_github_prs', {}, guestId)).code, 'NOT_AVAILABLE_TO_GUESTS');
 });

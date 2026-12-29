@@ -1,5 +1,6 @@
 // Browser helpers for exporting documents as Markdown, Word (.docx), or PDF via window.print().
 import { api } from './api';
+import { sessionHeld } from './session-writer';
 
 export type DocumentExportFormat = 'markdown' | 'docx';
 
@@ -51,6 +52,7 @@ export async function downloadDocumentExport(
   title: string,
   format: DocumentExportFormat,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  const held = sessionHeld();
   try {
     const res = await api.fetch(`/api/documents/${encodeURIComponent(documentId)}/export?format=${format}`);
     if (!res.ok) {
@@ -60,7 +62,8 @@ export async function downloadDocumentExport(
     }
     const blob = await res.blob();
     const filename = parseExportFilename(res.headers.get('Content-Disposition'), title, format);
-    saveBlob(blob, filename);
+    // Not for the next person who signs in here.
+    if (held()) saveBlob(blob, filename);
     return { ok: true };
   } catch {
     return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   agentEmployees, messages, orgMembers, projects, spaceMembers, spaces, tasks, users,
   wikiCitations, wikiLinks, wikiPages,
+  wikiPageScopeEnum, wikiPageTypeEnum,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { currentSpaceMemberCondition, visibleWikiPageCondition, wikiCitationSinceReadersSql } from './wiki-visibility.js';
@@ -156,6 +157,15 @@ export async function readNativeWiki(reader: NativeWikiReader, slug: string) {
       candidates.filter((_, index) => checks[index])) };
 }
 
+/** What is wrong with the `type` or `scope` of a search, for the agent that asked; an unknown one would read as "no pages". */
+export function wrongPageFilter(input: { type?: unknown; scope?: unknown }): string | null {
+  for (const [name, values] of [['type', wikiPageTypeEnum.enumValues], ['scope', wikiPageScopeEnum.enumValues]] as const) {
+    const given = input[name];
+    if (given && !(values as readonly unknown[]).includes(given)) return `There is no page ${name} like that. Use one of these, or leave it out: ${values.join(', ')}`;
+  }
+  return null;
+}
+
 export async function searchNativeWiki(reader: NativeWikiReader, input: {
   query?: unknown; type?: unknown; scope?: unknown; limit?: unknown;
 }, timing?: { afterCandidates?: () => Promise<void>; afterEnrichment?: () => Promise<void> },
@@ -163,9 +173,16 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
   if (typeof input.query !== 'string' || input.query.trim().length < 2) return [];
   const limit = typeof input.limit === 'number' && Number.isInteger(input.limit)
     ? Math.max(1, Math.min(input.limit, 10)) : 5;
+  const asked = {
+    ...(typeof input.type === 'string' && input.type ? { type: input.type as typeof wikiPages.$inferSelect.type } : {}),
+    ...(typeof input.scope === 'string' && input.scope ? { scope: input.scope as typeof wikiPages.$inferSelect.scope } : {}),
+  };
   const hits = await retrieveContext({ query: input.query, org_id: reader.orgId,
     user_id: reader.subjectUserId, conversation_id: reader.conversationId,
-    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'], limit,
+    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'],
+    pages: asked,
+    // Some of these are left out below, because not everybody here may read them.
+    limit: limit * 5,
     embedding: embeddingFor({ query: input.query, org_id: reader.orgId, types: ['wiki', 'decisions'] }) });
   const ids = hits.map((hit) => hit.source_id);
   if (ids.length === 0) return [];
@@ -178,10 +195,10 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
     confidence: wikiWeightSql, tags: wikiPages.tags, updated_at: wikiPages.updated_at,
   }).from(wikiPages).where(and(eq(wikiPages.org_id, reader.orgId),
     eq(wikiPages.is_deleted, false), inArray(wikiPages.id, ids), visiblePage(reader),
-    ...(typeof input.type === 'string' ? [eq(wikiPages.type, input.type as typeof wikiPages.$inferSelect.type)] : []),
-    ...(typeof input.scope === 'string' ? [eq(wikiPages.scope, input.scope as typeof wikiPages.$inferSelect.scope)] : [])));
+    ...(asked.type ? [eq(wikiPages.type, asked.type)] : []),
+    ...(asked.scope ? [eq(wikiPages.scope, asked.scope)] : [])));
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const ordered = ids.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row));
+  const ordered = ids.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row)).slice(0, limit);
   const enriched = await Promise.all(ordered.map(async ({ tags, ...page }) => ({
     ...page, ...decisionState({ type: page.type, tags }), linked_pages: (await linkedPages(reader, page.id, 'out', 5))
       .map(({ slug, title }) => ({ slug, title })),

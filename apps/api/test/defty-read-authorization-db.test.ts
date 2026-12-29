@@ -447,7 +447,7 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
 
     // Nor without an agent the connection is given to: like one that does not exist.
     const alone = await executeToolCall(mcpToolName, {}, orgA, alice);
-    assert.deepEqual(alone.result, { error: `MCP connection '${mcpSlug}' is unavailable` });
+    assert.deepEqual(alone.result, { error: `MCP connection '${mcpSlug}' is unavailable`, code: 'MCP_TOOL_UNAVAILABLE' });
     assert.equal(invoke.mock.callCount(), 0);
 
     // Positive control: a live auto read is invoked once.
