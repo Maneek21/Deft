@@ -231,7 +231,7 @@ export function nameTheProject(possible: TaskProject[]): string {
 export const NAME_OF_ANOTHER_TOO = 'No task was made: more than one project has this name, and the one that is meant may be one you cannot work in. '
   + 'Do not take yours: ask which one is meant. If it is yours, send its project_id. If it is not, say that you cannot add tasks there.';
 
-const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
+export const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
 
 export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
   rows: T[],

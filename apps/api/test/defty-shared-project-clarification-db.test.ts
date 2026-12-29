@@ -349,6 +349,36 @@ test('ambiguous partial project name in a shared room names only projects everyo
   });
 });
 
+test('a project name that does not match gets one answer in a shared room', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    // The whole answer that is posted in the room, for a task whose project the model wrote like this.
+    const answerTo = async (name: string) => {
+      const messageId = randomUUID(), content = '@Defty create a task to check the page titles';
+      await f.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [messageId, f.orgId, f.sharedRoomId, f.memberId, content]);
+      await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId: f.orgId, spaceId: f.sharedRoomId, messageId, userId: f.memberId, content } }, {
+        io: null,
+        compileDraft: async () => null,
+        runQuery: async () => ({ text: 'I can create that task for you.', pendingActions: [{ action: 'create_task', params: { title: 'Check the page titles', project_name: name } }],
+          executedActions: [], citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false } as any),
+      });
+      const [reply] = (await f.client.query('SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1', [f.orgId, f.sharedRoomId, f.deftyUserId])).rows;
+      const cards = (await f.client.query("SELECT params->>'project_name' AS name FROM agent_actions WHERE org_id = $1", [f.orgId])).rows.map((row) => row.name);
+      await f.client.query('DELETE FROM agent_actions WHERE org_id = $1', [f.orgId]);
+      return { reply: String(reply?.content), cards };
+    };
+    // One that everybody there can open, so the workspace is never without a project.
+    await f.addProject('Garden house', 'GAR', { linkedSpaceId: f.guestRoomId });
+    const nobody = await answerTo('Cedar Nin');
+    assert.match(nobody.reply, /could not confidently match the target project/);
+    assert.deepEqual(nobody.cards, []);
+    // Nearly the name of one, and the beginning of two.
+    for (const [name, prefix] of [['Falcon Nine', 'FAL'], ['Birch Website', 'BIW'], ['Birch Shop', 'BIS']] as const) await f.addProject(name, prefix);
+    for (const said of ['Falcon Nin', 'Birch']) assert.deepEqual(await answerTo(said), nobody, said);
+    await f.client.query('UPDATE projects SET is_deleted = true WHERE org_id = $1 AND prefix <> $2', [f.orgId, 'GAR']);
+    for (const said of ['Falcon Nin', 'Birch']) assert.deepEqual(await answerTo(said), nobody, said);
+  });
+});
+
 test('mixed-script hidden project cannot be exposed by an ASCII-only prefix in a shared room', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
     const asciiPrefix = `Project${f.runTag}`;
