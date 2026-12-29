@@ -1018,6 +1018,8 @@ export async function claimModuleBulkCreateAgentAction(params: {
       inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
       idempotencyMatch,
     )).orderBy(desc(agentActions.created_at)))
+      // A batch of a personal connection is found by its own digest only, never by a key that Defty happens to share.
+      .filter((row) => principal || !hasHumanMcpBulkProvenance(row))
       // A proposal that ended is only known to a call from the same place: the same step of a plan, or no plan.
       .filter((row) => row.approval_status === 'pending' || row.approval_status === 'approved'
         || (row.plan_id === (params.values.plan_id ?? null) && row.plan_step_id === (params.values.plan_step_id ?? null)));

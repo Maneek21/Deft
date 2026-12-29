@@ -510,6 +510,32 @@ test('a card whose rows and key are gone already is still known by its key when 
   }
 });
 
+test('the same key at Defty and at two connections of one person: none meets the card of another', options, async () => {
+  const [, defty, one] = await batchCallers();
+  const two = (await batchCallers())[2]!;
+  // First with the same content, then each with its own.
+  for (const same of [true, false]) {
+    const batch = batchOf('Cy');
+    // Defty asks last, while both connections wait under the key.
+    const asked = [one!, two, defty!].map(([, ask], index) => {
+      const args = same ? batch : { ...batch, rows: [{ data: { name: `Cy ${index}` } }] };
+      return () => ask(args);
+    });
+    const cards: Array<string | null> = [];
+    for (const ask of asked) cards.push((await ask()).card);
+    assert.ok(cards.every(Boolean) && new Set(cards).size === 3, `${same ? 'same' : 'other'} content: ${JSON.stringify(cards)}`);
+    for (const [index, ask] of asked.entries()) assert.equal((await ask()).card, cards[index], 'each hears of its own card');
+    // One ends; the others still wait.
+    await onTheWeb(cards[0]!, 'reject');
+    assert.match((await asked[0]!()).said, REJECTED);
+    assert.deepEqual([(await asked[1]!()).card, (await asked[2]!()).card], [cards[1], cards[2]]);
+    await onTheWeb(cards[2]!, 'reject');
+    assert.match((await asked[2]!()).said, REJECTED);
+    assert.equal((await asked[1]!()).card, cards[1]);
+    await onTheWeb(cards[1]!, 'reject');
+  }
+});
+
 test('a link to a task that was rejected on the web or expired is known by its key', options, async () => {
   const scopes = { scopes: ['read:modules', 'write:modules', 'write:tasks'] };
   const tool = 'module_record_task_link';
