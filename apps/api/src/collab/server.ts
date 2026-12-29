@@ -389,6 +389,8 @@ type StoreMode = 'auto' | 'flush' | 'state' | 'final';
 
 /** Thrown from beforeUnloadDocument to keep a document loaded. No message, so Hocuspocus logs nothing. */
 const KEEP_LOADED = Object.freeze({ keep: true });
+/** How soon a document that should have gone tries again. */
+const UNLOAD_AGAIN_MS = 1000;
 /** Thrown from onLoadDocument when the document can't be loaded. No message, so Hocuspocus logs nothing. */
 const LOAD_REFUSED = Object.freeze({ reason: 'busy' });
 
@@ -734,13 +736,13 @@ function createCollabServer(): CollabServer {
     scheduleUnload(slot);
   }
 
-  function scheduleUnload(slot: DocSlot): void {
+  function scheduleUnload(slot: DocSlot, notBeforeMs = 0): void {
     if (slot.unloadTimer || destroying) return;
     slot.emptySince ??= Date.now();
     slot.unloadTimer = setTimeout(() => {
       slot.unloadTimer = null;
       void tryUnload(slot);
-    }, Math.max(0, slot.emptySince + COLLAB_LIMITS.unloadAfterMs - Date.now()));
+    }, Math.max(notBeforeMs, slot.emptySince + COLLAB_LIMITS.unloadAfterMs - Date.now()));
     slot.unloadTimer.unref();
   }
 
@@ -766,6 +768,9 @@ function createCollabServer(): CollabServer {
     } catch {
       console.error('[collab] unloading a document failed');
     }
+    // Still here, and nobody has it open: a store was running, or a timer came a millisecond before its time. As long as
+    // that is so a timer runs; after a store that failed it leaves the first tries to the retry.
+    if (slot.loaded && slot.connections === 0 && slot.writers === 0) scheduleUnload(slot, slot.retryTimer ? COLLAB_LIMITS.unloadAfterMs : UNLOAD_AGAIN_MS);
   }
 
   const emptyLongEnough = (slot: DocSlot) => slot.connections === 0 && slot.writers === 0 && slot.emptySince !== null

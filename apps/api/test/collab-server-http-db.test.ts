@@ -1058,6 +1058,105 @@ test('a failed store retries and the document stays loaded', { skip: !url && SKI
   await pollUntil(() => !collabStateForTest().loadedDocumentIds.includes(doc), 'it unloads after the successful store', 5_000);
 });
 
+const isLoaded = (documentId: string) => collabStateForTest().loadedDocumentIds.includes(documentId);
+const nobodyHas = (documentId: string) => getCollabServer().connectedUserIds(documentId).length === 0;
+const bothOpen = async (t: { after(fn: () => void): void }, documentId: string) =>
+  [await open(t, documentId, fx!.people.member), await open(t, documentId, fx!.people.member2)];
+/** Each types, and the server has it. */
+async function typeAll(people: CollabTestClient[]): Promise<void> {
+  for (const [at, one] of people.entries()) one.typeText(`Words of person ${at + 1}`);
+  await pollUntil(() => people.every((one) => !one.provider.hasUnsyncedChanges), 'the server has the words');
+}
+const hasAllWords = (text: string) => ['Words of person 1', 'Words of person 2'].every((words) => text.includes(words));
+
+test('two people type and close at the same moment: the document goes, and every word is there when it opens again', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Both leave' });
+  const people = await bothOpen(t, doc);
+  await typeAll(people);
+  for (const one of people) one.destroy();
+  await pollUntil(() => !isLoaded(doc), 'it goes', 5_000);
+  assert.ok(hasAllWords((await stored(doc)).content_text));
+  assert.ok(hasAllWords((await open(t, doc, fx!.people.owner)).text()));
+});
+
+test('while the database takes long a document stays, with every word; it goes once they are stored', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Slow database' });
+  const people = await bothOpen(t, doc);
+  const row = await holdRow(doc);
+  t.after(row.release);
+  await typeAll(people);
+  for (const one of people) one.destroy();
+  await delay(1500);
+  assert.ok(isLoaded(doc), 'long after its time');
+  assert.ok(!hasAllWords(storedStateText(await stored(doc))), 'nothing is stored yet');
+  const reader = await open(t, doc, fx!.people.owner);
+  assert.ok(hasAllWords(reader.text()));
+  reader.destroy();
+  await row.release();
+  await pollUntil(() => !isLoaded(doc), 'it goes', 5_000);
+  assert.ok(hasAllWords(storedStateText(await stored(doc))));
+});
+
+test('a document goes too where its timer comes a moment before its time', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Early timer' });
+  const people = await bothOpen(t, doc);
+  await typeAll(people);
+  await pollUntil(async () => hasAllWords(storedStateText(await stored(doc))), 'their words are stored', 10_000);
+  const now = Date.now;
+  let behind = 0;
+  t.mock.method(Date, 'now', () => now.call(Date) - behind);
+  for (const one of people) one.destroy();
+  await pollUntil(() => nobodyHas(doc), 'both have left');
+  behind = 150;
+  await delay(500);
+  assert.ok(isLoaded(doc), 'by the clock it was not time yet');
+  behind = 0;
+  await pollUntil(() => !isLoaded(doc), 'it goes', 5_000);
+  assert.ok(hasAllWords((await stored(doc)).content_text));
+});
+
+test('a document goes too where the second try stores it a moment before its time', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Second try' });
+  const people = await bothOpen(t, doc);
+  const drop = await failWrites(doc);
+  t.after(drop);
+  const failures = collabStateForTest().storeFailures;
+  await typeAll(people);
+  await pollUntil(() => collabStateForTest().storeFailures > failures, 'a store failed', 10_000);
+  // The clock stands still from the moment they leave.
+  const now = Date.now;
+  let standsAt: number | null = null;
+  t.mock.method(Date, 'now', () => standsAt ?? now.call(Date));
+  for (const one of people) one.destroy();
+  await pollUntil(() => nobodyHas(doc), 'both have left');
+  standsAt = now.call(Date);
+  await drop();
+  await pollUntil(async () => hasAllWords(storedStateText(await stored(doc))), 'the second try stores their words', 10_000);
+  await delay(300);
+  assert.ok(isLoaded(doc), 'by the clock it was not time yet');
+  standsAt = null;
+  await pollUntil(() => !isLoaded(doc), 'it goes', 5_000);
+});
+
+test('a document goes too where it is just being stored when its timer comes', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Stored at its time' });
+  collabTestSeams.derivedEveryMs = 6_000;
+  t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+  const editor = await open(t, doc, fx!.people.member);
+  editor.typeText('First');
+  await pollUntil(async () => (await stored(doc)).content_text.includes('First'), 'the first words are derived', 10_000);
+  editor.typeText('Second');
+  await pollUntil(async () => storedStateText(await stored(doc)).includes('Second'), 'the second are stored', 10_000);
+  const row = await holdRow(doc);
+  t.after(row.release);
+  await pollUntil(row.waiterBlocked, 'and are being derived', 10_000);
+  editor.destroy();
+  await delay(500);
+  assert.ok(isLoaded(doc));
+  await row.release();
+  await pollUntil(() => !isLoaded(doc), 'it goes', 5_000);
+});
+
 // ---------------------------------------------------------------------------
 // Fix round 1
 
