@@ -76,9 +76,13 @@ async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<
     // Most reads find no such item, and the access rule below takes long to plan: it is asked only when there is one.
     const waiting = await db.execute(sql`SELECT 1 ${readMentions} LIMIT 1`);
     if (waiting.rows.length === 0) return { picked: 0, changed: 0 };
-    const result = await db.execute(sql`SELECT ai.id ${readMentions}
-        AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
-      ORDER BY ai.last_event_at DESC
+    // It is asked of the items found, one by one, and never joined to them: it runs once per item, whatever PostgreSQL's
+    // table statistics say, also for a person they do not know yet.
+    const result = await db.execute(sql`WITH waiting AS MATERIALIZED (
+        SELECT ai.id, ai.source_id, ai.org_id, ai.last_event_at ${readMentions})
+      SELECT waiting.id FROM waiting
+      WHERE ${nativeDeliveryAccessSql(userId, sql`waiting.source_id`, sql`waiting.org_id`, { planOnce: true })}
+      ORDER BY waiting.last_event_at DESC
       LIMIT ${PAGE}`);
     const ids = (result.rows ?? []).map(row => String(row.id));
     let changed = 0;

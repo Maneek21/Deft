@@ -259,6 +259,43 @@ test('Hermes queues one replay-safe full-review preview and project-scoped emplo
     force: true,
   });
   assert.match(restricted?.clarification ?? '', /cannot create projects outside its boundary/);
+
+  // A project that it does not work in is told like one that nobody has: open, archived, or one of two of a name.
+  const read = async (text: string, prefix: string, projectIds: string[]) => {
+    await withClient(async (client) => {
+      await client.query('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, `Project,Project Prefix,Task\n${text},${prefix},Audit launch plan`]);
+      await client.query('UPDATE agent_employees SET project_ids = $2::text[] WHERE id = $1', [employeeId, projectIds]);
+    });
+    return compileMessageWorkspacePlanImport({ orgId, actorUserId: agentUserId, messageId, attachmentId: fileId,
+      promptContent: 'Import this project and task plan', employeeId, force: true });
+  };
+  const told = async (name: string, prefix: string, projectIds: string[]) => {
+    const draft = await read(name, prefix, projectIds);
+    return [draft?.actions.length, draft?.clarification?.replaceAll(name, 'NAME')];
+  };
+  const file = (await withClient((client) => client.query<{ content: string }>('SELECT content FROM attachment_derivatives WHERE file_id = $1', [fileId]))).rows[0]!.content;
+  const twins: string[] = [];
+  try {
+    const nobody = await told('Nobody Has This', '', [randomUUID()]);
+    assert.match(String(nobody[1]), /cannot create projects outside its boundary/);
+    assert.deepEqual(await told('Existing Plan', '', [randomUUID()]), nobody);
+    assert.deepEqual(await told('Existing Plan', 'EX', [randomUUID()]), nobody);
+    await withClient((client) => client.query('UPDATE projects SET is_archived = true WHERE id = $1', [existingProjectId]));
+    assert.deepEqual(await told('Existing Plan', '', [randomUUID()]), nobody);
+    await withClient((client) => client.query('UPDATE projects SET is_archived = false WHERE id = $1', [existingProjectId]));
+    twins.push((await withClient((client) => client.query<{ id: string }>(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+      VALUES (gen_random_uuid()::text, $1, 'Existing plan', 'TWO', $2, 0) RETURNING id`, [orgId, humanUserId]))).rows[0]!.id);
+    assert.deepEqual(await told('Existing Plan', '', [randomUUID()]), nobody);
+    // With one of the two it is asked which one is meant, and its prefix answers that.
+    assert.match((await read('Existing Plan', '', [existingProjectId]))?.clarification ?? '', /ambiguous; use one active exact name and prefix/);
+    assert.equal((await read('Existing Plan', 'EX', [existingProjectId]))?.actions.length, 1);
+  } finally {
+    await withClient(async (client) => {
+      await client.query('UPDATE projects SET is_archived = false WHERE id = $1', [existingProjectId]);
+      await client.query('DELETE FROM projects WHERE id = ANY($1)', [twins]);
+      await client.query('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, file]);
+    });
+  }
   await withClient((client) => client.query(
     `UPDATE agent_employees SET project_ids = ARRAY[]::text[] WHERE id = $1`,
     [employeeId],

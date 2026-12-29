@@ -5,7 +5,7 @@ import { BLOCK_ID_COMMENT, ensureBlockIds } from './blocks';
 import { embedsAsLinks, emptyDocument, plainJson } from './convert';
 import { claimsEmbed, embedFromRef, embedPlainLink } from './embeds';
 import { HEADING_LEVELS, documentSchemaExtensions, getDocumentSchema } from './extensions';
-import { htmlToJson, jsonToHtml, parseHtmlInWindowForImport, withLockedHtmlWindow } from './html';
+import { htmlToJson, inOneWindow, jsonToHtml, parseHtmlInWindowForImport, withLockedHtmlWindow } from './html';
 import type { Window as HappyWindow } from 'happy-dom';
 import { Callout } from './nodes/callout';
 import { DocumentImage } from './nodes/document-image';
@@ -13,6 +13,7 @@ import { NativeMention, isNativeMention, nativeMentionText } from './nodes/nativ
 import { TableOfContents } from './nodes/table-of-contents';
 import { TaskView } from './nodes/task-view';
 import { Toggle } from './nodes/toggle';
+import { plainBlock } from './plain-values';
 
 /**
  * How Markdown maps to the document schema. TipTap's MarkdownManager does
@@ -164,6 +165,30 @@ function embedInParagraph(node: JSONContent): JSONContent {
   return { ...node, content: node.content.map(embedInParagraph) };
 }
 
+/** Far more than a document has. Markdown writes the signs of every level before each line in it, so its length grows with both. */
+const MAX_LEVELS = 100;
+const isDeeperThan = (node: JSONContent, levels: number): boolean =>
+  (node.content ?? []).some((child) => levels === 0 || isDeeperThan(child, levels - 1));
+
+/**
+ * What the runs of blanks and line breaks in a document may add up to:
+ * TipTap's writer goes through each more than once. Far more than a text has.
+ */
+const MAX_OF_LONG_RUNS = 500_000_000;
+function longRunsIn(node: JSONContent): number {
+  const words = node.content?.map((one) => one.text ?? '').join('') ?? '';
+  const own = words.match(/\s{50,}/g)?.reduce((sum, run) => sum + run.length ** 2, 0) ?? 0;
+  return (node.content ?? []).reduce((sum, one) => sum + longRunsIn(one), own);
+}
+
+function withoutOuterLineBreaks(text: string): string {
+  let from = 0;
+  let to = text.length;
+  while (text[from] === '\n') from += 1;
+  while (to > from && text[to - 1] === '\n') to -= 1;
+  return text.slice(from, to);
+}
+
 /**
  * The document as Markdown, top-level blocks separated by a blank line.
  * With `blockIds`, it runs `ensureBlockIds` on a copy first, so every
@@ -175,12 +200,17 @@ export function jsonToMarkdown(json: JSONContent, opts: { blockIds?: boolean } =
   const markdown = markdownManager();
   const source = opts.blockIds ? ensureBlockIds(json) : json;
   const parts: string[] = [];
-  for (const node of source.content ?? []) {
-    const body = markdown.serialize({ type: 'doc', content: [embedInParagraph(node)] }).replace(/^\n+|\n+$/g, '');
-    const id: unknown = node.attrs?.id;
-    if (opts.blockIds && typeof id === 'string') parts.push(`<!-- block:${id} -->\n${body || emptyBlockMarkdown(node)}`);
-    else if (body) parts.push(body);
-  }
+  if (isDeeperThan(source, MAX_LEVELS)) throw new RangeError('This document has too many levels to be written as Markdown');
+  if (longRunsIn(source) > MAX_OF_LONG_RUNS) throw new RangeError('This document has too many blanks in a row to be written as Markdown');
+  inOneWindow(() => {
+    for (const stored of source.content ?? []) {
+      const node = plainBlock(stored);
+      const body = withoutOuterLineBreaks(markdown.serialize({ type: 'doc', content: [embedInParagraph(node)] }));
+      const id: unknown = node.attrs?.id;
+      if (opts.blockIds && typeof id === 'string') parts.push(`<!-- block:${id} -->\n${body || emptyBlockMarkdown(node)}`);
+      else if (body) parts.push(body);
+    }
+  });
   return parts.join('\n\n');
 }
 
@@ -271,7 +301,7 @@ function liftBlocksOutOfTextblocks(nodes: JSONContent[]): JSONContent[] {
  * null id (run `ensureBlockIds` to fill them).
  */
 export function markdownToJson(markdown: string): JSONContent {
-  const parsed = markdownManager().parse(markdown);
+  const parsed = inOneWindow(() => markdownManager().parse(markdown));
   const content = liftBlocksOutOfTextblocks(cleanParsed(applyBlockIds(parsed.content ?? [])));
   if (!content.length) return emptyDocument();
   return embedsAsLinks(plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content }))));

@@ -72,13 +72,29 @@ export function openLockedHtmlWindow(): { window: Window; close: () => void } {
   };
 }
 
-function withWindow<T>(use: (window: Window) => T): T {
-  const { window, close } = openLockedHtmlWindow();
+type SharedWindow = { opened: ReturnType<typeof openLockedHtmlWindow> | null };
+/** The window that the calls inside one `inOneWindow` have together. */
+let shared: SharedWindow | null = null;
+
+/**
+ * Runs `work` with one window for every piece of HTML it reads or writes,
+ * opened when the first one needs it: a window is freed only once the call
+ * that runs is over.
+ */
+export function inOneWindow<T>(work: () => T): T {
+  if (shared) return work();
+  const own: SharedWindow = { opened: null };
+  shared = own;
   try {
-    return use(window);
+    return work();
   } finally {
-    close();
+    shared = null;
+    own.opened?.close();
   }
+}
+
+function withWindow<T>(use: (window: Window) => T): T {
+  return inOneWindow(() => use((shared!.opened ??= openLockedHtmlWindow()).window));
 }
 
 /**

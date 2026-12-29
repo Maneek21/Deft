@@ -35,6 +35,9 @@ export function NativeReferenceLabel({ item, onOpen, onRequest, children }: {
   </span>;
 }
 
+/** In place of what this person may not open, or what names nothing. */
+export const UnavailableReference = () => <span className={css} style={style}>Unavailable reference</span>;
+
 export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id: string }) {
   const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
   const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
@@ -44,7 +47,7 @@ export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id:
   useEffect(() => watchNativeReference(ref, setResolved), [ref]);
   const item = resolved?.key === key ? resolved.item : null;
   if (!item) return <span className={css} style={style}>@…</span>;
-  if (item.state !== 'available') return <span className={css} style={style}>Unavailable reference</span>;
+  if (item.state !== 'available') return <UnavailableReference />;
   const href = nativeChipHref(kind, id, item);
   if (kind === 'document' && href) return <Link className={`${css} gap-1`} style={style} href={href}>
     <FileText size={13} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />{item.label}</Link>;

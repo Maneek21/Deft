@@ -12,7 +12,9 @@
 // JSON node, and a Y.XmlText is zero or more consecutive JSON text nodes
 // (formatted runs, which ProseMirror may also join across neighbouring
 // Y.XmlTexts). So the non-text JSON nodes and the Y.XmlElements of one
-// parent correspond in order.
+// parent correspond in order. A table may be read with its cells in other rows
+// (@deft/doc-schema's plain-values.ts), so the blocks in one are paired
+// whatever row they are in: they are the same ones, in the same order.
 import * as Y from 'yjs';
 import { BLOCK_ID_TYPES, DOCUMENT_FRAGMENT, getDocumentSchema } from '@deft/doc-schema';
 import type { JSONContent } from './persistence.js';
@@ -28,11 +30,17 @@ function elementsOf(parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] {
   return parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
 }
 
+const blocksIn = (parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] =>
+  elementsOf(parent).flatMap((element) => [...(blockIdTypes.has(element.nodeName) ? [element] : []), ...blocksIn(element)]);
+const blockNodesIn = (parent: JSONContent): JSONContent[] =>
+  (parent.content ?? []).flatMap((node) => [...(blockIdTypes.has(node.type ?? '') ? [node] : []), ...blockNodesIn(node)]);
+
 /**
  * Sets the ids `withIds` (ensureBlockIds of `json`, the JSON read from
  * `doc`) gave blocks whose id changed, on their Y.XmlElements, in one
- * transaction with `origin`. Returns how many it set. Where the trees don't
- * line up (they always should), that subtree is left alone.
+ * transaction with `origin`. Returns how many it set. Where neither the trees
+ * nor the blocks in them line up (they always should), that subtree is left
+ * alone.
  */
 export function writeBackBlockIds(doc: Y.Doc, json: JSONContent, withIds: JSONContent, origin: unknown): number {
   const changes: Array<[Y.XmlElement, string]> = [];
@@ -40,7 +48,16 @@ export function writeBackBlockIds(doc: Y.Doc, json: JSONContent, withIds: JSONCo
     const elements = elementsOf(parent);
     const beforeNodes = (before.content ?? []).filter((node) => node.type !== 'text');
     const afterNodes = (after.content ?? []).filter((node) => node.type !== 'text');
-    if (elements.length !== beforeNodes.length || afterNodes.length !== beforeNodes.length) return;
+    if (before.type === 'table' || elements.length !== beforeNodes.length || afterNodes.length !== beforeNodes.length) {
+      const blocks = blocksIn(parent);
+      const ids = blockNodesIn(after);
+      if (blocks.length !== ids.length || blocks.some((block, i) => block.nodeName !== ids[i]!.type)) return;
+      blocks.forEach((block, i) => {
+        const id: unknown = ids[i]!.attrs?.id;
+        if (typeof id === 'string' && block.getAttribute('id') !== id) changes.push([block, id]);
+      });
+      return;
+    }
     elements.forEach((element, i) => {
       const was = beforeNodes[i]!;
       const now = afterNodes[i]!;

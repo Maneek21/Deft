@@ -130,7 +130,6 @@ const oneOf = (...choices: string[]) => {
 };
 
 const FONT_SIZE: UnitLimits = { px: 96, pt: 96, rem: 6, em: 6, '%': 300 };
-const LINE_HEIGHT: UnitLimits = { px: 120, rem: 6, em: 6, '%': 300 };
 const SPACING: UnitLimits = { px: 120, rem: 8, em: 8 };
 const RADIUS: UnitLimits = { px: 100, rem: 100, em: 100, '%': 100 };
 const WIDTH: UnitLimits = { px: 4096, rem: 256, em: 256, '%': 100 };
@@ -157,10 +156,9 @@ function isFontFamily(value: string): boolean {
   return value.split(',').every(name => FONT_FAMILIES.has(name.trim()));
 }
 
+/** Only as a factor, so that a line is never lower than its letters, also where the text in it has another size. */
 function isLineHeight(value: string): boolean {
-  if (value === 'normal') return true;
-  if (/^\d+(?:\.\d+)?$/.test(value)) return Number(value) <= 4;
-  return isLength(value, LINE_HEIGHT);
+  return value === 'normal' || (/^\d+(?:\.\d+)?$/.test(value) && Number(value) >= 1 && Number(value) <= 4);
 }
 
 const PROPERTY_RULES: Record<string, (value: string) => boolean> = {
@@ -206,6 +204,10 @@ const PROPERTY_RULES: Record<string, (value: string) => boolean> = {
   'white-space': oneOf('normal', 'pre', 'pre-wrap', 'pre-line', 'nowrap'),
 };
 
+// Padding on a part of a line is drawn over the lines around it instead of moving them, so there it stays a chip's.
+const LINE_TAGS = new Set(['a', 'code', 'del', 'em', 'img', 'mark', 's', 'span', 'strong', 'sub', 'sup']);
+const isLinePadding = (value: string) => isLengthList(value, { px: 8 });
+
 function hasOnlyAllowedFunctions(value: string): boolean {
   for (const match of value.matchAll(FUNCTION_CALL)) {
     if (!ALLOWED_FUNCTIONS.has(match[1]!.toLowerCase())) return false;
@@ -217,9 +219,9 @@ function hasOnlyAllowedFunctions(value: string): boolean {
 /**
  * Keep only the presentation declarations chat, task and note content uses
  * (colours, type, spacing, borders, widths). Parsed as text so the kept
- * declarations are emitted exactly as written, apart from trimming.
+ * declarations are emitted exactly as written, apart from trimming. `tag` is the element that carries them.
  */
-export function sanitizeInlineStyle(raw: string): string {
+export function sanitizeInlineStyle(raw: string, tag = 'p'): string {
   if (typeof raw !== 'string' || raw.length > MAX_STYLE_LENGTH) return '';
   const kept: string[] = [];
   for (const declaration of raw.split(';')) {
@@ -231,6 +233,7 @@ export function sanitizeInlineStyle(raw: string): string {
     if (!rule || !value || value.length > MAX_VALUE_LENGTH) continue;
     if (UNSUPPORTED_VALUE_TEXT.test(value) || !hasOnlyAllowedFunctions(value)) continue;
     if (!rule(value.toLowerCase())) continue;
+    if (property.startsWith('padding') && LINE_TAGS.has(tag) && !isLinePadding(value.toLowerCase())) continue;
     kept.push(`${property}:${value}`);
   }
   return kept.join(';');
@@ -266,7 +269,7 @@ function taskTextStyle(element: Element): string {
 }
 
 function normalizeStyle(element: Element, task: boolean): void {
-  const cleaned = task ? taskTextStyle(element) : sanitizeInlineStyle(element.getAttribute('style') ?? '');
+  const cleaned = task ? taskTextStyle(element) : sanitizeInlineStyle(element.getAttribute('style') ?? '', element.localName);
   if (cleaned) element.setAttribute('style', cleaned);
   else element.removeAttribute('style');
 }

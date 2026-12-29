@@ -1,16 +1,18 @@
 import { getSchema, type Extensions } from '@tiptap/core';
 import type { Schema } from '@tiptap/pm/model';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import { TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { Highlight } from '@tiptap/extension-highlight';
 import { UniqueID } from '@tiptap/extension-unique-id';
 import { Callout } from './nodes/callout';
 import { DocumentImage } from './nodes/document-image';
 import { NativeMention } from './nodes/native-mention';
+import { Table } from './nodes/table';
 import { TableOfContents } from './nodes/table-of-contents';
 import { TaskView } from './nodes/task-view';
 import { Toggle, ToggleContent, ToggleSummary } from './nodes/toggle';
 import { StarterKitWithOwnClasses } from './own-classes';
+import { PlainValues, readPlainValues } from './plain-values';
 import { BLOCK_ID_TYPES } from './block-id-types';
 
 /** The heading levels a document has; imports fold deeper headings into the last one. */
@@ -52,12 +54,13 @@ export function documentSchemaExtensions(): Extensions {
       types: [...BLOCK_ID_TYPES],
       generateID: () => crypto.randomUUID(),
     }),
+    PlainValues,
   ];
 }
 
 let cachedSchema: Schema | null = null;
 
 export function getDocumentSchema(): Schema {
-  cachedSchema ??= getSchema(documentSchemaExtensions());
+  cachedSchema ??= readPlainValues(getSchema(documentSchemaExtensions()));
   return cachedSchema;
 }
