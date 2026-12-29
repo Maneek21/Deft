@@ -53,8 +53,9 @@ is, and a link that opens it in its own window.
 
 The first time, the app asks you to sign in with your Deft account, and Deft asks you
 what it may do. Until you allow it, Deft tells the app only which member is looking, in which
-workspace, and whether Deft is light or dark. When you sign out of Deft, the app is
-told, and forgets you in this browser.
+workspace, and whether Deft is light or dark. When you sign out of Deft, it asks an
+app that is open inside it to sign you out too. If you opened the app in a window of its
+own, sign out there yourself.
 
 The app can't reach into Deft's page, and can't use your camera, microphone, place or
 screen there. It can lead you to a task, a page, a file, an event or the drive in

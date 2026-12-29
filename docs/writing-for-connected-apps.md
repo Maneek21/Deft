@@ -44,8 +44,8 @@ guest, an app that holds this permission has to be connected again.
 - The answer goes back to the app. Deft writes nothing in the workspace.
 - Deft keeps one row for each question: who asked, through which app, when, how it
   ended and how many tokens it took. The first question of a new day deletes the rows
-  older than 60 days. As long as the row is there, Deft does not ask the same question
-  again. It keeps no words of the text, the wish or the answer, and writes none to its
+  older than 60 days. As long as the row is there, Deft does not carry out the same
+  request a second time. Asking the same thing anew is a new request and can cost again. It keeps no words of the text, the wish or the answer, and writes none to its
   log. What the provider keeps is up to the provider.
 
 ## What it can cost

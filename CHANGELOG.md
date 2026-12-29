@@ -18,10 +18,10 @@ This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
 
-- **Run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add tables for the apps. They change and delete nothing you have. Coming from 171, first follow **Moving from 171 to 172** in `docs/self-hosting.md`.
+- **Make a backup, then run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add tables for the apps. They change and delete nothing you have. Coming from 171, first follow **Moving from 171 to 172** in `docs/self-hosting.md`.
 - **If cards from your agents or from Defty are waiting for a yes,** answer them before you update, and read the project on each new task.
 - **If you have instructions for an agent that makes tasks, name the project in them.** With more than one project and none named, an agent now asks.
-- **Going back to 173** needs no steps of its own. But if you have made a team member a guest since the update, they can then read their old app reminders again, which name records.
+- **To go back to 173, restore the backup** from before the upgrade, as `docs/self-hosting.md` describes. Preview.173 does not understand everything that 174 saves. With an app that filters by the next 30 days, such as Client work, Event planner or Vendor tracker, its list of apps does not open, and it does not know the rules for app reminders.
 - **Reload open pages** after the upgrade.
 
 ### Different for everybody at once
@@ -30,13 +30,13 @@ This is a core release with no Hermes compatibility claim.
 - **A timeline in an app stands in date order**, the earliest first. When you sort a list by a field, records without a value come last in both directions. An order you choose yourself still comes first.
 - **The form of an app record and the window of an event ask before they drop what you typed**: with Escape, Cancel, a click beside it, a link, Back or Log out. They do not ask when nothing changed.
 - **A time in an app record is in the time zone you chose in Deft**, no longer in that of the browser. You notice it only where the two differ.
-- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
-- **Somebody who is made a guest no longer leads their projects and teams.** The question before the change names them. Tasks stay theirs. Choose another lead where you need one.
+- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and summaries and finding tasks use GPT-6 Luna**, which already sorted chat. Both used GPT-5.6 Sol before. An answer costs more than before, a summary far less. A key that cannot use Luna uses Astra for these too. If your key cannot use Astra, choose another model for **Reason** under **Settings → AI configuration → Model routing**. A model you chose there yourself stays.
+- **Somebody who is made a guest no longer leads their projects and teams.** The question before the change says which ones; of a long list it names the first few and counts the rest. Tasks stay theirs. Choose another lead where you need one.
 
 ### Off until somebody turns it on
 
-- **Reminders for a date in an app.** Under **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner. That person gets one notice at 9:00 their time. Up to 10 reminders for each app. An agent can propose one; an owner or admin decides.
-- **Can change records in apps**, a box for each connected agent. Without it an agent connected in Settings cannot change a record. The app must also be set to Read and write for agents.
+- **Reminders for a date in an app.** Under **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner. At 9:00 their time that person gets one notice for all the records that match. If nobody in the field can get it, the stand-in you chose or a workspace owner does. Up to 10 reminders for each app. An agent can propose one; an owner or admin decides.
+- **Can change records in apps**, a box where you connect an agent for the workspace and on its Developer page. The app must also be set to Read and write for agents. Until now no page offered this right.
 - **An app on your own server can open inside Deft.** An owner or admin adds it in **Settings → Apps**. Not on hosted workspaces. `docs/apps-on-your-own-server.md` has the steps.
 - **Writing for connected apps.** An app that somebody connected can ask Defty for a draft about a text it sends along, with your own AI provider. An owner or admin turns it on under **Settings → AI configuration → Web search**. Not on hosted workspaces. `docs/writing-for-connected-apps.md` says what is sent and what is kept.
 
@@ -52,7 +52,7 @@ This is a core release with no Hermes compatibility claim.
 - **A new task goes to the project that is named**, by its exact name or its id, or to the only one there is. When two projects have the same name, or none is named clearly, an agent or a connected AI app is asked which one is meant, and no task is made. The answer says where the task went.
 - **When a request to Defty names a project it can't find, it asks which one is meant.** A short answer is enough.
 - **The card for an agent's change to an app record says what it is about**: the app, the record, people by name, and the old value beside the new one.
-- **An agent hears how its change ended.** When you dismissed it and the agent sends the same change again, you get no second card.
+- **An agent hears how its change ended.** When it repeats a request that you dismissed, it is told so, and you get no second card. A new request for the same change is a new card, and so can be a repeat that adds several records at once or links a task to a record.
 - Agents count app records in one call, and see what a record links to in another app they may read.
 - **Check in the app editor says what Save will do**, and tries the change against every record without saving.
 - A new key for an agent keeps every right the agent has.
@@ -61,22 +61,23 @@ This is a core release with no Hermes compatibility claim.
 - **Logging out also asks about what failed:** a message, a thread answer, a scheduled message, an edit or a choice on a task that could not be saved.
 - A plan whose agent may no longer run is paused and says why, and can be resumed.
 - A voice message plays only while it is on the page, and a time in its transcript plays it from there.
+- When OpenAI no longer offers Whisper, voice messages are still transcribed, but their transcripts have no times to play from.
 - **A time zone field looks like the list it is.** For a new person it starts with the time zone of their browser.
 - Opening the Inbox and Home needs less database memory.
 
 ### Fixed
 
 - **Two people who edit one app record no longer lose what they typed.** Where both changed the same field, Deft shows both values and asks.
-- **Editing a message:** an edit that is not saved yet is there when you open it again, also after the thread or the page was closed.
+- **Editing a message:** an edit that is not saved yet is still there when you closed its thread or went to another page and come back in the same browser tab.
 - **On a slow connection an old answer no longer replaces a newer one**, for example last month's events under this month's name.
-- **Importing many files** holds up others in the same drive for about a tenth of the time.
+- **Importing many files** holds up others in the same drive for a much shorter time. In our test with 200 documents it was about a tenth.
 - **A table pasted from Word** into a message, a task or a comment keeps its rows and lists.
 - A scheduled message that could not be sent comes back in Notifications with all its words.
 - A message that waited for approval goes to the person it names, and one that an agent sends to itself goes to its own chat.
 - With an OpenRouter key and no model of your own choice, the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
 - Two plans of agents that change app records at the same time no longer block each other.
 - A record that is refused says which field is wrong, and why. The import preview does the same for each row.
-- The list for a link to another app finds every record, not only the first hundred.
+- When you link to a record of another app, the search looks through all its records, not only the first hundred. It shows up to 100 matches.
 - The workspace export and Download your data hold the links between records of different apps.
 - An app list can be filtered by one of several people or choices.
 - A "was not saved" notice goes away as soon as the same change went through.
@@ -85,7 +86,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Known limits
 
-- **Defty does not recognise every project name in a chat message,** for example one with a dot, a comma or an accent. The card of a new task shows its project: read it before you approve.
+- **Defty does not recognise every project name in a chat message,** for example one with &, a dot, a comma or an accent. The card of a new task shows its project: read it before you approve.
 - **Somebody who became a guest before this version** may still lead a project. Choose another lead if they should not.
 - Text can go missing when one person changes the kind of a paragraph, for example into a heading, while another types in it.
 - A file that is still uploading and a message you have only typed are lost when you log out.
