@@ -34,7 +34,8 @@ async function authority(c: Context) {
 function failure(c: Context, error: unknown) {
   if (isAppError(error) || isModuleError(error) || error instanceof ResourceSyncWebAuthenticationError
     || error instanceof RuntimeReviewChannelDisabledError) {
-    return c.json({ error: error.message, code: error.code }, error.status);
+    return c.json({ error: error.message, code: error.code,
+      ...(isModuleError(error) && error.code === 'MODULE_RECENTLY_DELETED' ? { details: error.details } : {}) }, error.status);
   }
   if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: 'Invalid review request', code: 'VALIDATION_ERROR' }, 400);
   return c.json({ error: 'Runtime review failed', code: 'INTERNAL_ERROR' }, 500);

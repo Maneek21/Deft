@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { APP_LIMITS } from '@deft/app-kit/core';
 import { AppError } from '../lib/app-errors.js';
+import { isModuleError } from '../lib/module-errors.js';
 import { AppRunError } from '../lib/app-run-errors.js';
 import { ExperienceExposureBusyError } from '../lib/app-experience-exposure-db-error.js';
 import { appHttpFailure } from './app-http-errors.js';
@@ -72,6 +73,7 @@ async function body(c: Context, maxBytes=16_384, rawText=false): Promise<unknown
 function failure(c:Context,error:unknown){
   if(error instanceof AppRunError||error instanceof ExperienceExposureBusyError)return appHttpFailure(c,error,'App Run','app-runs');
   if(error instanceof AppError||error instanceof ResourceSyncWebAuthenticationError)return c.json({error:error.message,code:error.code,...(error instanceof AppError&&error.details?{details:error.details}:{})},error.status);
+  if(isModuleError(error)&&error.code==='MODULE_RECENTLY_DELETED')return c.json({error:error.message,code:error.code,details:error.details},error.status);
   if(error instanceof z.ZodError||error instanceof SyntaxError||error instanceof TypeError)return c.json({error:'Invalid attachment request',code:'VALIDATION_ERROR'},400);
   console.error('[app-attachments] failure metadata');
   return c.json({error:'Attachment request failed',code:'INTERNAL_ERROR'},500);

@@ -18,7 +18,8 @@ export const appNativeRoutes = new Hono();
 function failure(c: Context, error: unknown) {
   if (error instanceof AppRunError) return appHttpFailure(c, error, 'App Run', 'app-runs');
   if (isAppError(error) || isModuleError(error) || error instanceof ResourceSyncWebAuthenticationError) {
-    return c.json({ error: error.message, code: error.code }, error.status);
+    return c.json({ error: error.message, code: error.code,
+      ...(isModuleError(error) && error.code === 'MODULE_RECENTLY_DELETED' ? { details: error.details } : {}) }, error.status);
   }
   if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: 'Invalid native Calendar request', code: 'VALIDATION_ERROR' }, 400);
   return c.json({ error: 'Native Calendar request failed', code: 'INTERNAL_ERROR' }, 500);
