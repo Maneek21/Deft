@@ -25,13 +25,13 @@ const UNSAFE_URL_PROTOCOL = /^\s*(?:javascript|vbscript|data|file|blob)\s*:/i;
 const TASK_ITEM_CHECKBOX = 'li[data-type="taskItem"] > label > input[type="checkbox"]';
 
 /**
- * A happy-dom window for untrusted HTML, closed after `use`: it runs no
+ * A happy-dom window for untrusted HTML, to be closed after use: it runs no
  * script, loads no script, stylesheet, image or frame, cannot navigate, and
  * refuses every request it would make anyway. These are happy-dom 21's
  * setting names; JavaScript evaluation and CSS, image and iframe loading are
  * off by default there, and are set off here so a default can't change it.
  */
-function withWindow<T>(use: (window: Window) => T): T {
+function openLockedHtmlWindow(): { window: Window; close: () => void } {
   const window = new Window({
     settings: {
       enableJavaScriptEvaluation: false,
@@ -62,13 +62,39 @@ function withWindow<T>(use: (window: Window) => T): T {
       },
     },
   });
+  return {
+    window,
+    close: () => {
+      // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
+      window.happyDOM.abort().catch(() => undefined);
+      window.happyDOM.close().catch(() => undefined);
+    },
+  };
+}
+
+type SharedWindow = { opened: ReturnType<typeof openLockedHtmlWindow> | null };
+/** The window that the calls inside one `inOneWindow` have together. */
+let shared: SharedWindow | null = null;
+
+/**
+ * Runs `work` with one window for every piece of HTML it reads or writes,
+ * opened when the first one needs it: a window is freed only once the call
+ * that runs is over.
+ */
+export function inOneWindow<T>(work: () => T): T {
+  if (shared) return work();
+  const own: SharedWindow = { opened: null };
+  shared = own;
   try {
-    return use(window);
+    return work();
   } finally {
-    // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
-    window.happyDOM.abort().catch(() => undefined);
-    window.happyDOM.close().catch(() => undefined);
+    shared = null;
+    own.opened?.close();
   }
+}
+
+function withWindow<T>(use: (window: Window) => T): T {
+  return inOneWindow(() => use((shared!.opened ??= openLockedHtmlWindow()).window));
 }
 
 /**

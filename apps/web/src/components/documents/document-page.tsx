@@ -55,7 +55,7 @@
 // block names who wrote it, from GET /:id/authors, which is read only for
 // edit and up and never for a guest (S5 refuses both).
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FileText } from 'lucide-react';
@@ -316,6 +316,28 @@ function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; 
       <Callout tone={tone} urgent={tone === 'warn'} onClose={onClose}><span className="break-words">{text}</span></Callout>
     </div>
   );
+}
+
+/**
+ * The document's text. When it can't be drawn, only it is missing: the page around it stays, with History, where an
+ * earlier version can be brought back.
+ */
+class DocumentText extends Component<{ history: boolean; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="mb-3 min-w-0">
+        <Callout tone="warn" urgent action={
+          <button type="button" className="deft-btn deft-btn-sm deft-btn-secondary shrink-0" onClick={() => window.location.reload()}>Reload</button>
+        }>
+          The text of this document could not be shown. {this.props.history ? 'If reloading does not help, bring back an earlier version from History.'
+            : 'If reloading does not help, ask somebody who can edit it to bring back an earlier version.'}
+        </Callout>
+      </div>
+    );
+  }
 }
 
 /** True once the page has scrolled past `element` (the title, 170), so the bar above shows it from there. */
@@ -1003,7 +1025,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                   }}
                 />
               </div>
-              {body}
+              <DocumentText key={documentId} history={history}>{body}</DocumentText>
             </div>
           </main>
         )}

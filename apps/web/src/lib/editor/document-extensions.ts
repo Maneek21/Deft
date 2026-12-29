@@ -30,6 +30,7 @@ import Collaboration, { isChangeOrigin } from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { checkTextSizes } from '@deft/doc-schema/live-text';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
 import { WikiLink } from './wiki-link-extension';
@@ -269,6 +270,8 @@ export function createDocumentExtensions(i: {
   /** Told each person the @ list inserts, for the note on who can't open the document (M2). */
   onPersonTagged?: (id: string) => void;
 }): Extensions {
+  // Throws where the document is too large to be read, before the editor reads it (DocumentText says so).
+  checkTextSizes(i.ydoc.getXmlFragment('default'));
   return [
     ...documentViewExtensions('live', i.onPersonTagged),
     Placeholder.configure({ placeholder: 'Type / for commands, [[ to link a document…' }),

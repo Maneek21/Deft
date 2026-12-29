@@ -6,15 +6,19 @@ import { PluginKey } from '@tiptap/pm/state';
 import tippy, { type Instance } from 'tippy.js';
 import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared';
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
-import { NativeReferenceChip } from '@/components/native-reference-chip';
+import { NativeReferenceChip, UnavailableReference } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
 import { broadcastMentionOptions } from '@/lib/mention-suggestions';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
+/** Whether the values name anything: ones that another program wrote may not. */
+const namesSomething = ({ kind, id }: Record<string, unknown>) =>
+  NativeMentionKindSchema.safeParse(kind).success && ResourceOpaqueIdSchema.safeParse(id).success;
+
 function View({ node }: NodeViewProps) {
   return <NodeViewWrapper as="span" contentEditable={false}>
-    <NativeReferenceChip kind={node.attrs.kind} id={node.attrs.id} />
+    {namesSomething(node.attrs) ? <NativeReferenceChip kind={node.attrs.kind} id={node.attrs.id} /> : <UnavailableReference />}
   </NodeViewWrapper>;
 }
 /**
@@ -42,9 +46,9 @@ export const NativeMention = Node.create<{
   },
   renderHTML({ node, HTMLAttributes }) {
     return ['span', mergeAttributes(HTMLAttributes, { 'data-deft-ref-kind': node.attrs.kind,
-      'data-deft-ref-id': node.attrs.id }), nativeMentionPlaceholder(node.attrs.kind)];
+      'data-deft-ref-id': node.attrs.id }), namesSomething(node.attrs) ? nativeMentionPlaceholder(node.attrs.kind) : ''];
   },
-  renderText: ({ node }) => nativeMentionToken(nativeMentionRef(node.attrs.kind, node.attrs.id)),
+  renderText: ({ node }) => (namesSomething(node.attrs) ? nativeMentionToken(nativeMentionRef(node.attrs.kind, node.attrs.id)) : ''),
   addNodeView: () => ReactNodeViewRenderer(View),
   addProseMirrorPlugins() {
     nativeMentionsAvailable(); // Warm the session-scoped capability before the first @ keystroke.

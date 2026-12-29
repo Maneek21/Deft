@@ -401,6 +401,12 @@ test('export enforces access control (member, guest, stranger, outsider), omits 
   const xmlText = Buffer.from(entries['word/document.xml']!).toString('utf8');
   assert.doesNotMatch(xmlText, /HISTORICAL-SECRET-999/, 'history-only content must never appear in .docx export');
 
+  // Markdown writes the signs of every level before each line, so it has an end.
+  const nested = Array.from({ length: 400 }).reduce<unknown>((inner) => ({ type: 'blockquote', content: [inner] }), { type: 'paragraph', content: [{ type: 'text', text: 'Deep' }] });
+  const deep = await fx!.insertDocument({ driveId, title: 'Deep', json: { type: 'doc', content: [nested] } as never });
+  const refused = await fx!.request(fx!.people.member, 'GET', `/api/documents/${deep}/export?format=markdown`);
+  assert.deepEqual([refused.status, await refused.json()], [413, { error: 'This document is too large to export.', code: 'EXPORT_TOO_LARGE' }]);
+
   // Revocation: removing guest's share immediately blocks export with 404
   await fx!.client.query(
     `DELETE FROM document_shares WHERE document_id = $1 AND principal_id = $2`,

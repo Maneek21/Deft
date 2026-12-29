@@ -15,8 +15,10 @@ export {
   jsonToYDoc,
   removeFileImageSources,
   withoutFileImageSources,
+  correctStrayContent,
   yDocToJson,
 } from './convert';
+export { isTextItem, plainWords } from './live-text';
 export { htmlToJson, htmlToJsonForImport, jsonToHtml } from './html';
 export { jsonToMarkdown, markdownToJson, markdownToJsonForImport } from './markdown';
 export { BLOCK_ID_COMMENT, blockHash, ensureBlockIds, topLevelBlocks } from './blocks';
