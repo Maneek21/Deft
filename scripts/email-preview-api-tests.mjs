@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {testDatabaseIsolation,waitForNoDatabaseClients} from './email-preview-test-databases.mjs';
+import {apiTestParts} from './api-test-parts.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const api=resolve(root,'apps/api'),directory=resolve(api,'test');
@@ -30,19 +31,21 @@ const ordinary=all.filter(name=>!dedicated.includes(name)&&!isolated.includes(na
 assert.equal(new Set([...ordinary,...isolated,...dedicated,automation]).size,all.length,'Every API test must run exactly once');
 assert.equal(ordinary.length+isolated.length+dedicated.length+1,all.length);
 // CI runs the suite as parallel shards, each on its own runner and database.
-// Files are dealt round-robin from the sorted lists, so every shard computes
-// the same partition and the shards together still run every file once.
+// Files are divided by the time they take (api-test-parts.mjs). Every shard computes
+// the same partition, and the shards together still run every file once.
 // Shard 1 also owns the dedicated automation and mailbox-predecessor runs.
 const shard=/^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.DEFT_API_TEST_SHARD??'1/1');
 assert.ok(shard,'DEFT_API_TEST_SHARD must look like 2/4');
 const shardIndex=Number(shard[1]),shardCount=Number(shard[2]);
 assert.ok(shardIndex<=shardCount&&shardCount<=16,'DEFT_API_TEST_SHARD index must be within 1..count<=16');
-const inShard=list=>list.filter((_,position)=>position%shardCount===shardIndex-1);
-const shardIsolated=inShard(isolated),shardOrdinary=inShard(ordinary),ownsDedicated=shardIndex===1;
+const parts=apiTestParts({isolated,ordinary},shardCount);
+assert.deepEqual(parts.flatMap(part=>part.isolated).sort(),isolated,'The shards together must run every isolated file once');
+assert.deepEqual(parts.flatMap(part=>part.ordinary).sort(),ordinary,'The shards together must run every ordinary file once');
+const {isolated:shardIsolated,ordinary:shardOrdinary,seconds:shardSeconds}=parts[shardIndex-1],ownsDedicated=shardIndex===1;
 // An empty file list would make the API test script fall back to every test.
 assert.ok(shardOrdinary.length>0,'Every shard must own at least one ordinary file');
 console.log(`[API shard] ${shardIndex}/${shardCount}: ${shardIsolated.length} isolated, ${shardOrdinary.length} ordinary`+
- (ownsDedicated?`, ${dedicated.length+1} dedicated`:''));
+ (ownsDedicated?`, ${dedicated.length+1} dedicated`:'')+`, usually ${Math.round(shardSeconds/60)} minutes`);
 const main='postgres://postgres:postgres@localhost:5432/deft_test';
 assert.equal(process.env.CI,'true');
 assert.equal(process.env.DATABASE_URL,main);
