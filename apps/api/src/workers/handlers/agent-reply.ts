@@ -15,7 +15,7 @@ import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  audienceIsWider, deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -61,7 +61,7 @@ import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition, writableWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 import {
-  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
+  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, PARTLY_DONE_LINE, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
   chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY, WRITE_SHEET_CELLS_ACTION,
@@ -175,6 +175,9 @@ export function hasAppBindingInvokeAttempt(
 ): boolean {
   return (actions ?? []).some((action) => action?.action === 'app_binding_invoke');
 }
+
+/** The runner keeps these as reads (agent-runner.ts), though each leaves something behind. */
+const DONE_THOUGH_KEPT_AS_READ: ReadonlySet<string> = new Set(['app_binding_invoke', 'wiki_suggest_update']);
 
 /**
  * A write the runner settled itself: an App binding call, or a document edit
@@ -1739,13 +1742,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
   try {
     // Load space context — type drives both threading behavior and the
     // system-prompt hint so the agent adapts tone (DM vs channel).
-    const [space] = await db
+    const spaceOfAsker = (executor: Pick<typeof db, 'select'>) => executor
       .select({ type: spaces.type, name: spaces.name })
       .from(spaces)
       .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
       .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true)))
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId), eq(spaces.is_archived, false)))
       .limit(1);
+    const [space] = await spaceOfAsker(db);
     if (!space) return;
     const [trigger] = await db.select({ created_at: messages.created_at, content: messages.content }).from(messages).where(and(
       eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId),
@@ -2684,8 +2688,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {
+          // The people are looked at once more: the answer may have taken a minute. An asker who has left gets none, and
+          // what was read for these people is not said to one who came since.
+          if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
           const changed = await documentsNoLongerShown(orgId, spaceId, userId, shownDocuments, tx);
-          if (changed.length > 0) throw new DocumentAudienceChangedError(changed);
+          const wider = audienceIsWider(audience, await deftyConversationAudience(orgId, spaceId, userId, tx));
+          if (wider || changed.length > 0) throw new DocumentAudienceChangedError(changed);
           await queueDocumentNotice(tx, withheldDocuments);
           await assertDeliveryOwnedBeforeCommit(tx, delivery);
         },
@@ -2708,6 +2716,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         const changedEdits = directDocumentEditRefs(editsNow.executed);
         const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
           ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
+        const partlyDone = result.executedActions.some((action: any) => action.success
+          && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action));
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
           if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
@@ -2715,7 +2725,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             org_id: orgId,
             space_id: spaceId,
             user_id: agentUserId,
-            content: [AUDIENCE_CHANGED_REPLY, ...editsNow.lines].join('\n\n'),
+            content: [AUDIENCE_CHANGED_REPLY, ...partlyDone ? [PARTLY_DONE_LINE] : [], ...editsNow.lines].join('\n\n'),
             parent_id: threadParentId,
             metadata: changedMetadata as never,
           }).returning();

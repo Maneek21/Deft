@@ -84,6 +84,9 @@ export type WithheldRef = DocumentRef;
 /** What the room gets instead of a reply when who can see something the model read changed before it was written. */
 export const AUDIENCE_CHANGED_REPLY = 'I couldn\'t answer here because who can see this changed. Please ask again.';
 
+/** Beside it when something else than a document edit was carried out at once, such as a record of an app. */
+export const PARTLY_DONE_LINE = 'Part of your request was already done. Please check that first.';
+
 /** The reply's audience can no longer open (or see) `refs`, which the model read: the reply must not be written. */
 export class DocumentAudienceChangedError extends Error {
   constructor(readonly refs: DocumentRef[]) {
