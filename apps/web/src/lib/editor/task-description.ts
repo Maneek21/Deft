@@ -31,6 +31,8 @@ function features(root: ParentNode) {
     parts.add(kind);
     for (const { name, value } of element.attributes) {
       if (name === 'class') {
+        // A link is drawn with the app's own class, so a class from its content is no loss.
+        if (tag === 'a') continue;
         for (const token of element.classList) parts.add(`${kind}.${token}`);
         continue;
       }
