@@ -23,8 +23,8 @@ This is a core release with no Hermes compatibility claim.
 
 ### Changed
 
-- **What a connected agent asks for is shown to the member who asked and to whoever decides**, and to owners and admins as before. Other members, and guests, see that there was a request. Once it is done, they read it when they can open the task, the room or the Knowledge page it is about.
-- **After a yes or no, the line in the room says what kind of thing it was,** for example "Created the task". The card above it has the details. A direct chat with the agent names it as before. Lines that are already there stay as they are.
+- **What a connected agent asks for is shown to the member who asked and to whoever decides**, and to owners and admins as before. Other members, and guests, see that there was a request. Once a single task, a message in a room or a Knowledge page was made or changed, they read it when they can open it. Everything else stays with the people named above.
+- **After a yes or no to a connected agent, the line in the room says what kind of thing it was,** for example "Created the task". The card above it has the details, for those who may read them. A direct chat with the agent names it as before. Lines that are already there stay as they are.
 - **An answer that Defty does not give is not stored either.**
 
 ## [0.3.0-preview.171.11] — 2026-12-29 (prerelease)
