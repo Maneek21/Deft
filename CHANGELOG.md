@@ -21,7 +21,7 @@ This is a core release with no Hermes compatibility claim.
 - **Make a backup, then run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add tables for the apps. They change and delete nothing you have. Coming from 171, first follow **Moving from 171 to 172** in `docs/self-hosting.md`.
 - **If cards from your agents or from Defty are waiting for a yes,** answer them before you update, and read the project on each new task.
 - **If you have instructions for an agent that makes tasks, name the project in them.** With more than one project and none named, an agent now asks.
-- **To go back to 173, restore the backup** from before the upgrade, as `docs/self-hosting.md` describes. Preview.173 does not understand everything that 174 saves. With an app that filters by the next 30 days, such as Client work, Event planner or Vendor tracker, its list of apps does not open, and it does not know the rules for app reminders.
+- **To go back to 173, restore the backup** from before the upgrade, as `docs/self-hosting.md` describes. Preview.173 does not understand everything that 174 saves. With an app that filters by the next 30 days, such as Client work, Event planner or Vendor tracker, its list of apps does not open, and it does not know the rules for app reminders. A restored backup also brings back the access people had then: before you open it to people again, remove whoever you removed since, and make guests of whoever you made a guest.
 - **Reload open pages** after the upgrade.
 
 ### Different for everybody at once
@@ -52,7 +52,7 @@ This is a core release with no Hermes compatibility claim.
 - **A new task goes to the project that is named**, by its exact name or its id, or to the only one there is. When two projects have the same name, or none is named clearly, an agent or a connected AI app is asked which one is meant, and no task is made. The answer says where the task went.
 - **When a request to Defty names a project it can't find, it asks which one is meant.** A short answer is enough.
 - **The card for an agent's change to an app record says what it is about**: the app, the record, people by name, and the old value beside the new one.
-- **An agent hears how its change ended.** When it repeats a request that you dismissed, it is told so, and you get no second card. A new request for the same change is a new card, and so can be a repeat that adds several records at once or links a task to a record.
+- **An agent hears how its change ended.** When it repeats a request that you dismissed, it is told so, and you get no second card. A new request for the same change gets another card if the agent still needs approval. So can a repeat that adds several records at once or links a task to a record.
 - Agents count app records in one call, and see what a record links to in another app they may read.
 - **Check in the app editor says what Save will do**, and tries the change against every record without saving.
 - A new key for an agent keeps every right the agent has.
@@ -61,7 +61,7 @@ This is a core release with no Hermes compatibility claim.
 - **Logging out also asks about what failed:** a message, a thread answer, a scheduled message, an edit or a choice on a task that could not be saved.
 - A plan whose agent may no longer run is paused and says why, and can be resumed.
 - A voice message plays only while it is on the page, and a time in its transcript plays it from there.
-- When OpenAI no longer offers Whisper, voice messages are still transcribed, but their transcripts have no times to play from.
+- With OpenAI's default transcription settings, voice messages are still transcribed when Whisper goes away, but those transcripts have no times to play from.
 - **A time zone field looks like the list it is.** For a new person it starts with the time zone of their browser.
 - Opening the Inbox and Home needs less database memory.
 

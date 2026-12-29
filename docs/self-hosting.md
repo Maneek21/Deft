@@ -1360,6 +1360,10 @@ restores each dump into an empty database and compares the row count of every
 table. This covers the database only: restoring uploads and secrets, and keeping
 people removed since the backup removed after a restore, are not covered.
 
+A restored backup also restores old access. Before you switch traffic to it,
+remove again whoever you removed since the backup, and change the role again of
+whoever you made a guest. A paused start is read-only, so do this without it.
+
 CI also runs `pnpm --filter @deft/db check:add-only-upgrades`. It checks SQL files
 added since the release tag named by `origin/master` and refuses changes to
 released SQL. New files may add tables, optional columns and non-unique indexes;
