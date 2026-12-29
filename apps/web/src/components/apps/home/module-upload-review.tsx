@@ -99,7 +99,7 @@ export function ModuleUploadReview({
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
               ? `Every record is kept. Deft tried this update, and everything in the app fits it.${stopped}`
-              : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
+              : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. An owner or admin can turn an app off or delete it later.`}
           </p>
         )}
         <details className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>

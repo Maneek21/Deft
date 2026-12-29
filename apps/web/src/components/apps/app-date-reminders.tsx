@@ -6,6 +6,8 @@ import { AlertTriangle, Bell, Loader2, Pencil, Plus, Trash2 } from 'lucide-react
 import useSWR from 'swr';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
+import { ModuleHeldNotice } from '@/components/modules/module-page-hold';
+import { ModuleGoneState } from '@/components/modules/module-primitives';
 import { useModule } from '@/hooks/use-modules';
 import { api } from '@/lib/api';
 import {
@@ -13,7 +15,7 @@ import {
   type NamesNow, type Reminder, type ReminderInput, type ReminderList, type ReminderPerson,
 } from '@/lib/app-date-reminders';
 import { useAuth } from '@/lib/auth-context';
-import type { ModuleManifest } from '@/lib/modules';
+import { isModuleGoneError, modulePageTrouble, type ModuleManifest } from '@/lib/modules';
 import { sessionSWRKey, sessionSWRPath } from '@/lib/session-cache';
 import { read, send } from '@/lib/settings-request';
 
@@ -59,7 +61,10 @@ export function AppDateReminders({ slug }: { slug: string }) {
   );
 
   if (user && !canManage) return shell(<p className="text-[0.875rem]">Only owners and admins can set reminders.</p>);
-  if (error || list.error) {
+  if (editing === null && isModuleGoneError(error)) return shell(<ModuleGoneState />);
+  // An open form is not taken away: what was chosen in it stays to be read.
+  const held = (error || list.error) && editing !== null && module && list.data ? `${modulePageTrouble(error ?? list.error)} What you chose is still here.` : null;
+  if ((error || list.error) && !held) {
     const reason = error ?? list.error;
     return shell(<EmptyState icon={<Bell size={20} />} title="Reminders did not load" description={reason instanceof Error ? reason.message : 'Try again.'} action={{ label: 'Try again', onClick: () => void list.mutate() }} />);
   }
@@ -102,6 +107,7 @@ export function AppDateReminders({ slug }: { slug: string }) {
   const locked = busy || !module.enabled;
   return shell(
     <>
+      {held && <ModuleHeldNotice>{held}</ModuleHeldNotice>}
       {!module.enabled && <p className="rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>This app is off, so nobody is reminded. You can delete its reminders. Turn it on to change them.</p>}
       {reminders.length === 0 && editing !== 'new' && <p className="text-[0.875rem]" style={muted}>No reminders yet.</p>}
       {reminders.length > 0 && (

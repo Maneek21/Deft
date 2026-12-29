@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { AppDialog } from '@/components/overlay-primitives';
+import { ModuleHeldNotice, useModulePageHold } from '@/components/modules/module-page-hold';
 import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
 import { parseModuleCsv, mapModuleImportRows, readOwnModuleExport } from '@/lib/module-import';
@@ -15,6 +16,7 @@ type ImportInput = { collection_key: string; match_field: string; expected_manif
 export function ModuleImportDialog({ installedModule, collection }: { installedModule: ModuleInstallation; collection: ModuleCollection }) {
   const [open, setOpen] = useState(false), [headers, setHeaders] = useState<string[]>([]), [rows, setRows] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<string[]>([]);
+  const heldReason = useModulePageHold(open && rows.length > 0);
   const fields = collection.fields.filter((field) => !['relation', 'resource_ref', 'member'].includes(field.type));
   const matchFields = fields.filter((field) => ['text', 'email', 'phone'].includes(field.type));
   const [matchField, setMatchField] = useState(matchFields.find((field) => field.type === 'email')?.key ?? matchFields[0]?.key ?? '');
@@ -57,6 +59,7 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
             } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to preview import.'); } finally { setBusy(false); }
           }}>{busy ? 'Working…' : 'Preview import'}</button>
         </>}
+        {heldReason && <ModuleHeldNotice>{`${heldReason} Your rows are still here.`}</ModuleHeldNotice>}
         {error && <p role="alert" className="whitespace-pre-line break-words rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
         {preview && !result && <div className="space-y-3">
           <p role="status" className="font-medium">{preview.new_count} new · {preview.skipped_count} skipped · {preview.invalid_count} invalid</p>

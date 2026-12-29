@@ -6,6 +6,8 @@ import useSWRInfinite, { unstable_serialize } from 'swr/infinite';
 import { ModuleRelatedLatestResponseSchema } from '@deft/shared/modules';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
+import { onRejoined } from '@/lib/socket-rejoin';
+import { DELETED_APPS_PATH, type DeletedApp } from '@/lib/deleted-apps';
 import { createCoalescedRefetch, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { useAuth } from '@/lib/auth-context';
 import {
@@ -80,6 +82,23 @@ export function useBundledModules() {
   });
   const modules: BundledModule[] = useMemo(() => normalizeBundledModulesResponse(swr.data), [swr.data]);
   return { ...swr, modules };
+}
+
+/** A server without this list has nothing to bring back: that is not a failure. */
+const fetchDeletedApps = (path: string) => fetchModuleJson(path).catch((error: unknown) => {
+  if (error instanceof ModuleRequestError && error.status === 404) return null;
+  throw error;
+});
+
+/** The apps that can still be brought back, newest first; only for owners and admins. */
+export function useDeletedApps(enabled: boolean) {
+  const { sessionCacheScope } = useAuth();
+  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? DELETED_APPS_PATH : null), fetchDeletedApps, {
+    revalidateOnFocus: true,
+    revalidateOnReconnect: true,
+  });
+  const rows = (swr.data as { deleted_apps?: DeletedApp[] } | null | undefined)?.deleted_apps;
+  return { ...swr, deletedApps: enabled && Array.isArray(rows) ? rows : [] };
 }
 
 export function useModule(slug: string) {
@@ -366,6 +385,7 @@ export function useModuleRelatedLatest(slug: string, recordId: string) {
 export function isModuleCacheKey(key: unknown, slug?: string): boolean {
   if (!isActiveSessionCacheKey(key) || typeof key !== 'string') return false;
   const normalizedKey = moduleSessionRequestPath(key);
+  if (!slug && normalizedKey === DELETED_APPS_PATH) return true;
   if (!normalizedKey.startsWith('/api/modules')) return false;
   if (!slug) return true;
   return normalizedKey === '/api/modules'
@@ -471,7 +491,9 @@ export function useModuleRealtime(slug?: string) {
     const taskEvents = ['task:created', 'task:updated', 'task:bulk_updated', 'task:deleted'] as const;
     taskEvents.forEach((event) => socket.on(event, invalidateTasks));
     events.forEach((event) => socket.on(event, invalidate));
+    const stopRejoin = onRejoined(socket, () => invalidate());
     return () => {
+      stopRejoin();
       taskRefetch.cancel();
       events.forEach((event) => socket.off(event, invalidate));
       taskEvents.forEach((event) => socket.off(event, invalidateTasks));

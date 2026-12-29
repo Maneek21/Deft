@@ -25,7 +25,7 @@ import userInterviewsSamples from './app-templates/user-interviews.samples.json'
 import { uniqueAppName } from './app-upload-routing';
 import { resolveSampleData } from './sample-dates';
 import { dateKeyInUserTimezone } from './time';
-import { moduleApiError, type ModuleInstallation } from './modules';
+import { moduleApiError, moduleRequestError, type ModuleInstallation } from './modules';
 
 /**
  * Starter apps. Each is an ordinary module manifest that installs as a
@@ -282,6 +282,8 @@ export async function installAppTemplate(options: {
     if (response.status === 409) {
       const body = await jsonObject(response.clone()) as { code?: unknown };
       if (typeof body.code === 'string' && RETRY_WITH_SUFFIX.has(body.code)) continue;
+      // Its code leads the page to where the deleted app can be brought back.
+      if (body.code === 'MODULE_RECENTLY_DELETED') throw await moduleRequestError(response, `Unable to install ${manifest.name}.`);
     }
     if (!response.ok) throw new Error(await moduleApiError(response, `Unable to install ${manifest.name}.`));
     const body = await jsonObject(response) as { module?: { slug?: unknown; module_id?: unknown; manifest_digest?: unknown } | null };
