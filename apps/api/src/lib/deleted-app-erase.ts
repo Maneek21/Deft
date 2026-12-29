@@ -42,8 +42,9 @@ export async function dueDeletedApps(): Promise<DeletedApp[]> {
  * the form that history keeps. One that had not ended has expired.
  */
 async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<number> {
-  const recordOf = (key: string, prefix: string) => sql`EXISTS (SELECT 1 FROM module_records record
-    WHERE record.org_id = ${app.org_id} AND record.installation_id = ${app.id} AND ${prefix}::text || record.id = ${agentActions.params}->>${key})`;
+  // The id stands alone on its side, so that its index finds the record.
+  const recordOf = (key: string, prefix: string) => sql`(starts_with(${agentActions.params}->>${key}, ${prefix}) AND EXISTS (SELECT 1 FROM module_records record
+    WHERE record.org_id = ${app.org_id} AND record.installation_id = ${app.id} AND record.id = substr(${agentActions.params}->>${key}, ${prefix.length + 1}::int)))`;
   const rows = await tx.select().from(agentActions).where(and(
     eq(agentActions.org_id, app.org_id),
     sql`CASE
