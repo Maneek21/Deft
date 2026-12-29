@@ -1287,7 +1287,13 @@ Restore into a new empty directory and a new, empty Compose project first. Do no
 run `init` and do not restore over an initialized application database. A restored copy
 starts its reminders, syncs and alerts at once. To look first, set
 `DEFT_PAUSED_START=true` in its `.env`, and remove it before you run smoke or put the copy
-to work:
+to work.
+
+The daily clean-up erases deleted apps whose 30 days are over, but never in the first hour
+after the server started. If you restored an old backup to get an app back, bring the app
+back within that hour. While the server is started paused, nothing is erased.
+
+To restore:
 
 ```bash
 mkdir deft-restore && cd deft-restore

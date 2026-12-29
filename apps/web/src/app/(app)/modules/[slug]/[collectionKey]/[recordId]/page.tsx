@@ -18,7 +18,7 @@ import { ModuleResourceRelations } from '@/components/modules/module-resource-re
 import { ModuleMergeHistory } from '@/components/modules/module-merge-history';
 import { ModulePageHold, useHeldModulePage } from '@/components/modules/module-page-hold';
 import { ModuleRecordTaskLinks } from '@/components/modules/module-record-task-links';
-import { ModuleActionError, ModuleErrorState, ModuleLoadingState, ModuleOffState } from '@/components/modules/module-primitives';
+import { ModuleActionError, ModuleErrorState, ModuleGoneState, ModuleLoadingState, ModuleOffState } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { moduleListBackHref, moduleRecordHrefFromReturnContext } from '@/lib/module-list-context';
@@ -28,6 +28,7 @@ import {
   getModuleCollectionFields,
   getModuleRecordTitle,
   getModuleRecordSubtitle,
+  isModuleGoneError,
   isModuleOffError,
   moduleActionFailure,
   modulePageTrouble,
@@ -158,6 +159,7 @@ export default function ModuleRecordDetailPage() {
   if (!kept && user?.role !== 'guest' && (isModuleOffError(moduleState.error) || isModuleOffError(recordState.error))) {
     return <ModuleOffState canManage={user?.role === 'owner' || user?.role === 'admin'} />;
   }
+  if (!kept && user?.role !== 'guest' && (isModuleGoneError(moduleState.error) || isModuleGoneError(recordState.error))) return <ModuleGoneState />;
   if (!kept && (moduleState.isLoading || recordState.isLoading)) return <ModuleLoadingState label="Loading record…" />;
   if ((loadError && !kept) || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
     return (

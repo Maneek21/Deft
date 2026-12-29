@@ -783,7 +783,7 @@ async function appsFor(orgId: string, moduleIds: readonly string[]): Promise<Map
   const found = rowsOf<{ module_id: string; name: string | null }>(await db.execute(sql`
     SELECT mi.module_id, mv.manifest->>'name' AS name FROM module_installations mi
     JOIN module_versions mv ON mv.installation_id = mi.id AND mv.org_id = mi.org_id AND mv.is_active = true
-    WHERE mi.org_id = ${orgId} AND mi.module_id IN (${idList(ids)})`));
+    WHERE mi.org_id = ${orgId} AND mi.is_deleted = false AND mi.module_id IN (${idList(ids)})`));
   return new Map(found.flatMap((app) => app.name ? [[app.module_id, app.name] as const] : []));
 }
 

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
-import { AppWindow, Check, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, X } from 'lucide-react';
+import { AppWindow, Check, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, Trash2, X } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
 import { AttachmentAppUpgrade } from '@/components/apps/attachment-app-upgrade';
 import { InstallationUpgradeTrust } from '@/components/apps/installation-upgrade-trust';
@@ -15,6 +15,8 @@ import { AppInstallationStatus } from '@/components/apps/app-management-summary'
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
 import { AddressAppsSection, findAddressApps } from '@/components/apps/home/address-apps-section';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
+import { DeleteAppDialog } from '@/components/apps/home/delete-app-dialog';
+import { RecentlyDeletedApps } from '@/components/apps/home/recently-deleted';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
 import { hasRemindersPage, stoppedRemindersText } from '@/lib/app-date-reminders';
 import { AgentAccessPicker, RemindersLink, type AgentAccess } from '@/components/apps/home/app-tiles';
@@ -25,16 +27,19 @@ import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, appTemplateInstallName, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
 import { fetchModuleCheck, saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
+import { bringBackUntilText, broughtBackText, RECENTLY_DELETED_ID, type DeletedApp } from '@/lib/deleted-apps';
 import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError, canEnableAppWithoutReview, canStageConnectedUpgrade, isConnectedAppManifest, normalizeAppInspection, type AppInspection, type AppInstallation } from '@/lib/apps';
 import {
   moduleApiError,
+  moduleRequestError,
+  ModuleRequestError,
   moduleUpdateError,
   normalizeModuleInstallation,
   previewModuleManifestJson,
-  unreadableModuleSlugs,
+  unreadableModules,
   type BundledModule,
   type ModuleInstallation,
   type ModuleManifestPreview,
@@ -52,11 +57,15 @@ import {
 } from '@/lib/app-upload-routing';
 import { useAddressApps } from '@/hooks/use-address-apps';
 import { refreshApps, useAppRealtime, useApps } from '@/hooks/use-apps';
-import { refreshModuleCaches, useBundledModules, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
+import { refreshModuleCaches, useBundledModules, useDeletedApps, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 
 type UploadTarget = { kind: 'module'; module: ModuleInstallation } | { kind: 'package'; app: AppInstallation } | null;
 type PendingModule = { source: string; preview: ModuleManifestPreview; decision: ModuleManifestUploadDecision; refusal: string | null; stopped: string };
 type Message = { tone: 'error' | 'success'; text: string; href?: string; hrefLabel?: string };
+
+/** The app is there already, deleted a while ago: the way to it stands behind the server's sentence. */
+const recentlyDeletedLink = (reason: unknown): Pick<Message, 'href' | 'hrefLabel'> => reason instanceof ModuleRequestError && reason.code === 'MODULE_RECENTLY_DELETED'
+  ? { href: `#${RECENTLY_DELETED_ID}`, hrefLabel: 'Go to Recently deleted' } : {};
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback;
 
@@ -91,7 +100,13 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const messageRef = useRef<HTMLDivElement>(null);
   const selectedApp = apps.find((app) => app.id === selectedId);
   const canManage = user?.role === 'owner' || user?.role === 'admin';
-  const editingModule = editingId ? installedModules.modules.find((module) => module.id === editingId) ?? null : null;
+  const deletedApps = useDeletedApps(canManage && !selectedId);
+  const [deleting, setDeleting] = useState<{ id: string; name: string; unreadable?: boolean } | null>(null);
+  // The app of an open editor may be deleted by somebody else: what was typed stays on the page.
+  const editedRef = useRef<ModuleInstallation | null>(null);
+  const editedNow = editingId ? installedModules.modules.find((module) => module.id === editingId) ?? null : null;
+  if (editedNow) editedRef.current = editedNow;
+  const editingModule = editedNow ?? (editingId && editedRef.current?.id === editingId ? editedRef.current : null);
   const pairingAvailable = APPS_ENABLED && developerPairingAvailable(appsResponse);
   const home = useMemo(() => buildAppsHome({
     modules: installedModules.modules,
@@ -160,6 +175,37 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
     setPending({ source, inspection, upgradeTarget });
   };
 
+  const notInstalled = async (reason: unknown, fallback: string) => {
+    const link = recentlyDeletedLink(reason);
+    // Somebody may have deleted it just now: the link leads to a list that has it.
+    if (link.href) await refreshModuleCaches().catch(() => undefined);
+    setMessage({ tone: 'error', text: errorText(reason, fallback), ...link });
+  };
+
+  const appDeleted = async (app: DeletedApp) => {
+    setMessage(null);
+    // The dialog stays until the list is fresh: then the button that opened it is gone, and the focus does not go back to it.
+    await refreshModuleCaches().catch(() => undefined);
+    setDeleting(null);
+    setMessage({ tone: 'success', text: `“${app.name}” is deleted. ${bringBackUntilText(app.erase_on)}.`, href: `#${RECENTLY_DELETED_ID}`, hrefLabel: 'Go to Recently deleted' });
+  };
+
+  const restoreApp = async (app: { id: string; name: string }) => {
+    setBusy(app.id); setMessage(null);
+    try {
+      const response = await api.post(`/api/module-installations/${encodeURIComponent(app.id)}/restore`);
+      if (!response.ok) throw await moduleRequestError(response, `Unable to bring back ${app.name}.`);
+      const { installation } = await response.json() as { installation: { slug: string; enabled: boolean } };
+      await refreshModuleCaches().catch(() => undefined);
+      setMessage({ tone: 'success', text: broughtBackText(app.name, installation.enabled), ...(installation.enabled ? { href: `/modules/${encodeURIComponent(installation.slug)}`, hrefLabel: `Open ${app.name}` } : {}) });
+    } catch (reason) {
+      const gone = reason instanceof ModuleRequestError && reason.code === 'MODULE_NOT_FOUND';
+      if (reason instanceof ModuleRequestError) await refreshModuleCaches().catch(() => undefined);
+      setMessage({ tone: 'error', text: gone ? `“${app.name}” can’t be brought back any more. It was erased, or somebody has brought it back already.`
+        : reason instanceof ModuleRequestError ? reason.message : 'There was no answer from the server. Check your connection and try again.' });
+    } finally { setBusy(null); }
+  };
+
   const confirmModule = async () => {
     if (!pendingModule) return;
     const { decision, preview, source } = pendingModule;
@@ -168,8 +214,9 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       const request = moduleUploadRequest(decision);
       const response = await api.fetch(request.path, { method: 'POST', headers: request.headers, body: source });
       if (!response.ok) {
-        const text = await (decision.mode === 'upgrade' ? moduleUpdateError(response, `Unable to update ${preview.name}.`) : moduleApiError(response, `Unable to install ${preview.name}.`));
-        if (decision.mode !== 'upgrade' || !isUpdateRefusal(response)) throw new Error(text);
+        if (decision.mode !== 'upgrade') throw await moduleRequestError(response, `Unable to install ${preview.name}.`);
+        const text = await moduleUpdateError(response, `Unable to update ${preview.name}.`);
+        if (!isUpdateRefusal(response)) throw new Error(text);
         // The look before had said yes: the review now says why not.
         setPendingModule((current) => current === pendingModule ? { ...current, refusal: text } : current);
         return;
@@ -184,7 +231,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         ? { tone: 'success', text: `${preview.name} is updated to v${preview.version}. Every record was kept.${stopped}` }
         : { tone: 'success', text: `${preview.name} is installed${accessPatch ? ' and Defty can read its records' : ''}.`, href: `/modules/${encodeURIComponent(preview.slug)}`, hrefLabel: `Open ${preview.name}` });
     } catch (reason) {
-      setMessage({ tone: 'error', text: errorText(reason, 'Unable to apply this app file.') });
+      await notInstalled(reason, 'Unable to apply this app file.');
     } finally { setBusy(null); }
   };
 
@@ -198,7 +245,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         : { tone: 'success', text: `${result.name} is installed${result.seeded ? ` with ${result.seeded} sample record${result.seeded === 1 ? '' : 's'}` : ''}.`, href: `/modules/${encodeURIComponent(result.slug)}`, hrefLabel: `Open ${result.name}` });
       return true;
     } catch (reason) {
-      setMessage({ tone: 'error', text: errorText(reason, `Unable to install ${name}.`) });
+      await notInstalled(reason, `Unable to install ${name}.`);
       return false;
     } finally { setBusy(null); }
   };
@@ -207,11 +254,11 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
     setBusy(module.slug); setMessage(null);
     try {
       const response = await api.post(`/api/modules/bundled/${encodeURIComponent(module.slug)}/install`);
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to install ${module.name}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to install ${module.name}.`);
       await refreshModuleCaches(module.slug);
       setMessage({ tone: 'success', text: `${module.name} is installed.`, href: `/modules/${encodeURIComponent(module.slug)}`, hrefLabel: `Open ${module.name}` });
     } catch (reason) {
-      setMessage({ tone: 'error', text: errorText(reason, `Unable to install ${module.name}.`) });
+      await notInstalled(reason, `Unable to install ${module.name}.`);
     } finally { setBusy(null); }
   };
 
@@ -321,7 +368,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
 
   const listLoading = !user || (installedModules.isLoading && !installedModules.data) || (isLoading && !appsResponse);
   const listFailed = Boolean(installedModules.error) && (!APPS_ENABLED || Boolean(error));
-  const retry = () => { void installedModules.mutate(); void bundledModules.mutate(); void mutate(); };
+  const retry = () => { void installedModules.mutate(); void bundledModules.mutate(); void deletedApps.mutate(); void mutate(); };
 
   return <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
     <input ref={inputRef} type="file" accept="application/json,.json" onChange={(event) => void handleFile(event)} className="sr-only" aria-label="Choose an app file" tabIndex={-1} />
@@ -344,7 +391,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               : { installedCollectionKeys: pendingModule.decision.target.manifest.collections.map(({ key }) => key) })}
           />
         } />}
-        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await tryModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); return checked.ok ? { ok: true, version: checked.preview.version, stopped: checked.stopped } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null, stopped: saved.stopped }; } finally { setBusy(null); } }} />}
+        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onGone={editedNow || !installedModules.data || installedModules.error ? undefined : () => setEditingId(null)} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await tryModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); return checked.ok ? { ok: true, version: checked.preview.version, stopped: checked.stopped } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null, stopped: saved.stopped }; } finally { setBusy(null); } }} />}
         {pending && <InspectionCard pending={pending.inspection} upgradeTarget={pending.upgradeTarget} busy={busy === 'stage'} locked={busy !== null} onCancel={() => { setPending(null); focusUpload(); }} onStage={() => void stage()} />}
         {selectedId ? (
           isLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" /></div>
@@ -374,15 +421,19 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
           {listLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" style={{ color: 'var(--primary)' }} /></div>
             : listFailed ? <EmptyState icon={<AppWindow size={20} />} title="Apps did not load" description={errorText(installedModules.error, 'Try again.')} action={{ label: 'Try again', onClick: retry }} />
             : <>
-              {(installedModules.error || (APPS_ENABLED && error) || bundledModules.error) && <p role="alert" className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
+              {(installedModules.error || (APPS_ENABLED && error) || bundledModules.error || deletedApps.error) && <p role="alert" className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
                 Some apps did not load, so this list may be incomplete.
                 <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
-              {canManage && unreadableModuleSlugs(installedModules.data).map((slug) => <p key={slug} className="break-words rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>&quot;{slug}&quot; can&apos;t be read by this version of Deft. Its records are kept.</p>)}
-              {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
+              {canManage && unreadableModules(installedModules.data).map(({ id, slug }) => <div key={slug} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
+                <p className="min-w-0 flex-1 basis-48 break-words">&quot;{slug}&quot; can&apos;t be read by this version of Deft. Its records are kept.</p>
+                {id && <button type="button" disabled={busy !== null} onClick={() => setDeleting({ id, name: slug, unreadable: true })} className="deft-btn deft-btn-secondary deft-btn-sm text-[var(--danger)]! disabled:text-[var(--outline)]!" aria-label={`Delete app ${slug}`}><Trash2 size={14} aria-hidden /> Delete app</button>}
+              </div>)}
+              {(home.total > 4 || query.trim() !== '') && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
                 onInstallBundled: (module) => void installBundled(module),
+                onRestore: (app) => void restoreApp(app),
                 onToggleModule: (module) => void updateModule(module, { enabled: !module.enabled }),
                 onAgentAccess: (module, value) => void updateModule(module, { agent_access: value }),
                 onUploadVersion: (module) => choosePackage({ kind: 'module', module }),
@@ -390,12 +441,15 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 moduleActions: (module) => <>
                   <button type="button" id={`apps-edit-${module.id}`} disabled={busy !== null} onClick={() => { setPendingModule(null); setEditingId(module.id); }} className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`${appFileReadOnlyReason(module) ? 'View the file of' : 'Edit'} ${module.manifest.name || module.slug}`}><Pencil size={14} aria-hidden /> {appFileReadOnlyReason(module) ? 'View file' : 'Edit'}</button>
                   <button type="button" onClick={() => downloadAppFile(module)} title="Download its file" className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`Download the file of ${module.manifest.name || module.slug}`}><Download size={14} aria-hidden /></button>
+                  <button type="button" disabled={busy !== null} onClick={() => setDeleting({ id: module.id, name: module.manifest.name || module.slug })} className="deft-btn deft-btn-secondary deft-btn-sm text-[var(--danger)]! disabled:text-[var(--outline)]!" aria-label={`Delete app ${module.manifest.name || module.slug}`}><Trash2 size={14} aria-hidden /> Delete app</button>
                 </>,
               }} />
+              <RecentlyDeletedApps apps={deletedApps.deletedApps} busyKey={busy} onRestore={(app) => void restoreApp(app)} />
             </>}
           <AddressAppsSection canManage={canManage} query={query} />
           </>}
         </>}
+        {deleting && <DeleteAppDialog key={deleting.id} id={deleting.id} name={deleting.name} unreadable={deleting.unreadable} onClose={() => setDeleting(null)} onDeleted={(app) => void appDeleted(app)} />}
       </div>
     </div>
   </div>;

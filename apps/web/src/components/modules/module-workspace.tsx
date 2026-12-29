@@ -27,6 +27,7 @@ import {
   ModuleErrorState,
   ModuleIcon,
   ModuleLoadingState,
+  ModuleGoneState,
   ModuleOffState,
 } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
@@ -42,6 +43,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
+  isModuleGoneError,
   isModuleOffError,
   modulePageTrouble,
   moduleRequestError,
@@ -284,6 +286,7 @@ export function ModuleWorkspace() {
   };
 
   if (!kept && user?.role !== 'guest' && isModuleOffError(moduleState.error)) return <ModuleOffState canManage={canManage} />;
+  if (!kept && user?.role !== 'guest' && isModuleGoneError(moduleState.error)) return <ModuleGoneState />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
   if ((moduleState.error && !kept) || !installedModule) {
     return (

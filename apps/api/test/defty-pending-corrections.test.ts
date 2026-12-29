@@ -29,6 +29,17 @@ test('pending clarification drafts use the action-history projection for privile
   assert.equal(params.patch.notes, 'PRIVATE-PENDING-VALUE', 'server-side compiler input is left intact');
 });
 
+test('a kept draft of a task names its linked record by the id only, and the next answer goes on with it', () => {
+  const action = { action: 'create_task', params: { title: 'Call them', link_record: 'module_record:one', link_record_title: 'Quillfeather' } };
+  const stored = sanitizeAgentReplyActionMetadata({ defty_pending: { kind: 'action_draft', request_message_id: 'request', draft: { actions: [action] } }, action_graph: { actions: [{ tool: 'create_task', params: action.params }] } });
+  const { link_record_title: _title, ...kept } = action.params;
+  assert.deepEqual([stored.defty_pending.draft.actions[0].params, stored.action_graph.actions[0].params], [kept, kept]);
+  assert.equal(action.params.link_record_title, 'Quillfeather', 'the running turn keeps it');
+  const params = pendingParams('Deft v1');
+  const next = normalizeCompiledToolCalls([{ name: 'create_task', input: { project_name: 'Deft v1' } }], { ...params, pendingDraft: { ...params.pendingDraft, draft: stored.defty_pending.draft } });
+  assert.deepEqual([next.actions[0]!.params.link_record, next.actions[0]!.params.title], ['module_record:one', 'Call them']);
+});
+
 test('combined project, owner and weekday replacements override a pending task draft', () => {
   const params = {
     orgId: 'org', sourceMessageId: 'answer', promptContent: 'Deft v1; Sara instead of Rahul, next Monday instead of Thursday',

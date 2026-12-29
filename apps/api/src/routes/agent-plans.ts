@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
-import { eq, and, desc, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { eq, and, desc, inArray, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { agentPlans, tasks } from '@deft/db/schema';
 import { readableSpaceSql } from '../lib/space-visibility.js';
@@ -527,20 +527,18 @@ agentPlanRoutes.post('/:id/abort', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
-    if (plan.status === 'completed' || plan.status === 'failed') {
-      return c.json(
-        { error: 'Plan is already in a terminal state', code: 'INVALID_STATE' },
-        400,
-      );
-    }
+    const alreadyEnded = () => c.json({ error: 'Plan is already in a terminal state', code: 'INVALID_STATE' }, 400);
+    if (plan.status === 'completed' || plan.status === 'failed') return alreadyEnded();
 
     // M7 fix round 2: an ended plan keeps no literal document text in its steps.
     const settled = planWithDocumentReferences({ steps: plan.steps, context: plan.context }, { freeText: true });
     const [updated] = await db
       .update(agentPlans)
       .set({ status: 'failed', error: 'Aborted by user', steps: settled.steps, context: settled.context, updated_at: new Date() })
-      .where(eq(agentPlans.id, planId))
+      .where(and(eq(agentPlans.id, planId), notInArray(agentPlans.status, ['completed', 'failed'])))
       .returning();
+    // It ended meanwhile, and keeps what it holds now.
+    if (!updated) return alreadyEnded();
 
     return c.json(await stopReply(updated, user.id));
   } catch (err) {

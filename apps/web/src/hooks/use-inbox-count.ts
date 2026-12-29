@@ -147,6 +147,8 @@ function watch(socket: Socket): () => void {
       ['attention:updated', refreshSoon],
       // Some notices are sent with no Needs-you event; the count read raises their item.
       ['notification:new', readFor('notification:new')],
+      // The requests of an app that is deleted, turned off or brought back go and come with it.
+      ['module:changed', () => { refreshSoon(); void globalMutate(PENDING_KEY); }],
     ];
     for (const [event, listener] of listeners) socket.on(event, listener);
     entry = { consumers: 0, stop: () => { for (const [event, listener] of listeners) socket.off(event, listener); } };

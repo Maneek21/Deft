@@ -173,12 +173,25 @@ function withoutDocumentContent(action: string, paramsValue: unknown, resultValu
   return draftToolInputForStorage(action, paramsValue, documentId);
 }
 
+/** A task made with a link to an app record: a receipt, and a stored message, name the record by its id, without its title. */
+export function withoutLinkedRecordTitle(action: string, paramsValue: unknown): unknown {
+  if (action !== 'create_task') return paramsValue;
+  const { link_record_title: _title, ...params } = recordValue(paramsValue);
+  return params;
+}
+
 /**
  * A draft tool's result as a receipt signs and stores it (M7 fix round 5):
- * references only (draftOutcomeReferences), whatever the caller passed. Any
- * other action's result is returned as it is.
+ * references only (draftOutcomeReferences), whatever the caller passed. A
+ * created task's result leaves out the title of the record it is linked to.
+ * Any other action's result is returned as it is.
  */
 export function sanitizeActionResultForReceipt(action: string, resultValue: unknown): unknown {
+  const linked = action === 'create_task' ? recordValue(resultValue).linked_record : undefined;
+  if (linked !== undefined) {
+    const { title: _title, ...record } = recordValue(linked);
+    return { ...recordValue(resultValue), linked_record: record };
+  }
   return isDraftTextAction(action) ? draftOutcomeReferences(action, resultValue) : resultValue;
 }
 
@@ -193,7 +206,7 @@ export function sanitizeActionParamsForReceipt(
   paramsValue: unknown,
   resultValue?: unknown,
 ): Record<string, unknown> {
-  const moduleSafe = sanitizeModuleActionParamsForReceipt(action, withoutDocumentContent(action, paramsValue, resultValue));
+  const moduleSafe = sanitizeModuleActionParamsForReceipt(action, withoutLinkedRecordTitle(action, withoutDocumentContent(action, paramsValue, resultValue)));
   const redacted = redactSensitiveReceiptValue(moduleSafe);
   return recordValue(redacted);
 }

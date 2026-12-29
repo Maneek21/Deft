@@ -160,7 +160,7 @@ function actorFromContext(c: Context) {
   });
 }
 
-function moduleManagerFromContext(c: Context) {
+export function moduleManagerFromContext(c: Context) {
   const actor = actorFromContext(c);
   if (actor.kind !== 'human' || (actor.role !== 'owner' && actor.role !== 'admin')) {
     throw new ModuleError(
@@ -172,7 +172,7 @@ function moduleManagerFromContext(c: Context) {
   return actor;
 }
 
-function moduleFailure(c: Context, error: unknown) {
+export function moduleFailure(c: Context, error: unknown) {
   if (error instanceof ResourceRelationError) {
     return c.json({ error: error.message, code: error.code }, error.status);
   }

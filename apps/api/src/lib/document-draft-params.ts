@@ -128,6 +128,12 @@ const ID_SHAPE = new RegExp(ID_PATTERN);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+function withoutKey(value: unknown, key: string): unknown {
+  if (!isRecord(value)) return value;
+  const { [key]: _left, ...rest } = value;
+  return rest;
+}
+
 function withoutAskedPlaces<T extends object>(row: T): T {
   const state = (row as { before_state?: unknown }).before_state;
   if (!isRecord(state) || !Object.hasOwn(state, 'asked_in')) return row;
@@ -348,7 +354,8 @@ export function draftOutcomeReferences(action: string, value: unknown): unknown 
 /**
  * A receipt as it is shown (fix round 5): a draft tool's receipt names the
  * document and the sizes, never a title or text, whenever it was signed; a
- * note_to_wiki receipt names its document by its id, never by its title.
+ * note_to_wiki receipt names its document by its id, never by its title, and
+ * a create_task receipt the app record it is linked to.
  * The signature still covers what was stored (`verified` is computed from
  * the stored row before this projection); signing never authorizes showing.
  */
@@ -360,6 +367,15 @@ export function receiptForViewer<T extends { action_name?: unknown; action_param
   if (receipt.action_name === NOTE_TO_WIKI_ACTION) {
     const params = noteToWikiParamsWithoutTitle(receipt.action_name, receipt.action_params_json);
     return params === receipt.action_params_json ? receipt : { ...receipt, action_params_json: params };
+  }
+  // The same for a task's receipt signed with the title of the linked record.
+  if (receipt.action_name === 'create_task') {
+    const result = receipt.result_json;
+    return {
+      ...receipt,
+      action_params_json: withoutKey(receipt.action_params_json, 'link_record_title'),
+      ...(isRecord(result) && isRecord(result.linked_record) ? { result_json: { ...result, linked_record: withoutKey(result.linked_record, 'title') } } : {}),
+    };
   }
   if (!isDraftTextAction(receipt.action_name)) return receipt;
   const action = receipt.action_name as string;
