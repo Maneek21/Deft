@@ -15,7 +15,7 @@ import { db } from './db.js';
 import { AppError } from './app-errors.js';
 import { AppRuntimeActionService, appRuntimeActionService } from './app-runtime-action-service.js';
 import type { AppRunTransaction } from './app-run-repository.js';
-import { isAppExperienceResourceExposureEnabled, isAppV5RuntimeActionsEnabled, isAppNativeCalendarEnabled, isAppAttachmentBrokerEnabled, isAppPrivateStateEnabled } from './env.js';
+import { isAppExperienceResourceExposureEnabled, isAppV5RuntimeActionsEnabled, isAppNativeCalendarEnabled, isAppAttachmentBrokerEnabled, isAppPrivateStateEnabled, isAppResourceSyncSchedulerEnabled } from './env.js';
 import { nativeFinalAuthorityIsCurrent } from './app-native-final-authority.js';
 import { experienceExposureDatabase } from './app-experience-exposure-db.js';
 import { ExperienceConsentScopeSchema, experienceConsentDigest } from './app-experience-consent-contract.js';
@@ -270,7 +270,8 @@ export class AppExperienceService {
         }
       }
       await assertExperienceWeb(tx, caller);
-      return { schema_version: 'deft.experience_targets.v1' as const, targets };
+      // Present only while the server's scheduler is off: a healthy lease then refreshes nothing in the background.
+      return { schema_version: 'deft.experience_targets.v1' as const, targets, ...(isAppResourceSyncSchedulerEnabled() ? {} : { scheduler_off: true as const }) };
     });
   }
 
