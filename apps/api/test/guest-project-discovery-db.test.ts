@@ -680,10 +680,13 @@ test('the description of a project goes with its updates: a guest who only has a
   assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(words(P.tasked)), 'in a linked room');
   await c.query('DELETE FROM project_spaces WHERE project_id = $1', [P.tasked.id]);
   assert.deepEqual(await descriptions(guest, 'guest', P.tasked), every(null), 'no longer linked, still on the task');
+  // Made a member, the same person reads it. These answers are a member's, so the sweep of a guest's leaves them out.
+  const asGuest = guestResponses.length;
   await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, guest]);
   try {
     assert.deepEqual(await descriptions(guest, 'member', P.tasked), every(words(P.tasked)), 'made a member');
   } finally {
+    guestResponses.length = asGuest;
     await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, guest]);
   }
 });
