@@ -1581,12 +1581,13 @@ export async function expirePendingModuleActions(
             return data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [];
           }))].sort()
           : params.changed_fields,
-        input_digest: `sha256:${createHash('sha256').update(JSON.stringify(stableValue({
+        // One whose rows are gone already keeps the digest that endedBatch kept.
+        ...(Array.isArray(params.rows) && params.rows.length > 0 ? { input_digest: `sha256:${createHash('sha256').update(JSON.stringify(stableValue({
           module_id: params.module_id,
           collection_key: params.collection_key,
           expected_manifest_digest: params.expected_manifest_digest,
           rows: params.rows,
-        }))).digest('hex')}`,
+        }))).digest('hex')}` } : {}),
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
     if (action.action !== 'module_record_bulk_create' && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {

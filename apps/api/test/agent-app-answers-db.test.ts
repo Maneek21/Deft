@@ -463,11 +463,12 @@ test('a batch rejected on the web or expired is known by its key, whoever propos
   }
 });
 
+const turnOffAndOn = async () => {
+  await updateModuleInstallation(owner, 'hiring', { enabled: false });
+  await updateModuleInstallation(owner, 'hiring', { enabled: true });
+};
+
 test('a batch that ended because its app was turned off is known by its key, whoever proposed it', options, async () => {
-  const turnOffAndOn = async () => {
-    await updateModuleInstallation(owner, 'hiring', { enabled: false });
-    await updateModuleInstallation(owner, 'hiring', { enabled: true });
-  };
   for (const [who, ask] of await batchCallers()) {
     for (const retried of [false, true]) {
       const batch = batchOf('Yara', 'Zoe');
@@ -496,17 +497,21 @@ test('a batch that ended because its app was turned off is known by its key, who
   }
 });
 
-test('a card whose rows and key are gone already is still known by its key when it is dismissed', options, async () => {
+test('a card whose rows and key are gone already is still known by its key when it is dismissed or its app is turned off', options, async () => {
   for (const [who, ask] of await batchCallers()) {
-    const batch = batchOf('Bo');
-    const first = (await ask(batch)).card!;
-    await ws.run(sql`UPDATE agent_actions SET params = params - 'rows' - 'idempotency_key' WHERE id = ${first}`);
-    const count = await bulkCards();
-    await onTheWeb(first, 'reject');
-    const again = await ask(batch);
-    assert.deepEqual([again.card, await bulkCards()], [null, count], `${who}: no second card`);
-    assert.match(again.said, REJECTED, who);
-    await assertDigestsOnly(first, batch.idempotency_key, 'Bo');
+    for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [turnOffAndOn, EXPIRED]] as const) {
+      const batch = batchOf('Bo');
+      const first = (await ask(batch)).card!;
+      await ws.run(sql`UPDATE agent_actions SET params = params - 'rows' - 'idempotency_key' WHERE id = ${first}`);
+      const { input_digest } = await paramsOf(first);
+      const count = await bulkCards();
+      await end(first);
+      const again = await ask(batch);
+      assert.deepEqual([again.card, await bulkCards()], [null, count], `${who}: no second card`);
+      assert.match(again.said, told, who);
+      await assertDigestsOnly(first, batch.idempotency_key, 'Bo');
+      assert.equal((await paramsOf(first)).input_digest, input_digest, `${who}: the digest of its rows stays`);
+    }
   }
 });
 
