@@ -1543,10 +1543,16 @@ export async function expirePendingModuleActions(
     const proposedByPerson = hasHumanMcpBulkProvenance(action);
     if (cause === 'agent_writes_revoked' && proposedByPerson) continue;
 
+    // A batch keeps the digest of its key, the action it retries and whose import it was, so the same call hears how
+    // it ended. What else is kept of it is said below.
+    const endedBatch = action.action === 'module_record_bulk_create'
+      ? (await import('./agent-actions.js')).endedModuleProposalParams({ ...action, org_id: orgId })
+      : null;
     // A reminder's proposal holds no record values: it stays as it was shown.
     const terminalParams: Record<string, unknown> = action.action === APP_REMINDER_ACTION ? { ...params }
       : action.action === 'module_record_bulk_create'
       ? {
+        ...endedBatch,
         module_id: params.module_id,
         module_name: params.module_name,
         collection_key: params.collection_key,
@@ -1569,25 +1575,6 @@ export async function expirePendingModuleActions(
         }))).digest('hex')}`,
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
-    // An employee's batch keeps the digest of its key and the action it retries, so the same call hears how it ended.
-    if (action.action === 'module_record_bulk_create' && action.agent_employee_id) {
-      if (typeof params.idempotency_digest === 'string') {
-        terminalParams.idempotency_digest = params.idempotency_digest;
-      } else if (typeof params.idempotency_key === 'string') {
-        const { moduleBulkCreateActionIdempotencyDigest } = await import('./agent-actions.js');
-        terminalParams.idempotency_digest = moduleBulkCreateActionIdempotencyDigest({
-          orgId, userId: action.user_id, agentEmployeeId: action.agent_employee_id, idempotencyKey: params.idempotency_key,
-        });
-      }
-      if (typeof params.__deft_bulk_retry_of_action_id === 'string') {
-        terminalParams.__deft_bulk_retry_of_action_id = params.__deft_bulk_retry_of_action_id;
-      }
-    }
-    // A person's own import keeps naming that person (kind and client only).
-    if (proposedByPerson) {
-      const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
-      terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
-    }
     if (action.action !== 'module_record_bulk_create' && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({

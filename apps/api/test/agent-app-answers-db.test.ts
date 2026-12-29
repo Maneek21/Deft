@@ -409,9 +409,10 @@ async function deftyCardInChat(action: string, args: Record<string, unknown>) {
   return actions[0]!.id;
 }
 
-test('a batch rejected on the web or expired is known by its key, whoever proposed it', options, async () => {
+/** The three who can propose a batch, each asking in its own way. */
+async function batchCallers(): Promise<Array<[string, (args: Record<string, unknown>) => Promise<Asked>]>> {
   const mine = await ownConnection();
-  const callers: Array<[string, (args: Record<string, unknown>) => Promise<Asked>]> = [
+  return [
     ['an agent employee', async (args) => {
       const answer = await bulk(args);
       return { card: answer.isError ? null : parsed(answer).approval_id, said: said(answer) };
@@ -425,7 +426,10 @@ test('a batch rejected on the web or expired is known by its key, whoever propos
       return { card: answer.isError ? null : parsed(answer).action_id, said: said(answer) };
     }],
   ];
-  for (const [who, ask] of callers) {
+}
+
+test('a batch rejected on the web or expired is known by its key, whoever proposed it', options, async () => {
+  for (const [who, ask] of await batchCallers()) {
     for (const [end, told] of [[(id: string) => onTheWeb(id, 'reject'), REJECTED], [expireCards, EXPIRED]] as const) {
       const batch = batchOf('Tess', 'Umar');
       const first = (await ask(batch)).card;
@@ -456,6 +460,39 @@ test('a batch rejected on the web or expired is known by its key, whoever propos
     const answered = await ask(batch);
     assert.match(answered.said, /"created":2|^$/, `${who}: answered as done`);
     assert.deepEqual([await bulkCards(), await heldRecords()], [count, records + 2], `${who}: approved once, made once`);
+  }
+});
+
+test('a batch that ended because its app was turned off is known by its key, whoever proposed it', options, async () => {
+  const turnOffAndOn = async () => {
+    await updateModuleInstallation(owner, 'hiring', { enabled: false });
+    await updateModuleInstallation(owner, 'hiring', { enabled: true });
+  };
+  for (const [who, ask] of await batchCallers()) {
+    for (const retried of [false, true]) {
+      const batch = batchOf('Yara', 'Zoe');
+      const first = (await ask(batch)).card;
+      assert.ok(first, who);
+      if (retried) await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${first}`);
+      const waiting = retried ? (await ask(batch)).card : first;
+      assert.ok(waiting && (waiting !== first) === retried, who);
+      const principal = (await paramsOf(waiting)).__deft_human_mcp_principal;
+      const before = [await bulkCards(), await heldRecords()];
+      await turnOffAndOn();
+      const again = await ask(batch);
+      assert.deepEqual([again.card, await bulkCards(), await heldRecords()], [null, ...before], `${who}: no second card, no record`);
+      assert.match(again.said, EXPIRED, who);
+      await assertDigestsOnly(waiting, batch.idempotency_key, 'Yara');
+      const kept = await paramsOf(waiting);
+      assert.deepEqual([kept.__deft_human_mcp_principal, kept.__deft_bulk_retry_of_action_id], [principal, retried ? first : undefined], `${who}: whose import it was and what it retries stay`);
+    }
+    // One that was approved and not carried out yet stays as it is.
+    const approved = (await ask(batchOf('Abe'))).card!;
+    await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved' WHERE id = ${approved}`);
+    const row = async () => (await ws.run(sql`SELECT approval_status, executed_at, error, params FROM agent_actions WHERE id = ${approved}`)).rows[0];
+    const untouched = await row();
+    await turnOffAndOn();
+    assert.deepEqual(await row(), untouched, who);
   }
 });
 
