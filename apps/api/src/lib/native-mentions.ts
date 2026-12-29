@@ -1075,7 +1075,7 @@ export async function listNativeMentionAttention(ctx: NativeMentionContext) {
     sql`${attentionItems.state} IN ('open_unseen', 'open_seen', 'acknowledged')`,
     ctx.employeeId ? personalWorkAllowedSql({ kind: 'attention', orgId: ctx.orgId,
       employeeId: ctx.employeeId, delivery: attentionItems.source_id }) : undefined,
-    nativeDeliveryAccessSql(ctx.userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
+    nativeDeliveryAccessSql(ctx.userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`, { planOnce: true }),
   )).orderBy(desc(attentionItems.last_event_at)).limit(50);
   const visible = [];
   for (const item of items) {

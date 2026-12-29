@@ -360,6 +360,8 @@ type StoreMode = 'auto' | 'flush' | 'final';
 
 /** Thrown from beforeUnloadDocument to keep a document loaded. No message, so Hocuspocus logs nothing. */
 const KEEP_LOADED = Object.freeze({ keep: true });
+/** How soon a document that should have gone tries again. */
+const UNLOAD_AGAIN_MS = 1000;
 /** Thrown from onLoadDocument when the document can't be loaded. No message, so Hocuspocus logs nothing. */
 const LOAD_REFUSED = Object.freeze({ reason: 'busy' });
 
@@ -609,8 +611,10 @@ function createCollabServer(): CollabServer {
   function reserveConnection(entry: SocketEntry, documentId: string): CollabCloseCode | null {
     let slot = docs.get(documentId);
     if (!slot) {
-      if (docs.size >= COLLAB_LIMITS.maxLoadedDocuments) return 'busy';
-      if (memoryEstimate() + provisionalEstimate() > COLLAB_LIMITS.memoryBudgetBytes) return 'busy';
+      if (docs.size >= COLLAB_LIMITS.maxLoadedDocuments || memoryEstimate() + provisionalEstimate() > COLLAB_LIMITS.memoryBudgetBytes) {
+        makeRoom();
+        return 'busy';
+      }
       slot = newSlot(documentId);
       docs.set(documentId, slot);
     } else if (slot.connections >= COLLAB_LIMITS.maxConnectionsPerDocument) {
@@ -642,13 +646,13 @@ function createCollabServer(): CollabServer {
     scheduleUnload(slot);
   }
 
-  function scheduleUnload(slot: DocSlot): void {
+  function scheduleUnload(slot: DocSlot, notBeforeMs = 0): void {
     if (slot.unloadTimer || destroying) return;
     slot.emptySince ??= Date.now();
     slot.unloadTimer = setTimeout(() => {
       slot.unloadTimer = null;
       void tryUnload(slot);
-    }, Math.max(0, slot.emptySince + COLLAB_LIMITS.unloadAfterMs - Date.now()));
+    }, Math.max(notBeforeMs, slot.emptySince + COLLAB_LIMITS.unloadAfterMs - Date.now()));
     slot.unloadTimer.unref();
   }
 
@@ -674,6 +678,19 @@ function createCollabServer(): CollabServer {
     } catch {
       console.error('[collab] unloading a document failed');
     }
+    // Still here, and nobody has it open: a store was running, or a timer came a millisecond before its time.
+    // After a store that failed the retry comes back here.
+    if (slot.loaded && slot.connections === 0 && slot.writers === 0 && !slot.retryTimer) scheduleUnload(slot, UNLOAD_AGAIN_MS);
+  }
+
+  /** For a page that is refused as busy, and asks again in 15 s: the document that nobody has had open for longest goes now. Its text is stored first (beforeUnloadDocument). */
+  function makeRoom(): void {
+    const [oldest] = [...docs.values()].filter((slot) => slot.loaded && !slot.unloading && !slot.retryTimer && slot.connections === 0 && slot.writers === 0 && slot.emptySince !== null)
+      .sort((a, b) => a.emptySince! - b.emptySince!);
+    if (!oldest) return;
+    cancelUnload(oldest);
+    oldest.emptySince = 0;
+    void tryUnload(oldest);
   }
 
   const emptyLongEnough = (slot: DocSlot) => slot.connections === 0 && slot.writers === 0 && slot.emptySince !== null
@@ -1023,8 +1040,8 @@ function createCollabServer(): CollabServer {
       void (async () => {
         const document = hocuspocus.documents.get(slot.name);
         if (!document || !slot.loaded) return;
-        const outcome = await storeExclusive(slot, document, 'auto');
-        if (outcome === 'ok' && emptyLongEnough(slot)) await tryUnload(slot);
+        await storeExclusive(slot, document, 'auto');
+        if (!slot.retryTimer) settleSlot(slot);
       })();
     }, delay);
     slot.retryTimer.unref();

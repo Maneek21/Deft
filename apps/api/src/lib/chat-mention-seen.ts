@@ -50,7 +50,10 @@ async function markSeen(orgId: string, userId: string, which: SQL): Promise<numb
 
 async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<{ picked: number; changed: number }> {
   try {
-    const result = await db.execute(sql`SELECT ai.id FROM attention_items ai
+    // Whether the person may still see an item is asked of the items found, one by one, and never joined to them: it runs
+    // once per item, whatever PostgreSQL's table statistics say, also for a person they do not know yet.
+    const result = await db.execute(sql`WITH waiting AS MATERIALIZED (
+        SELECT ai.id, ai.source_id, ai.org_id, ai.last_event_at FROM attention_items ai
       JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
       JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id AND nr.source_kind = 'message'
       JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id AND m.is_deleted = false
@@ -61,9 +64,10 @@ async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<
           THEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = m.space_id
             AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)
           ELSE EXISTS (SELECT 1 FROM thread_reads tr WHERE tr.parent_message_id = m.parent_id
-            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END
-        AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
-      ORDER BY ai.last_event_at DESC
+            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END)
+      SELECT waiting.id FROM waiting
+      WHERE ${nativeDeliveryAccessSql(userId, sql`waiting.source_id`, sql`waiting.org_id`, { planOnce: true })}
+      ORDER BY waiting.last_event_at DESC
       LIMIT ${PAGE}`);
     const ids = (result.rows ?? []).map(row => String(row.id));
     let changed = 0;
