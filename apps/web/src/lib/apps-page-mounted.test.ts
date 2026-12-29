@@ -23,13 +23,14 @@ const NEXT_STUBS: Record<string, string> = {
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
 };
 
-async function bundle(): Promise<string> {
-  const entry = `import { createElement } from 'react';
+const APPS_PAGE = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
 import { AppHeaderProvider } from ${JSON.stringify(path.join(web, 'src/components/app-header-context.tsx'))};
 import { AppsClient } from ${JSON.stringify(path.join(web, 'src/app/(app)/settings/apps/apps-client.tsx'))};
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppHeaderProvider, null, createElement(AppsClient, {}))));`;
+
+async function bundle(entry = APPS_PAGE): Promise<string> {
   const result = await build({
     stdin: { contents: entry, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -374,6 +375,123 @@ test('Apps page: templates install with no file, the Defty question sets access,
     assert.equal(await tab.getByLabel('Contacts app file').getAttribute('readonly'), '');
     await tab.getByText('This app comes with Deft and updates with Deft.', { exact: false }).waitFor();
     assert.equal(await tab.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+// The page beside the side menu, as the app shows them. The menu draws no error of its own, so a line says what it holds;
+// another line reads an address under /api/apps/ that is not one of the two lists.
+const PAGE_AND_MENU = `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthProvider, useAuth } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
+import { AppHeaderProvider } from ${JSON.stringify(path.join(web, 'src/components/app-header-context.tsx'))};
+import { AppsClient } from ${JSON.stringify(path.join(web, 'src/app/(app)/settings/apps/apps-client.tsx'))};
+import { Sidebar } from ${JSON.stringify(path.join(web, 'src/components/sidebar.tsx'))};
+import { useAppGrantManagement, useAppNavigation } from ${JSON.stringify(path.join(web, 'src/hooks/use-apps.ts'))};
+const words = (state) => (state.isLoading ? 'loading' : state.error ? 'failed: ' + state.error.message : 'fine');
+const Menu = () => {
+  const navigation = useAppNavigation(), grants = useAppGrantManagement('app-1');
+  return createElement('div', null, createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen: false, setMobileOpen() {} }),
+    createElement('p', { id: 'menu-state' }, words(navigation)), createElement('p', { id: 'grants-state' }, words(grants)));
+};
+const Screen = () => (useAuth().user ? createElement('div', null, createElement(Menu), window.location.pathname === '/settings/apps' ? createElement(AppsClient, {}) : null) : null);
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppHeaderProvider, null, createElement(Screen))));`;
+
+type Answer = { status: number; body: string; type?: string } | 'offline';
+const json = (status: number, body: unknown): Answer => ({ status, body: JSON.stringify(body) });
+/** What the API answers a signed-in owner at both addresses when DEFT_APPS_ENABLED is false: nothing is mounted there. */
+const APPS_OFF: Answer = { status: 404, type: 'text/plain; charset=UTF-8', body: '404 Not Found' };
+const NO_APPS = json(200, { apps: [], developer_pairing: { available: false } });
+const NO_NAVIGATION = json(200, { navigation: [] });
+const BROKEN = json(500, { error: 'Internal error', code: 'INTERNAL_ERROR' });
+const WARNING = /Some apps did not load/;
+
+test('Apps page: a server with Apps off is not a failure, and every other answer still is', { timeout: 180_000 }, async (t) => {
+  const script = await bundle(PAGE_AND_MENU);
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const open = async (state: { apps: Answer; navigation: Answer; modules?: Answer }, at = '/settings/apps') => {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    tab.setDefaultTimeout(15_000);
+    await tab.route('**/*', async (route: any) => {
+      const url = new URL(route.request().url()), p = url.pathname;
+      const reply = (answer: Answer) => (answer === 'offline' ? route.abort('internetdisconnected')
+        : route.fulfill({ status: answer.status, contentType: answer.type ?? 'application/json', body: answer.body }));
+      if (url.origin !== ORIGIN) return route.abort();
+      if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (p === '/api/auth/me') return reply(json(200, fixture.answers.auth_me.body));
+      if (p === '/api/modules') return reply(state.modules ?? json(200, { modules: [installation(hiring('1.0.0'), 'sha256:active')] }));
+      if (p === '/api/modules/bundled') return reply(json(200, { modules: [] }));
+      if (p === '/api/apps') return reply(state.apps);
+      if (p === '/api/apps/navigation') return reply(state.navigation);
+      return reply(APPS_OFF);
+    });
+    const owner = fixture.answers.auth_me.body as { user: { id: string }; org: { id: string } };
+    const access = `header.${Buffer.from(JSON.stringify({ id: owner.user.id, org_id: owner.org.id, sid: 's', jti: 'j' })).toString('base64url')}.signature`;
+    await tab.addInitScript((token: string) => { localStorage.setItem('deft-access-token', token); localStorage.setItem('deft-refresh-token', token); }, access);
+    await tab.goto(`${ORIGIN}${at}`);
+    return tab;
+  };
+  const settled = async (tab: any, id: string): Promise<string> => {
+    await tab.waitForFunction((at: string) => (document.getElementById(at)?.textContent ?? 'loading') !== 'loading', id);
+    return tab.locator(`#${id}`).innerText();
+  };
+  const listed = (tab: any) => tab.getByLabel('Installed apps').getByRole('heading', { name: 'Hiring pipeline' });
+  const inMenu = (tab: any) => tab.locator('a[href="/modules/hiring"]').filter({ hasText: 'Hiring pipeline' }).first();
+  try {
+    await t.test('both addresses answer 404, as the API does with Apps off', async () => {
+      const state = { apps: APPS_OFF, navigation: APPS_OFF };
+      const tab = await open(state);
+      await listed(tab).waitFor();
+      const menu = await settled(tab, 'menu-state');
+      assert.equal(await tab.getByText(WARNING).count(), 0, 'no warning that apps did not load');
+      assert.equal(menu, 'fine', 'the menu holds no error');
+      assert.equal(await tab.getByRole('button', { name: 'Pair Codex' }).count(), 0);
+      assert.match(await settled(tab, 'grants-state'), /^failed: /, 'a 404 from another address stays a failure');
+      await tab.close();
+      const chat = await open(state, '/inbox');
+      await inMenu(chat).waitFor();
+      assert.equal(await settled(chat, 'menu-state'), 'fine');
+      await chat.close();
+    });
+
+    const failures: Array<[string, Answer]> = [['500', BROKEN], ['403', json(403, { error: 'Forbidden', code: 'FORBIDDEN' })],
+      ['429', json(429, { error: 'Too many requests', code: 'RATE_LIMITED' })], ['an answer that is not JSON', { status: 200, body: '<html>' }], ['offline', 'offline']];
+    for (const [name, answer] of failures) {
+      await t.test(`/api/apps: ${name} warns, and Try again brings the list back`, async () => {
+        const state = { apps: answer, navigation: NO_NAVIGATION };
+        const tab = await open(state);
+        await tab.getByRole('alert').getByText(WARNING).waitFor();
+        await listed(tab).waitFor();
+        assert.match(await settled(tab, 'menu-state'), /^failed: /);
+        state.apps = NO_APPS;
+        await tab.getByRole('button', { name: 'Try again' }).click();
+        await tab.getByText(WARNING).waitFor({ state: 'detached' });
+        await listed(tab).waitFor();
+        assert.equal(await settled(tab, 'menu-state'), 'fine');
+        await tab.close();
+      });
+    }
+
+    await t.test('/api/apps/navigation: 500 stays an error of the menu, which still shows the apps', async () => {
+      const tab = await open({ apps: NO_APPS, navigation: BROKEN }, '/inbox');
+      await inMenu(tab).waitFor();
+      assert.equal(await settled(tab, 'menu-state'), 'failed: Internal error');
+      await tab.close();
+    });
+
+    await t.test('offline: no list loads, and Try again brings it back', async () => {
+      const state: Parameters<typeof open>[0] = { apps: 'offline', navigation: 'offline', modules: 'offline' };
+      const tab = await open(state);
+      await tab.getByText('Apps did not load', { exact: true }).waitFor();
+      assert.match(await settled(tab, 'menu-state'), /^failed: /);
+      Object.assign(state, { apps: NO_APPS, navigation: NO_NAVIGATION, modules: undefined });
+      await tab.getByRole('button', { name: 'Try again' }).click();
+      await listed(tab).waitFor();
+      assert.equal(await tab.getByText(WARNING).count(), 0);
+      await tab.close();
+    });
   } finally {
     await browser.close();
   }
