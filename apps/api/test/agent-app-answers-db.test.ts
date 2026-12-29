@@ -496,6 +496,20 @@ test('a batch that ended because its app was turned off is known by its key, who
   }
 });
 
+test('a card whose rows and key are gone already is still known by its key when it is dismissed', options, async () => {
+  for (const [who, ask] of await batchCallers()) {
+    const batch = batchOf('Bo');
+    const first = (await ask(batch)).card!;
+    await ws.run(sql`UPDATE agent_actions SET params = params - 'rows' - 'idempotency_key' WHERE id = ${first}`);
+    const count = await bulkCards();
+    await onTheWeb(first, 'reject');
+    const again = await ask(batch);
+    assert.deepEqual([again.card, await bulkCards()], [null, count], `${who}: no second card`);
+    assert.match(again.said, REJECTED, who);
+    await assertDigestsOnly(first, batch.idempotency_key, 'Bo');
+  }
+});
+
 test('a link to a task that was rejected on the web or expired is known by its key', options, async () => {
   const scopes = { scopes: ['read:modules', 'write:modules', 'write:tasks'] };
   const tool = 'module_record_task_link';

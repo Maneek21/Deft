@@ -877,6 +877,8 @@ export function terminalModuleBulkCreateParams(
     // Already scrubbed (an older failure): keep what history keeps, never throw.
     return {
       ...sanitizeModuleBulkCreateParamsForHistory(value),
+      ...(typeof value.idempotency_digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.idempotency_digest)
+        ? { idempotency_digest: value.idempotency_digest } : {}),
       ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
       ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
     };

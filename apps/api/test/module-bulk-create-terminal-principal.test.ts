@@ -52,6 +52,15 @@ test('scrubbed bulk params keep the retry link alongside the person', () => {
   assert.deepEqual(result[PRINCIPAL_KEY], person);
 });
 
+test('scrubbed bulk params keep a stored key digest, and nothing else under that name', () => {
+  const digest = `sha256:${'c'.repeat(64)}`;
+  const settle = (idempotency_digest: unknown) => terminalModuleBulkCreateParams({ ...scrubbed, idempotency_digest }, 'org-1', 'user-1');
+  assert.deepEqual(settle(digest), { ...scrubbed, idempotency_digest: digest });
+  for (const other of ['bulk-terminal-principal-key', `sha256:${'C'.repeat(64)}`, `${digest}0`, 7, undefined]) {
+    assert.deepEqual(settle(other), scrubbed, String(other));
+  }
+});
+
 test('live bulk params settle to history fields and keep the verified person', () => {
   const result = terminalModuleBulkCreateParams(runnable, 'org-1', 'user-1', undefined, person);
   assert.deepEqual(result[PRINCIPAL_KEY], person);
