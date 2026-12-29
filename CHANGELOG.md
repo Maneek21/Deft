@@ -13,7 +13,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [0.3.0-preview.175] — 2026-12-29 (prerelease)
 
 You choose which projects an agent works in, you see which guests lead something, and what an agent asks for is shown to the people it is meant for.
-**If your workspace has guests or AI agents, please install it soon.** Until you have, use a separate agent for each client, and add it only to that client's rooms.
+**If your workspace has guests or AI agents, please install it soon.** If you work for several clients, a separate agent for each, added only to that client's rooms, is still the best way to set them up.
 This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
@@ -21,42 +21,45 @@ This is a core release with no Hermes compatibility claim.
 - **From 174 there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
 - **Answer the cards that wait for a yes before you update,** or read the project and the space on each one afterwards.
 - **If guests need what stands in a project's description, put it in their task.** The next part says why.
-- **To go back to 174,** start that version again with the same database. The projects chosen for an agent stay in force there. What guests and others in a room see is then again as in 174.
+- **To go back to 174,** first answer the cards for new Knowledge entries that still wait, then start 174 again with the same database. The projects chosen for an agent stay chosen and still count for its tasks. A private question to Defty about a record of a connected app may not open there; it is not lost. What guests and others in a room see is then again as in 174.
 - **Reload open pages** after the update.
 
 ### Different for everybody at once
 
-- **A guest who has tasks in a project sees its name, its key and those tasks, without its description.** A guest who leads the project still reads it. It is the same in lists, in a connected AI app and in **Download your data**. For owners, admins, members and agents nothing changes.
-- **What a connected agent asks for is shown to the person who asked and to whoever decides.** Others in the room see that there was a request. Once a single task, a message in a room or a Knowledge page was made or changed, they read it when they can open it. Owners and admins read a request when they can open the tasks it names.
+- **A guest who sees a project only through their tasks sees its name, its key and those tasks, without its description.** A guest who leads the project still reads it. It is the same in lists and in a connected AI app. For owners, admins, members and agents nothing changes.
+- **What a connected agent asks for is shown to the member who asked and to whoever decides.** Owners and admins read it when they can open what it is about. For others in the room it is at most a line that there was a request. Once a single task, a message in a room or a Knowledge page was made or changed, they can read it when they can open that. The same goes for a guest who asked. Requests of a personal agent stay with its owner, as before.
 - **After a yes or no to a connected agent, the line in the room says what kind of thing it was,** for example "Created the task". The card has the details, for those who may read them. A direct chat with the agent names it as before. Lines that are already there stay as they are.
-- **Defty looks at who is in the conversation once more when it saves its answer.** If somebody has joined, or sees less of the workspace than before, it says that it couldn't answer and asks to be asked again. If the person who asked has left, there is no answer.
+- **Defty looks at who is in the conversation once more when it saves its answer.** If somebody has joined or has become a guest, or an agent in the room was given fewer projects, it says that it couldn't answer and asks to be asked again. If the person who asked has left, there is no answer.
 
 ### Off until somebody uses it
 
-- **Choose the projects an agent works in, on its Access page.** Every agent works in every project until an owner or admin picks **Only some projects** and ticks them. It then sees, adds and changes tasks in those only. If all of them are archived or deleted, it can't add tasks until somebody chooses others. Until now this could be set through the API only. The choice is about projects and their tasks: channels, documents, Knowledge and apps have their own access.
+- **Choose the projects an agent works in.** Open **What it can do** on the agent. Under **Projects** choose **Every project** or **Only some projects**, tick them and press **Save projects**. Every agent works in every project until somebody who manages it changes that. With only some projects it sees, adds and changes tasks in those only. If all of them are archived or deleted, it can't add tasks until somebody chooses others. Until now this could be set through the API only. The choice is about projects and their tasks: channels, documents, Knowledge and apps have their own access. Personal agents, and agents that only post messages, don't have it.
 
 ### Added
 
-- **Settings → People names the guests who lead a project or a team.** Owners and admins see one line, and only if there are any. **Show** lists each guest with what they lead, and **End lead** ends it after a question. Their tasks and their places in teams stay.
+- **Settings → People names the guests who lead a project or a team.** Owners and admins see one line, and only if there are any. **Show** lists each guest with what they lead. After a question, **End lead** ends all of that guest's leads. Their tasks and their places in teams stay.
 - **Whoever picks a guest as lead reads what the guest gets with it.**
 
 ### Changed
 
-- **When Defty's answer does not come but a part of the request was done,** for example a note was saved or a reminder was set, the message in its place says so.
-- **An agent that repeats a request you dismissed gets no second card** for an import of several records or for a link between a record and a task either. It is told how the first one ended, never what you wrote. When you ask Defty again yourself, you get a new card.
-- **Importing a plan from a file asks which project is meant** when two projects have the name in the file.
+- **When Defty can't finish an answer but knows that a part of the request was done,** for example a note was saved or a reminder was set, it says so. Check before you ask again.
+- **An agent that sends the same request again after you dismissed it gets no second card,** now also for an import of several records and for a link between a record and a task. It is told how the first one ended, never what you wrote. A new request can still make a new card, for example when you ask Defty again yourself.
+- **Importing a plan from a file asks which project is meant** when two projects have the name in the file. With the project's key in the file it doesn't have to ask.
 - An agent with chosen projects is given its waiting proposals in those projects. Saving such an agent as a template says that the template does not keep the choice.
-- The list of agent work on Home names the project a task goes to.
+- The list of agent work on Home shows the project a new task goes to, if you can see that project.
 - The settings of a connected app say when background refresh is off on the server. Before, they said it was on although nothing was refreshed.
+- The receipt of a decision about something outside Deft shows when you said yes.
 - `pnpm db:upgrade` ends with the version the database is at, also when there was nothing to do.
 
 ### Fixed
 
 - **One app whose file can't be read no longer empties the whole list of apps.** The others open as usual. Owners and admins read which app it is, and that its records are kept. A record or an exported list that links to it says "Not available" for that link and shows everything else.
 - **After you approve an import of several records, the page says that it is done.** It said "did not complete" until you opened it again, although all records were there.
-- **A task card keeps the project it was made for,** also when the project is renamed while the card waits. When the name and the id on a card mean two different projects, no task is made and the agent is asked to propose it again.
-- A card for a new Knowledge entry keeps the space it was made for, also when names change while the card waits.
-- **Settings → Apps** no longer says "Some apps did not load" on servers where apps from your own server are turned off. A real failure is still said.
+- **A task card keeps its project when the project is renamed while the card waits.** When Deft can't tell which project a card means, it makes no task, and the agent is asked to propose it again.
+- **A card for a new Knowledge entry remembers the space it was made for.** If Deft can't find that same space when you approve, nothing is saved, and the request has to be made again.
+- **Background refresh also works for older connections of an app,** which the server skipped before.
+- Where private questions about the records of a connected app are switched on, the Defty that comes with a new workspace answers them too.
+- **Settings → Apps** no longer says "Some apps did not load" on a server where apps from your own server are turned off.
 - A message stays in its own row, whatever size its text has. Links, code blocks and text styles in messages, tasks and Knowledge pages have the app's own look.
 
 ### Known limits
