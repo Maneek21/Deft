@@ -427,11 +427,11 @@ test('a plan that did not run ends without a value of any app record; one of ano
   // Only a step inside a step names the app here.
   const nested = await plan([step('later', 'create_plan', { title: 'Later', steps: [create(app, 'inner'), step('call', 'create_task', { title: 'Call them' })] })], 'Nested', false);
   // This one names a version of the app and no more, and compares with a value of a record.
-  const looksAt = { field: '$step.all.result.items.0.title', operator: 'eq' };
+  const looksAt = { field: '$step.all.result.items.0.title', operator: 'eq', value: `${mark} title` };
   const version = await plan([step('all', 'module_record_search', { query: 'One' }),
     { ...step('change', 'module_record_update', { record_id: '$step.all.result.items.0.record_id', expected_revision: 1, expected_manifest_digest: app.manifest_digest, patch: { note: `${mark} version` } }),
-      condition: { ...looksAt, value: `${mark} title` } }], 'Version', false);
-  assert.deepEqual((await planRow(version.id)).steps[1].condition, { ...looksAt, value: `${mark} title` });
+      condition: looksAt }], 'Version', false);
+  assert.deepEqual((await planRow(version.id)).steps[1].condition, looksAt);
   // Rows of another workspace that name this app, as only a fault could write them, are not this workspace's.
   const foreign = { notifications: randomUUID(), cross_references: randomUUID() };
   await insertBareRow(bare, 'notifications', { id: foreign.notifications, org_id: fx.otherOrgId, user_id: fx.people.outsider, type: 'system', metadata: { named_app_id: app.id } });
@@ -457,7 +457,7 @@ test('a plan that did not run ends without a value of any app record; one of ano
   assert.deepEqual([ended.status, ended.error], ['failed', ENDED]);
   for (const steps of [ended.steps, (await messageRow(version.message)).metadata.agent_blocks[1].input.steps] as PlanStep[][]) {
     assert.ok(!JSON.stringify(steps).includes(mark));
-    assert.deepEqual(steps[1]!.condition, looksAt);
+    assert.deepEqual(steps[1]!.condition, { operator: 'eq' });
   }
   for (const [table, id] of Object.entries(foreign)) assert.equal((await q(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).length, 1, table);
   const again = await install('vendors', 'keeper');
@@ -489,17 +489,22 @@ test('a plan that another plan made keeps nothing its maker read in the app; one
   await add(app, fx.orgId, { name: 'Quillfeather' });
   const call = step('call', 'create_task', { title: 'Call them' });
   const looks = { ...call, condition: { field: '$step.find.result.items.0.title', operator: 'eq', value: 'Quillfeather' } };
-  const maker = await plan([step('find', 'module_record_search', { query: 'Quillfeather' }),
-    step('looks', 'create_plan', { title: 'Looks', steps: [looks] }), step('plain', 'create_plan', { title: 'Plain', steps: [call] })]);
+  const search = step('search', 'module_record_search', { module_id: 'test.keeper', query: '$step.find.result.items.0.title' });
+  const makes = (id: string, inner: PlanStep) => step(id, 'create_plan', { title: id, steps: [inner] });
+  const maker = await plan([step('find', 'module_record_search', { query: 'Quillfeather' }), makes('plain', call), makes('looks', looks), makes('searches', search), makes('gone', looks)]);
   const makerBefore = await planRow(maker.id);
   assert.equal(makerBefore.status, 'completed', JSON.stringify(makerBefore));
-  const [looking, plain] = await Promise.all(makerBefore.steps.slice(1).map(({ result }: PlanStep) => planRow(result.plan_id)));
-  assert.deepEqual(looking.steps[0].condition, { field: 'Quillfeather', operator: 'eq', value: 'Quillfeather' });
+  const [plain, looking, searching, gone] = await Promise.all(makerBefore.steps.slice(1).map(({ result }: PlanStep) => planRow(result.plan_id)));
+  assert.deepEqual([looking, gone].map(({ steps }) => steps[0].condition), Array(2).fill({ field: 'Quillfeather', operator: 'eq', value: 'Quillfeather' }));
+  assert.equal(searching.steps[0].params.query, 'Quillfeather');
+  // The last step was edited away.
+  await q('UPDATE agent_plans SET steps = steps - 4 WHERE id = $1', [maker.id]);
   await deleteApp(app);
   await run();
   assert.deepEqual(await planRow(plain.id), plain);
-  const after = await planRow(looking.id);
-  assert.deepEqual([after.status, after.error, after.steps[0].condition], ['failed', ENDED, { operator: 'eq' }]);
+  const after = await Promise.all([looking, searching, gone].map(({ id }) => planRow(id)));
+  for (const { status, error } of after) assert.deepEqual([status, error], ['failed', ENDED]);
+  assert.deepEqual(after.map(({ steps }) => steps[0].condition), [{ operator: 'eq' }, undefined, { operator: 'eq' }]);
   assert.doesNotMatch(JSON.stringify([after, await planRow(maker.id), await messageRow(maker.message)]), /Quillfeather/);
 });
 

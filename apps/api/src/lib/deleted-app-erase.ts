@@ -90,8 +90,8 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * Takes the values of all app records out of the plans that used the app, and ends those that had not ended. A plan
  * used it when a step names the app or a version of it, or when its steps or results hold the id of the app or of a
  * record of it. On purpose the whole plan, not only its steps in this app: they refer to each other, and a read of one
- * app names records of others. A plan that such a plan made can look at a value without naming the app: with one it is
- * treated the same, and without one it stays as it is.
+ * app names records of others. A plan that such a plan made need not name the app, and what its maker read can stand in
+ * a condition or in a step for another app. With such a place it is treated the same, and without one it stays as it is.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
   const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
@@ -115,10 +115,11 @@ async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ 
     // It may have been edited until it was locked.
     const usesApp = plan !== undefined && (await using(itself)).length > 0;
     if (!plan || !(usesApp || made.has(id))) continue;
-    for (const step of Array.isArray(plan.steps) ? plan.steps : []) {
-      if (step?.tool !== 'create_plan' || typeof step.result?.plan_id !== 'string') continue;
-      made.add(step.result.plan_id);
-      ids.add(step.result.plan_id);
+    // Also in the context: there the result stays when its step was edited away.
+    for (const entry of [plan.steps, plan.context].flatMap((kept) => Object.values(kept ?? {}))) {
+      if (typeof entry?.result?.plan_id !== 'string') continue;
+      made.add(entry.result.plan_id);
+      ids.add(entry.result.plan_id);
     }
     if (!usesApp && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
     count += 1;
