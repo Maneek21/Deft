@@ -266,3 +266,14 @@ test('text typed in the file editor stays when somebody else deletes the app', a
   assert.equal(await editor.inputValue(), '{ "mine": true }');
   assert.equal(await page.tab.getByRole('button', { name: 'Save' }).isDisabled(), true);
 });
+
+test('a list of deleted apps that did not load is said; a server that has none is not a failure', async () => {
+  const said = 'Some apps did not load, so this list may be incomplete.';
+  let status = 404;
+  const page = await open((sent) => sent.path === '/api/module-installations/deleted' ? { status, body: { error: 'x' } } : null);
+  await page.tab.waitForTimeout(200);
+  assert.equal(await page.tab.getByText(said).count(), 0);
+  status = 500;
+  await page.changed();
+  await page.tab.getByText(said).waitFor();
+});

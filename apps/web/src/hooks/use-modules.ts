@@ -84,14 +84,20 @@ export function useBundledModules() {
   return { ...swr, modules };
 }
 
+/** A server without this list has nothing to bring back: that is not a failure. */
+const fetchDeletedApps = (path: string) => fetchModuleJson(path).catch((error: unknown) => {
+  if (error instanceof ModuleRequestError && error.status === 404) return null;
+  throw error;
+});
+
 /** The apps that can still be brought back, newest first; only for owners and admins. */
 export function useDeletedApps(enabled: boolean) {
   const { sessionCacheScope } = useAuth();
-  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? DELETED_APPS_PATH : null), fetchModuleJson, {
+  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? DELETED_APPS_PATH : null), fetchDeletedApps, {
     revalidateOnFocus: true,
     revalidateOnReconnect: true,
   });
-  const rows = (swr.data as { deleted_apps?: DeletedApp[] } | undefined)?.deleted_apps;
+  const rows = (swr.data as { deleted_apps?: DeletedApp[] } | null | undefined)?.deleted_apps;
   return { ...swr, deletedApps: enabled && Array.isArray(rows) ? rows : [] };
 }
 
