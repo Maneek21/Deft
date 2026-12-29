@@ -1,9 +1,9 @@
-import { after, before, mock, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Hono } from 'hono';
 import bcrypt from 'bcryptjs';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { beforeMessageInsert } from './fixtures/before-message-insert.js';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
 const ORG_ID = '1d7d869a-5e68-48d5-832e-11d8f3bb1dd6';
@@ -822,17 +822,12 @@ test('owner can use guarded routes without exposing a prompt-bearing shell comma
   // An authorized writer failure must still persist a failed attempt and permit
   // the retry below. Room revocation now fails earlier than this write boundary.
   const { db: apiDb } = await import('../src/lib/db.js');
-  const execute = apiDb.execute.bind(apiDb);
   let injectedFailures = 0;
-  const writeFailure = mock.method(apiDb, 'execute', <TRow extends Record<string, unknown>>(
-    query: Parameters<typeof apiDb.execute>[0],
-  ) => {
-    const statement = typeof query === 'string' ? query : new PgDialect().sqlToQuery(query.getSQL()).sql;
-    if (/^insert into messages/i.test(statement) && injectedFailures === 0) {
+  const writeFailure = beforeMessageInsert(apiDb, () => {
+    if (injectedFailures === 0) {
       injectedFailures++;
       throw new Error('certification test transient message write failure');
     }
-    return execute<TRow>(query);
   });
   try {
     const failedFirstReply = await app().request('/api/agent-channel/v1/reply', firstReplyRequest);

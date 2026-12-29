@@ -32,6 +32,8 @@ const marker = (kind: Kind, side: 'hidden' | 'visible') => `${side}-${kind}-${ru
 
 const orgId = randomUUID(), employeeId = randomUUID();
 const maya = randomUUID(), sam = randomUUID(), gail = randomUUID(), omar = randomUUID(), agent = randomUUID();
+/** Maya's own agent: it takes work from her alone. In use in one test. */
+const mayasAgent = randomUUID();
 const guestRoom = randomUUID(), openRoom = randomUUID(), membersRoom = randomUUID(), publicRoom = randomUUID(), ownerDm = randomUUID(), samDm = randomUUID();
 const record = Object.fromEntries((['hidden', 'visible'] as const).map((side) => [side, {
   message: randomUUID(), task: randomUUID(), project: randomUUID(), team: randomUUID(), document: randomUUID(), page: randomUUID(), drive: randomUUID(),
@@ -130,7 +132,7 @@ type Request = { room?: string; sourceMessage?: string; task?: string; kind?: st
 /** A request being worked on now, as the channel or a polling agent holds it. */
 async function request({ room, sourceMessage, task, kind, key = false, state = 'claimed', payload = {} }: Request): Promise<string> {
   const id = randomUUID();
-  const asker = room === samDm ? sam : (task || room ? maya : null);
+  const asker = room === samDm ? sam : (task || room || kind === 'certification.challenge' ? maya : null);
   const source = task ?? sourceMessage ?? (room ? await say(room, asker ?? maya, 'a question') : null);
   const claimed = state !== 'accepted';
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key,
@@ -145,6 +147,23 @@ async function request({ room, sourceMessage, task, kind, key = false, state = '
   }
   return id;
 }
+
+/** As the message worker stores a question in the owner's own chat: waiting, with its work. */
+async function question(words: string) {
+  const action = randomUUID(), message = await say(ownerDm, maya, words);
+  const event = await request({ room: ownerDm, sourceMessage: message, payload: { pending_action_id: action } });
+  await db.execute(sql`UPDATE agent_channel_events SET status = 'pending', claim_owner = NULL, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL, delivered_at = NULL,
+    idempotency_key = ${`message:${message}:employee:${employeeId}`} WHERE id = ${event}`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, action, params, approval_tier, approval_status)
+    VALUES (${action}, ${orgId}, ${agent}, ${employeeId}, ${message}, 'chat_mention', '{}'::jsonb, 'auto', 'pending')`);
+  return { event, /** As work or as an unread message. */ isIn: (text: string) => text.includes(action) || text.includes(message), message };
+}
+const markedAnswered = async (event: string) =>
+  (await db.execute<{ yes: boolean }>(sql`SELECT payload ? 'manual_answer_id' AS yes FROM agent_channel_events WHERE id = ${event}`)).rows[0]!.yes;
+
+/** The mark as releases up to 173 wrote it, for every kind of answer. */
+const answeredByAnEarlierRelease = (event: string) =>
+  db.execute(sql`UPDATE agent_channel_events SET payload = payload || '{"manual_answer_id":"said"}'::jsonb WHERE id = ${event}`);
 
 /** Everything the agent had in hand is finished. */
 async function settle() {
@@ -219,10 +238,10 @@ after(async () => {
   await db.execute(sql`DELETE FROM projects WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ${orgId})`);
   await db.execute(sql`DELETE FROM spaces WHERE org_id = ${orgId}`);
-  await db.execute(sql`UPDATE users SET agent_employee_id = NULL WHERE id = ${agent}`);
+  await db.execute(sql`UPDATE users SET agent_employee_id = NULL WHERE id IN (${agent}, ${mayasAgent})`);
   await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM org_members WHERE org_id = ${orgId}`);
-  await db.execute(sql`DELETE FROM users WHERE id IN (${maya}, ${sam}, ${gail}, ${omar}, ${agent})`);
+  await db.execute(sql`DELETE FROM users WHERE id IN (${maya}, ${sam}, ${gail}, ${omar}, ${agent}, ${mayasAgent})`);
   await db.execute(sql`DELETE FROM orgs WHERE id = ${orgId}`);
   const { closeDb } = await import('../src/lib/db.js');
   await closeDb();
@@ -413,6 +432,458 @@ test('checking for work: check-ins and work everyone in the room can see come at
     await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = ${held}`);
     assert.ok((await call(tool)).text.includes(elsewhere), `${tool}: offered again`);
   }
+});
+
+/** Work that a trigger started, as the worker stores it. */
+async function trigger({ kind = 'event:task-stalled', task, message, room, author = maya }: { kind?: string; task?: string; message?: string; room?: string; author?: string }) {
+  const id = randomUUID();
+  const params = { trigger_kind: kind, goal: 'Look into it', target_space_id: room ?? null, trigger_payload: { ...(task && { task_id: task }), ...(message && { message_id: message, space_id: room, author_user_id: author }) } };
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
+    VALUES (${id}, ${orgId}, ${agent}, ${employeeId}, ${message ?? null}, 'trigger', 'trigger_dispatch', ${JSON.stringify(params)}::jsonb, 'auto', 'pending')`);
+  return id;
+}
+const handedOut = (id: string, ago: string) => db.execute(sql`UPDATE agent_actions
+  SET before_state = jsonb_build_object('handed_out_at', now() - ${ago}::interval) WHERE id = ${id}`);
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`work a trigger started is held to who reads its answer, from when it is handed out until it is closed (${tool})`, options, async () => {
+    await fresh();
+    const stalled = await trigger({ task: record.visible.task });
+    await assertReads('before it is handed out', true);
+    const offered = await call(tool);
+    assert.ok(offered.text.includes(stalled), offered.text);
+    assert.match(offered.text, /work_item_close/, 'it says how it ends');
+    await assertGuestSafe('a task a guest can open');
+    assert.ok((await call(tool)).text.includes(stalled), 'it is still there on the next look');
+    await assertGuestSafe('and still held');
+    const closed = await call('work_item_close', { work_item_id: stalled });
+    assert.equal(closed.isError, false, closed.text);
+    await assertReads('closed', true);
+    assert.ok(!(await call(tool)).text.includes(stalled), 'and not offered again');
+  });
+}
+
+test('a trigger about a task of a project the agent no longer works in is not offered', options, async () => {
+  const other = randomUUID();
+  await db.execute(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${other}, ${orgId}, 'Another project', 'RRO')`);
+  try {
+    for (const tool of ['fetch_unread', 'poll_pending_work']) {
+      await fresh();
+      const stalled = await trigger({ task: record.visible.task });
+      await db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${other}]::text[] WHERE id = ${employeeId}`);
+      assert.ok(!(await call(tool)).text.includes(stalled), tool);
+      await db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${other}, ${record.visible.project}]::text[] WHERE id = ${employeeId}`);
+      assert.ok((await call(tool)).text.includes(stalled), `${tool}: with its project`);
+    }
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    await settle();
+  }
+});
+
+test('what an agent notes, proposes and reads about its work stays within its projects', options, async () => {
+  await fresh();
+  const other = randomUUID(), { task, project } = record.visible;
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  await db.execute(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${other}, ${orgId}, 'Another project', 'RRP')`);
+  const works = (projects: string[]) => db.execute(sql`UPDATE agent_employees SET project_ids = ARRAY[${sql.join(projects.map((id) => sql`${id}`), sql`, `)}]::text[] WHERE id = ${employeeId}`);
+  const note = () => call('memory_write', { title: 'How it goes', body: `Noted ${randomUUID()}`, type: 'fact', idempotency_key: randomUUID(), source_refs: [{ kind: 'task', id: task }] });
+  const propose = () => call('request_human_approval', { action: 'task_update', params: { task_id: task, patch: { status: 'done' } }, summary: 'It is finished' });
+  const proposals = async () => (await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND action = 'task_update'`)).rows.length;
+  const activity = async () => JSON.stringify((await executeToolCall('get_agent_activity', { limit: 100 }, orgId, agent, undefined, employeeId)).result);
+  const [inTask, inProject, byKey, inMany, byName, byProjectKey, elsewhere, moved, odd, list, checkIn] = Array.from({ length: 11 }, () => randomUUID());
+  const [{ identifier, name, prefix }] = (await db.execute(sql`SELECT p.prefix || '-' || t.number AS identifier, p.name, p.prefix FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ${task}`)).rows as Array<{ identifier: string; name: string; prefix: string }>;
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status) VALUES
+    (${inTask}, ${orgId}, ${agent}, ${employeeId}, 'task_update', ${JSON.stringify({ task_id: task, patch: { title: 'A new title' } })}::jsonb, 'auto', 'approved'),
+    (${inProject}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_id: project, title: 'One more' })}::jsonb, 'auto', 'approved'),
+    (${byKey}, ${orgId}, ${agent}, ${employeeId}, 'comment_on_task', ${JSON.stringify({ task_identifier: identifier.toLowerCase(), content: 'Said there' })}::jsonb, 'auto', 'approved'),
+    (${inMany}, ${orgId}, ${agent}, ${employeeId}, 'bulk_update_tasks', ${JSON.stringify({ task_identifiers: ['RRP-1', `#${identifier}`], updates: { status: 'done' } })}::jsonb, 'auto', 'approved'),
+    (${byName}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_name: ` ${name.toUpperCase()}`, title: 'Named only' })}::jsonb, 'auto', 'rejected'),
+    (${byProjectKey}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_identifier: prefix.toLowerCase(), title: 'By its key' })}::jsonb, 'auto', 'rejected'),
+    (${moved}, ${orgId}, ${agent}, ${employeeId}, 'task_create', ${JSON.stringify({ project_name: name, resolved_project_id: other, title: 'Its project had this name' })}::jsonb, 'auto', 'approved'),
+    (${odd}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', '{"task_ids":[null,5,{"a":1},["x"]],"project_id":7,"project_name":null}'::jsonb, 'auto', 'approved'),
+    (${list}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', '[null,"x"]'::jsonb, 'auto', 'approved'),
+    (${elsewhere}, ${orgId}, ${agent}, ${employeeId}, 'create_reminder', ${JSON.stringify({ project_id: 'a project of another tool', task_identifier: 'NOPE-1' })}::jsonb, 'auto', 'approved'),
+    (${checkIn}, ${orgId}, ${agent}, ${employeeId}, 'heartbeat_tick', '{"heartbeat_prompt":"Tasks of before"}'::jsonb, 'auto', 'expired')`);
+  try {
+    for (const [projects, open] of [[[other], false], [[other, project], true]] as Array<[string[], boolean]>) {
+      await works(projects);
+      const before = await proposals();
+      const [noted, proposed, seen] = [await note(), await propose(), await activity()];
+      assert.equal(noted.isError, !open, noted.text);
+      assert.equal(proposed.isError, !open, proposed.text);
+      assert.equal(await proposals() - before, open ? 1 : 0);
+      for (const id of [inTask, inProject, byKey, inMany, byName, byProjectKey]) assert.equal(seen.includes(id), open, seen);
+      for (const id of [moved, odd, list]) assert.ok(seen.includes(id), seen);
+      // What no project here is said by stays. An earlier check-in lists the tasks of the projects of that day.
+      assert.deepEqual([seen.includes(elsewhere), seen.includes(checkIn)], [true, false], seen);
+    }
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    const all = await activity();
+    for (const id of [inTask, inProject, byKey, inMany, byName, byProjectKey, moved, odd, list, elsewhere, checkIn]) assert.ok(all.includes(id), all);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET project_ids = NULL WHERE id = ${employeeId}`);
+    await db.execute(sql`DELETE FROM agent_actions WHERE org_id = ${orgId} AND (action IN ('task_update', 'task_create') OR id IN (${byKey}, ${inMany}, ${odd}, ${list}, ${elsewhere}, ${checkIn}))`);
+    await settle();
+  }
+});
+
+/** Asks for work `times` at once while `hold` keeps the trigger's row, which each call has looked at by then. */
+async function askWhileHeld(tool: string, times: number, hold: ReturnType<typeof sql>): Promise<string[]> {
+  const { answers } = await db.transaction(async (tx) => {
+    await tx.execute(hold);
+    const pid = (await tx.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+    const answers = Promise.all(Array.from({ length: times }, () => call(tool)));
+    for (const deadline = Date.now() + 5_000; ;) {
+      const { rows } = await db.execute(sql`WITH RECURSIVE held AS (
+          SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT a.pid FROM held h JOIN pg_stat_activity a ON h.pid = ANY(pg_blocking_pids(a.pid)))
+        SELECT pid FROM held`);
+      if (rows.length === times) return { answers };
+      assert.ok(Date.now() < deadline, `${tool}: ${rows.length} of ${times} calls wait`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
+  return (await answers).map((answer) => answer.text);
+}
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`a trigger is handed out by the call that marks it, and by no other (${tool})`, options, async () => {
+    const marked = async (id: string) => (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE id = ${id}`)).rows[0]!.runtime_request_key !== null;
+    await fresh();
+    const twice = await trigger({ task: record.visible.task });
+    const both = await askWhileHeld(tool, 2, sql`SELECT 1 FROM agent_actions WHERE id = ${twice} FOR UPDATE`);
+    assert.equal(both.filter((text) => text.includes(twice)).length, 1, 'one of two calls at once');
+    assert.equal(await marked(twice), true);
+    assert.ok((await call(tool)).text.includes(twice), 'it is in hand, so the next call shows it');
+    await fresh();
+    const closed = await trigger({ task: record.visible.task });
+    const [answer] = await askWhileHeld(tool, 1, sql`UPDATE agent_actions SET approval_status = 'approved', approved_at = now() WHERE id = ${closed}`);
+    assert.ok(!answer!.includes(closed), 'closed in between');
+    assert.equal(await marked(closed), false);
+  });
+}
+
+test('a message that a trigger passed on is held to its room, and to what its author may do', options, async () => {
+  // Gail sees this project through her task only, so she may add none to it.
+  const project = randomUUID(), theirs = randomUUID();
+  await db.execute(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${project}, ${orgId}, 'Seen through a task', 'RRT')`);
+  await db.execute(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id) VALUES (${theirs}, ${orgId}, ${project}, 1, 'For Gail', ${maya}, ${gail})`);
+  for (const author of [gail, maya]) {
+    await fresh();
+    const message = await say(guestRoom, author, 'please add a task for this');
+    const passed = await trigger({ kind: 'event:task-extract', message, room: guestRoom, author });
+    assert.ok((await call('fetch_unread', { space_id: openRoom })).text.includes(passed));
+    if (author === gail) await assertGuestSafe('a room with a guest');
+    const made = await call('task_create', { title: 'From the room', project_id: project });
+    assert.equal(made.isError, author === gail, made.text);
+  }
+  await db.execute(sql`DELETE FROM tasks WHERE id = ${theirs}`);
+});
+
+test('who wrote a message that a trigger passed on gives nobody work, who asked for it does', options, async () => {
+  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES (${mayasAgent}, ${`${mayasAgent}@room-reads.test`}, 'Codex', 'agent', true, true)`);
+  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${orgId}, ${mayasAgent}, 'member', true)`);
+  const own = randomUUID();
+  await db.execute(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, runtime_kind, is_byoa, is_active, created_by)
+    VALUES (${own}, ${orgId}, ${mayasAgent}, 'Codex', ${`codex-${run}`}, 'custom', 'test', 'codex', true, true, ${maya})`);
+  await db.execute(sql`UPDATE users SET agent_employee_id = ${own} WHERE id = ${mayasAgent}`);
+  const give = (): Array<[string, Record<string, unknown>]> => [
+    ['task_create', { title: 'For her agent', project_id: record.visible.project, assignee_id: mayasAgent }],
+    ['task_create', { title: 'With a part', project_id: record.visible.project, subtasks: [{ title: 'For her agent', assignee_id: mayasAgent }] }],
+    ['task_update', { task_id: record.visible.task, patch: { assignee_id: mayasAgent } }],
+  ];
+  // This agent proposes what it writes, so what it may give waits for an approval.
+  const proposed = async () => (await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId} AND approval_status = 'pending' AND strpos(params::text, ${mayasAgent}) > 0`)).rows.length;
+  try {
+    await fresh();
+    const passed = await trigger({ kind: 'event:task-extract', message: await say(membersRoom, maya, 'this has to be done'), room: membersRoom });
+    assert.ok((await call('fetch_unread')).text.includes(passed));
+    for (const [name, args] of give()) {
+      const refused = await call(name, args);
+      assert.equal(refused.isError, true, `${name}: ${refused.text}`);
+    }
+    assert.equal(await proposed(), 0);
+    // With what Sam wrote in hand she is still the only one who asked.
+    assert.equal((await call('work_item_close', { work_item_id: passed })).isError, false);
+    const fromSam = await trigger({ kind: 'event:task-extract', message: await say(membersRoom, sam, 'and this'), room: membersRoom, author: sam });
+    assert.ok((await call('fetch_unread')).text.includes(fromSam));
+    await request({ room: membersRoom });
+    for (const [name, args] of give()) {
+      const given = await call(name, args);
+      assert.equal(given.isError, false, `${name}: ${given.text}`);
+    }
+    assert.equal(await proposed(), 3);
+  } finally {
+    await settle();
+    await db.execute(sql`UPDATE agent_actions SET approval_status = 'rejected' WHERE org_id = ${orgId} AND strpos(params::text, ${mayasAgent}) > 0`);
+    await db.execute(sql`UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = ${own}`);
+    await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${orgId} AND user_id = ${mayasAgent}`);
+  }
+});
+
+test('a trigger without a task or a room limits nothing, and can be closed', options, async () => {
+  await fresh();
+  const hook = await trigger({ kind: 'webhook' });
+  assert.ok((await call('fetch_unread')).text.includes(hook));
+  await assertReads('no place', true);
+  await request({ room: guestRoom });
+  const closed = await call('work_item_close', { work_item_id: hook });
+  assert.equal(closed.isError, false, closed.text);
+});
+
+test('work a trigger started ends an hour after it was handed out', options, async () => {
+  await fresh();
+  const stalled = await trigger({ task: record.visible.task });
+  assert.ok((await call('fetch_unread')).text.includes(stalled));
+  await handedOut(stalled, '59 minutes');
+  await assertGuestSafe('within the hour');
+  await handedOut(stalled, '61 minutes');
+  await assertReads('after it', true);
+  for (const tool of ['fetch_unread', 'poll_pending_work']) assert.ok(!(await call(tool)).text.includes(stalled), `${tool}: not offered again`);
+  const { rows } = await db.execute(sql`SELECT approval_status, executed_at, result FROM agent_actions WHERE id = ${stalled}`);
+  assert.deepEqual({ ...rows[0], executed_at: rows[0]!.executed_at !== null }, { approval_status: 'approved', executed_at: true, result: { work_outcome: 'timed_out' } });
+});
+
+test('old work of a trigger, and work on a task that is gone, is not handed out', options, async () => {
+  await fresh();
+  const old = await trigger({ task: record.visible.task }), gone = await trigger({ task: randomUUID() }), hook = await trigger({ kind: 'webhook' });
+  await db.execute(sql`UPDATE agent_actions SET created_at = now() - interval '8 days' WHERE id IN (${old}, ${hook})`);
+  for (const tool of ['fetch_unread', 'poll_pending_work']) {
+    const { text } = await call(tool);
+    assert.ok(!text.includes(old) && !text.includes(gone), text);
+    assert.ok(text.includes(hook), 'one that limits nothing stays');
+  }
+  await assertReads('nothing in hand', true);
+});
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`work that triggers started in two places comes one at a time, after what people asked (${tool})`, options, async () => {
+    await fresh();
+    const client = await trigger({ kind: 'event:task-extract', message: await say(guestRoom, maya, 'please add a task'), room: guestRoom });
+    const team = await trigger({ kind: 'event:task-extract', message: await say(membersRoom, maya, 'and one here'), room: membersRoom });
+    const stalled = await trigger({ task: record.visible.task }), hook = await trigger({ kind: 'webhook' });
+    await db.execute(sql`UPDATE agent_actions SET created_at = now() - interval '1 hour' WHERE id = ${client}`);
+    const question = await request({ room: ownerDm });
+    const offered = async (...ids: string[]) => {
+      const { text } = await call(tool);
+      assert.deepEqual([client, team, stalled, hook].filter((id) => text.includes(id)), ids, text);
+    };
+    await offered();
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = ${question}`);
+    for (const id of [client, team, stalled]) {
+      await offered(id, hook);
+      // A call from outside carries details no reader of that place may know of.
+      await offered(id);
+      const closed = await call('work_item_close', { work_item_id: id });
+      assert.equal(closed.isError, false, closed.text);
+    }
+    await offered(hook);
+  });
+
+  test(`many check-ins hide no trigger, and many triggers no check-in (${tool})`, options, async () => {
+    await fresh();
+    const checkIns = async (n: number) => { for (let i = 0; i < n; i += 1) await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status)
+      VALUES (${randomUUID()}, ${orgId}, ${agent}, ${employeeId}, 'heartbeat', 'heartbeat_tick', '{}'::jsonb, 'auto', 'pending')`); };
+    const waiting: string[] = [];
+    for (let i = 0; i < 30; i += 1) waiting.push(await trigger({ task: record.visible.task }));
+    await db.execute(sql`UPDATE agent_actions SET created_at = now() - interval '2 hours' WHERE id = ${waiting[7]!}`);
+    await checkIns(30);
+    for (const time of ['first', 'second']) {
+      const { text } = await call(tool);
+      assert.deepEqual(waiting.filter((id) => text.includes(id)), [waiting[7]], `the ${time} time`);
+      assert.match(text, /heartbeat_tick/);
+    }
+  });
+
+  test(`what the agent answered and did not close hides no other work (${tool})`, options, async () => {
+    await fresh();
+    const answered: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const message = await say(ownerDm, maya, `question ${i}`), event = await request({ room: ownerDm, sourceMessage: message, state: 'expired', payload: { manual_answer_id: 'said' } });
+      await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '2 hours', delivery_count = 1 WHERE id = ${event}`);
+      const action = randomUUID();
+      await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+        VALUES (${action}, ${orgId}, ${agent}, ${employeeId}, ${message}, ${event}, 'chat_mention', '{}'::jsonb, 'auto', 'pending')`);
+      answered.push(action, message);
+    }
+    const stalled = await trigger({ task: record.visible.task }), hook = await trigger({ kind: 'webhook' });
+    const { text } = await call(tool);
+    assert.ok(text.includes(stalled) && text.includes(hook), text);
+    assert.deepEqual(answered.filter((id) => text.includes(id)), [], 'nor does it come back, as work or as an unread message');
+  });
+
+  test(`a message after the first of two questions answers only that one, and the second is still to come (${tool})`, options, async () => {
+    await fresh();
+    const first = await question('which day?');
+    assert.ok(first.isIn((await call(tool)).text));
+    const second = await question('and which room?');
+    const extract = await trigger({ kind: 'event:task-extract', message: first.message, room: ownerDm });
+    for (const words of ['Friday', 'In the morning']) {
+      const sent = await call('send_message', { target: { space_id: ownerDm }, content: words });
+      assert.equal(sent.isError, false, sent.text);
+      assert.deepEqual([await markedAnswered(first.event), await markedAnswered(second.event)], [true, false], words);
+    }
+    const { text } = await call(tool);
+    assert.deepEqual([first.isIn(text), second.isIn(text)], [false, true], text);
+    // Work of its own, though its message was answered: it comes after the questions, once none is in hand.
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = ${second.event}`);
+    await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '2 hours' WHERE id = ${first.event}`);
+    assert.ok((await call(tool)).text.includes(extract));
+  });
+
+  test(`a question that a message only seemed to answer still comes once, and one the message named does not (${tool})`, options, async () => {
+    await fresh();
+    const asked = await question('which day?');
+    const send = async (words: string, more: Record<string, unknown> = {}) => {
+      const sent = await call('send_message', { target: { space_id: ownerDm }, content: words, ...more });
+      assert.equal(sent.isError, false, sent.text);
+      assert.equal(await markedAnswered(asked.event), true, words);
+    };
+    // Written before the agent asked for its work: maybe about something else.
+    await send('The report is ready');
+    assert.ok(asked.isIn((await call(tool)).text));
+    assert.equal(await markedAnswered(asked.event), false);
+    await send('Friday');
+    assert.ok(!asked.isIn((await call(tool)).text));
+
+    const named = await question('and which room?');
+    const sent = await call('send_message', { target: { space_id: ownerDm }, content: 'The big one', source_message_id: named.message });
+    assert.equal(sent.isError, false, sent.text);
+    assert.equal(await markedAnswered(named.event), true);
+    assert.ok(!named.isIn((await call(tool)).text));
+
+    // First a message that only seemed to answer it, then the one that names it.
+    await fresh();
+    const both = await question('until when?');
+    for (const [words, more] of [['The plan is ready', {}], ['Until noon', { source_message_id: both.message }]] as const) {
+      const answer = await call('send_message', { target: { space_id: ownerDm }, content: words, ...more });
+      assert.equal(answer.isError, false, answer.text);
+      assert.equal(await markedAnswered(both.event), true, words);
+    }
+    assert.ok(!both.isIn((await call(tool)).text));
+
+    // Answered before the marks said what was only a guess.
+    await fresh();
+    const earlier = await question('and who?');
+    await answeredByAnEarlierRelease(earlier.event);
+    assert.ok(!earlier.isIn((await call(tool)).text));
+  });
+
+  test(`a call for one request takes up a trigger from the same place only, and may close it (${tool})`, options, async () => {
+    await fresh();
+    const stalled = await trigger({ task: record.visible.task });
+    const passed = await trigger({ kind: 'event:task-extract', message: await say(guestRoom, maya, 'please add a task'), room: guestRoom });
+    const forOwner = { 'X-Deft-Channel-Event': await request({ room: ownerDm }) }, forClient = { 'X-Deft-Channel-Event': await request({ room: guestRoom }) };
+    const forTask = { 'X-Deft-Channel-Event': await request({ task: record.visible.task }) }, forNobody = { 'X-Deft-Channel-Event': await request({ kind: 'certification.challenge' }) };
+    for (const [headers, id] of [[forOwner, null], [forNobody, null], [forClient, passed], [forTask, stalled]] as const) {
+      const { text } = await call(tool, {}, 'rpc', headers);
+      assert.deepEqual([stalled, passed].filter((other) => text.includes(other)), id ? [id] : [], text);
+      if (!id) continue;
+      await assertGuestSafe('held to the place of both', 'rpc', headers);
+      const closed = await call('work_item_close', { work_item_id: id }, 'rpc', headers);
+      assert.equal(closed.isError, false, closed.text);
+    }
+    await assertReads('the question of the owner', true, 'rpc', forOwner);
+  });
+}
+
+test("the agent's program also gets a question that a message only seemed to answer, once, and not one the message named", options, async () => {
+  const { getAgentChannelPrincipal, listPendingChannelEvents } = await import('../src/lib/agent-channel.js');
+  const principal = await getAgentChannelPrincipal(employeeId, orgId);
+  assert.ok(principal);
+  const given = async () => (await listPendingChannelEvents({ principal, workerId: 'desk' })).map(({ id }) => id);
+  await fresh();
+  const guessed = await question('which day?');
+  const send = async (words: string, more: Record<string, unknown> = {}) => {
+    const sent = await call('send_message', { target: { space_id: ownerDm }, content: words, ...more });
+    assert.equal(sent.isError, false, sent.text);
+  };
+  await send('The report is ready');
+  assert.equal(await markedAnswered(guessed.event), true);
+  assert.deepEqual(await given(), [guessed.event]);
+  assert.equal(await markedAnswered(guessed.event), false, 'it is open for the program');
+  assert.deepEqual(await given(), []);
+
+  await fresh();
+  const named = await question('and which room?');
+  await send('The big one', { source_message_id: named.message });
+  assert.deepEqual(await given(), []);
+
+  await answeredByAnEarlierRelease((await question('and who?')).event);
+  assert.deepEqual(await given(), []);
+});
+
+test('a call for one request leaves the triggers of other places alone', options, async () => {
+  await fresh();
+  const team = await trigger({ kind: 'event:task-extract', message: await say(membersRoom, maya, 'please add a task'), room: membersRoom });
+  const hook = await trigger({ kind: 'webhook' });
+  assert.ok((await call('fetch_unread')).text.includes(team));
+  for (const place of [{ room: guestRoom }, { room: ownerDm }, { task: record.visible.task }]) {
+    const headers = { 'X-Deft-Channel-Event': await request(place) };
+    for (const id of [team, hook]) assert.match((await call('work_item_close', { work_item_id: id }, 'rpc', headers)).text, /WORK_ITEM_NOT_FOUND/);
+  }
+  const answered = await request({ room: membersRoom });
+  await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = ${answered}`);
+  const closed = await call('work_item_close', { work_item_id: team }, 'rpc', { 'X-Deft-Channel-Event': answered });
+  assert.equal(closed.isError, false, `from the same place, also when its own request is answered: ${closed.text}`);
+});
+
+test('a trigger that names a room and no message stays on the list while the agent has it', options, async () => {
+  await fresh();
+  const work = await trigger({ kind: 'cron:weekly', room: guestRoom });
+  for (const tool of ['fetch_unread', 'poll_pending_work', 'fetch_unread']) assert.ok((await call(tool)).text.includes(work), tool);
+  assert.ok((await call('fetch_unread', {}, 'rpc', { 'X-Deft-Channel-Event': await request({ room: guestRoom }) })).text.includes(work));
+});
+
+test('work of a trigger that the clean-up ends stays held until the agent closes it', options, async () => {
+  await fresh();
+  const stalled = await trigger({ task: record.visible.task });
+  assert.ok((await call('fetch_unread')).text.includes(stalled));
+  await db.execute(sql`UPDATE agent_actions SET created_at = now() - interval '25 hours' WHERE id = ${stalled}`);
+  await (await import('../src/lib/attention-maintenance.js')).maintainAttentionSystem();
+  const status = async () => (await db.execute(sql`SELECT approval_status FROM agent_actions WHERE id = ${stalled}`)).rows[0]!.approval_status;
+  assert.equal(await status(), 'expired');
+  await assertGuestSafe('it still works on it');
+  const closed = await call('work_item_close', { work_item_id: stalled });
+  assert.equal(closed.isError, false, closed.text);
+  assert.equal(await status(), 'expired', 'what ended it is not rewritten');
+  await assertReads('closed', true);
+});
+
+test('work a trigger started can be closed when its task is gone, and when others read as well', options, async () => {
+  const removed = (gone: boolean) => db.execute(sql`UPDATE tasks SET is_deleted = ${gone} WHERE id = ${record.visible.task}`);
+  try {
+    for (const made of [
+      () => trigger({ task: record.visible.task }),
+      async () => trigger({ kind: 'event:task-extract', message: await say(membersRoom, maya, 'please add a task'), room: membersRoom }),
+    ]) {
+      await fresh();
+      await removed(false);
+      const work = await made();
+      assert.ok((await call('fetch_unread')).text.includes(work));
+      await removed(true);
+      await request({ room: guestRoom });
+      for (const again of [false, true]) {
+        const closed = await call('work_item_close', { work_item_id: work });
+        assert.equal(closed.isError, false, closed.text);
+        assert.equal(closed.text.includes('already_closed'), again, closed.text);
+      }
+    }
+  } finally {
+    await removed(false);
+  }
+});
+
+test('work on a task: the agent may write to somebody who can open it, not to others', options, async () => {
+  await fresh();
+  await trigger({ task: record.visible.task });
+  await call('fetch_unread');
+  const ask = (user_id: string) => call('send_message', { target: { user_id }, content: 'How is it going?' });
+  const reader = await ask(sam);
+  assert.equal(reader.isError, false, reader.text);
+  await request({ room: guestRoom });
+  assert.ok((await ask(sam)).isError, 'somebody asks as well: as before');
 });
 
 test('unnamed concurrent claims include only work shared by both conversations', options, async () => {
@@ -1165,6 +1636,25 @@ test('unnamed note retries match the same readers only, in either request order'
   assert.notEqual(other.page_id, first.page_id);
   assert.equal(repeated.page_id, other.page_id);
   assert.notEqual(repeated.replayed, other.replayed);
+});
+
+test('with two requests at once a task without a project is not made, and the answer does not choose one', options, async () => {
+  const tasks = async () => (await db.execute(sql`SELECT project_id FROM tasks WHERE org_id = ${orgId} AND title = 'Raise the prices'`)).rows;
+  const { rows: names } = await db.execute(sql`SELECT id, name FROM projects WHERE org_id = ${orgId}`) as { rows: Array<{ id: string; name: string }> };
+  for (const [first, second] of [[ownerDm, guestRoom], [guestRoom, ownerDm]] as const) {
+    await fresh();
+    await request({ room: first });
+    await request({ room: second });
+    for (const asked of [{}, { project_name: names.find((one) => one.id === record.hidden.project)!.name }]) {
+      const answer = await call('task_create', { title: 'Raise the prices', ...asked });
+      assert.equal(answer.isError, true, answer.text);
+      assert.match(answer.text, /No task was made.+If the project of the request is not in this list, do not choose another one/);
+      assert.ok(answer.text.includes(record.visible.project), answer.text);
+      assert.ok(!answer.text.includes(record.hidden.project), answer.text);
+      assert.ok(!answer.text.includes(names.find((one) => one.id === record.hidden.project)!.name), answer.text);
+    }
+    assert.deepEqual(await tasks(), []);
+  }
 });
 
 test('owner sends still check their source and explicit document locations', options, async () => {

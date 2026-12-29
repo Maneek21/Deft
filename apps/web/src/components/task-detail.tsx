@@ -833,9 +833,11 @@ const WORK_RECORD_HANDOFF_UI_ENABLED = process.env.NEXT_PUBLIC_FEATURE_WORK_RECO
 function TaskWorkRecordHandoffSection({
   taskId,
   currentUserId,
+  isGuest,
 }: {
   taskId: string;
   currentUserId?: string | null;
+  isGuest: boolean;
 }) {
   const [records, setRecords] = useState<ApiWorkRecord[]>([]);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
@@ -954,13 +956,15 @@ function TaskWorkRecordHandoffSection({
         const isRecordBusy = busyRecordId === record.work_record_id;
         const recordError =
           actionError?.recordId === record.work_record_id ? actionError.message : null;
+        // A guest acts only on work they hold themselves.
+        const mayAct = Boolean(currentUserId) && (!isGuest || (record.owner_kind === 'human' && record.owner_id === currentUserId));
         return (
           <div key={record.work_record_id} className="space-y-1.5">
             <WorkRecordHandoffPanel
               record={workRecordHandoffModelFromApi(record)}
               busy={isRecordBusy}
-              onTakeover={currentUserId ? () => { void handleTakeover(record); } : undefined}
-              onReconcileOp={(opId, state) => { void handleReconcileOp(record, opId, state); }}
+              onTakeover={mayAct ? () => { void handleTakeover(record); } : undefined}
+              onReconcileOp={mayAct ? (opId, state) => { void handleReconcileOp(record, opId, state); } : undefined}
             />
             {recordError && (
               <p
@@ -2614,7 +2618,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
           })()}
 
           {WORK_RECORD_HANDOFF_UI_ENABLED && (
-            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} isGuest={isGuest} />
           )}
 
           {/* Task 6.1 — tab navigation strip */}

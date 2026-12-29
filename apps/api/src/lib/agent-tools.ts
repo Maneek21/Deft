@@ -171,7 +171,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       type: 'object' as const,
       properties: {
         title: { type: 'string', description: 'Task title' },
-        project_name: { type: 'string', description: 'Project name (e.g., "Deft v1")' },
+        project_name: { type: 'string', description: 'The exact name of the project (e.g., "Deft v1")' },
         priority: {
           type: 'string',
           enum: ['p0', 'p1', 'p2', 'p3'],
@@ -615,7 +615,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
-        space_name: { type: 'string', description: 'Name of the space to add knowledge to' },
+        space_name: { type: 'string', description: 'The full name of the space to add knowledge to' },
         type: { type: 'string', enum: ['decision', 'resource', 'action_item', 'note'], description: 'Entry type' },
         title: { type: 'string', description: 'Entry title' },
         content: { type: 'string', description: 'Entry content/details' },

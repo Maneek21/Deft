@@ -218,15 +218,15 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       ))`);
       const existing = await loadCommittedTaskBundleRows(tx, params.orgId, params.actionId);
       if (existing) return { ...existing, reused: true };
-
-      // The project may have been archived since approval began. A new bundle
-      // needs an active project through commit. Recovery above creates no tasks.
-      const [active] = await tx.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.id, params.projectId), eq(projects.org_id, params.orgId),
-          eq(projects.is_archived, false), eq(projects.is_deleted, false)))
-        .limit(1).for('no key update');
-      if (!active) throw new Error('Project not found');
     }
+    // The project may have been archived since it was chosen. A new bundle
+    // needs an active project through commit. Recovery above creates no tasks.
+    // Without an action, a deleted one is said by reserveTaskNumberRange.
+    const [active] = await tx.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.id, params.projectId), eq(projects.org_id, params.orgId),
+        eq(projects.is_archived, false), params.actionId ? eq(projects.is_deleted, false) : undefined))
+      .limit(1).for('no key update');
+    if (!active) throw new Error('Project not found');
     const range = await reserveTaskNumberRange({
       projectId: params.projectId,
       orgId: params.orgId,

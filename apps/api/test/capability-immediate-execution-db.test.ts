@@ -462,7 +462,7 @@ legacyTest('immediate MCP authorization denials preserve messages, ordering, and
   );
   assert.deepEqual(
     await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
-    { result: { error: `Tool '${PREFIXED_NAME}' is disabled for this agent employee` }, citations: [] },
+    { result: { error: `Tool '${PREFIXED_NAME}' is disabled for this agent employee`, code: 'AGENT_TOOL_REFUSED' }, citations: [] },
   );
 
   await client.query(
@@ -473,7 +473,7 @@ legacyTest('immediate MCP authorization denials preserve messages, ordering, and
   );
   assert.deepEqual(
     await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
-    { result: { error: `MCP connection '${CONNECTION_SLUG}' is not assigned to this agent employee` }, citations: [] },
+    { result: { error: `MCP connection '${CONNECTION_SLUG}' is not assigned to this agent employee`, code: 'MCP_TOOL_UNAVAILABLE' }, citations: [] },
   );
 
   await client.query(
@@ -488,6 +488,7 @@ legacyTest('immediate MCP authorization denials preserve messages, ordering, and
     {
       result: {
         error: 'Daily action limit reached (5/5). Please ask an admin to increase the limit or wait until tomorrow.',
+        code: 'AGENT_TOOL_REFUSED',
       },
       citations: [],
     },
@@ -506,7 +507,7 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
   await client.query('UPDATE mcp_connections SET is_active = false WHERE id = $1', [CONNECTION_ID]);
   assert.deepEqual(
     await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
-    { result: { error: `MCP connection '${CONNECTION_SLUG}' is unavailable` }, citations: [] },
+    { result: { error: `MCP connection '${CONNECTION_SLUG}' is unavailable`, code: 'MCP_TOOL_UNAVAILABLE' }, citations: [] },
   );
 
   await client.query(
@@ -516,7 +517,7 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
   assert.deepEqual(
     await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     {
-      result: { error: `MCP tool '${OPERATION_NAME}' is not enabled on connection '${CONNECTION_SLUG}'` },
+      result: { error: `MCP tool '${OPERATION_NAME}' is not enabled on connection '${CONNECTION_SLUG}'`, code: 'MCP_TOOL_UNAVAILABLE' },
       citations: [],
     },
   );
@@ -534,7 +535,7 @@ legacyTest('immediate MCP live connection, allowlist, override, and tenant denia
   assert.deepEqual(
     await executeToolCall(PREFIXED_NAME, {}, ORG_ID, USER_ID, undefined, EMPLOYEE_ID),
     {
-      result: { error: `MCP tool '${OPERATION_NAME}' is disabled on connection '${CONNECTION_SLUG}'` },
+      result: { error: `MCP tool '${OPERATION_NAME}' is disabled on connection '${CONNECTION_SLUG}'`, code: 'MCP_TOOL_UNAVAILABLE' },
       citations: [],
     },
   );

@@ -494,6 +494,8 @@ test('a task moved by hand and refused after the next month was opened: that mon
   await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
   await page.mouse.up();
   await change.sent();
+  // The drag library lets no click through for 50 ms after a drop. A timer of the page that starts later ends later.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 60)));
   await next(page);
   await reads.begun(1);
   await change.answer({ status: 409, body: { error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current: { due_date: '2026-03-17T00:00:00.000Z' } } });

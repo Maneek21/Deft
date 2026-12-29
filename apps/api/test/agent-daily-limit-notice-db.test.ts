@@ -557,7 +557,8 @@ test('a manually answered question no longer counts as pending on program status
   const [answer] = await db.insert(messages).values({
     org_id: org, user_id: agent, space_id: room, parent_id: question, content: 'Mango',
   }).returning({ id: messages.id });
-  await recordManualAnswer({ org_id: org, employee_id: employeeId }, answer!.id);
+  // It names the question. Without that it would be a guess, and the question would still be handed out.
+  await recordManualAnswer({ org_id: org, employee_id: employeeId }, answer!.id, question);
   assert.deepEqual(await taken(), []);
   assert.equal(await pending(), 0);
 });

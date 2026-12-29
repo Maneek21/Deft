@@ -30,10 +30,11 @@ import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.j
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { claimsDraft, withPlanNote } from '../../lib/agent-plan-in-words.js';
 import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { authorizeNativeActionTarget } from '../../lib/agent-action-visibility.js';
 import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { asksWhichProject, isNoProjectAnswer, noProjectForTask, PROJECT_NOT_MATCHED, resolveProjectTarget, severalProjects } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   pendingEditLinkCondition,
@@ -443,7 +444,7 @@ export async function resolvePendingActionTargets(
         && (!projectName || !isExactProjectNameMatch(project.name, projectName))
         && !(await projectVisibleToAudience(heldAudience, project.id))) {
         warnings.push(projectName
-          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          ? PROJECT_NOT_MATCHED
           : 'Which project should this task belong to?');
         continue;
       }
@@ -590,6 +591,15 @@ export async function resolvePendingActionTargets(
         },
       });
       continue;
+    }
+
+    // The approval takes only the exact name of a space, so a card for another one could not be approved.
+    if (action.action === 'add_knowledge') {
+      const target = await authorizeNativeActionTarget('add_knowledge', action.params, orgId, userId);
+      if ('error' in target) {
+        warnings.push(target.error.endsWith('not found') ? `${target.error}. Use its full name.` : `${target.error}.`);
+        continue;
+      }
     }
 
     if (action.action === 'wiki_write') {
@@ -849,12 +859,10 @@ export function extractExplicitCreateTaskAction(
   const title = inferTaskTitle(content);
   if (!title) return null;
 
-  const explicitProjectName = content.match(/\bproject\s+"([^"]+)"/i)?.[1]
-    ?? content.match(/\bproject\s+'([^']+)'/i)?.[1]
-    ?? content.match(/\bin\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1];
-  const projectName = explicitProjectName && /^[A-Z]/.test(explicitProjectName.trim())
-    ? explicitProjectName.trim()
-    : options.projectName ?? explicitProjectName?.trim() ?? undefined;
+  const explicitProjectName = extractExplicitProjectName(content);
+  const projectName = explicitProjectName && /^[A-Z]/.test(explicitProjectName)
+    ? explicitProjectName
+    : options.projectName ?? explicitProjectName ?? undefined;
   if (!projectName) return null;
 
   const inferredAssigneeName = inferAssigneeName(content);
@@ -1401,25 +1409,30 @@ async function resolveProjectNameForMentionFallback(
   audience?: DeftyAudience | null,
 ): Promise<string | null> {
   const explicitProjectName = extractExplicitProjectName(content);
-  const resolution = await resolveProjectTarget(orgId, {
-    projectName: explicitProjectName,
-    sourceSpaceId: spaceId,
-    requesterId,
-  });
-  if (resolution.status !== 'resolved') return null;
   const heldAudience = sharedAudience(audience);
-  if (heldAudience
-    && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
-    && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
-    return null;
+  // A name is looked up among the projects everybody there can open, so the answer is the same whether or not another
+  // project begins with it.
+  const target = { projectName: explicitProjectName, sourceSpaceId: spaceId, requesterId };
+  const resolution = await resolveProjectTarget(orgId, target,
+    explicitProjectName && heldAudience ? projectVisibleToAudienceSql(heldAudience) : undefined);
+  // What was said goes on, so that it is asked about and the project of the room is not taken instead. "In this project"
+  // and "in the other project" name none.
+  if (resolution.status !== 'resolved') {
+    // Whoever asks may name one of their own in full.
+    const own = explicitProjectName && heldAudience ? await resolveProjectTarget(orgId, target) : null;
+    if (own?.status === 'resolved' && isExactProjectNameMatch(own.project.name, explicitProjectName!)) return own.project.name;
+    return explicitProjectName && (resolution.status === 'ambiguous' || /^\p{Lu}/u.test(explicitProjectName) || /\bproject\s+["']/i.test(content))
+      ? explicitProjectName : null;
   }
+  if (heldAudience && !explicitProjectName && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) return null;
   return resolution.project.name;
 }
 
 function extractExplicitProjectName(content: string): string | null {
   return content.match(/\bproject\s+"([^"]+)"/i)?.[1]?.trim()
     ?? content.match(/\bproject\s+'([^']+)'/i)?.[1]?.trim()
-    ?? content.match(/\bin\s+(?:the\s+)?([A-Z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1]?.trim()
+    // "In the project brief" names none.
+    ?? content.match(/\bin\s+(?:the\s+)?(?!the\s+project\b)([A-Z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1]?.trim()
     ?? null;
 }
 
@@ -2038,8 +2051,16 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
+        // The answer to "Which project?" names the one that is meant, even when nobody there can open it; "in this project" is
+        // the project of the room. The answer to another question only mentions one, so the request says which.
+        const find = (text: string) => resolveProjectNameForMentionFallback(orgId, spaceId, text, userId, audience);
+        const said = asksWhichProject(pendingDraft.question) ? extractExplicitProjectName(pendingDraft.answer) : null;
+        const projectNameHint = said ? await find(pendingDraft.answer)
+            ?? (/^(?:this|our|current)(?: (?:same|current))?$/i.test(said) ? await find('') : said)
+          : extractExplicitProjectName(pendingDraft.request_text) ? await find(pendingDraft.request_text) : null;
         compiledActionDraft = await compileDraft({ orgId, requesterId: userId, sourceSpaceId: spaceId, audience,
           promptContent, sourceMessageId: requestMessageId, pendingDraft,
+          projectNameHint,
           callerName: callerUser?.name ?? null, spaceName: space.name });
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');
@@ -2776,7 +2797,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 /**
  * The "which project?" warning in a shared conversation: resolves the
  * candidate list against the room's audience so only projects every reader
- * there can see are listed. If none remain, asks plainly without names.
+ * there can see are listed. If none remain, asks plainly without names, and a
+ * name that was said gets the answer of a name that no project has.
  */
 async function ambiguousProjectWarningForAudience(
   orgId: string,
@@ -2796,10 +2818,10 @@ async function ambiguousProjectWarningForAudience(
       ? audienceResolution.matches
       : [];
   if (visibleMatches.length === 0) {
-    return 'Which project should this task belong to?';
+    return projectName ? PROJECT_NOT_MATCHED : 'Which project should this task belong to?';
   }
   if (projectName && visibleMatches.length > 1) {
-    return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
+    return severalProjects(visibleMatches);
   }
   return `Which project should this task belong to: ${visibleMatches.map((project) => project.name).join(', ')}?`;
 }
