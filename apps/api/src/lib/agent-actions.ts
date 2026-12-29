@@ -69,7 +69,7 @@ import {
 import { HELD_AS_DESTRUCTIVE, endedProposal, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { clientSafeErrorMessage } from './client-safe-error.js';
-import { authorizeNativeActionTarget } from './agent-action-visibility.js';
+import { authorizeNativeActionTarget, proposedForAnotherSpace } from './agent-action-visibility.js';
 import {
   createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
   NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
@@ -2704,8 +2704,11 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
-        const [proposal] = await db.select({ source: agentActions.source }).from(agentActions)
+        const [proposal] = await db.select({ source: agentActions.source, before_state: agentActions.before_state }).from(agentActions)
           .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1);
+        if (proposedForAnotherSpace(proposal?.before_state, params.resolved_space_id)) {
+          return { success: false, result: null, error: `The space "${params.space_name}" is not the one this was proposed for. Ask for the proposal again.` };
+        }
         const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId, source: proposal?.source }, (params.content as string) || (params.title as string) || '');
         if (isKnowledgePageTooLong(text)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
