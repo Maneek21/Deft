@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { Boxes, Link2, Loader2, Plus, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { getSocket } from '@/lib/socket';
+import { onRejoined } from '@/lib/socket-rejoin';
+import { groupReloads } from '@/lib/visible-refresh';
 import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
   normalizeTaskModuleRecordLinkPage,
@@ -45,12 +48,12 @@ export function TaskModuleRecordLinks({
   const searchSequence = useRef(0);
   const loadSequence = useRef(0);
 
-  const load = useCallback(async (options: { offset?: number; append?: boolean } = {}) => {
+  const load = useCallback(async (options: { offset?: number; append?: boolean; /** What is shown stays until the answer is there. */ quiet?: boolean } = {}) => {
     const offset = options.offset ?? 0;
     const append = options.append ?? false;
     const sequence = ++loadSequence.current;
     if (append) setLoadingMore(true);
-    else {
+    else if (!options.quiet) {
       setLoading(true);
       setLoadingMore(false);
       setLinks([]);
@@ -58,7 +61,7 @@ export function TaskModuleRecordLinks({
       setNextOffset(null);
     }
     setError(null);
-    if (!append) onCountChange?.(null);
+    if (!append && !options.quiet) onCountChange?.(null);
     if (!sessionCacheScope) {
       setLoading(false);
       setLoadingMore(false);
@@ -80,7 +83,7 @@ export function TaskModuleRecordLinks({
       setNextOffset(page.nextOffset);
       onCountChange?.(page.nextOffset === null ? next.length : null);
     } catch (reason) {
-      if (sequence !== loadSequence.current) return;
+      if (sequence !== loadSequence.current || (options.quiet && linksRef.current.length > 0)) return;
       setError(reason instanceof Error ? reason.message : 'Unable to load app records.');
       if (!append) onCountChange?.(null);
     } finally {
@@ -99,6 +102,21 @@ export function TaskModuleRecordLinks({
     void load();
     return () => { loadSequence.current += 1; };
   }, [load]);
+
+  // An app that is deleted, turned off or brought back takes its records with it.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !sessionCacheScope) return;
+    const socket = getSocket(token);
+    const reloads = groupReloads(() => { void load({ quiet: true }); }, 3_000);
+    socket.on('module:changed', reloads.ask);
+    const stopRejoin = onRejoined(socket, reloads.ask);
+    return () => {
+      stopRejoin();
+      reloads.stop();
+      socket.off('module:changed', reloads.ask);
+    };
+  }, [load, sessionCacheScope]);
 
   useEffect(() => {
     const sequence = ++searchSequence.current;

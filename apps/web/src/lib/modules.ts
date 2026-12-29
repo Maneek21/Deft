@@ -178,6 +178,8 @@ export type BundledModule = {
   installed: boolean;
   installedVersion: string | null;
   updateAvailable: boolean;
+  /** The deleted copy of this app that can still be brought back; only owners and admins hear of it. */
+  recentlyDeletedId?: string;
 };
 
 export type ModuleManifestPreview = {
@@ -427,16 +429,20 @@ export function normalizeInstalledModulesResponse(value: unknown): ModuleInstall
   return rows.map(normalizeModuleInstallation).filter((module): module is ModuleInstallation => Boolean(module));
 }
 
-/** The short names of installed apps whose stored file the server cannot use; it says so to owners and admins only. */
-export function unreadableModuleSlugs(value: unknown): string[] {
+/** The installed apps whose stored file the server cannot use; it says so to owners and admins only. */
+export function unreadableModules(value: unknown): Array<{ id: string | null; slug: string }> {
   const rows = asRecord(value).unreadable_modules;
-  return Array.isArray(rows) ? rows.map((row) => asString(asRecord(row).slug)).filter((slug): slug is string => Boolean(slug)) : [];
+  return (Array.isArray(rows) ? rows : []).flatMap((row) => {
+    const slug = asString(asRecord(row).slug);
+    return slug ? [{ id: asString(asRecord(row).id), slug }] : [];
+  });
 }
 
 export function normalizeBundledModule(value: unknown): BundledModule | null {
   const row = asRecord(value);
   const slug = asString(row.slug) ?? asString(row.module_slug);
   if (!slug) return null;
+  const deletedId = asString(asRecord(row.recently_deleted).id);
   return {
     slug,
     moduleId: asString(row.module_id) ?? slug,
@@ -447,6 +453,7 @@ export function normalizeBundledModule(value: unknown): BundledModule | null {
     installed: asBoolean(row.installed) || asBoolean(row.is_installed),
     installedVersion: asString(row.installed_version),
     updateAvailable: asBoolean(row.update_available),
+    ...(deletedId ? { recentlyDeletedId: deletedId } : {}),
   };
 }
 
@@ -1109,9 +1116,15 @@ export function isModuleOffError(error: unknown): boolean {
   return error instanceof ModuleRequestError && error.code === 'MODULE_DISABLED';
 }
 
+/** The answer about an app that is not there: it was deleted, or there never was one at this address. */
+export function isModuleGoneError(error: unknown): boolean {
+  return error instanceof ModuleRequestError && error.code === 'MODULE_NOT_FOUND';
+}
+
 /** Why an app's page can no longer be shown, for somebody who is still editing on it. */
 export function modulePageTrouble(error: unknown, off = false): string {
   if (off || isModuleOffError(error)) return 'This app was turned off. Nothing can be saved until a workspace owner or admin turns it on again.';
+  if (isModuleGoneError(error)) return 'This app is not there any more. Nothing can be saved.';
   if (error instanceof ModuleRequestError) {
     if (error.code === 'MODULE_RECORD_NOT_FOUND') return 'This record is no longer available. Someone may have archived it.';
     if (error.status === 403 || error.status === 404) return 'This app is no longer available to you.';
@@ -1120,7 +1133,7 @@ export function modulePageTrouble(error: unknown, off = false): string {
 }
 
 /** Said about a 409 that no fresh read clears: a reserved name and a version that is not higher name what to change instead. */
-const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED']);
+const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED', 'MODULE_RECENTLY_DELETED']);
 const needsRefresh = (status: number, body: { code?: unknown }) => status === 409 && !NOT_CLEARED_BY_REFRESH.has(String(body.code));
 
 function moduleErrorMessage(status: number, body: { code?: unknown }, fallback: string): string {

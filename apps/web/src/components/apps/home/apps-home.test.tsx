@@ -11,7 +11,7 @@ import { previewModuleManifestJson, type BundledModule, type ModuleInstallation 
 import type { AppInstallation } from '@/lib/apps';
 
 const noop = () => {};
-const handlers: AppsHomeHandlers = { onUpload: noop, onInstallBundled: noop, onToggleModule: noop, onAgentAccess: noop, onUploadVersion: noop, onBundledUpdate: noop };
+const handlers: AppsHomeHandlers = { onUpload: noop, onInstallBundled: noop, onRestore: noop, onToggleModule: noop, onAgentAccess: noop, onUploadVersion: noop, onBundledUpdate: noop };
 
 const manifest = { schemaVersion: '1', moduleId: 'workspace.hiring', slug: 'hiring', name: 'Hiring pipeline', description: 'Roles and candidates.', version: '1.0.0', icon: null, collections: [], navigation: null, raw: {} };
 const hiring: ModuleInstallation = { id: 'i1', slug: 'hiring', moduleId: 'workspace.hiring', source: 'sideloaded', enabled: true, agentAccess: 'none', activeVersionId: 'v1', manifestDigest: 'sha256:a', owningAppInstallationId: null, manifest };
@@ -31,7 +31,7 @@ test('Pair Codex is hidden unless pairing is available, and members get no uploa
   assert.match(member, /Owners and admins add apps/);
 });
 
-test('one list holds both formats, bundled apps install in one click, and the page says apps are turned off, not deleted', () => {
+test('one list holds both formats, bundled apps install in one click, and the page says what turning off and deleting mean', () => {
   const html = renderToStaticMarkup(<AppsHomeLists home={buildAppsHome({ modules: [hiring], bundled: [contacts], apps: [pkg] })} query="" canManage busyKey={null} handlers={handlers} />);
   const installed = html.slice(html.indexOf('aria-label="Installed apps"'), html.indexOf('Comes with Deft'));
   assert.match(installed, /Field notes.*Needs review.*Review and turn on/);
@@ -39,7 +39,7 @@ test('one list holds both formats, bundled apps install in one click, and the pa
   assert.match(installed, /aria-label="What Defty and agents can do in Hiring pipeline"/);
   assert.match(installed, /Upload new version/);
   assert.match(html, /aria-label="Install Contacts"/);
-  assert.match(html, /can be turned off, but not deleted/);
+  assert.match(html, /turn it back on later\. A deleted app can be brought back for 30 days, then it is erased with its records\./);
 });
 
 test('members see the list without controls; an empty workspace gets a clear empty state', () => {
@@ -58,7 +58,7 @@ test('the install confirm names the record types and what installing means', asy
   const preview = await previewModuleManifestJson(JSON.stringify({ schema_version: '1', id: 'workspace.hiring', slug: 'hiring', version: '1.1.0', name: 'Hiring pipeline', collections: [{ key: 'candidates', name: 'Candidates', fields: [{ key: 'name', label: 'Name', type: 'text' }] }] }));
   const install = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'install', target: null }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(install, /Candidates.*1 field · 0 views/);
-  assert.match(install, /Everyone in the workspace except guests can see and change these records\..*turn an app off later, but not delete it/);
+  assert.match(install, /Everyone in the workspace except guests can see and change these records\..*An owner or admin can turn an app off or delete it later\./);
   assert.match(install, /Install Hiring pipeline/);
   const upgrade = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'upgrade', target: hiring }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(upgrade, /v1\.0\.0 → v1\.1\.0/);

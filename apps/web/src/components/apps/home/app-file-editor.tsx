@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, Download, Loader2, Lock, Save, X } from 'lucide-react';
+import { ModuleHeldNotice } from '@/components/modules/module-page-hold';
 import type { ModuleInstallation } from '@/lib/modules';
 
 /** Pretty-printed active manifest, the text the editor starts from. */
@@ -55,6 +56,7 @@ function baseFor(module: ModuleInstallation): AppFileBase {
 export function AppFileEditor({
   module,
   locked = false,
+  onGone,
   onClose,
   onCheck,
   onSave,
@@ -62,6 +64,8 @@ export function AppFileEditor({
   module: ModuleInstallation;
   /** True while another action on the page runs: Save waits. */
   locked?: boolean;
+  /** Given once the app is not there any more: called when nothing typed would be lost. */
+  onGone?: () => void;
   onClose: () => void;
   onCheck: (source: string, base: AppFileBase) => Promise<CheckResult>;
   /** Saves against `base` (If-Match its digest); resolves with the saved text and digest, or throws readable text. */
@@ -83,6 +87,7 @@ export function AppFileEditor({
   const changedElsewhere = latestDigest !== '' && latestDigest !== base.digest;
 
   useEffect(() => { headingRef.current?.focus(); }, []);
+  useEffect(() => { if (onGone && !dirty) onGone(); }, [onGone, dirty]);
   // A newer installed version arrived (someone else saved, or our own save
   // refreshed). With no unsaved edits, follow it; with edits, keep them and
   // say so: Save still checks against the version they started from.
@@ -160,6 +165,7 @@ export function AppFileEditor({
         className="deft-input mt-3 block resize-y p-3! text-[0.75rem]! leading-[1.55]!"
         style={{ fontFamily: 'var(--font-mono)', tabSize: 2 }}
       />
+      {onGone && <ModuleHeldNotice className="mt-3">This app is not there any more, so nothing can be saved. Your text is still here: copy it before you close.</ModuleHeldNotice>}
       {changedElsewhere && dirty && !readOnlyReason && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
           <span className="min-w-0 flex-1">Someone else updated this app after you opened it, so Save will be refused. Copy your changes, then load the newest version.</span>
@@ -181,7 +187,7 @@ export function AppFileEditor({
             <button type="button" onClick={() => void check()} disabled={busy !== null} className="deft-btn deft-btn-secondary">
               {busy === 'check' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />} Check
             </button>
-            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty} className="deft-btn deft-btn-primary">
+            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty || Boolean(onGone)} className="deft-btn deft-btn-primary">
               {busy === 'save' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Save size={14} aria-hidden />} Save
             </button>
           </div>

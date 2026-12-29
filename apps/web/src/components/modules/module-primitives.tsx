@@ -60,6 +60,20 @@ export function ModuleOffState({ canManage }: { canManage: boolean }) {
   );
 }
 
+/** For the page of an app that was deleted while it was open, or that was never at this address. */
+export function ModuleGoneState() {
+  return (
+    <div role="alert">
+      <EmptyState
+        icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
+        title="This app is not there any more"
+        description="An owner or admin may have deleted it. They can bring it back for 30 days in Settings → Apps."
+        action={{ label: 'Go to Apps', href: MODULE_SETTINGS_HREF }}
+      />
+    </div>
+  );
+}
+
 export function ModuleErrorState({
   isGuest,
   message,

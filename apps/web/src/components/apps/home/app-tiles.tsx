@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AppWindow, Bell, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AppWindow, Bell, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, RotateCcw, type LucideIcon } from 'lucide-react';
 import { hasRemindersPage, remindersHref } from '@/lib/app-date-reminders';
 import { ModuleIcon } from '@/components/modules/module-primitives';
 import { statusVisual } from '@/lib/task-visuals';
@@ -240,19 +240,27 @@ export function AvailableAppTile({
   busy,
   locked = false,
   onInstall,
+  onRestore,
 }: {
   module: BundledModule;
   canManage: boolean;
   busy: boolean;
   locked?: boolean;
   onInstall: () => void;
+  /** Brings the deleted copy back, by its id. */
+  onRestore: (id: string) => void;
 }) {
+  const deletedId = canManage ? module.recentlyDeletedId : undefined;
   return (
     <TileShell>
-      <TileHeading icon={<ModuleIcon token={module.icon} size={20} />} name={module.name} meta={`v${module.version ?? '—'} · Comes with Deft`} />
+      <TileHeading icon={<ModuleIcon token={module.icon} size={20} />} name={module.name} status={deletedId && <StatusPill tone="off">Recently deleted</StatusPill>} meta={`v${module.version ?? '—'} · Comes with Deft`} />
       <Description text={module.description} />
       <div className="mt-auto pt-4">
-        <button
+        {deletedId ? (
+          <button type="button" onClick={() => onRestore(deletedId)} disabled={busy || locked} className={`${quiet} w-full whitespace-normal`} aria-label={`Bring back ${module.name}`}>
+            {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <RotateCcw size={14} aria-hidden />} Bring back
+          </button>
+        ) : <button
           type="button"
           onClick={onInstall}
           disabled={!canManage || busy || locked}
@@ -261,7 +269,7 @@ export function AvailableAppTile({
         >
           {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Download size={14} aria-hidden />}
           {canManage ? 'Install' : 'Owners and admins install apps'}
-        </button>
+        </button>}
       </div>
     </TileShell>
   );
