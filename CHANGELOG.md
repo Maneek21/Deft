@@ -10,6 +10,25 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.14] — 2026-12-30 (prerelease)
+
+A small update for installations that stay on 171.13 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your team works with documents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.13 runs on the same database.
+- **Reload open pages** after the update.
+
+### Fixed
+
+- **A document opens with whatever values its blocks hold,** for example after an import or an edit by a connected agent. What Deft can't use reads as in a new block.
+- **If the text of a document can't be shown, its page stays open,** with the title. People who can edit it can go back to an earlier version in History.
+- **Exporting a document that is too large as Markdown says so.**
+- **A document that nobody has open leaves the server's memory** also when saving it did not work the first time.
+
 ## [0.3.0-preview.171.13] — 2026-12-29 (prerelease)
 
 A small update for installations that stay on 171.12 for now. **If you already run preview.172 or later, do not install this version:** it is older.
