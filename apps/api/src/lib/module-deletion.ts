@@ -141,7 +141,7 @@ export async function deleteApp(actor: ModuleActor, id: string, input: { typed_n
     const current = await lockInstallation(tx, actor, id, false);
     const version = await activeVersionOf(tx, current);
     if (version.id !== input.active_version_id) throw new ModuleError('The app was changed meanwhile. Look at it again before you delete it.', 'MODULE_CHANGED', 409);
-    if (input.typed_name.trim() !== version.name) throw new ModuleError('The name you typed is not the name of the app.', 'MODULE_DELETE_NAME_MISMATCH', 400);
+    if (input.typed_name.trim().normalize('NFC') !== version.name.normalize('NFC')) throw new ModuleError('The name you typed is not the name of the app.', 'MODULE_DELETE_NAME_MISMATCH', 400);
     const blocked = await whyBlocked(tx, current);
     if (blocked) throw new ModuleError(blocked.message, blocked.code, 409);
     const counts = await countsOf(tx, current);
