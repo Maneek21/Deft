@@ -91,6 +91,26 @@ test('two presses in one moment send one request, and Escape does not close it m
   assert.equal(page.posts().length, 1);
 });
 
+test('the search stays while a word is in it, also when a deletion leaves only four apps', async () => {
+  const page = await open();
+  const four = ['Hiring pipeline', 'Vendors', 'Gear', 'Rooms'].map((name) => installed(name === 'Hiring pipeline' ? 'hiring' : name.toLowerCase(), name));
+  page.state.modules = [...four, installed('visits', 'Visits')];
+  await page.changed();
+  const search = page.tab.getByRole('searchbox', { name: 'Find an app' });
+  await search.fill('Hiring');
+  await page.tab.getByRole('heading', { name: 'Gear' }).waitFor({ state: 'detached' });
+  page.state.modules = four;
+  const read = page.sent.length;
+  await page.changed();
+  for (let tries = 0; tries < 250 && page.sent.length === read; tries += 1) await page.tab.waitForTimeout(20);
+  await page.tab.waitForTimeout(150);
+  assert.equal(await search.count(), 1);
+  assert.equal(await search.inputValue(), 'Hiring');
+  await search.fill('');
+  await page.tab.getByRole('heading', { name: 'Gear' }).waitFor();
+  assert.equal(await search.count(), 0);
+});
+
 test('Escape closes the question and gives the focus back', async () => {
   const page = await open();
   await page.ask();

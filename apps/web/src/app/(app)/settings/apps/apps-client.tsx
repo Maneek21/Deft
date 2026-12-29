@@ -427,7 +427,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 <p className="min-w-0 flex-1 basis-48 break-words">&quot;{slug}&quot; can&apos;t be read by this version of Deft. Its records are kept.</p>
                 {id && <button type="button" disabled={busy !== null} onClick={() => setDeleting({ id, name: slug })} className="deft-btn deft-btn-secondary deft-btn-sm text-[var(--danger)]! disabled:text-[var(--outline)]!" aria-label={`Delete app ${slug}`}><Trash2 size={14} aria-hidden /> Delete app</button>}
               </div>)}
-              {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
+              {(home.total > 4 || query.trim() !== '') && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
                 onInstallBundled: (module) => void installBundled(module),
