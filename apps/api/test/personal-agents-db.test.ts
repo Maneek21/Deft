@@ -783,6 +783,24 @@ test('it writes only to the room of the request, not to another with the same re
   assert.equal((await rows(sql`SELECT 1 FROM messages WHERE space_id = ${other} AND user_id = ${agent.userId}`)).length, 0);
 });
 
+test('a message to its owner that waited goes to the two of them, one to a chat somebody joined goes nowhere', options, async () => {
+  const agent = await connect(mei), dm = await dmOf(agent);
+  // An argument the tool does not know makes it wait.
+  for (const target of [{ user_id: mei }, { space_id: dm }]) {
+    const asked = await tool(agent, 'send_message', { target, content: 'hi', why: 'Asked to' });
+    assert.equal(asked.error, false, asked.text);
+  }
+  const [toMei, toChat] = await waiting();
+  assert.equal((await web(mei, 'POST', `/spaces/${dm}/members`, { user_id: bob })).status, 201);
+  const fresh = await web(mei, 'POST', '/spaces', { type: 'dm', name: 'DM', user_ids: [agent.userId] });
+  assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
+  assert.notEqual(fresh.body.id, dm);
+  for (const { id } of [toMei!, toChat!]) await web(mei, 'POST', `/agent/actions/${id}/approve`, {});
+  assert.deepEqual(await rows(sql`SELECT space_id, content FROM messages WHERE user_id = ${agent.userId}`), [{ space_id: fresh.body.id, content: 'hi' }]);
+  const { rows: [kept] } = await ws.run(sql`SELECT error FROM agent_actions WHERE id = ${toChat!.id}`) as { rows: Array<{ error: string }> };
+  assert.match(kept!.error, /only write where it was asked/);
+});
+
 test('a file goes to the conversation of its source message, and to no other', options, async () => {
   const agent = await connect(mei), dm = await dmOf(agent);
   const file = { filename: 'prices.md', mime_type: 'text/markdown', content: '# Prices' };

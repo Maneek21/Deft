@@ -15,8 +15,9 @@ import { executePlan } from '../src/lib/agent-plans.js';
 import { closeDb } from '../src/lib/db.js';
 import { deftyConversationAudience, taskAudience } from '../src/lib/defty-audience.js';
 import { queueDeftyCreateTaskCapture } from '../src/lib/defty-capture.js';
-import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
-import { humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { pollPendingWork, requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
+import { humanApprovalGet, humanApprovalList, humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { executeTaskCreate, taskCreate } from '../src/lib/mcp-tools/writes.js';
 import { resolveProjectTarget } from '../src/lib/resolve-project-target.js';
@@ -317,8 +318,54 @@ test('an approved task goes to the project of its id, also when that was renamed
   await project('Bakery');
   const before = (await tasksMade()).length;
   await ws.run(sql`UPDATE projects SET name = 'New shop' WHERE id = ${shop}`);
-  const made = await outcome(await executeTaskCreate({ caller_employee_slug: '', title, project_id: shop, project_name: 'Shop' } as never, await agentContext(), { skipReceipt: true }), before);
+  const made = await outcome(await executeTaskCreate({ caller_employee_slug: '', title, project_id: shop } as never, await agentContext(), { skipReceipt: true }), before);
   assert.equal(made.project, shop);
+});
+
+test('an older card whose name and id are two projects makes no task', options, async () => {
+  const shop = await project('Shop');
+  const bakery = await project('Bakery');
+  const owner = await ws.person('Olga Owner', 'owner');
+  const waiting = await agentContext({ trust: 'conservative' });
+  // Cards kept the name they came with, once. An id that was found for it could be the one of another project.
+  const older = async (project_id: string, project_name: string) => {
+    const { approval_id: id } = JSON.parse((await taskCreate({ caller_employee_slug: `helper-${agent.id}`, title, project_id }, waiting)).content[0]!.text) as { approval_id: string };
+    await ws.run(sql`UPDATE agent_actions SET params = params || ${JSON.stringify({ project_name })}::jsonb WHERE id = ${id}`);
+    await approveAction(id, owner);
+    return (await ws.run(sql`SELECT approval_status, coalesce(error, result::text) AS text FROM agent_actions WHERE id = ${id}`)).rows[0] as { approval_status: string; text: string };
+  };
+  const refused = await older(shop, 'Bakery');
+  assert.deepEqual(await tasksMade(), []);
+  // Others than the agent read it: it names no project.
+  assert.match(refused.text, /the project is not clear\. Ask the agent to propose the task again with its project\./);
+  assert.doesNotMatch(refused.text, /Shop|Bakery/);
+  await older(bakery, ' bakery ');
+  assert.deepEqual((await tasksMade()).map((task) => task.project_id), [bakery]);
+});
+
+test('an agent with chosen projects is not given its waiting proposals about others', options, async () => {
+  const shop = await project('Shop');
+  const bakery = await project('Bakery', { prefix: 'BAKE' });
+  const waiting = await agentContext({ trust: 'conservative' });
+  const task = randomUUID();
+  await ws.run(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES (${task}, ${ws.orgId}, ${bakery}, 1, 'Order flour', ${mia})`);
+  for (const project_id of [shop, bakery]) await taskCreate({ caller_employee_slug: `helper-${agent.id}`, title: project_id === shop ? 'For Shop' : 'For Bakery', project_id }, waiting);
+  const row = (action: string, params: object) => ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${agent.userId}, ${agent.id}, 'mcp', ${action}, ${JSON.stringify(params)}::jsonb, 'full', 'pending')`);
+  await row('task_update', { task_id: task, patch: { title: 'Order rye flour' } });
+  await row('task_update', { task_id: 'BAKE-1', patch: { title: 'Order spelt flour' } });
+  await row('wiki_create', { title: 'How to name a page', content: 'Words' });
+  await row('trigger_dispatch', { trigger_kind: 'cron:standup' });
+  const given = async () => {
+    const lists = [await pollPendingWork({}, waiting), await fetchUnread({}, waiting)].map((answer) =>
+      (JSON.parse(answer.content[0]!.text) as { pending_actions: Array<{ action: string; params: { title?: string; patch?: { title: string } } }> })
+        .pending_actions.map(({ action, params }) => params.title ?? params.patch?.title ?? action).sort());
+    assert.deepEqual(lists[0], lists[1]);
+    return lists[0];
+  };
+  assert.deepEqual(await given(), ['For Bakery', 'For Shop', 'How to name a page', 'Order rye flour', 'Order spelt flour', 'trigger_dispatch']);
+  await ws.run(sql`UPDATE agent_employees SET project_ids = ARRAY[${shop}]::text[] WHERE id = ${agent.id}`);
+  assert.deepEqual(await given(), ['For Shop', 'How to name a page', 'trigger_dispatch']);
 });
 
 test('an older project of the same name is seen among many', options, async () => {
@@ -581,6 +628,20 @@ test('an approved task without a project follows the same rule', options, async 
   assert.equal((await tasksMade()).length, 1);
 });
 
+test('a card made from a chat message names its project to a connected AI app, and goes to it also when it was renamed since', options, async () => {
+  const shop = await project('Shop');
+  await project('Bakery');
+  const room = await ws.room('public', [mia]);
+  const content = 'We still have to print the menu';
+  const { actionId } = await queueDeftyCreateTaskCapture({ orgId: ws.orgId, sourceUserId: mia, spaceId: room, messageId: await ws.say(room, mia, content), content, title: content, projectName: 'Shop', captureKind: 'task_candidate' });
+  const listed = JSON.parse((await humanApprovalList({}, appContext())).content[0]!.text) as Array<{ id: string; params: Record<string, unknown> }>;
+  const one = JSON.parse((await humanApprovalGet({ action_id: actionId! }, appContext())).content[0]!.text) as { params: Record<string, unknown> };
+  for (const params of [listed.find((row) => row.id === actionId)?.params, one.params]) assert.deepEqual([params?.project_name, params?.project_id], ['Shop', shop]);
+  await ws.run(sql`UPDATE projects SET name = 'New shop' WHERE id = ${shop}`);
+  await approveAction(actionId!, mia);
+  assert.deepEqual((await tasksMade()).map((task) => task.project_id), [shop]);
+});
+
 test('a card made from a chat message names the named project, or the only one, and guesses none', options, async () => {
   const room = await ws.room('public', [mia]), other = await ws.room('public', [mia]);
   const card = async (spaceId: string, projectName?: string) => {
@@ -601,4 +662,13 @@ test('a card made from a chat message names the named project, or the only one, 
   assert.equal(await card(room), 'project_missing', 'the room has two');
   await ws.run(sql`UPDATE projects SET is_archived = true WHERE id = ${acme}`);
   assert.deepEqual([await card(room), await card(room, 'Acme search')], [birch, 'project_missing']);
+
+  // Renamed while the card waits: it is still the project that was approved.
+  const content = `Order the paper ${randomUUID()}`;
+  const waiting = await queueDeftyCreateTaskCapture({
+    orgId: ws.orgId, sourceUserId: mia, spaceId: room, messageId: await ws.say(room, mia, content), content, title: content, captureKind: 'task_candidate',
+  });
+  await ws.run(sql`UPDATE projects SET name = 'Birch shop' WHERE id = ${birch}`);
+  const answer = await approveAction(waiting.actionId!, mia);
+  assert.deepEqual((await tasksMade()).map((task) => task.project_id), [birch], JSON.stringify(answer));
 });

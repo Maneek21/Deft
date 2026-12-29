@@ -37,7 +37,7 @@ export function useGo(): (to: string) => void {
  * What the screen itself does to leave asks by itself. The function returned lets the next step pass: the person agreed.
  * From then on this screen does not ask until it is saved or closed, so a yes closes what it is about.
  */
-export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => void, kind: 'page' | 'event' = 'page'): () => void {
+export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => void, kind: 'page' | 'event' | 'record' = 'page'): () => void {
   const asks = useRef(false);
   const askNow = useRef(ask);
   useEffect(() => { askNow.current = ask; });

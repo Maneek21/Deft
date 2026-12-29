@@ -76,10 +76,11 @@ async function insertPendingCreate() {
 async function askWhatWasCreated() {
   assert.ok(client);
   const triggerId = randomUUID();
+  // The database dates the question, as it dates the result before it: two clocks may differ.
   await client.query(
-    `INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,created_at)
-     VALUES($1,$2,$3,$4,$5,NULL,$6)`,
-    [triggerId, ORG_ID, SPACE_ID, OWNER_ID, 'What record did you just create?', new Date()],
+    `INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id)
+     VALUES($1,$2,$3,$4,$5,NULL)`,
+    [triggerId, ORG_ID, SPACE_ID, OWNER_ID, 'What record did you just create?'],
   );
   let captured: any;
   const runQuery = async (input: any) => {

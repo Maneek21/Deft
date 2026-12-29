@@ -35,6 +35,7 @@ import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers, withActionRequesterSql } from './agent-action-requester.js';
@@ -787,7 +788,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
 }
 
 function approvalActionLabel(action: AgentAction, userId: string): string {
-  if (isModuleGovernedWriteActionName(action.action)) return action.action.replaceAll('_', ' ');
+  if (isModuleGovernedWriteActionName(action.action) && action.action !== APP_REMINDER_ACTION) return action.action.replaceAll('_', ' ');
   // M7 fix round 2 (I3): a document draft's item never carries its title.
   if (action.action === DOCUMENT_DRAFT_ACTION) return DOCUMENT_DRAFT_ITEM_BODY;
   // M7 fix round 4: a note or canvas draft's title or text only on the item of
@@ -806,7 +807,8 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     ?? action.conversation_id;
   const sourceMessageId = metadataString(params, 'source_message_id') ?? action.message_id;
   const destructive = isDestructiveAction(action.action, action.params);
-  const link = sourceSpaceId
+  // Its reviewer need not be in the room it was asked in.
+  const link = sourceSpaceId && action.action !== APP_REMINDER_ACTION
     ? `/chat?space=${encodeURIComponent(sourceSpaceId)}${sourceMessageId ? `&message=${encodeURIComponent(sourceMessageId)}` : ''}`
     : `/inbox?lane=needs_you&action=${encodeURIComponent(action.id)}`;
   return {
@@ -819,7 +821,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     sourceType: 'agent_action',
     sourceId: action.id,
     sourceEventId: `approval-requested:${action.id}`,
-    title: `Review ${action.action.replaceAll('_', ' ')}`,
+    title: action.action === APP_REMINDER_ACTION ? 'Review a reminder for an app' : `Review ${action.action.replaceAll('_', ' ')}`,
     body: approvalActionLabel(action, userId),
     link,
     metadata: {

@@ -391,12 +391,13 @@ test('every table added since 0.3.0-preview.171 is read by the export or named i
     user_mail: /email it sent/, user_mail_links: /email it sent/, workspace_storage_warnings: /notices about storage/, agent_schedules: /schedules of agents/,
     task_imports: /imports of tasks/, drive_file_links: /Links for people outside/, drive_file_link_settings: /Links for people outside/,
     document_outside_links: /Links for people outside/, document_outside_link_images: /Links for people outside/,
-    event_reminders: /, and reminders/, space_sections: /sections of channels/, space_section_channels: /sections of channels/, task_sign_offs: /sign-offs of tasks/, project_updates: /updates on how a project/,
+    event_reminders: /, and reminders/, app_date_reminders: /, and reminders/, app_date_reminder_marks: /, and reminders/, space_sections: /sections of channels/, space_section_channels: /sections of channels/, task_sign_offs: /sign-offs of tasks/, project_updates: /updates on how a project/,
     task_time_entries: /Hours written down/, member_exports: /downloads of a person's data/, member_export_settings: /downloads of a person's data/,
-    workflow_rule_settings: /task rules/, workflow_web_sends: /task rules/, workspace_web_search: /Integration settings.*every credential/,
+    workflow_rule_settings: /task rules/, workflow_web_sends: /task rules/, workspace_web_search: /Integration settings.*every credential/, address_apps: /Integration settings/,
+    workspace_connected_writing: /Integration settings/, connected_writing_questions: /questions connected apps asked/,
   };
   const folder = new URL('../../../packages/db/upgrades/', import.meta.url);
-  const added = (await Promise.all((await readdir(folder)).filter((file) => file.startsWith('0.3.0-preview.172')).map((file) => readFile(new URL(file, folder), 'utf8'))))
+  const added = (await Promise.all((await readdir(folder)).filter((file) => /^0\.3\.0-preview\.17[2-9]/.test(file)).map((file) => readFile(new URL(file, folder), 'utf8'))))
     .flatMap((text) => [...text.matchAll(/^CREATE TABLE (?:public\.)?(\w+)/gmu)].map((found) => found[1]!));
   const { rows } = await client.query('SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = ANY($2)', ['public', added]);
   assert.equal(rows.length, added.length);
@@ -408,17 +409,16 @@ test('every table is read by the export or named in what it leaves out', { skip 
   // Tables of the same kind by their first word; everything else by its name, so a new table has to be placed here.
   const LEFT_OUT: Array<[tables: RegExp, words: RegExp]> = [
     [/^(email|native_email)_/, /^Mail and mail attachments/],
-    [/^(scheduled_messages|reminders|event_reminders)$/, /^Scheduled messages/],
+    [/^(scheduled_messages|reminders|event_reminders|app_date_reminders|app_date_reminder_marks)$/, /^Scheduled messages/],
     [/^(task_time_entries|task_sign_offs|project_updates)$/, /^Hours written down/],
     [/^document_event_links$/, /meeting links/],
     [/^(drive_file_links|drive_file_link_settings|document_outside_links|document_outside_link_images)$/, /^Links for people outside/],
     [/^(notifications|native_mention_deliveries|attention_(deliveries|events|items)|web_push_subscriptions|action_receipts|native_create_requests|agent_(action_approvers|actions|certification_challenges|cooperative_log|heartbeat_turns|mcp_call_audit|memory|nudges|plans|session_turns)|agent_channel_\w+|automation_runs|workflow_runs|work_intents|space_memory|wiki_memory_syncs|standups|meeting_briefs|oneone_preps|burnout_alerts|duplicate_flags|message_(classifications|observations)|people_\w+|team_(dashboard|health)_snapshots|manager_settings)$/, /^Notifications, agent actions/],
-    [/^(api_keys|connected_accounts|integrations|mcp_\w+|tools|oauth_\w+|ics_\w+|channel_hooks|triggers|agent_(schedules|webhooks|employee_templates|employee_skills)|workflow_(rules|rule_settings|web_sends)|workspace_web_search|capability_provider_snapshots|invites|web_sessions|revoked_tokens|two_step_challenges|user_two_step|user_two_step_recovery_codes)$/, /^Integration settings/],
+    [/^(api_keys|connected_accounts|integrations|mcp_\w+|tools|oauth_\w+|ics_\w+|channel_hooks|triggers|agent_(schedules|webhooks|employee_templates|employee_skills)|workflow_(rules|rule_settings|web_sends)|workspace_web_search|workspace_connected_writing|address_apps|capability_provider_snapshots|invites|web_sessions|revoked_tokens|two_step_challenges|user_two_step|user_two_step_recovery_codes)$/, /^Integration settings/],
     [/^(message_bookmarks|saved_views|module_saved_views|favorites|doc_favorites|drive_file_favorites|space_sections|space_section_channels|user_appearance|document_user_settings|onboarding_state|(message|note|wiki_page)_versions)$/, /^Personal preferences/],
     [/^document_block_authors$/, /^The live-editing state/],
-    [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
-    [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_\w+)$/, /^Teams and groups/],
-    [/^resource_relation_(edges|receipts|sets)$/, /^Links from module records/],
+    [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|connected_writing_questions|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|resource_relation_receipts|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
+    [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_(?!date_reminders$|date_reminder_marks$)\w+)$/, /^Teams and groups/],
   ];
   const { rows } = await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`);
   const tables = rows.map((row) => row.table_name as string);

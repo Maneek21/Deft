@@ -89,6 +89,8 @@ type Employee = PersonalAgentFacts & AgentContact & {
   avg_latency_ms_24h?: number | null;
   /** Whether this viewer may manage it (an agent that is or was an admin is the owner's). */
   management?: AgentManagement;
+  /** The projects chosen for it. None: it works in every project. */
+  project_ids?: string[] | null;
 };
 
 /** Why this viewer may not change the agent; undefined when they may. */
@@ -986,7 +988,7 @@ function SaveAsTemplateModal({
   onClose,
   onSuccess,
 }: {
-  employee: { id: string; name: string; slug: string };
+  employee: Pick<Employee, 'id' | 'name' | 'slug' | 'project_ids'>;
   onClose: () => void;
   onSuccess: (msg: string) => void;
 }) {
@@ -1033,6 +1035,11 @@ function SaveAsTemplateModal({
       <p className="mb-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
         Owners and admins can choose it as a saved template when they connect an agent.
       </p>
+      {!!employee.project_ids?.length && (
+        <p className="mb-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+          The template does not keep the projects chosen for {employee.name}. An agent connected from it can work in every project.
+        </p>
+      )}
       <div className="space-y-3">
         <label className="block">
           <span className="deft-label">Slug</span>

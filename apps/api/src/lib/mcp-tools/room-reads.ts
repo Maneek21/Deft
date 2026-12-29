@@ -118,7 +118,7 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
   document_edit: 'held', sheet_write_cells: 'held', work_item_close: 'held',
   module_record_create: 'members', module_record_bulk_create: 'members',
   module_record_update: 'members', module_record_archive: 'members',
-  module_record_task_link: 'members', module_record_task_unlink: 'members',
+  app_reminder_propose: 'members', module_record_task_link: 'members', module_record_task_unlink: 'members',
   delegation_self_report: 'work', record_conversation_turn: 'work',
   record_decision: 'work', record_outcome: 'work', record_progress: 'held',
   record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'held',

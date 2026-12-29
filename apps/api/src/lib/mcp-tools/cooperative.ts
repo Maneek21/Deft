@@ -53,6 +53,7 @@ import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { askedInValues, unansweredActionSql } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
+import { waitingInAgentProjectsSql } from './employee-project-access.js';
 import { loadAccessibleTaskForEmployee, projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
@@ -618,6 +619,7 @@ export async function pollPendingWork(
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),
     workForRoomSql(ctx),
+    waitingInAgentProjectsSql(ctx.employee_id),
     triggerOfferedSql(),
     unansweredActionSql(ownEvent?.id),
   );
@@ -702,7 +704,7 @@ export async function pollPendingWork(
       channel_event_id: channelEventId,
       message_id: _messageId,
       ...shown
-    } = documentTextParamsForViewer(row, reader);
+    } = documentTextParamsForViewer(row, reader, 'agent');
     return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
       ? { ...shown, channel_event_id: channelEventId }
       : shown;

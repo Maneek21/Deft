@@ -41,11 +41,12 @@ export function appFileReadOnlyReason(module: ModuleInstallation): string | null
   return null;
 }
 
-type CheckResult = { ok: true; version: string } | { ok: false; lines: string[] };
+/** `stopped`: the reminders that the update stops, as a sentence with a space before it, or nothing. */
+type CheckResult = { ok: true; version: string; stopped?: string } | { ok: false; lines: string[] };
 
 /** The installed version the editor started from. Save is checked against it, never against a newer one. */
 export type AppFileBase = { digest: string; version: string; text: string };
-export type AppFileSaveResult = { version: string; source: string; digest: string | null };
+export type AppFileSaveResult = { version: string; source: string; digest: string | null; stopped?: string };
 
 function baseFor(module: ModuleInstallation): AppFileBase {
   return { digest: module.manifestDigest ?? '', version: module.manifest.version ?? '', text: appFileText(module) };
@@ -109,8 +110,11 @@ export function AppFileEditor({
       const checked = await onCheck(checking, base);
       if (sourceRef.current !== checking) return; // edited since: this result is stale
       setResult(checked.ok
-        ? { tone: 'success', text: `Looks good. Saving will update ${name} to v${checked.version}.` }
+        ? { tone: 'success', text: `Looks good. Saving will update ${name} to v${checked.version}.${checked.stopped ?? ''}` }
         : { tone: 'error', text: checked.lines.join('\n') });
+    } catch (error) {
+      if (sourceRef.current !== checking) return;
+      setResult({ tone: 'error', text: error instanceof Error && error.message ? error.message : 'Unable to check this app.' });
     } finally { setBusy(null); }
   };
 
@@ -120,7 +124,7 @@ export function AppFileEditor({
       const saved = await onSave(source, base);
       setBase({ digest: saved.digest ?? '', version: saved.version, text: saved.source });
       setSource(saved.source);
-      setResult({ tone: 'success', text: `Saved. ${name} is now v${saved.version}, and every record was kept.` });
+      setResult({ tone: 'success', text: `Saved. ${name} is now v${saved.version}, and every record was kept.${saved.stopped ?? ''}` });
     } catch (error) {
       setResult({ tone: 'error', text: error instanceof Error && error.message ? error.message : 'Unable to save this app.' });
     } finally { setBusy(null); }
@@ -135,7 +139,7 @@ export function AppFileEditor({
             {name} <span className="font-normal" style={{ color: 'var(--on-surface-variant)' }}>v{base.version || '—'}</span>
           </h2>
         </div>
-        <button type="button" onClick={onClose} disabled={busy !== null} aria-label={`Close the ${name} file`} className="deft-icon-button shrink-0">
+        <button type="button" onClick={onClose} disabled={busy === 'save'} aria-label={`Close the ${name} file`} className="deft-icon-button shrink-0">
           <X size={15} aria-hidden />
         </button>
       </div>

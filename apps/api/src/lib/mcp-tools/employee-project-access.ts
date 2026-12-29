@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActions, agentEmployees, projects } from '@deft/db/schema';
+import { QUEUED_WORK_ACTIONS } from '../agent-usage.js';
 import { db } from '../db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { NO_PROJECT_FOR_TASK, noProjectForTask } from '../resolve-project-target.js';
@@ -114,6 +115,11 @@ export function actionInAgentProjectsSql(employeeId: string): SQL {
             AND lower(outside.prefix) IN (lower(btrim(said.word)), regexp_replace(ltrim(lower(btrim(said.word)), '#'), '-[0-9]+$', ''))))
         OR (field.name = 'project_name' AND NOT coalesce(coalesce(${params}->>'resolved_project_id', ${params}->>'project_id') = ANY(limited.project_ids), false)
           AND EXISTS (SELECT 1 FROM projects outside WHERE outside.org_id = ${org_id} AND ${outside} AND lower(btrim(outside.name)) = lower(btrim(said.word)))))))`;
+}
+
+/** The same for what waits, but for the work itself: that was made for the agent as it is now, or given to it by somebody. */
+export function waitingInAgentProjectsSql(employeeId: string): SQL {
+  return sql`(${inArray(agentActions.action, QUEUED_WORK_ACTIONS)} OR ${actionInAgentProjectsSql(employeeId)})`;
 }
 
 /** The same limit for a query of projects. */

@@ -393,20 +393,25 @@ test('a task asked for through a general approval request is settled the same wa
   assert.equal((await q(`SELECT 1 FROM agent_actions WHERE org_id=$1 AND params->>'title'='Nowhere'`, [orgId])).rowCount, 0);
 });
 
-test('a message is named by the room it is posted in, whomever the agent says it is for', skip, async () => {
+test('a waiting message is named by the person it goes to, a sent one by the room it is in', skip, async () => {
   const dm = randomUUID();
   await q(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'DM','dm',$3)`, [dm, orgId, asker]);
   for (const user of [asker, helperUser]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), dm, user]);
-  const send = async (params: Record<string, unknown>) => {
+  const send = async (params: Record<string, unknown>, sentTo?: string) => {
     const id = await action('send_message', { content: 'Hi', ...params }, { employee: helper, source: 'mcp', user: helperUser });
+    if (sentTo) await q("UPDATE agent_actions SET approval_status='approved', executed_at=now(), result=jsonb_build_object('space_id', $2::text) WHERE id=$1", [id, sentTo]);
     // As a real proposal of the agent's own gets: the admin is asked to decide it.
     await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)', [randomUUID(), orgId, id, admin]);
     return facts(id, admin);
   };
   assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: dm, parent_id: null })).target, { kind: 'person', id: asker, name: 'Asha' },
     'their own conversation, also for someone who cannot open it');
-  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: room.launch })).target, { kind: 'space', id: room.launch, name: 'beacon-2-launch' });
-  assert.deepEqual((await send({ target: { user_id: admin }, resolved_space_id: dm })).target, { kind: 'space', id: '', name: null }, 'a conversation with somebody else');
+  for (const named of [{ target: { user_id: asker } }, { user_id: asker }]) {
+    assert.deepEqual((await send({ ...named, resolved_space_id: room.launch })).target, { kind: 'person', id: asker, name: 'Asha' }, 'the conversation is looked up when it is sent');
+  }
+  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: dm }, dm)).target, { kind: 'person', id: asker, name: 'Asha' });
+  assert.deepEqual((await send({ target: { user_id: asker }, resolved_space_id: room.launch }, room.launch)).target, { kind: 'space', id: room.launch, name: 'beacon-2-launch' });
+  assert.deepEqual((await send({ target: { user_id: admin }, resolved_space_id: dm }, dm)).target, { kind: 'space', id: '', name: null }, 'a conversation with somebody else');
   const message = randomUUID();
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'When?')`, [message, orgId, room.launch, asker]);
   assert.deepEqual((await send({ target: { thread_id: message }, resolved_space_id: room.other })).target, { kind: 'space', id: room.other, name: 'beacon-old' });

@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "com.example.content-calendar",
   "slug": "content-calendar",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Content calendar",
   "description": "Plan posts, newsletters and videos from idea to published, grouped by campaign.",
   "icon": "calendar",
@@ -23,6 +23,7 @@
             { "value": "idea", "label": "Idea" },
             { "value": "drafting", "label": "Drafting" },
             { "value": "review", "label": "In review" },
+            { "value": "changes", "label": "Changes asked" },
             { "value": "scheduled", "label": "Scheduled" },
             { "value": "published", "label": "Published" }
           ]
@@ -43,16 +44,162 @@
         { "key": "author", "label": "Author", "type": "member" },
         { "key": "campaign_id", "label": "Campaign", "type": "relation", "target_collection": "campaigns" },
         { "key": "link", "label": "Link", "type": "url" },
-        { "key": "tags", "label": "Tags", "type": "tags" },
         { "key": "brief", "label": "Brief", "type": "long_text" }
       ],
       "search": { "title_field": "title", "fields": ["title", "brief"] },
       "views": [
-        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["title", "channel", "publish_on", "author"] },
-        { "key": "calendar", "name": "Calendar", "type": "timeline", "start_field": "publish_on", "fields": ["title", "channel", "status"] },
-        { "key": "all", "name": "All content", "type": "table", "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id"] },
-        { "key": "form", "name": "Add content", "type": "form", "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "link", "tags", "brief"] },
-        { "key": "detail", "name": "Content piece", "type": "detail", "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "link", "tags", "brief"] }
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["title", "channel", "publish_on", "author"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "author", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
+            {
+              "key": "no_link",
+              "name": "Published, no link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "published" }, { "field": "link", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "calendar",
+          "name": "Calendar",
+          "type": "timeline",
+          "start_field": "publish_on",
+          "fields": ["title", "channel", "status"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "author", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
+            {
+              "key": "no_link",
+              "name": "Published, no link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "published" }, { "field": "link", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All content",
+          "type": "table",
+          "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "link"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "author", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+                { "field": "publish_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
+            {
+              "key": "no_link",
+              "name": "Published, no link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "published" }, { "field": "link", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a content piece",
+          "type": "form",
+          "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "brief", "link"]
+        },
+        {
+          "key": "detail",
+          "name": "Content piece",
+          "type": "detail",
+          "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "brief", "link"]
+        }
       ]
     },
     {
@@ -67,11 +214,7 @@
           "type": "single_select",
           "required": true,
           "default": "planned",
-          "options": [
-            { "value": "planned", "label": "Planned" },
-            { "value": "running", "label": "Running" },
-            { "value": "done", "label": "Done" }
-          ]
+          "options": [{ "value": "planned", "label": "Planned" }, { "value": "running", "label": "Running" }, { "value": "done", "label": "Done" }]
         },
         { "key": "starts_on", "label": "Starts on", "type": "date" },
         { "key": "ends_on", "label": "Ends on", "type": "date" },
@@ -80,11 +223,132 @@
       ],
       "search": { "title_field": "name", "fields": ["name", "goal"] },
       "views": [
-        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["name", "starts_on", "owner"] },
-        { "key": "dates", "name": "Dates", "type": "timeline", "start_field": "starts_on", "end_field": "ends_on", "fields": ["name", "status"] },
-        { "key": "all", "name": "All campaigns", "type": "table", "fields": ["name", "status", "starts_on", "ends_on", "owner"] },
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "starts_on", "ends_on", "owner"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "ends_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Starts next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "starts_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planned", "running"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No start date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "starts_on", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Dates",
+          "type": "timeline",
+          "start_field": "starts_on",
+          "end_field": "ends_on",
+          "fields": ["name", "status"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "ends_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Starts next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "starts_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planned", "running"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No start date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "starts_on", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All campaigns",
+          "type": "table",
+          "fields": ["name", "status", "starts_on", "ends_on", "owner"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "ends_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Starts next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "starts_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planned", "running"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No start date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planned", "running"] },
+                { "field": "starts_on", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
         { "key": "form", "name": "Add a campaign", "type": "form", "fields": ["name", "status", "starts_on", "ends_on", "owner", "goal"] },
         { "key": "detail", "name": "Campaign", "type": "detail", "fields": ["name", "status", "starts_on", "ends_on", "owner", "goal"] }
+      ],
+      "latest_related": [
+        {
+          "key": "last_published",
+          "label": "Last published",
+          "source_collection": "pieces",
+          "relation_field": "campaign_id",
+          "date_field": "publish_on",
+          "where": [{ "field": "status", "values": ["published"] }]
+        }
       ]
     }
   ],

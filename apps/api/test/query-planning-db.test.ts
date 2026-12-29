@@ -246,6 +246,11 @@ async function seedNotices(): Promise<void> {
     [source, orgId, live, JSON.stringify([{ resource_type: 'person', resource_id: people.member }])]);
   await q('INSERT INTO native_mention_deliveries(id,org_id,source_state_id,publication_revision,recipient_user_id,actor_user_id) VALUES($1,$2,$3,1,$4,$5)',
     [told, orgId, source, people.member, people.owner]);
+  const apps = [randomUUID(), randomUUID()];
+  for (const [at, app] of apps.entries()) {
+    await q(`INSERT INTO module_installations(id,org_id,module_id,slug,source,is_enabled,disabled_at,installed_by_actor_type,installed_by_actor_id,updated_by_actor_type,updated_by_actor_id)
+      VALUES($1,$2,$1,$1,'sideloaded',$3,CASE WHEN $3 THEN NULL ELSE now() END,'human','x','human','x')`, [app, orgId, at === 0]);
+  }
   for (const [person, type, metadata] of [
     [people.member, 'wiki_update', { wiki_page_id: pages[0]!.id }], [people.member, 'wiki_update', { wiki_page_id: pages[3]!.id }],
     [people.member, 'mention', { native_mention_delivery_id: told }], [people.owner, 'mention', { native_mention_delivery_id: told }],
@@ -263,6 +268,9 @@ async function seedNotices(): Promise<void> {
     // Shown for the delivery and for the document, whatever the room and the drive named beside them.
     [people.member, 'mention', { native_mention_delivery_id: told, space_id: fx.spaces.other }],
     [people.member, 'system', { document_id: documents[0], drive_id: privateDrive }],
+    // Records of an app that is on, and of one that is off.
+    [people.member, 'reminder', { named_app_id: apps[0] }], [people.guest, 'reminder', { named_app_id: apps[0] }], [people.owner, 'reminder', { named_app_id: apps[1] }],
+    [people.member2, 'reminder', { named_app_id: apps[0], document_id: 'gone' }], [people.member2, 'reminder', { named_app_id: 'gone' }],
   ] as const) {
     const id = randomUUID();
     noticeIds.push(id);
@@ -280,11 +288,16 @@ const mentionInTask = (reader: Parameters<typeof noticeRule170>[0], names: Param
   OR (EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = ${orgId} AND m.user_id = ${reader} AND m.is_active)
     AND EXISTS (SELECT 1 FROM tasks named JOIN projects home ON home.id = named.project_id WHERE named.id = ${names}->>'task_id' AND named.org_id = ${orgId}
       AND NOT named.is_deleted AND NOT home.is_deleted AND ${visibleTaskSql(reader, taskAliasColumns('named'))})))`;
-/** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, that of a mention in a task, and who a notice for leaders is shown to. */
+/** Records of an app: only for a member of now who is no guest, while the app is on. */
+const namesApp = (reader: Parameters<typeof noticeRule170>[0], names: Parameters<typeof noticeRule170>[1], orgId: Parameters<typeof noticeRule170>[2]) => sql`(
+  ${names}->>'named_app_id' IS NULL
+  OR (EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = ${orgId} AND m.user_id = ${reader} AND m.is_active AND m.role IN ('owner', 'admin', 'member'))
+    AND EXISTS (SELECT 1 FROM module_installations a WHERE a.id = ${names}->>'named_app_id' AND a.org_id = ${orgId} AND a.is_enabled AND NOT a.is_deleted)))`;
+/** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, that of a mention in a task, who a notice for leaders is shown to, and that of records of an app. */
 const wholeNoticeRule: typeof noticeRule170 = (reader, names, orgId, ...rest) => {
   const signOff = sql`(${names}->>'sign_off_id')`;
   return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}) AND ${leadersOnly(reader, names, orgId)}
-    AND ${mentionInTask(reader, names, orgId, rest[1] ?? sql`${notifications.type}`)})`;
+    AND ${namesApp(reader, names, orgId)} AND ${mentionInTask(reader, names, orgId, rest[1] ?? sql`${notifications.type}`)})`;
 };
 /** The same for an item that came from a notice. */
 const wholeAttentionRule: typeof attentionRule170 = (reader, scope) => {
@@ -292,6 +305,7 @@ const wholeAttentionRule: typeof attentionRule170 = (reader, scope) => {
   return sql<boolean>`(${attentionRule170(reader, scope)} AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${signOff} IS NULL
     OR ${signOffNoticeVisibleSql(reader, signOff, sql`${attentionItems.org_id}`)})
     AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR (${leadersOnly(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`)}
+      AND ${namesApp(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`)}
       AND ${mentionInTask(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.kind}`)})))`;
 };
 const recipient = sql`${notifications.user_id}`, metadata = sql`${notifications.metadata}`, org = sql`${notifications.org_id}`;

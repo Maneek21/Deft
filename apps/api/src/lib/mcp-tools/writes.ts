@@ -446,10 +446,11 @@ export async function executeTaskCreate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    // An id was checked with its name when it was asked for. A project renamed since is still the one that was approved.
-    const place = await projectForNewTask(ctx, args.project_id ? { project_id: args.project_id } : args);
+    // A card keeps the id alone, so a project renamed since is still the one that was approved. An older card kept the
+    // name too, and its id may have been a guess: when they are two projects, the agent has to ask again.
+    const place = await projectForNewTask(ctx, args);
     // The answer to an approval is kept, and others than the agent read it: no project is named there.
-    if ('refusal' in place) return errorResult(opts?.actionId && !args.project_id ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
+    if ('refusal' in place) return errorResult(opts?.actionId && (!args.project_id || args.project_name) ? 'task_create: the project is not clear. Ask the agent to propose the task again with its project.' : place.refusal);
     const { projectId, userId: shadowUserId } = place;
 
     const priority = args.priority ?? 'p2';
@@ -1498,17 +1499,9 @@ export async function sendMessage(
     spaceId = parent.space_id;
     parentId = parent.id;
   } else if ('user_id' in target) {
-    const shadowUserId = await getShadowUserId(ctx.employee_id);
-    if (!shadowUserId) {
-      return errorResult(`send_message: no shadow user for employee ${ctx.employee_id}`);
-    }
-    // An agent an owner made a guest may message only people who share a
-    // space with it; anyone else is answered like an unknown id.
-    if (!(await isActiveOrgMember(ctx.org_id, target.user_id))
-      || !canSeePerson(await visiblePersonIds(await peopleViewer(ctx.org_id, shadowUserId)), target.user_id)) {
-      return errorResult('send_message: user_id is not an active member of this workspace');
-    }
-    spaceId = await findOrCreateDmSpace(ctx.org_id, shadowUserId, target.user_id);
+    const chat = await directChatWith(target.user_id, ctx);
+    if ('refusal' in chat) return errorResult(chat.refusal);
+    spaceId = chat.spaceId;
   } else {
     return errorResult('send_message: target must include space_id, thread_id, or user_id');
   }
@@ -1530,6 +1523,39 @@ export async function sendMessage(
   return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, {
     citedMessageId: cited.deliveredId, manual: !ctx.runtime_request_key, source: args.source_message_id,
   });
+}
+
+/** The direct chat of this employee with somebody it may write to, made when the two have none. */
+async function directChatWith(personId: string, ctx: ToolContext): Promise<{ spaceId: string } | { refusal: string }> {
+  const shadowUserId = await getShadowUserId(ctx.employee_id);
+  if (!shadowUserId) return { refusal: `send_message: no shadow user for employee ${ctx.employee_id}` };
+  // An agent an owner made a guest may message only people who share a
+  // space with it; anyone else is answered like an unknown id.
+  if (!(await isActiveOrgMember(ctx.org_id, personId))
+    || !canSeePerson(await visiblePersonIds(await peopleViewer(ctx.org_id, shadowUserId)), personId)) {
+    return { refusal: 'send_message: user_id is not an active member of this workspace' };
+  }
+  return { spaceId: await findOrCreateDmSpace(ctx.org_id, shadowUserId, personId) };
+}
+
+/**
+ * The chat of a message that waited for approval. One to a person goes to the
+ * chat with that person, looked up now by the rule of a new message. The chat
+ * kept with the action counts only when it names no person.
+ */
+export async function approvedMessageChat(
+  params: Record<string, unknown>,
+  keptSpaceId: string,
+  ctx: ToolContext,
+): Promise<{ spaceId: string } | { refusal: string }> {
+  const target = params.target && typeof params.target === 'object' ? params.target as Record<string, unknown> : {};
+  const personId = nonEmptyTargetId(target.user_id) ?? nonEmptyTargetId(params.user_id);
+  if (!personId) return { spaceId: keptSpaceId };
+  // The text too, before a chat is made for it: whom it names may have left since.
+  const refusal = await postingOnlyTargetRefusal('send_message', params, ctx)
+    ?? await employeeMentionWriteError('send_message', { content: params.content }, ctx);
+  if (refusal) return { refusal };
+  return directChatWith(personId, ctx);
 }
 
 export async function executeSendMessage(opts: {

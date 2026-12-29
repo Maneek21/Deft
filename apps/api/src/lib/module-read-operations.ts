@@ -1,4 +1,7 @@
 import type { DeftyAudience } from './defty-audience.js';
+import { mayChangeRecords } from './agent-document-access.js';
+import { remindersForAgent } from './app-date-reminders.js';
+import { db } from './db.js';
 import {
   MODULE_OPERATION_DEFINITIONS, MODULE_OPERATION_NAMES, MODULE_OPERATION_REQUEST_SCHEMAS as requests,
   MODULE_OPERATION_RESULT_SCHEMAS as results, projectModuleRecordSearch,
@@ -9,12 +12,20 @@ import {
   getModuleInstallation, getModuleRecord, getModuleSchema, listModuleSummaries, queryModuleRecords,
   listIncomingModuleRecords, getModuleRelatedLatest, type ModuleInstallationView,
 } from './module-service.js';
+import { LISTED_LINK_NAMES, withModuleRecordLinks } from './resource-relation-service.js';
 import { searchAuthorizedModuleResources } from './resource-search-service.js';
 import { readModuleTaskLinks } from './module-task-read-operation.js';
+import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 
 export type ModuleReadSource = { type: string; id: string; title: string; url: string; ref?: ResourceRefV1 };
 const readNames = new Set<string>(MODULE_OPERATION_NAMES.filter((name) => MODULE_OPERATION_DEFINITIONS[name].mode === 'read'));
 export function isModuleReadOperation(name: string): name is ModuleOperationName { return readNames.has(name); }
+
+/** The workspace's time zone and the day it is there: the times in records are in UTC, and `today` is the caller's to send. */
+async function workspaceDay(orgId: string): Promise<{ time_zone: string; today: string }> {
+  const timeZone = await getOrgTimezone(orgId);
+  return { time_zone: timeZone, today: calendarDayInZone(timeZone) };
+}
 
 /** Same authorized reads and destinations for native Defty, employee MCP and personal MCP. */
 export async function executeModuleReadOperation(actor: ModuleActor, operation: ModuleOperationName, input: unknown, audience?: DeftyAudience): Promise<{ result: unknown; citations: ModuleReadSource[] }> {
@@ -41,7 +52,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
   switch (operation) {
     case 'module_list': {
       requests.module_list.parse(input);
-      const result = results.module_list.parse({ modules: await listModuleSummaries(actor) });
+      const result = results.module_list.parse({ modules: await listModuleSummaries(actor), ...await workspaceDay(actor.org_id) });
       return { result, citations: result.modules.flatMap((module) => {
         const url = `/modules/${encodeURIComponent(module.slug)}`;
         return [
@@ -54,7 +65,14 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_schema_get': {
       const request = requests.module_schema_get.parse(input);
-      const result = results.module_schema_get.parse(await getModuleSchema(actor, request.module_id));
+      const schema = await getModuleSchema(actor, request.module_id);
+      // An agent sees which reminders are set. People have them in the settings, which are for owners and admins.
+      // Only one that may propose a reminder needs them: in an app that agents may change, Defty, or an agent whose key may change records.
+      const proposes = (actor.kind === 'defty' || actor.kind === 'agent_employee')
+        && (await installationFor(request.module_id)).agent_access === 'write'
+        && (actor.kind === 'defty' || await mayChangeRecords(db, actor.org_id, actor.actor_id));
+      const result = results.module_schema_get.parse(!proposes ? schema
+        : { ...schema, date_reminders: await remindersForAgent(actor.org_id, schema.installation_id, schema.manifest) });
       return { result, citations: [{ type: 'module', id: result.installation_id, title: result.manifest.name,
         url: `/modules/${encodeURIComponent(result.manifest.slug)}` }] };
     }
@@ -66,13 +84,15 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_record_get': {
       const request = requests.module_record_get.parse(input);
-      const result = results.module_record_get.parse({ record: await getModuleRecord(actor, request.record_id) });
+      const result = results.module_record_get.parse({
+        record: (await withModuleRecordLinks(actor, [await getModuleRecord(actor, request.record_id)], installationFor))[0],
+      });
       return { result, citations: await recordSources([result.record]) };
     }
     case 'module_record_query': {
       const request = requests.module_record_query.parse(input);
-      const page = await queryModuleRecords(actor, request);
-      const result = results.module_record_query.parse({ items: page.records, next_cursor: page.next_cursor });
+      const page = await queryModuleRecords(actor, request, { forAgent: true });
+      const result = results.module_record_query.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor, total: page.total });
       // Resolve once before projecting the page rather than issuing one lookup per row.
       if (page.records.length) await installationFor(request.module_id);
       return { result, citations: await recordSources(result.items) };
@@ -81,7 +101,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
       const request = requests.module_record_incoming.parse(input);
       const record = await getModuleRecord(actor, request.record_id);
       const page = await listIncomingModuleRecords(actor, request.record_id, { ...request, expectedInstallationId: record.installation_id });
-      const result = results.module_record_incoming.parse({ items: page.records, next_cursor: page.next_cursor });
+      const result = results.module_record_incoming.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor });
       if (page.records.length) await installationFor(record.module_id);
       return { result, citations: await recordSources(result.items) };
     }

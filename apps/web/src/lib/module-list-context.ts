@@ -1,5 +1,5 @@
 import { moduleCollectionHref, moduleRecordHref } from './modules';
-import type { ModuleQueryFilter, ModuleQuerySort } from './module-saved-views';
+import { isModuleRelativeDate, type ModuleQueryFilter, type ModuleQuerySort } from './module-saved-views';
 
 type SearchParamsReader = Pick<URLSearchParams, 'get' | 'has'>;
 
@@ -51,7 +51,7 @@ function normalizeFilter(value: unknown): ModuleQueryFilter | null {
   const candidate = value as Record<string, unknown>;
   if (Object.keys(candidate).length !== 3 || !['field', 'operator', 'value'].every((key) => Object.hasOwn(candidate, key))) return null;
   if (!validFieldKey(candidate.field) || !FILTER_OPERATORS.has(candidate.operator as ModuleQueryFilter['operator']) || !validFilterValue(candidate.value)) return null;
-  if (candidate.operator === 'date_relative' && !(typeof candidate.value === 'string' && ['past', 'today', 'next_7_days'].includes(candidate.value))) return null;
+  if (candidate.operator === 'date_relative' && !isModuleRelativeDate(candidate.value)) return null;
   if (candidate.operator === 'is_empty' && typeof candidate.value !== 'boolean') return null;
   if (candidate.operator === 'contains' && typeof candidate.value !== 'string') return null;
   if (candidate.operator === 'in' && !(Array.isArray(candidate.value) && candidate.value.every((item) => typeof item === 'string'))) return null;

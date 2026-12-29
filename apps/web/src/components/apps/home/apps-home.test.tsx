@@ -50,13 +50,15 @@ test('members see the list without controls; an empty workspace gets a clear emp
   assert.match(empty, /No apps installed yet/);
   const noMatch = renderToStaticMarkup(<AppsHomeLists home={buildAppsHome({ modules: [hiring], bundled: [], apps: [], query: 'zzz' })} query="zzz" canManage busyKey={null} handlers={handlers} />);
   assert.match(noMatch, /No app matches/);
+  const besides = renderToStaticMarkup(<AppsHomeLists home={buildAppsHome({ modules: [hiring], bundled: [], apps: [], query: 'email' })} query="email" besides={1} canManage busyKey={null} handlers={handlers} />);
+  assert.equal(besides, '', 'found in another part of the page');
 });
 
 test('the install confirm names the record types and what installing means', async () => {
   const preview = await previewModuleManifestJson(JSON.stringify({ schema_version: '1', id: 'workspace.hiring', slug: 'hiring', version: '1.1.0', name: 'Hiring pipeline', collections: [{ key: 'candidates', name: 'Candidates', fields: [{ key: 'name', label: 'Name', type: 'text' }] }] }));
   const install = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'install', target: null }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(install, /Candidates.*1 field · 0 views/);
-  assert.match(install, /Guests can’t.*turn an app off later, but not delete it/);
+  assert.match(install, /Everyone in the workspace except guests can see and change these records\..*turn an app off later, but not delete it/);
   assert.match(install, /Install Hiring pipeline/);
   const upgrade = renderToStaticMarkup(<ModuleUploadReview preview={preview} decision={{ mode: 'upgrade', target: hiring }} busy={false} onCancel={noop} onConfirm={noop} />);
   assert.match(upgrade, /v1\.0\.0 → v1\.1\.0/);

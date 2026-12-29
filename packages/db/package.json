@@ -11,6 +11,8 @@
     "./drive-files": "./src/drive-file-schema.ts",
     "./drive-file-links": "./src/drive-file-link-schema.ts",
     "./web-search": "./src/web-search-schema.ts",
+    "./address-apps": "./src/address-app-schema.ts",
+    "./connected-writing": "./src/connected-writing-schema.ts",
     "./channel-hooks": "./src/channel-hook-schema.ts",
     "./ics-publish-tokens": "./src/ics-publish-token-schema.ts",
     "./seat-statements": "./src/seat-statement-schema.ts",
@@ -28,6 +30,7 @@
     "./member-exports": "./src/member-export-schema.ts",
     "./document-outside-links": "./src/document-outside-link-schema.ts",
     "./event-reminders": "./src/event-reminder-schema.ts",
+    "./app-date-reminders": "./src/app-date-reminder-schema.ts",
     "./task-rules": "./src/task-rule-schema.ts",
     "./web-session-renewals": "./src/web-session-renewal-schema.ts"
   },

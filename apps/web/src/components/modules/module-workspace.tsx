@@ -10,6 +10,7 @@ import {
   TableProperties,
 } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
+import { TaskExportButton } from '@/components/task-export-button';
 import { ModuleCollectionNav } from '@/components/modules/module-collection-nav';
 import { ModuleRecordExplorer } from '@/components/modules/module-record-explorer';
 import { ModuleRecordSummary } from '@/components/modules/module-record-summary';
@@ -21,10 +22,12 @@ import { ModuleRecordFormDialog } from '@/components/modules/module-record-form'
 import { ModuleSavedViews } from '@/components/modules/module-saved-views';
 import { ModuleFollowUpQueue } from '@/components/modules/module-followup-queue';
 import { moduleBoardMovePayload, type ModuleBoardMove } from '@/lib/module-board';
+import { ModulePageHold, useHeldModulePage } from '@/components/modules/module-page-hold';
 import {
   ModuleErrorState,
   ModuleIcon,
   ModuleLoadingState,
+  ModuleOffState,
 } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { getAppNavigationItems, getAppNavigationModuleOwner } from '@/lib/app-navigation';
@@ -39,7 +42,9 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
-  moduleApiError,
+  isModuleOffError,
+  modulePageTrouble,
+  moduleRequestError,
   moduleCollectionHref,
   resolveModuleView,
 } from '@/lib/modules';
@@ -48,6 +53,7 @@ import {
   moduleQueryFilterToFieldFilter,
   moduleSavedViewSortToRecordSort,
   moduleSavedViewToView,
+  moduleViewOwnSort,
   usableModuleSort,
   type ModuleSavedView,
 } from '@/lib/module-saved-views';
@@ -77,7 +83,11 @@ export function ModuleWorkspace() {
     && !appNavigationState.error
     && Boolean(appOwner);
   const moduleState = useModule(slug);
-  const installedModule = moduleState.module;
+  const { kept, value: pageHold } = useHeldModulePage(
+    !moduleState.error && moduleState.module?.enabled ? moduleState.module : null,
+    modulePageTrouble(moduleState.error, moduleState.module?.enabled === false),
+  );
+  const installedModule = kept ?? moduleState.module;
   const compatibilityCollection = searchParams.get('collection');
   const requestedCollection = params?.collectionKey ?? compatibilityCollection;
   const matchedCollection = installedModule
@@ -130,10 +140,14 @@ export function ModuleWorkspace() {
   const deferredSearch = useDeferredValue(search);
   const fieldFilter = collection ? moduleQueryFilterToFieldFilter(collection, filters) : null;
   const recordSort = moduleSavedViewSortToRecordSort(sort);
+  /** What the rows on screen answer; the export asks the same, not a search that is typed but not shown yet. */
+  // `sort` is only what the person or the saved view chose: the order a timeline has by itself is nothing to clear.
+  const shownSort = sort ?? moduleViewOwnSort(collection, view);
+  const shownQuery = { search: deferredSearch.trim(), filters, today, ...(shownSort ? { sort: shownSort } : {}) };
   const recordsState = useModuleRecords(
     slug,
     installedModule?.enabled && !showFollowUps ? collection?.key ?? '' : '',
-    { search: deferredSearch, filters, today, ...(sort ? { sort } : {}) },
+    shownQuery,
   );
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -185,14 +199,15 @@ export function ModuleWorkspace() {
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw new Error(await moduleApiError(response, `Unable to create ${collection.singularName.toLowerCase()}.`));
+    if (!response.ok) throw await moduleRequestError(response, `Unable to create ${collection.singularName.toLowerCase()}.`, { collection, data });
     await recordsState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice(`${collection.singularName} created.`);
   };
 
   const handleBoardMove: ModuleBoardMove = async (record, field, value, manifestDigest, idempotencyKey) => {
-    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}`, moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey));
+    const change = moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey);
+    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}`, change);
     if (!response.ok) {
       if (response.status === 409) {
         setActionError('This record or its app changed. Reopen the record to review its latest values.');
@@ -200,7 +215,7 @@ export function ModuleWorkspace() {
         await refreshModuleCaches(slug).catch(() => undefined);
         throw new Error('This record or its app changed. Close this dialog and reopen it to use the latest values.');
       }
-      throw new Error(await moduleApiError(response, 'Unable to change this record.'));
+      throw await moduleRequestError(response, 'Unable to change this record.', collection ? { collection, data: { ...record.data, ...change.patch } } : undefined);
     }
     await recordsState.mutate();
     await refreshModuleCaches(slug);
@@ -268,8 +283,9 @@ export function ModuleWorkspace() {
     }), { scroll: false });
   };
 
+  if (!kept && user?.role !== 'guest' && isModuleOffError(moduleState.error)) return <ModuleOffState canManage={canManage} />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
-  if (moduleState.error || !installedModule) {
+  if ((moduleState.error && !kept) || !installedModule) {
     return (
       <ModuleErrorState
         isGuest={user?.role === 'guest'}
@@ -283,6 +299,7 @@ export function ModuleWorkspace() {
   const pageTitle = showFollowUps ? 'Linked tasks' : collection?.name ?? installedModule.manifest.name;
 
   return (
+    <ModulePageHold.Provider value={pageHold}>
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
         className="flex flex-shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 md:items-center md:px-6 md:py-4"
@@ -348,12 +365,7 @@ export function ModuleWorkspace() {
           )}
 
           {!installedModule.enabled ? (
-            <EmptyState
-              icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
-              title="This app is off"
-              description="Its records are kept. A workspace owner or admin can turn it back on in Settings → Apps."
-              action={canManage ? { label: 'Open app settings', href: MODULE_SETTINGS_HREF } : undefined}
-            />
+            <ModuleOffState canManage={canManage} />
           ) : showFollowUps ? <ModuleFollowUpQueue key={slug} slug={slug} /> : !collection || !view ? (
             <EmptyState
               icon={<TableProperties size={20} style={{ color: 'var(--outline)' }} />}
@@ -371,6 +383,9 @@ export function ModuleWorkspace() {
               {canWrite && <ModuleDuplicateReview key={`duplicates:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleArchiveDialog key={`archive:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
+              <TaskExportButton label="Export this list" what="List" className="deft-btn deft-btn-secondary"
+                path={`/api/modules/${encodeURIComponent(installedModule.slug)}/records/export`}
+                body={() => ({ collection_key: collection.key, ...shownQuery, search: shownQuery.search || undefined })} />
               {canWrite && <ModuleSelectionCreate key={collection.key} installedModule={installedModule} collection={collection} records={recordsState.records}
                 hasMore={Boolean(recordsState.nextCursor)} loading={recordsState.isLoading || recordsState.isLoadingMore}
                 error={recordsState.error instanceof Error ? recordsState.error.message : undefined} loadMore={() => void recordsState.loadMore()} />}
@@ -414,7 +429,7 @@ export function ModuleWorkspace() {
                 >{preset.name}</button>)}
                 </div>
               </div> : null}
-              {filters.some((filter) => filter.operator === 'date_relative') && <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Calendar day: {today} · Your local date. Next 7 days includes today.</p>}
+              {filters.some((filter) => filter.operator === 'date_relative') && <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Calendar day: {today} · Your local date. Next 7 days and next 30 days include today.</p>}
               {!recordsState.isLoading && !recordsState.error && recordsState.records.length === 0 && !hasActiveQuery ? (
                 <EmptyState
                   icon={<TableProperties size={20} style={{ color: 'var(--primary)' }} />}
@@ -481,5 +496,6 @@ export function ModuleWorkspace() {
         />
       )}
     </div>
+    </ModulePageHold.Provider>
   );
 }

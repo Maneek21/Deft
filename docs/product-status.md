@@ -7,6 +7,18 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.173
+
+This release repairs 172. It has no new settings and no database upgrade of its own.
+
+- Defty and agents give a person only the messages, tasks, files, Knowledge pages and calendar entries that person may see. Plans are given to agents by members.
+- Guests see less of what is not theirs.
+- A task change that could not be saved keeps what you typed. Spreadsheets keep every letter. The board of a big project no longer freezes.
+- Scheduled messages for the same minute are all sent. One that is more than an hour late goes back to its sender.
+- Once a day Deft deletes notices that were read at least 12 months ago, and technical logs older than 12 months.
+
+If your workspace has guests or AI agents, install it soon.
+
 ## What changed in preview.172
 
 - Every member can connect one [Claude Code and one Codex of their own](agent-bridge.md#your-own-claude-and-codex). It answers only its owner.
@@ -32,7 +44,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.172** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.173** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -45,7 +57,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.172 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.173 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |

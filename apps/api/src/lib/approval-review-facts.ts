@@ -10,13 +10,13 @@
 // (`approvalReviewFacts`), so the same action says the same thing everywhere,
 // whichever columns a route selects and whatever it hides from its reader.
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, mcpConnections, projects, tasks, users } from '@deft/db/schema';
+import { agentActions, agentEmployees, mcpConnections, orgMembers, projects, tasks, users } from '@deft/db/schema';
 import { documents, drives } from '@deft/db/documents';
 import { db } from './db.js';
 import { agentOwnerLeftSql } from './agent-management.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
-import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
-import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
+import { authorizeNativeActionTarget, memberSpaces, proposedForAnotherSpace } from './agent-action-visibility.js';
+import { loadActionRequesters, requesterActionColumns } from './agent-action-requester.js';
 import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
 import { activeGuests, placeKey, placesGuestsRead, type PostingPlace } from './approval-guest-readers.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
@@ -28,6 +28,7 @@ import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { actionRowVersion, readActionContentAnswers, type ActionContentAnswers } from './action-content.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { recordActionFacts, type RecordActionFacts } from './approval-record-facts.js';
 import { toPlainText } from './plain-text.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { normalizeAssigneeLookup, resolveAssigneeWithMatches } from './resolve-assignee.js';
@@ -50,7 +51,8 @@ export type ApprovalProposer = 'user' | 'employee' | 'defty' | 'unknown';
 export type ApprovalTarget = (
   | { kind: 'space'; id: string; name: string | null; direct?: true }
   | { kind: 'thread'; id: string; name: string | null; room_name: string | null; direct?: true; starts_with?: string }
-  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null }
+  /** `record`: the title of the app record that is changed or archived there. */
+  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null; record?: string }
 ) & { guests?: true };
 
 export type ApprovalReviewFacts = {
@@ -69,6 +71,10 @@ export type ApprovalReviewFacts = {
    * nobody asked the agent, or this reader may not see that person.
    */
   requested_by_name: string | null;
+  /** Only when nobody asked for it: an agent made it by itself, and `requested_by_name` is only who reviews it. */
+  asked?: false;
+  /** On a new, changed or archived record of an app: what its ids are called, and the values it changes. */
+  record_facts?: RecordActionFacts['record_facts'];
   /** True when this reader is the person who asked, by the same rule. */
   requested_by_viewer: boolean;
   /**
@@ -251,13 +257,16 @@ export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
     case 'message_post':
       return inThread(params.parent_id, written ?? params.space_id) ?? space(written ?? params.space_id);
     case 'send_message': {
-      // The executor's order (agent-approval-resolver.ts): the room, and the thread in `parent_id`.
-      // Whom or what else the agent named sends it nowhere.
+      // The executor's order (agent-approval-resolver.ts): the person, then the room, and the thread in `parent_id`.
+      // What else the agent named sends it nowhere.
       const target = record(params.target);
       // One that ran by itself keeps the room in `space_id`: the last place to look, when its result was not kept.
       const room = text(written ?? params.resolved_space_id ?? target.space_id ?? (row.executed_at ? params.space_id : null));
       if (!room) return unknown('space');
       const person = text(target.user_id);
+      // The chat with a person is looked up when it is sent (approvedMessageChat in writes.ts): one that waits, or was not sent, has none yet.
+      const recipient = person ?? text(params.user_id);
+      if (recipient && text(params.resolved_space_id) && !written) return { kind: 'person', id: recipient };
       return inThread(params.parent_id, room) ?? { kind: 'space', id: room, ...(person ? { person } : {}) };
     }
     case 'post_thread_reply':
@@ -314,6 +323,7 @@ export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
       const document = text(params.document_id);
       return document ? { kind: 'document', id: document } : unknown('place');
     }
+    case 'app_reminder_propose':
     case 'module_record_create':
     case 'module_record_bulk_create': {
       const app = text(params.module_id);
@@ -414,22 +424,26 @@ export async function approvalReviewFacts(
     const entry = guestReaders.get(id);
     return entry ? { guest_readers: { room_name: guestRooms.get(entry.space_id)?.name ?? null, reads: entry.reads } } : {};
   };
-  const askedBy = await loadActionRequesterIds(rows);
+  const askedBy = await loadActionRequesters(rows);
   const asker = (row: { id: string; user_id: string; employee_user_id: string | null }) => {
-    const id = askedBy.get(row.id) ?? row.user_id;
+    const id = askedBy.get(row.id)?.id ?? row.user_id;
     return id === row.employee_user_id ? null : id;
   };
+  const recordFacts = await recordFactsFor(viewer, rows.filter((row) => row.content_visible !== false));
   const askers = await peopleFor(viewer, unique(rows.map(asker)));
   return new Map(rows.map((row) => [row.id, {
     review_level: approvalReviewLevel(row, annotations(row)),
     connected_tool: isConnectedToolAction(row),
     content_withheld: approvalContentWithheld(row, viewer.id)
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
-    target: targets.get(row.id) ?? null,
+    target: recordFacts.get(row.id)?.target ?? targets.get(row.id) ?? null,
+    ...(recordFacts.has(row.id) ? { record_facts: recordFacts.get(row.id)!.record_facts } : {}),
     ...guestsOf(row.id),
     proposer: approvalProposer(row),
     ...(row.employee_state && reviewers?.get(row.id)?.viewer_can_reject ? { employee_state: row.employee_state } : {}),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,
+    // An employee's own row: only a request that the server recorded says that somebody asked.
+    ...(row.agent_employee_id && row.user_id === row.employee_user_id && !askedBy.get(row.id)?.asker ? { asked: false as const } : {}),
     requested_by_viewer: asker(row) === viewer.id,
     ...(row.action === EXTERNAL_DECISION_ACTION ? {
       viewer_can_verify: viewer.role === 'owner' || viewer.role === 'admin' || row.approved_by_user_id === viewer.id,
@@ -458,7 +472,7 @@ async function connectedToolAnnotations(
   return (row) => row.mcp_connection_id ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
 }
 
-type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string };
+type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string; before_state?: unknown };
 
 async function approvalTargets(
   viewer: Viewer, rows: readonly LoadedRow[], documentTitles: ReadonlyMap<string, string>,
@@ -633,7 +647,7 @@ function onceEach<A extends unknown[], T>(read: (...args: A) => Promise<T>): (..
 async function namedRoom(orgId: string, row: LoadedRow, roomsOf: typeof memberSpaces): Promise<ApprovalTargetRef> {
   const found = await authorizeNativeActionTarget(row.action, record(row.params), orgId, row.user_id, roomsOf);
   const id = 'params' in found ? text(found.params.resolved_space_id) : null;
-  return id ? { kind: 'space', id } : unknown('space');
+  return id && !proposedForAnotherSpace(row.before_state, id) ? { kind: 'space', id } : unknown('space');
 }
 
 /** How a message begins, in its plain words: whole when it is short, else cut after a word. */
@@ -771,6 +785,14 @@ async function appsFor(orgId: string, moduleIds: readonly string[]): Promise<Map
     JOIN module_versions mv ON mv.installation_id = mi.id AND mv.org_id = mi.org_id AND mv.is_active = true
     WHERE mi.org_id = ${orgId} AND mi.module_id IN (${idList(ids)})`));
   return new Map(found.flatMap((app) => app.name ? [[app.module_id, app.name] as const] : []));
+}
+
+/** The facts of changes to app records. The reader's role is read here: it decides whether they may read an app. */
+async function recordFactsFor(viewer: Viewer, rows: ReadonlyArray<Parameters<typeof recordActionFacts>[1][number]>): Promise<Map<string, RecordActionFacts>> {
+  if (!rows.some((row) => row.action.startsWith('module_record_'))) return new Map();
+  const [member] = await db.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, viewer.org_id), eq(orgMembers.user_id, viewer.id), eq(orgMembers.is_active, true))).limit(1);
+  return recordActionFacts({ id: viewer.id, org_id: viewer.org_id, role: member?.role ?? null }, rows, (ids) => peopleFor(viewer, ids));
 }
 
 /** People this reader may see in the workspace. */

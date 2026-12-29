@@ -35,6 +35,20 @@ export function assertNotGuestLookup(actor: ModuleActor): void {
   }
 }
 
+const isAgent = (actor: ModuleActor): boolean => actor.kind === 'defty' || actor.kind === 'agent_employee';
+
+/** Whether a tool of an agent asks: Defty, an agent employee, or an AI client with a person's own key. */
+export const isAgentCaller = (actor: ModuleActor): boolean => isAgent(actor) || actor.source === 'mcp';
+
+// An agent asking for one record of an app that is set to No access gets the
+// answer a missing record gets, so the answer never says which ids are real.
+// Asking by the app itself still says that access is not turned on.
+export function assertRecordNotClosedToAgent(actor: ModuleActor, installation: Pick<InstallationRow, 'agent_access'>): void {
+  if (isAgent(actor) && installation.agent_access === 'none') {
+    throw new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404);
+  }
+}
+
 export function assertBaseWriteAccess(actor: ModuleActor): void {
   if ((actor.kind === 'human' || actor.kind === 'defty') && actor.role === 'guest') {
     throw new ModuleError('Guests cannot access workspace apps', 'MODULE_ACCESS_DENIED', 403);
@@ -63,7 +77,7 @@ export function assertInstallationAccess(
     }
   }
 
-  if (actor.kind === 'defty' || actor.kind === 'agent_employee') {
+  if (isAgent(actor)) {
     if (installation.agent_access === 'none') {
       throw new ModuleError('Agent access is not turned on for this app', 'MODULE_ACCESS_DENIED', 403);
     }

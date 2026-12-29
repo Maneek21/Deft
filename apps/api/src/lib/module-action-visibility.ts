@@ -1,3 +1,4 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isPersonalAgentSql } from './personal-agent-rule.js';
 import { and, eq, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
@@ -66,6 +67,8 @@ export function sourceMessageRoomSql(
   return sql`((CASE
     WHEN NOT ${actionNamesRoomSql()} THEN true
     WHEN COALESCE(${agentActions.source} = 'defty_capture', false) THEN true
+    -- A reminder of an app holds nothing of the room it was asked in (app-reminder-proposals.ts).
+    WHEN ${agentActions.action} = ${sql.raw(`'${APP_REMINDER_ACTION}'`)} THEN true
     WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} THEN true
     ELSE ${scope && !scope.deftyRooms ? sql`false` : referencedRoomsReadableSql(userId, rule)}
     END) AND ${scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : actionPlanRoomsReadableSql(sql`${userId}`, rule === 'reviewer' ? { planOnce: true, activeNonGuest: true } : undefined)})`;
@@ -493,6 +496,8 @@ export const MODULE_GOVERNED_WRITE_ACTION_NAMES = [
   ...MODULE_WRITE_ACTION_NAMES,
   ...MODULE_BULK_WRITE_ACTION_NAMES,
   ...MODULE_TASK_LINK_WRITE_ACTION_NAMES,
+  // A reminder of an app (app-reminder-proposals.ts).
+  APP_REMINDER_ACTION,
 ] as const;
 
 export type ModuleGovernedWriteActionName =
@@ -740,6 +745,11 @@ export function visibleModuleActionScopeSql(
     : sql`true`;
 }
 
+/** Without read:modules a notice that names records of an app (`metadata.named_app_id`) is left out, and so is its attention item. */
+export function visibleAppNoticeScopeSql(scopes: readonly string[], metadata: SQLWrapper): SQL {
+  return scopes.includes('read:modules') ? sql`true` : sql`(${metadata}->>'named_app_id') IS NULL`;
+}
+
 export function visibleModuleAttentionScopeSql(
   scopes: readonly string[],
   access: 'read' | 'write' = 'read',
@@ -747,7 +757,7 @@ export function visibleModuleAttentionScopeSql(
   const canRead = scopes.includes('read:modules');
   const canWrite = scopes.includes('write:modules');
   if (canRead && (access === 'read' || canWrite)) return sql`true`;
-  return sql`NOT (
+  return sql`${visibleAppNoticeScopeSql(scopes, attentionItems.metadata)} AND NOT (
     ${attentionItems.source_type} = 'agent_action'
     AND EXISTS (
       SELECT 1

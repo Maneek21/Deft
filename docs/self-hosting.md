@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.172`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.173`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.172` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.173` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.172
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.173
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -708,6 +708,9 @@ search off at once, and the key can be deleted.
   read something in the workspace after a result, it does not search again in that answer.
 - An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
   10 seconds. If it does not work, Defty answers without it.
+
+An app that somebody connected can ask Defty to write from a text it sends along, once an owner or
+admin turns that on. See [Writing for connected apps](writing-for-connected-apps.md).
 
 ## Environment Variables
 
@@ -1356,6 +1359,10 @@ test database: it stores an App connection record, dumps the database both ways,
 restores each dump into an empty database and compares the row count of every
 table. This covers the database only: restoring uploads and secrets, and keeping
 people removed since the backup removed after a restore, are not covered.
+
+A restored backup also restores old access. Before you switch traffic to it,
+remove again whoever you removed since the backup, and change the role again of
+whoever you made a guest. A paused start is read-only, so do this without it.
 
 CI also runs `pnpm --filter @deft/db check:add-only-upgrades`. It checks SQL files
 added since the release tag named by `origin/master` and refuses changes to

@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.172.
+For Deft v0.3.0-preview.173.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -20,7 +20,7 @@ Follow [Build your first app](tutorials/first-module.md) for the whole path, fro
 
 An app holds data and views. It can't run code of its own, add custom screens or buttons, send email, run on a schedule, or connect to outside services.
 
-An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. The app's id and slug can't change.
+An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. **Check** in the editor tells you the same before you save. The app's id and slug can't change.
 
 An installed app can be turned off, which hides it and keeps its records, but not deleted. Its id and slug stay taken. Names that belong to apps that ship with Deft, such as `contacts` or any id starting `com.deft.` or `io.deft.`, can't be used, and an App package can't carry an app that ships with Deft.
 
@@ -41,6 +41,8 @@ Workspace owners, admins and members can see and change every record in an app. 
 Only owners and admins install, update and turn off apps.
 
 A new app gives Defty and agent employees no access until an owner or admin chooses **Read** or **Read and write** under **Defty and agents** on its card, or answers yes to "Let Defty read these records?" when installing it. Defty's changes in chat wait for approval; an agent employee's changes follow its trust level; and a request to archive a record always needs a person's review.
+
+An agent employee also needs a right of its own to change records: **Can change records in apps** (`write:modules`). It is off at first. Switch it on where you connect the agent, or later on its **Developer** page. It only counts in apps that are set to **Read and write** for agents.
 
 Personal MCP clients act as the connected person and need the `read:modules` and `write:modules` scopes. The **Defty and agents** setting doesn't control them.
 

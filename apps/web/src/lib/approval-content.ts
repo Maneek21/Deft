@@ -4,19 +4,21 @@
 // and its full value, so a full card always holds the whole action.
 //
 // Left out on purpose, and only for Deft's own actions: what the server writes
-// beside the action for its own use (HOST_KEYS), and the place it lands in,
+// beside the action for its own use (HOST_KEYS, and on a record of an app the revision it was read at), and the place it lands in,
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
 import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, TASK_KEY, type TaskReviewLabels } from './agent-task-review-labels';
 import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
+import { formatModuleFieldValue, type ModuleField } from './modules';
 import { htmlToText } from './strip-html';
 
 export type ReviewRow = { title?: string; cells: { label: string; value: string }[] };
 export type ReviewBlock =
   /** `lead`: the name of the thing being made. Line breaks and code are the author's own. */
-  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true }
+  /** `before`: the old text, only on a change to a record of an app. */
+  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true; before?: string }
   /** `code`: the field's own name in a connected tool, exactly. `label` is then only words beside it, and may be empty. */
   | { kind: 'field'; name: string; code?: string; label: string; value: string; before?: string }
   | { kind: 'rows'; name: string; label: string; rows: ReviewRow[] };
@@ -68,7 +70,7 @@ const ROUTE_KEYS: Record<string, readonly string[]> = {
   create_document: ['drive_id'], create_note: ['visibility_space_id'],
   // The comment, the document and the words it is on come from the comment preview.
   comment_on_document: ['document_id', 'block_id', 'comment_id', 'thread_id', 'suggestion_id'],
-  module_record_create: ['module_id'], module_record_bulk_create: ['module_id'],
+  module_record_create: ['module_id'], module_record_update: ['record_id'], module_record_archive: ['record_id'], module_record_bulk_create: ['module_id'],
   create_github_issue: ['repo', 'repository'],
 };
 const MESSAGE_ACTIONS = new Set(Object.keys(ROUTE_KEYS).filter((name) => ROUTE_KEYS[name] === MESSAGE_ROUTE));
@@ -101,6 +103,8 @@ const MAIN_TASK = new Set(['task_identifier', 'task_id', 'source_task_identifier
 const MAIN_TEXT = ['description', 'content', 'message', 'body', 'text', 'markdown', 'body_markdown', 'comment'];
 const DAY_KEYS = new Set(['due_date', 'dueDate', 'start_date', 'deadline']);
 const LONG_TEXT = 160;
+/** Fields of an app whose values are shown as the record page shows them. */
+const AS_ON_THE_RECORD = new Set(['date', 'datetime', 'single_select', 'multi_select', 'number', 'boolean']);
 
 /** Stands for something only its id is known of. */
 export const NOT_NAMED = 'not named here, see Details';
@@ -212,9 +216,14 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (action.content_withheld) return { blocks: withheldBlocks(params, codes), unnamed, withheld: true, part: null, codes };
   if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null, codes };
 
+  // The server checked it and wrote it as one sentence, with every field and person by name (apps/api lib/app-reminder-proposals.ts).
+  if (action.action === 'app_reminder_propose' && filled(params.summary)) {
+    return { blocks: [{ kind: 'text', name: 'summary', text: params.summary }], unnamed, withheld: false, part: null, codes };
+  }
+
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
-  const before = isRecord(action.before_state) ? action.before_state : {};
+  const before = isRecord(action.before_state) ? action.before_state : action.record_facts?.before ?? {};
   // An id or a key tells nobody which task it is, so it is said by name. It stands here alone only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
   const ofTask = /(?:^|_)task(?:_|$)/.test(action.action);
@@ -227,7 +236,18 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     return Array.isArray(value) ? value.some(nameable) ? value.map(taskName).join('; ') : null : nameable(value) ? taskName(value) : null;
   };
   const inHeadline = deftTasks ? taskIdsInHeadline({ action: action.action, params }) : [];
+  const recordNames = action.record_facts?.names ?? {};
+  const fieldWords = action.record_facts?.fields ?? {};
+  const wordsFor = (field: string) => Object.hasOwn(fieldWords, field) ? fieldWords[field] : undefined;
+  const recordLabel = (field: string) => wordsFor(field)?.label ?? field.replaceAll('_', ' ');
   const named = (key: string, value: unknown) => {
+    // Only the server knows which fields of an app hold a person or a link, and what this person may be told of them.
+    const listed = [value].flat();
+    if (listed.some((id) => typeof id === 'string' && Object.hasOwn(recordNames, id))) {
+      // Two that are called the same stand as two. Those without a name are told together.
+      return listed.map((id) => recordNames[String(id)] ?? notNamed(codes, key, [String(id)]))
+        .filter((name, index, all) => name !== NOT_NAMED || all.indexOf(name) === index).join('; ');
+    }
     const task = taskNamed(key, value);
     if (task !== null) return task;
     if (filled(value) && (key === 'assignee_id' || key === 'project_id' || key === 'resolved_project_id')) {
@@ -238,25 +258,33 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (ids.length > 0 && ids.every(isCode)) return notNamed(codes, key, ids);
     return typeof value === 'string' && rich(key) ? readableText(value) : valueText(key, value);
   };
+  /** A value of a field of an app, or of a parameter. */
+  const shown = (key: string, value: unknown, inRecord: boolean) => {
+    const field = inRecord ? wordsFor(key) : undefined;
+    return field && AS_ON_THE_RECORD.has(field.type) && !isEmpty(value) && !omitted(value)
+      ? formatModuleFieldValue(value, { type: field.type as ModuleField['type'], options: field.options ?? [] }) : named(key, value);
+  };
   const rich = (key: string) => RICH_TEXT_ACTIONS.has(action.action) && RICH_TEXT_KEYS.has(key);
 
   const lead: ReviewBlock[] = [];
   const facts: ReviewBlock[] = [];
   const texts: ReviewBlock[] = [];
   const lists: ReviewBlock[] = [];
+  const ofRecord = action.action.startsWith('module_record');
   let withheld = false;
   let part: string | null = null;
   const changes = Boolean(isRecord(params.patch)) || /(^|_)(update|assign|set|archive|write)(_|$)/.test(action.action);
 
-  const add = (key: string, value: unknown, { cleared = false, label = labelOf(key) } = {}) => {
+  const add = (key: string, value: unknown, { cleared = false, label = labelOf(key), inRecord = false } = {}) => {
     // A title the first line had to cut stands here whole.
     if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim()) && shortTaskName(known(value) ?? '') === (known(value) ?? '')) return;
     if (omitted(value)) withheld = true;
-    const old = key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
+    // What is kept from this reader is kept with its old value.
+    const old = !omitted(value) && key in before && before[key] !== undefined ? { before: shown(key, before[key], inRecord) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {
       // Nothing given for a new thing is nothing to read; nothing given for a change is a change.
-      // An empty list of things to add or take away changes nothing.
-      if (cleared && !/^(?:add|remove)_/.test(key)) facts.push({ kind: 'field', name: key, label, value: 'cleared', ...old });
+      // An empty list of things to add or take away changes nothing. A field of an app may have any name.
+      if (cleared && (ofRecord || !/^(?:add|remove)_/.test(key))) facts.push({ kind: 'field', name: key, label, value: 'cleared', ...old });
       return;
     }
     if (Array.isArray(value) && value.some((item) => item !== null && typeof item === 'object')) {
@@ -267,19 +295,22 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       texts.push({ kind: 'text', name: key, label, text: JSON.stringify(value, null, 2) });
       return;
     }
-    if (typeof value === 'string' && (MAIN_TEXT.includes(key) || value.length > LONG_TEXT || value.includes('\n'))) {
-      const main = MAIN_TEXT.includes(key) && !texts.some((block) => block.kind === 'text' && !block.label);
-      texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value });
+    // A field that the app has words for is shown by its kind and with its label, whatever its key is.
+    const field = inRecord ? wordsFor(key) : undefined;
+    const isText = !field || !(AS_ON_THE_RECORD.has(field.type) || field.type === 'member');
+    if (typeof value === 'string' && isText && (MAIN_TEXT.includes(key) || value.length > LONG_TEXT || value.includes('\n'))) {
+      const main = !field && MAIN_TEXT.includes(key) && !texts.some((block) => block.kind === 'text' && !block.label);
+      texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value, ...(ofRecord ? old : {}) });
       return;
     }
-    facts.push({ kind: 'field', name: key, label, value: named(key, value), ...old });
+    facts.push({ kind: 'field', name: key, label, value: shown(key, value, inRecord), ...old });
   };
 
   /** Each field of a change, and what it empties. The id and the name of one person are one field. */
-  const addChanges = (fields: Params, words?: (field: string) => string) => {
+  const addChanges = (fields: Params, inRecord: boolean, cleared = true) => {
     for (const [field, next] of Object.entries(fields)) {
       if (next === undefined || (field === 'assignee_id' && isEmpty(next) && 'assignee_name' in fields)) continue;
-      add(field, next, { cleared: true, ...(words ? { label: words(field) } : {}) });
+      add(field, next, { cleared, inRecord, ...(inRecord ? { label: recordLabel(field) } : {}) });
     }
   };
 
@@ -296,14 +327,26 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (['project_name', 'project_title', 'project'].includes(key) && (target || filled(params.project_id))) continue;
     if (key === 'link_record' && filled(params.link_record_title)) continue;
     if (key === 'module_id' && filled(params.module_name)) continue;
-    if (key === 'collection_key' && filled(params.collection_name)) continue;
-    if (key === 'row_count' && Array.isArray(params.rows)) continue;
-    if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update')) {
-      addChanges(value, action.action.startsWith('module_record') ? (field) => field.replaceAll('_', ' ') : undefined);
+    // The server names the app of a new record. When it does not, its id is no name for it.
+    if (key === 'module_id' && unnamed && filled(value) && action.action === 'module_record_create') {
+      facts.push({ kind: 'field', name: key, label: labelOf(key), value: notNamed(codes, key, [value]) });
       continue;
     }
-    if (key === 'data' && isRecord(value) && action.action.startsWith('module_record')) {
-      for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { label: field.replaceAll('_', ' ') });
+    if (key === 'collection_key' && filled(params.collection_name)) continue;
+    // Which version of the record it was read from is for the server.
+    if (key === 'expected_revision' && ofRecord) continue;
+    if (key === 'row_count' && Array.isArray(params.rows)) continue;
+    if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update' || action.action === 'module_record_create')) {
+      // A new record has nothing to clear.
+      addChanges(value, ofRecord, action.action !== 'module_record_create');
+      continue;
+    }
+    if (key === 'unset_fields' && action.action === 'module_record_update' && Array.isArray(value)) {
+      for (const field of value) if (filled(field)) add(field, null, { cleared: true, inRecord: true, label: recordLabel(field) });
+      continue;
+    }
+    if (key === 'data' && isRecord(value) && ofRecord) {
+      for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { inRecord: true, label: recordLabel(field) });
       continue;
     }
     if (action.action === 'app_run_invoke') {
@@ -423,9 +466,12 @@ function firstPart(text: string): string {
 export function compactBlocks(blocks: ReviewBlock[]): { blocks: ReviewBlock[]; cut: boolean } {
   let cut = blocks.length > COMPACT_BLOCKS;
   const shown = blocks.slice(0, COMPACT_BLOCKS).map((block): ReviewBlock => {
-    if (block.kind === 'text' && block.text.length > COMPACT_TEXT) { cut = true; return { ...block, text: firstPart(block.text) }; }
+    const before = block.kind === 'rows' ? undefined : block.before;
+    const old = before !== undefined && before.length > COMPACT_TEXT ? { before: firstPart(before) } : {};
+    if ('before' in old) cut = true;
+    if (block.kind === 'text' && block.text.length > COMPACT_TEXT) { cut = true; return { ...block, ...old, text: firstPart(block.text) }; }
     if (block.kind === 'rows' && block.rows.length > COMPACT_ROWS) { cut = true; return { ...block, rows: block.rows.slice(0, COMPACT_ROWS) }; }
-    return block;
+    return { ...block, ...old };
   });
   return { blocks: shown, cut };
 }

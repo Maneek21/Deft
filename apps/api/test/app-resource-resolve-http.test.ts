@@ -146,7 +146,9 @@ test('canonical resolver returns only the owner safe display from a settled priv
     assert.equal(result.status, 200);
     assert.equal(result.body.state, 'available');
     assert.deepEqual(result.body.ref, ref);
-    assert.deepEqual(Object.keys(result.body.resource).sort(), ['label', 'ref', 'schema_version']);
+    assert.deepEqual(Object.keys(result.body.resource).sort(), ['href', 'label', 'ref', 'schema_version']);
+    assert.equal(result.body.resource.href,
+      `/app-resources/${ref.provider.provider_instance_id}/${ref.resource_type}/${ref.resource_id}`);
     assert.match(result.body.resource.label, /^Private HTTP message [0-2]$/);
     const serialized = JSON.stringify(result.body);
     for (const secret of ['Secret body', 'provider-private', 'cursor', 'ciphertext', 'data',

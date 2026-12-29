@@ -64,7 +64,7 @@ export const PERSONAL_TOOLS: Readonly<Record<string, 'limited' | 'own' | 'refuse
   module_list: 'refused', module_schema_get: 'refused', module_record_search: 'refused', module_record_query: 'refused',
   module_record_get: 'refused', module_record_incoming: 'refused', module_record_latest_related: 'refused', module_record_task_links: 'refused',
   module_record_create: 'refused', module_record_bulk_create: 'refused', module_record_update: 'refused', module_record_archive: 'refused',
-  module_record_task_link: 'refused', module_record_task_unlink: 'refused',
+  app_reminder_propose: 'refused', module_record_task_link: 'refused', module_record_task_unlink: 'refused',
   capability_list: 'refused', capability_get: 'refused', app_binding_invoke: 'refused', app_run_get: 'refused',
   app_runtime_action_list: 'refused', app_runtime_action_get: 'refused',
   app_action_batch_propose: 'refused', app_action_batch_get: 'refused', app_action_batch_cancel: 'refused',
@@ -262,5 +262,7 @@ export async function personalActionRefusal(orgId: string, actionId: string): Pr
   const ctx: ToolContext = { org_id: orgId, employee_id: row.employeeId, employee_slug: employee?.slug ?? '', trust_level: 'conservative', room };
   // A copy: the check may settle a drive, which only a new proposal keeps.
   const params = { ...fields(row.params) };
+  // A message to a person does not go to the chat kept with it (approvedMessageChat in writes.ts): the person is checked.
+  if (tool === 'send_message' && named(fields(params.target).user_id, params.user_id).length > 0) delete params.resolved_space_id;
   return await personalWriteRefusal(tool, params, ctx) ?? await roomWriteRefusal(tool, params, ctx);
 }

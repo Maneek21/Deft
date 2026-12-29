@@ -246,7 +246,7 @@ export function asksWhichProject(question: string): boolean {
     || /\b(?:which|what|target|name the)(?: of (?:these|those|the))?(?: \p{L}+){0,2} projects?\b(?! (?:members?|leads?|managers?|owners?)\b)/iu.test(question);
 }
 
-const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
+export const PROJECT_NOT_MATCHED = 'I could not confidently match the target project. Name the project exactly and I will draft it again.';
 
 export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
   rows: T[],

@@ -15,7 +15,7 @@ import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  audienceIsWider, deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -34,7 +34,7 @@ import { authorizeNativeActionTarget } from '../../lib/agent-action-visibility.j
 import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { asksWhichProject, isNoProjectAnswer, noProjectForTask, resolveProjectTarget, severalProjects } from '../../lib/resolve-project-target.js';
+import { asksWhichProject, isNoProjectAnswer, noProjectForTask, PROJECT_NOT_MATCHED, resolveProjectTarget, severalProjects } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   pendingEditLinkCondition,
@@ -43,7 +43,6 @@ import {
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
   reconcileProposalTextBlocks,
-  sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
 import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
@@ -61,7 +60,7 @@ import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition, writableWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 import {
-  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
+  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, PARTLY_DONE_LINE, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
   chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY, WRITE_SHEET_CELLS_ACTION,
@@ -175,6 +174,9 @@ export function hasAppBindingInvokeAttempt(
 ): boolean {
   return (actions ?? []).some((action) => action?.action === 'app_binding_invoke');
 }
+
+/** The runner keeps these as reads (agent-runner.ts), though each leaves something behind. */
+const DONE_THOUGH_KEPT_AS_READ: ReadonlySet<string> = new Set(['app_binding_invoke', 'wiki_suggest_update', 'remember']);
 
 /**
  * A write the runner settled itself: an App binding call, or a document edit
@@ -444,7 +446,7 @@ export async function resolvePendingActionTargets(
         && (!projectName || !isExactProjectNameMatch(project.name, projectName))
         && !(await projectVisibleToAudience(heldAudience, project.id))) {
         warnings.push(projectName
-          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          ? PROJECT_NOT_MATCHED
           : 'Which project should this task belong to?');
         continue;
       }
@@ -1739,13 +1741,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
   try {
     // Load space context — type drives both threading behavior and the
     // system-prompt hint so the agent adapts tone (DM vs channel).
-    const [space] = await db
+    const spaceOfAsker = (executor: Pick<typeof db, 'select'>) => executor
       .select({ type: spaces.type, name: spaces.name })
       .from(spaces)
       .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
       .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true)))
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId), eq(spaces.is_archived, false)))
       .limit(1);
+    const [space] = await spaceOfAsker(db);
     if (!space) return;
     const [trigger] = await db.select({ created_at: messages.created_at, content: messages.content }).from(messages).where(and(
       eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId),
@@ -2638,9 +2641,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer || restCannotBeDone
-        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
-        : result.assistantBlocks) ?? undefined,
+      // They say what the message says: when other words took the place of the model's, those are not kept.
+      agent_blocks: reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
@@ -2684,8 +2686,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {
+          // The people are looked at once more: the answer may have taken a minute. An asker who has left gets none, and
+          // what was read for these people is not said to one who came since.
+          if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
           const changed = await documentsNoLongerShown(orgId, spaceId, userId, shownDocuments, tx);
-          if (changed.length > 0) throw new DocumentAudienceChangedError(changed);
+          const wider = audienceIsWider(audience, await deftyConversationAudience(orgId, spaceId, userId, tx));
+          if (wider || changed.length > 0) throw new DocumentAudienceChangedError(changed);
           await queueDocumentNotice(tx, withheldDocuments);
           await assertDeliveryOwnedBeforeCommit(tx, delivery);
         },
@@ -2696,18 +2702,23 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
       agentMessage = persisted.message;
     } catch (err) {
+      if (!(err instanceof DocumentAudienceChangedError)
+        && (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err))) throw err;
+      // The answer is not given, so nothing of it is kept with the message that takes its place.
+      // M7 consult O-F3: what this request's edits already did is still told (no document named), and so is that something else was done.
+      const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
+      const alreadyDone = [...result.executedActions.some((action: any) => action.success
+        && (!action.readOnly || DONE_THOUGH_KEPT_AS_READ.has(action.action)) && !isDocumentEdit(action.action)) ? [PARTLY_DONE_LINE] : [], ...editsNow.lines];
+      // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
+      const insteadEdits = directDocumentEditRefs(editsNow.executed);
+      const insteadMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+        ...(insteadEdits.length > 0 ? { document_edits: insteadEdits } : {}) };
       if (err instanceof DocumentAudienceChangedError) {
         // Who can see something the model read changed after it read it: the
         // generated reply (and anything it proposed) is dropped, not
         // regenerated. The room gets a reply with no document content.
         console.warn('[agent-reply] The conversation\'s audience changed after its documents were read; reply withheld');
-        // M7 consult O-F3: what this request's edits already did is still told
-        // (no document named), and an edit left as a suggestion is linked here.
-        const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
-        // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
-        const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
-          ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
+        const changedMetadata = { ...insteadMetadata, web_search: webSearchForStorage(webSearch) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
           if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
@@ -2715,7 +2726,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             org_id: orgId,
             space_id: spaceId,
             user_id: agentUserId,
-            content: [AUDIENCE_CHANGED_REPLY, ...editsNow.lines].join('\n\n'),
+            content: [AUDIENCE_CHANGED_REPLY, ...alreadyDone].join('\n\n'),
             parent_id: threadParentId,
             metadata: changedMetadata as never,
           }).returning();
@@ -2748,7 +2759,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         }
         return;
       }
-      if (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
         'I drafted the action, but I could not create the approval card.',
@@ -2757,15 +2767,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const fallback = await db.transaction(async (tx) => {
         const existing = await replyGuard(tx);
         if (existing) return { message: existing, replayed: true };
+        if (!(await spaceOfAsker(tx)).length) throw new DeftyDeliveryLostError('agent-reply: the asker is no longer in this conversation');
         const [inserted] = await tx.insert(messages).values({
           org_id: orgId,
           space_id: spaceId,
           user_id: agentUserId,
-          content: failedApprovalContent,
+          content: [failedApprovalContent, ...alreadyDone].join('\n\n'),
           parent_id: threadParentId,
           metadata: {
-            ...sanitizeAgentReplyActionMetadata(replyMetadata),
-            pending_actions: undefined,
+            ...insteadMetadata, tokens_in: result.tokensIn, tokens_out: result.tokensOut,
             // The exception (logged above) can carry the query and its values; members get a code.
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,
@@ -2797,7 +2807,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 /**
  * The "which project?" warning in a shared conversation: resolves the
  * candidate list against the room's audience so only projects every reader
- * there can see are listed. If none remain, asks plainly without names.
+ * there can see are listed. If none remain, asks plainly without names, and a
+ * name that was said gets the answer of a name that no project has.
  */
 async function ambiguousProjectWarningForAudience(
   orgId: string,
@@ -2817,7 +2828,7 @@ async function ambiguousProjectWarningForAudience(
       ? audienceResolution.matches
       : [];
   if (visibleMatches.length === 0) {
-    return 'Which project should this task belong to?';
+    return projectName ? PROJECT_NOT_MATCHED : 'Which project should this task belong to?';
   }
   if (projectName && visibleMatches.length > 1) {
     return severalProjects(visibleMatches);

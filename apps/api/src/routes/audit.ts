@@ -17,6 +17,9 @@ import { sinceWikiReadersChangedSql, visibleWikiPageCondition } from '../lib/wik
 
 export const auditRoutes = new Hono();
 
+/** Entries about an app that are for owners and admins: who took a list of records as a file, and its reminders. */
+const APP_ENTRIES_FOR_MANAGERS = ['module.records_exported', 'module.reminder_create', 'module.reminder_update', 'module.reminder_delete'];
+
 const MODULE_AUDIT_ENTITY_TYPES = ['module_installation', 'module_record'] as const;
 
 /**
@@ -253,6 +256,16 @@ function safeModuleRecordMetadata(value: unknown): Record<string, unknown> {
   );
 }
 
+async function managesWorkspace(user: AuthUser): Promise<boolean> {
+  try {
+    await requireOrgAdminOrOwner(user.org_id, user.id);
+    return true;
+  } catch (error) {
+    if (error instanceof OrgMembershipError) return false;
+    throw error;
+  }
+}
+
 auditRoutes.get('/', async (c) => {
   const user = c.get('user') as AuthUser;
   const entityType = c.req.query('entity_type');
@@ -307,6 +320,7 @@ auditRoutes.get('/', async (c) => {
   if (!isModuleEntity) {
     conditions.push(notInArray(auditLog.entity_type, [...MODULE_AUDIT_ENTITY_TYPES]));
   }
+  if (isModuleEntity && !await managesWorkspace(user)) conditions.push(notInArray(auditLog.action, APP_ENTRIES_FOR_MANAGERS));
   if (entityType) conditions.push(eq(auditLog.entity_type, entityType));
   if (entityId) conditions.push(eq(auditLog.entity_id, entityId));
   if (actorType) conditions.push(eq(auditLog.actor_type, actorType));

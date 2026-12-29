@@ -353,3 +353,32 @@ test('a card about a document the viewer cannot open reads the same as one about
     await q('DELETE FROM drives WHERE id=$1', [drive]);
   }
 });
+
+test('the result of an approved action goes to the people who are told about that action, also in the room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { messageRoutes } = await import('../src/routes/messages.js');
+  const { agentRoutes } = await import('../src/routes/agent.js');
+  const as = (viewerId: string) => {
+    const hono = new Hono();
+    hono.use('*', async (c, next) => {
+      c.set('user', { id: viewerId, org_id: orgId, email: `${viewerId}@example.test`, role: roles[viewerId] } as any);
+      await next();
+    });
+    hono.route('/api/messages', messageRoutes);
+    hono.route('/api/agent', agentRoutes);
+    return hono;
+  };
+  const actionId = randomUUID(), toolUseId = `toolu_${randomUUID()}`;
+  await client!.query(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,tool_use_id,action,params,approval_tier,approval_status,source)
+    VALUES($1,$2,$3,$4,$5,'assign_task',$6,'quick','pending','mention')`,
+  [actionId, orgId, ids.requester, room.readable, toolUseId, JSON.stringify({ task_id: restrictedTask, resolved_task_id: restrictedTask, assignee_name: 'CANARY-NOBODY' })]);
+  const approved = await as(ids.requester).request(`/api/agent/actions/${actionId}/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const answer = await approved.text();
+  const block = async (viewerId: string) => {
+    const response = await as(viewerId).request(`/api/messages/${room.readable}`);
+    const { messages } = JSON.parse(await response.text()) as { messages: Array<{ metadata: any }> };
+    return messages.flatMap((message) => message.metadata?.agent_blocks ?? []).find((found: any) => found.tool_use_id === toolUseId);
+  };
+  assert.match(String((await block(ids.requester))?.content), /CANARY-NOBODY/, answer);
+  for (const viewer of [ids.owner, ids.admin]) assert.equal(await block(viewer), undefined, roles[viewer]);
+});

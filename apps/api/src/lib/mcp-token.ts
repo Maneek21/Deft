@@ -465,7 +465,7 @@ function checkGatewayCapacity(source?: string) {
 }
 
 /** For a query on `agent_employees`: its own row holds an older key that has not ended. */
-const olderKeyIsOn = () => and(
+export const olderKeyIsOn = () => and(
   isNotNull(agentEmployees.mcp_token_hash),
   // A personal agent only ever has first-class keys, checked with its owner below.
   not(personalAgentRowSql),

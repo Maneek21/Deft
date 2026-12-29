@@ -12,11 +12,17 @@ export type ApprovalTarget = (
   | { kind: 'space'; id: string; name: string | null; direct?: boolean }
   /** `starts_with`: the first words of the thread, when this person can read it. */
   | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean; starts_with?: string }
-  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null }
+  /** `record`: the title of the app record that is changed or archived there. */
+  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null; record?: string }
 ) & {
   /** A guest of the workspace will read what it posts there. */
   guests?: boolean;
 };
+
+/** A field of an app as the app calls it, with those of its choices that a change to a record holds. */
+export type RecordFieldWords = { label: string; type: string; options?: Array<{ value: string; label: string }> };
+/** What the ids in a change to an app record are called for this person (null: not told), the values it changes, and the app's words for its fields. */
+export type RecordFacts = { names: Record<string, string | null>; before?: Record<string, unknown>; fields?: Record<string, RecordFieldWords> };
 
 export type ApprovalFacts = {
   review_level: ApprovalReviewLevel;
@@ -27,6 +33,10 @@ export type ApprovalFacts = {
   content_redacted: boolean;
   /** Who asked for it, when this person may be told. */
   requested_by_name?: string | null;
+  /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
+  asked?: boolean;
+  /** On a change to an app record. */
+  record_facts?: RecordFacts;
   /** Whether this person asked for it. Absent from a server that does not say. */
   requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
