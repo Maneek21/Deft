@@ -107,6 +107,25 @@ async function task(orgId: string, title: string): Promise<string> {
   return id;
 }
 
+/** Does `work` while `change` is not saved yet and holds a row that `work` waits for. */
+async function during<T>(change: () => Promise<unknown>, work: () => Promise<T>, waitsFor: string): Promise<T> {
+  await fx.client.query('BEGIN');
+  let working: Promise<T> | undefined;
+  try {
+    await change();
+    working = work();
+    const waits = async () => (await bare.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE $1`, [waitsFor])).rowCount;
+    for (let n = 0; n < 200 && await waits() === 0; n += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
+    assert.equal(await waits(), 1);
+    await fx.client.query('COMMIT');
+  } catch (error) {
+    await fx.client.query('ROLLBACK');
+    await working?.catch(() => undefined);
+    throw error;
+  }
+  return working;
+}
+
 /** Everything a workspace can put into an app without agents. Every text it holds has `mark` in it. */
 async function fill(app: App, orgId: string, mark: string): Promise<{ first: string; second: string }> {
   const actor = actorOf(orgId), owner = ownerOf(orgId), digest = app.manifest_digest;
@@ -510,8 +529,8 @@ test('the message after an approved task names the linked record by its id only,
   for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
   await task(fx.orgId, 'Another task');
   const [{ id: project }] = await q('SELECT id FROM projects WHERE org_id = $1 LIMIT 1', [fx.orgId]);
-  const approved = async (of: App) => {
-    const record = await add(of, fx.orgId, { name: 'Quillfeather' }), call = `toolu_${randomUUID()}`, answer = randomUUID();
+  const approved = async (of: App, call: string) => {
+    const record = await add(of, fx.orgId, { name: 'Quillfeather' }), answer = randomUUID();
     const params = { title: 'Call them', project_id: project, link_record: `module_record:${record}` };
     await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, 'A task', $5)`, [answer, fx.orgId, talk, fx.people.agentUser,
       { is_agent_reply: true, agent_blocks: [{ type: 'tool_use', id: call, name: 'create_task', input: params }] }]);
@@ -534,7 +553,10 @@ test('the message after an approved task names the linked record by its id only,
     await q(`UPDATE messages SET metadata = $2, updated_at = '2026-01-02T03:04:05' WHERE id = $1`, [message.id, old]);
     return { message, old };
   };
-  const [its, theirs] = [await approved(app), await approved(other)];
+  // Some AI services give the first call of every answer the same id: here a plan had it before the task.
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, 'A plan', $5)`, [randomUUID(), fx.orgId, talk, fx.people.agentUser,
+    { is_agent_reply: true, agent_blocks: [{ type: 'tool_use', id: 'call_0', name: 'create_plan', input: { title: 'A plan', steps: [step('call', 'create_task', { title: 'Call them' })] } }] }]);
+  const [its, theirs] = [await approved(app, 'call_0'), await approved(other, `toolu_${randomUUID()}`)];
   // The result of another tool in the same conversation.
   const search = randomUUID();
   await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, '', $5)`, [search, fx.orgId, talk, fx.people.owner,
@@ -645,15 +667,11 @@ test('a waiting plan ends without the text of its documents, also one that names
   const ends = await store([step('call', 'create_task', { title: 'Call them', link_record: record }), note]);
   const edited = await store([step('call', 'create_task', { title: 'Call them', link_record: record }), note]);
   await deleteApp(app);
-  await fx.client.query('BEGIN');
-  await q('UPDATE agent_plans SET steps = $2 WHERE id = $1', [edited, JSON.stringify([note])]);
-  const kept = await planRow(edited);
-  const erasing = eraseDeletedApp({ id: app.id, org_id: fx.orgId });
-  const waits = () => bare.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%agent_plans%for update%'`);
-  for (let n = 0; n < 200 && (await waits()).rowCount === 0; n += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
-  assert.equal((await waits()).rowCount, 1);
-  await fx.client.query('COMMIT');
-  assert.equal(await erasing, true);
+  let kept: unknown;
+  assert.equal(await during(async () => {
+    await q('UPDATE agent_plans SET steps = $2 WHERE id = $1', [edited, JSON.stringify([note])]);
+    kept = await planRow(edited);
+  }, () => eraseDeletedApp({ id: app.id, org_id: fx.orgId }), '%agent_plans%for update%'), true);
   assert.deepEqual(await planRow(edited), kept);
   const ended = await planRow(ends);
   assert.deepEqual([ended.status, ended.error], ['failed', ENDED]);
@@ -662,18 +680,20 @@ test('a waiting plan ends without the text of its documents, also one that names
   assert.ok(!JSON.stringify(ended).includes(mark));
 });
 
+test('a plan that ends while its person stops it keeps what it holds then', { skip }, async () => {
+  const { id } = await plan([step('call', 'create_task', { title: 'Call them' })], 'Stops', false);
+  const stopped = await during(() => q(`UPDATE agent_plans SET status = 'failed', error = $2, steps = '[]' WHERE id = $1`, [id, ENDED]),
+    () => fx.request(fx.people.owner, 'POST', `/api/agent-plans/${id}/abort`, {}), '%update "agent_plans"%');
+  assert.deepEqual([stopped.status, ((await stopped.json()) as { code: string }).code], [400, 'INVALID_STATE']);
+  const after = await planRow(id);
+  assert.deepEqual([after.status, after.error, after.steps], ['failed', ENDED, []]);
+});
+
 test('an app that is brought back while the job waits for it stays', { skip }, async () => {
   const app = await install('returning', 'x');
   const record = await add(app, fx.orgId, { name: 'Still here' });
   await deleteApp(app);
-  await fx.client.query('BEGIN');
-  await q(bringBack, [app.id]);
-  const erasing = eraseDeletedApp({ id: app.id, org_id: fx.orgId });
-  const waits = () => bare.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'`);
-  for (let n = 0; n < 200 && (await waits()).rowCount === 0; n += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
-  assert.equal((await waits()).rowCount, 1);
-  await fx.client.query('COMMIT');
-  assert.equal(await erasing, false);
+  assert.equal(await during(() => q(bringBack, [app.id]), () => eraseDeletedApp({ id: app.id, org_id: fx.orgId }), '%FOR UPDATE%'), false);
   assert.equal(await there(app), true);
   assert.equal((await q('SELECT 1 FROM module_records WHERE id = $1', [record])).length, 1);
 });
