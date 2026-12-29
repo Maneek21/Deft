@@ -4,6 +4,8 @@
  *   change shown before it is saved.
  * - "What this agent can do": everything its trust level allows, or
  *   "Post messages only" into the channels ticked here.
+ * - "Projects": every project, or only the ones ticked. Not for an agent that
+ *   only posts messages: it has no tasks.
  * Owners and admins change these settings; everyone else sees them read-only.
  * The API checks every save again.
  */
@@ -28,6 +30,7 @@ import {
   type TeamChoice,
 } from '@/components/agent-access-preset-section';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { AgentProjectsForm } from '@/components/agent-projects-form';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { AgentRemoved } from '@/components/agent-removed';
 import { LoadFailed } from '@/components/load-failed';
@@ -52,6 +55,7 @@ type Employee = {
   is_active: boolean;
   owner_left?: boolean;
   runtime_kind?: string | null;
+  personal_agent?: string | null;
   is_deleted?: boolean;
   disabled_tools: string[] | null;
   space_ids: string[] | null;
@@ -162,11 +166,17 @@ export default function EmployeeAccessPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  /** After Take over or Pause: the agent as it is now. Choices not saved yet stay. */
-  const refreshEmployee = async () => {
+  /** After Take over, Pause or a save: the agent as it is now. Choices not saved yet stay; what a change would do is asked again. */
+  const refreshEmployee = async (): Promise<Employee | null> => {
     const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
-    if (!res?.ok) return load();
-    setEmployee((await res.json()) as Employee);
+    if (!res?.ok) {
+      await load();
+      return null;
+    }
+    const row = (await res.json()) as Employee;
+    setEmployee(row);
+    setPresetPreview(null);
+    return row;
   };
 
   // Why an admin may not change this agent: it is the workspace owner's to manage, or someone's personal agent.
@@ -297,7 +307,12 @@ export default function EmployeeAccessPage() {
     if (answer.ok) {
       refreshOrgMembers?.();
       setSaved(true);
-      await load();
+      // Other parts of the page may have changes that are not saved yet.
+      const row = await refreshEmployee();
+      if (row) {
+        setMode(accessModeOf(row.disabled_tools));
+        setSelected(new Set(row.space_ids ?? []));
+      }
     } else {
       setErr(answer.reason);
     }
@@ -338,7 +353,7 @@ export default function EmployeeAccessPage() {
           </div>
         ) : (
           <div className="space-y-5">
-            <AgentOwnerLeft agent={employee} onChanged={refreshEmployee} />
+            <AgentOwnerLeft agent={employee} onChanged={async () => { await refreshEmployee(); }} />
             <OwnAgentAccess runtimeKind={employee.runtime_kind} profile={employee.access_profile ?? null} viewerId={user?.id ?? null}>
               <AccessPresetSection
                 employeeName={employee.name}
@@ -378,6 +393,20 @@ export default function EmployeeAccessPage() {
               onToggleChannel={toggle}
               onSave={save}
             />
+
+            {/* Whoever may not know its projects gets no list of them, and no wrong line either. */}
+            {employee.project_ids !== undefined && accessModeOf(employee.disabled_tools) === 'everything' && (
+              <AgentProjectsForm
+                key={employee.id}
+                agentId={employee.id}
+                projectIds={employee.project_ids}
+                canEdit={canManage && !employee.personal_agent}
+                onSaved={(project_ids) => {
+                  setEmployee((current) => current && { ...current, project_ids });
+                  setPresetPreview(null);
+                }}
+              />
+            )}
           </div>
         )}
       </div>
