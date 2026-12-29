@@ -10,49 +10,86 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-### Added
+## [0.3.0-preview.174] — 2026-12-29 (prerelease)
 
-- **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
-- **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
-- **An app on your own server opens inside Deft.** In **Settings → Apps**, under **Runs on your own server**, an owner or admin adds one. Everybody but guests gets a row for it in the menu. Press it, and the keyboard is in the app. Not on hosted workspaces. `docs/apps-on-your-own-server.md` has the steps.
-- **Writing for connected apps.** An app that somebody connected to their own account can ask Defty for a draft or an answer about a text it sends along. It is off until an owner or admin turns it on in **Settings → AI configuration → Web search**, and it uses your own AI provider. Not on hosted workspaces. `docs/writing-for-connected-apps.md` says what is sent and what is kept.
-- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
-- A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
-- **Can change records in apps**, a box where you connect an agent and on its Developer page. It is off at first and counts only in apps that are set to Read and write for agents. Until now no page offered this right, so no agent connected in Settings could change a record.
-
-### Changed
-
-- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. It also names the reminders that the update would stop. The app file reference names the rules it left out.
-- **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
-- **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
-- **The card for a change to an app record says what it is about**: the app, the title of the record, people and linked records by name, and the old value beside the new one, also for a field that is cleared and for a long text. It says "asked by" only when somebody really asked.
-- **An agent counts records in one small call**, and learns the workspace's time zone and today's date with its list of apps.
-- **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer, and you get no second card.
-- **A new key made on an agent's Developer page keeps every right the agent has.** Until now it kept only the rights to documents.
-- The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
-- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
-- **A time zone field looks like the list it is:** it has an arrow, and the list opens over the page. For a new person it starts with the time zone of their browser.
-
-### Fixed
-
-- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
-- **The form of an app record asks before it drops what you typed**, as the event form does: with Escape, Cancel, a click beside it, a link or Back. Log out names it too. It does not ask when nothing changed. After Leave the page scrolls again, in the calendar too.
-- A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
-- A timeline in an app shows its records in date order, the earliest first and those without a date last, not in the order of the last edit. An order you choose still comes first.
-- **A link from one app to another finds every record.** The list to choose from shows the first 25, up to 100 with **Load more**, and searches all of them by name. Until now it only knew the first hundred.
-- **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
-- A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
-- Records with an empty value come last in both directions when you sort an app's list by a field. A list sorted by date, newest first, began with the records that have no date.
-- **Save access on an agent's Developer page changes only the boxes you changed.** A right to documents that somebody else took away meanwhile stays away.
-- **An agent that filters app records by a person's name is told that it needs their id.** It used to get "none", which looks like a finished answer.
-- An agent that reads the records of an app page by page no longer misses one that somebody edits meanwhile.
-- A filter for one of several people or choices in a field that holds more than one works. It failed with an error.
-- An agent gets better refusals for app records: the values a choice allows, how to clear a field, and where links go.
-- An AI app whose key may not read apps no longer sees ids of app records in your activity, and an agent without access to an app cannot find out which of its records exist.
+Apps you can use from the first day, tasks that go to the project they are meant for, and many small things that now behave as you expect.
+**If your workspace has guests or AI agents, please install it soon.**
+This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
 
-- **Run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add the tables for apps on your own server, writing for connected apps and the reminders of apps. They only add.
+- **Run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add tables for the apps. They change and delete nothing you have. Coming from 171, first follow **Moving from 171 to 172** in `docs/self-hosting.md`.
+- **If cards from your agents or from Defty are waiting for a yes,** answer them before you update, and read the project on each new task.
+- **If you have instructions for an agent that makes tasks, name the project in them.** With more than one project and none named, an agent now asks.
+- **Going back to 173** needs no steps of its own. But if you have made a team member a guest since the update, they can then read their old app reminders again, which name records.
+- **Reload open pages** after the upgrade.
+
+### Different for everybody at once
+
+- **Settings → Apps shows nine starter apps**, each with sample records to look at before you add it. Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new. Vendor tracker, Content calendar and Hiring pipeline have new quick filters. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
+- **A timeline in an app stands in date order**, the earliest first. When you sort a list by a field, records without a value come last in both directions. An order you choose yourself still comes first.
+- **The form of an app record and the window of an event ask before they drop what you typed**: with Escape, Cancel, a click beside it, a link, Back or Log out. They do not ask when nothing changed.
+- **A time in an app record is in the time zone you chose in Deft**, no longer in that of the browser. You notice it only where the two differ.
+- **Where Deft uses your OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
+- **Somebody who is made a guest no longer leads their projects and teams.** The question before the change names them. Tasks stay theirs. Choose another lead where you need one.
+
+### Off until somebody turns it on
+
+- **Reminders for a date in an app.** Under **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner. That person gets one notice at 9:00 their time. Up to 10 reminders for each app. An agent can propose one; an owner or admin decides.
+- **Can change records in apps**, a box for each connected agent. Without it an agent connected in Settings cannot change a record. The app must also be set to Read and write for agents.
+- **An app on your own server can open inside Deft.** An owner or admin adds it in **Settings → Apps**. Not on hosted workspaces. `docs/apps-on-your-own-server.md` has the steps.
+- **Writing for connected apps.** An app that somebody connected can ask Defty for a draft about a text it sends along, with your own AI provider. An owner or admin turns it on under **Settings → AI configuration → Web search**. Not on hosted workspaces. `docs/writing-for-connected-apps.md` says what is sent and what is kept.
+
+### Added
+
+- **Export this list**: the records of an app as a CSV file, with your search, filters and order, up to 10,000 records. **Import CSV** reads up to 100 rows at a time.
+- A date in an app's list can be filtered to the past, today, the next 7 or the next 30 days.
+- **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off is not named there.
+- The agent guide says how to set up agents when you work for several clients.
+
+### Changed
+
+- **A new task goes to the project that is named**, by its exact name or its id, or to the only one there is. When two projects have the same name, or none is named clearly, an agent or a connected AI app is asked which one is meant, and no task is made. The answer says where the task went.
+- **When a request to Defty names a project it can't find, it asks which one is meant.** A short answer is enough.
+- **The card for an agent's change to an app record says what it is about**: the app, the record, people by name, and the old value beside the new one.
+- **An agent hears how its change ended.** When you dismissed it and the agent sends the same change again, you get no second card.
+- Agents count app records in one call, and see what a record links to in another app they may read.
+- **Check in the app editor says what Save will do**, and tries the change against every record without saving.
+- A new key for an agent keeps every right the agent has.
+- **Guests see less of agents:** who an agent is, whether it works and when it was last in touch. Taking over an agent's work is for members; work a guest holds themselves they can still pass on.
+- **An agent with chosen projects** keeps to them in its check-ins, notes and proposals too.
+- **Logging out also asks about what failed:** a message, a thread answer, a scheduled message, an edit or a choice on a task that could not be saved.
+- A plan whose agent may no longer run is paused and says why, and can be resumed.
+- A voice message plays only while it is on the page, and a time in its transcript plays it from there.
+- **A time zone field looks like the list it is.** For a new person it starts with the time zone of their browser.
+- Opening the Inbox and Home needs less database memory.
+
+### Fixed
+
+- **Two people who edit one app record no longer lose what they typed.** Where both changed the same field, Deft shows both values and asks.
+- **Editing a message:** an edit that is not saved yet is there when you open it again, also after the thread or the page was closed.
+- **On a slow connection an old answer no longer replaces a newer one**, for example last month's events under this month's name.
+- **Importing many files** holds up others in the same drive for about a tenth of the time.
+- **A table pasted from Word** into a message, a task or a comment keeps its rows and lists.
+- A scheduled message that could not be sent comes back in Notifications with all its words.
+- A message that waited for approval goes to the person it names, and one that an agent sends to itself goes to its own chat.
+- With an OpenRouter key and no model of your own choice, the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
+- Two plans of agents that change app records at the same time no longer block each other.
+- A record that is refused says which field is wrong, and why. The import preview does the same for each row.
+- The list for a link to another app finds every record, not only the first hundred.
+- The workspace export and Download your data hold the links between records of different apps.
+- An app list can be filtered by one of several people or choices.
+- A "was not saved" notice goes away as soon as the same change went through.
+- Quick Find works better with the keyboard and with screen readers.
+- A search in Knowledge for one type or scope finds pages of that type.
+
+### Known limits
+
+- **Defty does not recognise every project name in a chat message,** for example one with a dot, a comma or an accent. The card of a new task shows its project: read it before you approve.
+- **Somebody who became a guest before this version** may still lead a project. Choose another lead if they should not.
+- Text can go missing when one person changes the kind of a paragraph, for example into a heading, while another types in it.
+- A file that is still uploading and a message you have only typed are lost when you log out.
+- Notifications on phones and in Safari were not tested on real devices.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
