@@ -15,21 +15,20 @@ import { resolveStepReferences } from './agent-plans.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { moduleToolParamsForHistory, moduleToolResultForHistory } from './module-agent-history.js';
-import { sanitizeModuleActionParamsForHistory } from './module-service.js';
+import { KEPT_HOURS } from './module-deletion.js';
+import { sanitizeModuleActionParamsForHistory, storedModuleName } from './module-service.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
 type Tx = CoreDatabaseTransaction;
 export type DeletedApp = { id: string; org_id: string };
 
-/** How long a deleted app can be brought back. */
-const KEEP_HOURS = 720;
 const LOCK_TIMEOUT_MS = 5_000;
 /** With 20,000 records the longest statement takes under a second. */
 const STATEMENT_TIMEOUT_MS = 20_000;
 const SETS_AT_ONCE = 100;
 
 /** Deleted long enough ago, by the database's clock. Times are stored as UTC wall time. */
-const isDue: SQL = sql`app.is_deleted AND app.deleted_at <= (now() AT TIME ZONE 'UTC') - ${`${KEEP_HOURS} hours`}::interval`;
+const isDue: SQL = sql`app.is_deleted AND app.deleted_at <= (now() AT TIME ZONE 'UTC') - ${`${KEPT_HOURS} hours`}::interval`;
 
 /** The deleted apps whose time is over, in random order: one that fails holds up no other for good. */
 export async function dueDeletedApps(): Promise<DeletedApp[]> {
@@ -187,7 +186,7 @@ export async function eraseDeletedApp(app: DeletedApp): Promise<boolean> {
     if (held!.held) return false;
     const [version] = (await tx.execute<{ name: unknown }>(sql`SELECT manifest->'name' AS name FROM module_versions
       WHERE org_id = ${app.org_id} AND installation_id = ${app.id} ORDER BY is_active DESC, created_at DESC LIMIT 1`)).rows;
-    const name = typeof version?.name === 'string' && version.name.trim() ? version.name.trim() : found.slug;
+    const name = storedModuleName(version, found.slug);
 
     const counts: Record<string, number> = { agent_actions_ended: await endProposals(tx, app, found.module_id), agent_plans_cleared: await clearPlans(tx, app, found.module_id) };
     const erase = async (table: string, which: SQL): Promise<number> => {

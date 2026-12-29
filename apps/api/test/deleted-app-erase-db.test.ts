@@ -534,12 +534,14 @@ test('two runs at once erase each app once', { skip }, async () => {
   assert.equal((await q(`SELECT 1 FROM audit_log WHERE org_id = $1 AND action = 'app.erased'`, [fx.orgId])).length, 3);
 });
 
-test('the name in the log is the slug when the stored file has no usable one', { skip }, async () => {
-  const app = await install('nameless', 'x');
-  await deleteApp(app);
-  await bare.query(`UPDATE module_versions SET manifest = jsonb_set(manifest, '{name}', '{"not":"text"}') WHERE installation_id = $1`, [app.id]);
-  await run();
-  assert.equal((await q(`SELECT metadata FROM audit_log WHERE org_id = $1 AND action = 'app.erased'`, [fx.orgId]))[0].metadata.name, 'nameless');
+test('the name in the log is the slug when the stored file has no usable one, as in the list of deleted apps', { skip }, async () => {
+  for (const [at, name] of [{ not: 'text' }, 'Two\nlines', 'x'.repeat(201)].entries()) {
+    const app = await install(`nameless-${at}`, 'x');
+    await deleteApp(app);
+    await bare.query(`UPDATE module_versions SET manifest = jsonb_set(manifest, '{name}', $2) WHERE installation_id = $1`, [app.id, JSON.stringify(name)]);
+    await run();
+    assert.equal((await q(`SELECT metadata FROM audit_log WHERE org_id = $1 AND action = 'app.erased' AND metadata->>'slug' = $2`, [fx.orgId, app.slug]))[0].metadata.name, app.slug);
+  }
 });
 
 test('it runs once a day at its own hour, and the worker keeps the next day queued', { skip }, async () => {

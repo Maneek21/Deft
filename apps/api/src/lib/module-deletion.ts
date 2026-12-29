@@ -13,8 +13,8 @@ import {
   expirePendingModuleActions, invalidateModuleCatalogCaches, storedModuleName, type ModuleDbExecutor,
 } from './module-service.js';
 
-/** How long a deleted app can be brought back at least. */
-const KEPT_HOURS = 720;
+/** How long a deleted app can be brought back at least; then the daily clean-up erases it (lib/deleted-app-erase.ts). */
+export const KEPT_HOURS = 720;
 
 type Installation = typeof moduleInstallations.$inferSelect;
 type Blocked = { code: 'MODULE_OWNED_BY_PACKAGE' | 'MODULE_HAS_PUBLIC_FORM'; message: string };
