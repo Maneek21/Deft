@@ -36,6 +36,7 @@ import { isModuleError } from './module-errors.js';
 import {
   isResourceAuthorizationError,
   ResourceAuthorizationError,
+  UnreadableAppResourceError,
 } from './resource-authorization.js';
 import { resourceAuthorizationService } from './resource-provider-adapters.js';
 import { resolveCandidates } from './resource-search-service.js';
@@ -423,7 +424,9 @@ export async function listResourceRelation(
         items.push({ state: 'available', ref, resource: outcome.projection });
         continue;
       }
-      if (!isResourceAuthorizationError(outcome.error) || outcome.error.code === 'RESOURCE_PROVIDER_FAILURE') throw outcome.error;
+      // An app whose stored file cannot be read closes its own links only, as one that is turned off. Any other failure is an error.
+      if (!(outcome.error instanceof UnreadableAppResourceError)
+        && (!isResourceAuthorizationError(outcome.error) || outcome.error.code === 'RESOURCE_PROVIDER_FAILURE')) throw outcome.error;
       items.push({ state: 'unavailable', ref });
     }
     return ResourceRelationListResultV1Schema.parse({

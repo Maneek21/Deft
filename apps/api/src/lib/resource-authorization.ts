@@ -24,6 +24,16 @@ export class ResourceAuthorizationError extends Error {
   }
 }
 
+/**
+ * The resource belongs to an app whose stored file cannot be read. It answers
+ * as any provider failure does; only a list of links tells it apart.
+ */
+export class UnreadableAppResourceError extends ResourceAuthorizationError {
+  constructor() {
+    super('Resource provider failed safely', 'RESOURCE_PROVIDER_FAILURE', 500);
+  }
+}
+
 export function isResourceAuthorizationError(
   error: unknown,
 ): error is ResourceAuthorizationError {

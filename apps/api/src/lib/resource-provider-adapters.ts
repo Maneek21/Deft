@@ -20,6 +20,7 @@ import {
   getModuleInstallation,
   getModuleRecord,
   getModuleRecords,
+  isUnreadableAppFileError,
   listModuleRecordReferences,
 } from './module-service.js';
 import { isModuleError, type ModuleError } from './module-errors.js';
@@ -31,6 +32,7 @@ import {
 import {
   ResourceAuthorizationError,
   ResourceAuthorizationService,
+  UnreadableAppResourceError,
 } from './resource-authorization.js';
 import { visibleTaskCondition } from './task-visibility.js';
 
@@ -231,6 +233,7 @@ export class ModuleResourceProviderAdapter implements ResourceProviderAdapter<
     } catch (error) {
       if (error instanceof ResourceAuthorizationError) throw error;
       if (isModuleError(error)) throw moduleError(error);
+      if (isUnreadableAppFileError(error)) throw new UnreadableAppResourceError();
       throw error;
     }
   }
@@ -370,6 +373,7 @@ async function settle<T>(work: () => Promise<T>): Promise<Settled<T>> {
 function ownerError(error: unknown): unknown {
   if (error instanceof ResourceAuthorizationError) return error;
   if (isModuleError(error)) return moduleError(error);
+  if (isUnreadableAppFileError(error)) return new UnreadableAppResourceError();
   return error;
 }
 

@@ -333,13 +333,27 @@ function installationJoinCondition() {
   );
 }
 
+/** The errors verifyManifest threw. Each keeps its own type, which the callers' answers depend on. */
+const unreadableAppFileErrors = new WeakSet<object>();
+
+/** Whether this very error says that a stored app file cannot be read or does not match its digest. */
+export function isUnreadableAppFileError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && unreadableAppFileErrors.has(error);
+}
+
+/** It asks the database nothing, so no database error is ever marked as an unreadable file. */
 export async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
-  const manifest = parseDeftModuleManifest(version.manifest);
-  const computed = await digestModuleManifest(manifest);
-  if (computed !== version.manifest_digest) {
-    throw new Error(`Module manifest digest mismatch for version ${version.id}`);
+  try {
+    const manifest = parseDeftModuleManifest(version.manifest);
+    const computed = await digestModuleManifest(manifest);
+    if (computed !== version.manifest_digest) {
+      throw new Error(`Module manifest digest mismatch for version ${version.id}`);
+    }
+    return manifest;
+  } catch (error) {
+    if (typeof error === 'object' && error !== null) unreadableAppFileErrors.add(error);
+    throw error;
   }
-  return manifest;
 }
 
 /** Installations already reported as having an unreadable stored app file. */
