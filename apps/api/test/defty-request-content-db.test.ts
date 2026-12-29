@@ -105,7 +105,8 @@ const instructions = () => sent[0]!.system.map((block) => block.text).join('');
 test('room: only tools that can run there are offered, and the instructions point to a direct message for the rest', async () => {
   await ask('Hello there', [{ text: 'Hello.' }], 'room');
   assert.deepEqual(offered().filter((name) => !ACTION_TOOLS.has(name) && !SHARED_CONVERSATION_TOOLS.has(name)), [ASK_TOOL]);
-  for (const name of SHARED_CONVERSATION_TOOLS) assert.ok(offered().includes(name), `${name} is still offered`);
+  // A plan is written in the answer, here and in a direct message.
+  for (const name of SHARED_CONVERSATION_TOOLS) assert.equal(offered().includes(name), name !== 'create_plan', name);
   for (const name of ['create_task', 'assign_task', 'post_message', 'edit_document']) assert.ok(offered().includes(name), `${name} is still offered`);
   assert.match(instructions(), /are not offered here: if the request needs one, call ask_in_direct_message\./);
 });

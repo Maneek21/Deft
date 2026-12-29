@@ -29,7 +29,7 @@ const SETTINGS_FILES = [
     .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
     .map((file) => `app/(app)/settings/${file}`),
   ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
-    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control', 'web-search-setting'].map((name) => `components/${name}.tsx`),
+    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control', 'web-search-setting', 'connected-writing-setting'].map((name) => `components/${name}.tsx`),
 ];
 const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
 
@@ -208,6 +208,26 @@ test('deleting a mention group asks in Deft’s own box, naming it', async () =>
   assert.deepEqual(deletes(), ['/api/groups/g1']);
 });
 
+for (const [what, file, list, row, confirm, says] of [
+  ['group', 'groups', '/api/groups', GROUP, ['Delete Press crew', 'Delete group'], 'Could not delete the group.'],
+  ['tag', 'tags', '/api/tags', { id: 'x1', name: 'launch', color: null, count: 3 }, ['Delete tag launch', 'Delete tag'], 'Could not delete the tag.'],
+  ['task rule', 'workflows', '/api/workflows', { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true },
+    ['Delete Ship on done', 'Delete task rule'], 'Could not delete Ship on done.'],
+] as const) test(`once a ${what} is deleted, nothing says any longer that it could not be`, async () => {
+  let status = 500;
+  const page = await show(`app/(app)/settings/${file}/page.tsx`, { api: (method, at) => method === 'DELETE' ? { status, body: {} } : at === list ? { body: [row] } : undefined });
+  const remove = async () => {
+    await page.click(confirm[0]);
+    await page.click(confirm[1], await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]')));
+  };
+  await remove();
+  await page.until('it says so', () => page.text().includes(says));
+  status = 200;
+  await remove();
+  await page.until('it is gone', () => !page.button(confirm[0]));
+  await page.until('and so are the words', () => !page.text().includes(says));
+});
+
 test('deleting a task rule asks in Deft’s own box, naming it', async () => {
   const rule = { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true };
   const page = await show('app/(app)/settings/workflows/page.tsx', {
@@ -304,6 +324,62 @@ test('the agents page: each agent is Deft’s square with the word for its state
   }
   const main = page.all('.deft-btn-primary');
   assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create agent']]);
+});
+
+/** What the server tells a guest of an agent: who it is and whether it works, not how it is set up. */
+const agentToldToGuest = (id: string, name: string, extra: object = {}) => ({
+  id, user_id: `u-${id}`, name, slug: id, avatar_url: null, role: 'custom', runtime_kind: 'custom_mcp', is_active: true, created_at: '2026-12-01T00:00:00Z',
+  management: { can_manage: false }, viewer_can_use: true, unhealthy: false, certification_status: 'verified', channel_status: 'connected',
+  channel_has_error: false, last_mcp_call_at: new Date().toISOString(), pending_action_count: 0, ...extra,
+});
+
+test('the agents page says nothing in the place of what a guest is not told', async () => {
+  const page = await show('app/(app)/settings/agent-employees/page.tsx', {
+    role: 'guest', address: '/settings/agent-employees',
+    api: (_method, at) => at === '/api/agent-employees'
+      ? { body: [agentToldToGuest('a', 'Forge'), agentToldToGuest('b', 'Finch', { unhealthy: true })] } : undefined,
+  });
+  await page.until('the agents', () => page.text().includes('Finch'));
+  const row = (name: string) => page.all('a').find((element) => element.textContent.includes(name))!.textContent.replace(/\s+/g, ' ');
+  assert.match(row('Finch'), /an admin has to look at it/);
+  for (const name of ['Forge', 'Finch']) assert.doesNotMatch(row(name), /undefined|null|NaN| \/ |skill|[Tt]rust|actions/);
+});
+
+test('the workspace agent page lists an agent to a guest without a word on its triggers', async () => {
+  const open = (told: object) => show('app/(app)/settings/agent/page.tsx', {
+    role: 'guest', api: (_method, at) => at === '/api/agent-employees' ? { body: [told] } : undefined,
+  });
+  const guests = await open(agentToldToGuest('a', 'Forge'));
+  await guests.until('the agent', () => guests.text().includes('Forge'));
+  assert.doesNotMatch(guests.text(), /triggers|heartbeat|undefined/i);
+  await guests.click('Open drawer for Forge');
+  await guests.until('its panel', () => guests.text().includes('Recent turns'));
+  assert.doesNotMatch(guests.text(), /trust: |undefined/i);
+  const theirOwn = await open({ ...agentToldToGuest('a', 'Forge'), trigger_subscriptions: [] });
+  await theirOwn.until('the agent', () => theirOwn.text().includes('Forge'));
+  assert.match(theirOwn.text(), /No triggers/);
+});
+
+test('People: a guest reads which program an agent is, and that it is paused, but not how it is doing', async () => {
+  const card = async (is_active: boolean, told: object) => {
+    const forge = {
+      id: 'u-a', name: 'Forge', email: null, role: 'member', kind: 'agent', is_active: true, lifecycle_status: 'active', expertise_tags: [],
+      stats: { active_mcp_tokens: 0, active_oauth_grants: 0, assigned_tasks_open: 0, spaces: 1 },
+      agent: { id: 'a', name: 'Forge', role: 'custom', runtime_kind: 'hermes', is_active, ...told },
+    };
+    const page = await show('app/(app)/settings/members/page.tsx', {
+      role: 'guest',
+      api: (_method, at) => at === '/api/members/directory' ? { body: { members: [forge], invites: [], summary: {} } }
+        : at.startsWith('/api/members/u-a') ? { body: { member: forge, spaces: [], open_tasks: [], mcp_tokens: [], oauth_grants: [], pending_invites: [] } } : undefined,
+    });
+    await page.until('the card', () => page.text().includes('Agent employee'));
+    const title: any = page.all('div').find((element) => element.textContent.trim() === 'Agent employee');
+    return [...title.parentElement.querySelectorAll('p')].map((line: any) => line.textContent.trim());
+  };
+  assert.deepEqual(await card(true, {}), ['hermes']);
+  assert.deepEqual(await card(false, {}), ['hermes', 'Paused']);
+  const lines = await card(true, { trust_level: 'standard', certification_status: 'verified', unhealthy: false, last_mcp_call_at: null, last_heartbeat_at: null });
+  assert.deepEqual(lines.slice(0, 2), ['hermes - standard trust', 'Healthy - verified'], 'their own agent stays whole');
 });
 
 test('a provider is called by its name, not its code', async () => {
@@ -1537,6 +1613,62 @@ test('web search: turning it on after somebody deleted the key says so and asks 
   await page.until('the key field', () => page.button('Save and turn on'));
   assert.match(page.document.querySelector('[role="alert"]').textContent, /Add a Tavily key first/);
   assert.doesNotMatch(page.text(), /Web search is on/);
+});
+
+const WRITING = { enabled: false, questions_30_days: 0, tokens_30_days: 0, per_person_a_day: 40, per_workspace_a_day: 200 };
+const writingCard = 'components/connected-writing-setting.tsx';
+
+test('writing for connected apps: says what it does and costs, and turns on and off with one switch', async () => {
+  let state = { ...WRITING };
+  const page = await show(writingCard, { named: 'ConnectedWritingSetting', api: (method, at) => {
+    if (method === 'PATCH') state = { ...state, enabled: !state.enabled, questions_30_days: 1, tokens_30_days: 12_345 };
+    return at === '/api/connected-writing' ? { body: state } : undefined;
+  } });
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  assert.equal(toggle.getAttribute('aria-checked'), 'false');
+  for (const words of ['An app that somebody connects to their own account, such as Email, may ask Defty to write from a text it sends along.',
+    "It uses this workspace's AI provider and its key, and members see the provider's name.", 'At most 40 times a day for each person, 200 for the workspace.',
+    'No questions in the last 30 days.']) assert.ok(page.text().includes(words), words);
+  assert.ok(page.document.getElementById(toggle.getAttribute('aria-labelledby')).textContent.includes('Defty can write for connected apps'));
+  assert.ok(page.document.getElementById(toggle.getAttribute('aria-describedby')).textContent.includes('such as Email'));
+  toggle.click();
+  await page.until('on', () => page.document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'true');
+  assert.deepEqual({ ...page.calls.filter((call) => call.method === 'PATCH').at(-1)!.body as object }, { enabled: true });
+  assert.match(page.document.querySelector('[role="status"]').textContent, /Connected apps can ask Defty to write/);
+  assert.ok(page.text().includes('1 question in the last 30 days, 12,345 tokens.'));
+  page.document.querySelector('[role="switch"]').click();
+  await page.until('off', () => /Connected apps cannot ask Defty any more/.test(page.document.querySelector('[role="status"]').textContent));
+});
+
+test('writing for connected apps: a refusal says what to do and the switch stays off; a setting that does not load can be tried again', async () => {
+  let fail = true;
+  const error = 'Defty has no AI provider of this workspace\'s own yet. Add its key or its Ollama address under Providers.';
+  const page = await show(writingCard, { named: 'ConnectedWritingSetting', api: (method) => fail ? { status: 500, body: {} }
+    : method === 'PATCH' ? { status: 409, body: { error, code: 'NO_PROVIDER' } } : { body: WRITING } });
+  await page.until('the failure', () => page.text().includes('Could not load the setting for connected apps.'));
+  fail = false;
+  await page.click('Try again');
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  toggle.click();
+  await page.until('the refusal', () => page.document.querySelector('[role="alert"]')?.textContent.includes(error));
+  assert.equal(page.document.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false');
+  assert.equal(page.document.querySelector('[role="switch"]').disabled, false);
+});
+
+test('writing for connected apps stands under Web search, and not at all on hosted Deft', async () => {
+  const provider = { configured: false, mask: null };
+  const config = { api_keys: { anthropic: provider, openai: provider, openrouter: provider, ollama: provider }, ai_models: {}, ollama_url: null, has_provider: false,
+    env_fallback: { anthropic: false, openai: false, openrouter: false, ollama: false }, embed: { provider: 'off', base_url: '', model: '', has_key: false }, transcription: { provider: 'local', effective: 'none' } };
+  for (const hosted of [false, true]) {
+    const page = await show('app/(app)/settings/ai/page.tsx', { api: (_method, at) => at === '/api/connected-writing' ? { body: WRITING }
+      : at === '/api/web-search' ? { body: { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 } } : at.startsWith('/api/org/ai-config') ? { body: { ...config, hosted } } : undefined });
+    await page.until('the page', () => page.button('Web search'));
+    await page.click('Web search');
+    await page.until('web search', () => page.text().includes('Defty can search the web'));
+    if (hosted) assert.doesNotMatch(page.text(), /connected apps/i);
+    else await page.until('the card', () => page.text().includes('Defty can write for connected apps'));
+    assert.equal(page.calls.some((call) => call.path === '/api/connected-writing'), !hosted);
+  }
 });
 
 const RULE_PAGE = 'app/(app)/settings/workflows/page.tsx';

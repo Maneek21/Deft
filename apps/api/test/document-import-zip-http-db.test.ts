@@ -406,7 +406,14 @@ test('someone who saves in the drive during an import of 200 documents waits no 
   const text = (i: number) => Array.from({ length: 30 }, (_, n) => `Paragraph ${n} of document ${i}. ${'The lamps are in the hall and the chairs are by the door. '.repeat(6)}`);
   const zip = zipSync(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`Folder ${i % 10}/Doc ${i}.docx`, wordFile({ paragraphs: text(i), pictures: i % 4 === 0 ? [makePng(8 + i, 8)] : [] })])));
   let running = true;
-  const importing = postZip(fx.people.member, zip, { drive_id: driveId }).finally(() => { running = false; });
+  let steps = 0;
+  const query = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+    const words = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | undefined)?.text;
+    if (/^insert into "(documents|document_versions|files|document_attachments)"/.test(words ?? '')) steps += 1;
+    return (query as (...all: unknown[]) => unknown).apply(this, args);
+  } as typeof query;
+  const importing = postZip(fx.people.member, zip, { drive_id: driveId }).finally(() => { running = false; pg.Client.prototype.query = query; });
   let longest = 0;
   let saves = 0;
   while (running) {
@@ -421,6 +428,7 @@ test('someone who saves in the drive during an import of 200 documents waits no 
   assert.equal(answer.import!.documents.length, 200);
   const { rows: [positions] } = await fx.client.query(`SELECT count(DISTINCT (folder_id, position))::int AS n FROM documents WHERE drive_id = $1 AND created_by = $2`, [driveId, fx.people.member]);
   assert.equal(positions.n, 200, 'each document has a place of its own in its folder');
-  console.log(`longest save: ${Math.round(longest)} ms of ${saves} saves`);
+  console.log(`longest save: ${Math.round(longest)} ms of ${saves} saves, ${steps} steps`);
+  assert.ok(steps <= 40, `the documents go in groups, not one by one: ${steps} steps`);
   assert.ok(longest < 2_000, `a save took ${Math.round(longest)} ms`);
 });

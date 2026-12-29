@@ -95,10 +95,9 @@ test('Defty changes a page: a picture that was there stays, a new one is a link'
 
 test('Defty adds knowledge to a room', { skip: !canRun }, async () => {
   const space_name = (await f.client.query('SELECT name FROM spaces WHERE id = $1', [f.spaceId])).rows[0].name;
-  const card = unique('Card'), tool = unique('Tool');
+  const card = unique('Card');
   await runCard('add_knowledge', { title: card, content: CAT, type: 'note', space_name, resolved_space_id: f.spaceId });
-  await executeToolCall('add_knowledge', { title: tool, content: CAT, type: 'note', space_name }, f.orgId, f.requesterId);
-  for (const title of [card, tool]) assert.equal(await stored(title), LINK);
+  assert.equal(await stored(card), LINK);
 });
 
 test('what Defty captures from chat, as a new page and as an addition', { skip: !canRun }, async () => {

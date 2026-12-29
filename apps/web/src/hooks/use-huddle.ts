@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { signOutWaits } from '@/lib/address-app-leave';
 import { getSocket } from '@/lib/socket';
 import {
   applyHuddleUpdate,
@@ -750,7 +751,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     const onSocketDisconnect = () => {
       if (!activeRef.current && !pendingRef.current) return;
       resetLocalSession();
-      reportError('connection', 'The huddle disconnected. Reconnect and join again.');
+      // Somebody who signs out has left the call: nothing is wrong.
+      if (!signOutWaits()) reportError('connection', 'The huddle disconnected. Reconnect and join again.');
     };
 
     socket.on('huddle:joined', onJoined);

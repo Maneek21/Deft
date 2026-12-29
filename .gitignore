@@ -123,3 +123,6 @@ tmp/
 
 # Ephemeral GitHub API fixture diagnostics.
 .ci-api-diagnostics/
+
+# The source of an earlier commit, while apps/api/scripts/compare-access-answers.ts runs.
+apps/api/.src-compared-*/

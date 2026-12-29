@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import pg from 'pg';
+import { upgradeManifest } from '../../../packages/db/upgrades/manifest.js';
 const target = process.env.DEFT_TEST_DATABASE_URL;
 const assigned = (() => { if (!target || target !== process.env.DATABASE_URL) return false;
   const u = new URL(target); return u.protocol === 'postgresql:' && u.username === 'gate_g_test'
@@ -15,7 +16,10 @@ async function connect() { assert.ok(assigned, 'Exact synthetic attachment targe
 test('official attachment fresh schema contains exact .47 ledger, scoped custody FKs and enforcing triggers', { skip: !assigned }, async () => {
   const c = await connect(); try {
     const versions = await c.query("SELECT version FROM deft_schema_migrations ORDER BY applied_at,version");
-    assert.equal(versions.rows.length, 45); assert.ok(versions.rows.some(r => r.version === '0.3.0-preview.47'));
+    // A fresh schema records the baseline and every migration of the manifest, no more and no less.
+    assert.deepEqual(versions.rows.map(r => r.version).sort(),
+      [upgradeManifest.baseline.version, ...upgradeManifest.migrations.map(migration => migration.version)].sort());
+    assert.ok(versions.rows.some(r => r.version === '0.3.0-preview.47'));
     const constraints = await c.query("SELECT conname,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='app_attachment_stages'::regclass");
     for (const name of ['checkpoint_fk','attempt_fk','projection_fk','retry_unique','identity_check','metadata_check','state_check']) {
       assert.ok(constraints.rows.some(r => r.conname === 'app_attachment_stages_' + name), name);

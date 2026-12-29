@@ -311,6 +311,18 @@ export async function resolveViewerTimezone(opts: {
   return isValidTimezone(opts.requestedTz) ? opts.requestedTz : (await savedTimezone(opts)).time_zone;
 }
 
+/** The rule of resolveViewerTimezone on zones that were read already. */
+export function chosenTimezone(own: string | null, workspace: string | null): string {
+  return own !== DEFAULT_TZ && isValidTimezone(own) ? own : safeTz(workspace);
+}
+
+/** "Mon, Mar 16, 10:00 AM", where the person is. */
+export function whenText(date: Date, timezone: string, allDay = false): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone, weekday: 'short', month: 'short', day: 'numeric', ...(allDay ? {} : { hour: 'numeric', minute: '2-digit' }),
+  }).format(date);
+}
+
 export type SavedTimezone = { time_zone: string; time_zone_source: 'profile' | 'workspace' | 'default' };
 
 /** The saved zone of resolveViewerTimezone, and where it comes from: 'default' is UTC because nobody chose one. */

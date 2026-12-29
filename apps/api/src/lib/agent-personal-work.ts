@@ -25,7 +25,7 @@ const nativeActions = sql`('create_task', 'update_task_status', 'bulk_update_tas
   'add_label', 'close_task', 'reopen_task', 'add_dependency', 'remove_dependency', 'create_note', 'note_to_wiki',
   'create_document', 'edit_document', 'write_sheet_cells', 'comment_on_document', 'post_thread_reply',
   'link_decision_to_tasks', 'mark_decision_implemented', 'module_record_task_link', 'module_record_task_unlink',
-  'module_record_create', 'module_record_bulk_create', 'module_record_update', 'module_record_archive', 'document_send')`;
+  'module_record_create', 'module_record_bulk_create', 'module_record_update', 'module_record_archive', 'document_send', 'app_reminder_propose')`;
 const mcpActions = sql`('task_create', 'task_update', 'add_task_comment', 'message_post', 'send_message',
   'memory_update', 'wiki_create', 'wiki_update', 'workspace_plan_import', 'email_send', 'app_record_mirror_nominate')`;
 

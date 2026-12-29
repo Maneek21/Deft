@@ -4,6 +4,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
+import { reminderIsOnSql } from '../lib/app-date-reminder-marks.js';
 import { appAutomationScanDatabase } from '../lib/app-automation-scan-db.js';
 import { APP_AUTOMATION_SCAN_CRON, appAutomationsToScanSql } from '../lib/app-automation-scan-progress.js';
 import { APP_AUTOMATIONS_ENABLED } from '../lib/env.js';
@@ -27,6 +28,7 @@ export type UpkeepDue = {
   appKnowledge: boolean;
   missedMail: boolean;
   agentSchedules: boolean;
+  appDateReminders: boolean;
   /** The same for the App automation scan, and also when one was lost with its worker. */
   automations: boolean;
 };
@@ -39,6 +41,7 @@ export const SCAN_CRON_KEYS = {
   appKnowledge: 'cron:app-integration-knowledge-repair',
   missedMail: MISSED_MAIL_CRON_KEY,
   agentSchedules: 'cron:agent-schedule-scan',
+  appDateReminders: 'cron:app-date-reminders',
 } as const;
 
 export type RecurringKeys = {
@@ -114,6 +117,7 @@ export async function checkUpkeep(recurring: RecurringKeys): Promise<UpkeepDue> 
     ${missedMailDue() ? sql`(${noScanActive(SCAN_CRON_KEYS.missedMail)}
       AND EXISTS (SELECT 1 FROM user_mail WHERE confirmed_email IS NOT NULL))` : sql`false`} AS "missedMail",
     (${noScanActive(SCAN_CRON_KEYS.agentSchedules)} AND ${schedules.schedulesDueSql()}) AS "agentSchedules",
+    (${noScanActive(SCAN_CRON_KEYS.appDateReminders)} AND ${reminderIsOnSql}) AS "appDateReminders",
     ${APP_AUTOMATIONS_ENABLED ? sql`(EXISTS (SELECT 1 FROM job_queue WHERE cron_key = ${APP_AUTOMATION_SCAN_CRON} AND ${staleJobSql()})
       OR (${noScanActive(APP_AUTOMATION_SCAN_CRON)} AND ${appAutomationsToScanSql()}))` : sql`false`} AS "automations"`;
   const text = new PgDialect().sqlToQuery(sql`SET TRANSACTION READ ONLY;

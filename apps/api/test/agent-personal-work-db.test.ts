@@ -105,9 +105,10 @@ test('a direct leaf runs only for a plan created and approved by the current per
   for (const [creator, approver] of [[owner, owner], [member, member], [member, owner], [owner, admin], [owner, null]] as const) {
     const plan = await storedPlan(id, creator, approver);
     const allowed = creator === owner && approver === owner;
-    const execution = executePlan(plan.id, ws.orgId, creator);
-    if (allowed) await execution;
-    else await assert.rejects(execution, { message: refusal });
+    await executePlan(plan.id, ws.orgId, creator);
+    const { rows: [after] } = await ws.run(sql`SELECT status, error FROM agent_plans WHERE id = ${plan.id}`);
+    // Running it again would change nothing: it waits and says why.
+    assert.deepEqual(after, allowed ? { status: 'completed', error: null } : { status: 'paused', error: 'Agent employee is not available' });
     const { rows } = await ws.run(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND title = ${plan.title}`);
     assert.equal(rows.length, allowed ? 1 : 0);
   }

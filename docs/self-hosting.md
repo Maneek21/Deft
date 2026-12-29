@@ -709,6 +709,9 @@ search off at once, and the key can be deleted.
 - An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
   10 seconds. If it does not work, Defty answers without it.
 
+An app that somebody connected can ask Defty to write from a text it sends along, once an owner or
+admin turns that on. See [Writing for connected apps](writing-for-connected-apps.md).
+
 ## Environment Variables
 
 | Variable | Required | Purpose | Default |
@@ -1356,6 +1359,10 @@ test database: it stores an App connection record, dumps the database both ways,
 restores each dump into an empty database and compares the row count of every
 table. This covers the database only: restoring uploads and secrets, and keeping
 people removed since the backup removed after a restore, are not covered.
+
+A restored backup also restores old access. Before you switch traffic to it,
+remove again whoever you removed since the backup, and change the role again of
+whoever you made a guest. A paused start is read-only, so do this without it.
 
 CI also runs `pnpm --filter @deft/db check:add-only-upgrades`. It checks SQL files
 added since the release tag named by `origin/master` and refuses changes to

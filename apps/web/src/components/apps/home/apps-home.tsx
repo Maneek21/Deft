@@ -87,7 +87,7 @@ export function BuildYourOwnPanel({
   );
 }
 
-function SectionHeading({ id, title, count, hint }: { id: string; title: string; count?: number; hint?: string }) {
+export function SectionHeading({ id, title, count, hint }: { id: string; title: string; count?: number; hint?: string }) {
   return (
     <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
       <h2 id={id} className="deft-section-title flex items-center gap-2" style={{ color: 'var(--on-surface)' }}>
@@ -121,19 +121,22 @@ export function AppsSearch({ value, onChange }: { value: string; onChange: (valu
 export function AppsHomeLists({
   home,
   query,
+  besides = 0,
   canManage,
   busyKey,
   handlers,
 }: {
   home: AppsHome;
   query: string;
+  /** How many the search finds in another part of the page. */
+  besides?: number;
   canManage: boolean;
   busyKey: string | null;
   handlers: AppsHomeHandlers;
 }) {
   const searching = query.trim().length > 0;
   if (searching && home.installed.length === 0 && home.available.length === 0) {
-    return <p className="rounded-xl px-4 py-8 text-center text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>No app matches “{query.trim()}”.</p>;
+    return besides > 0 ? null : <p className="rounded-xl px-4 py-8 text-center text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>No app matches “{query.trim()}”.</p>;
   }
   return (
     <div className="space-y-8">

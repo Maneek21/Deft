@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { appHolder, HOLDER_PATH } from './lib/app-holder';
 import { OUTSIDE_DOCUMENT_PATH, outsidePagePolicy } from './lib/outside-page-policy';
 
 // Normalize old credential URLs before AppRouter can serialize their path or
@@ -7,6 +8,8 @@ import { OUTSIDE_DOCUMENT_PATH, outsidePagePolicy } from './lib/outside-page-pol
 export function proxy(request: NextRequest) {
   const url = request.nextUrl;
   if (url.pathname === OUTSIDE_DOCUMENT_PATH) return outsidePage(request);
+  // Read when it runs, as the API does: the two share one .env.
+  if (url.pathname === HOLDER_PATH) return appHolder(request, process.env.DEFT_HOSTED === 'true');
   const invite = /^\/invite(?:\/([^/]+))?\/?$/.exec(url.pathname);
   const reset = /^\/reset-password\/?$/.test(url.pathname);
   if (!invite && !reset) return NextResponse.next();
@@ -38,4 +41,4 @@ function outsidePage(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ['/invite', '/invite/:token', '/reset-password', '/d-shared'] };
+export const config = { matcher: ['/invite', '/invite/:token', '/reset-password', '/d-shared', '/app-holder'] };

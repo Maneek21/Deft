@@ -18,14 +18,15 @@ import { moduleSessionRequestPath } from '@/lib/module-session-cache';
 import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
+  ModuleRequestError,
   normalizeBundledModulesResponse,
+  normalizeIncomingLinksPage,
   normalizeInstalledModulesResponse,
   normalizeModuleInstallation,
   normalizeModuleActivityResponse,
   normalizeModuleMembersResponse,
   normalizeModuleRecordPage,
   normalizeModuleRecordResponse,
-  normalizeModuleRelationsResponse,
   normalizeResourceOptionsResponse,
   normalizeResourceRelationResponse,
   type BundledModule,
@@ -45,8 +46,12 @@ async function fetchModuleJson(path: string): Promise<unknown> {
   path = sessionSWRPath(path);
   const response = await api.get(path);
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: unknown };
-    throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load app data.');
+    const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown };
+    throw new ModuleRequestError(
+      typeof body.error === 'string' ? body.error : 'Unable to load app data.',
+      typeof body.code === 'string' ? body.code : null,
+      response.status,
+    );
   }
   return response.json();
 }
@@ -228,6 +233,32 @@ export function useIncomingModuleRecords(slug: string, recordId: string, collect
   };
 }
 
+/**
+ * What links to this record from other apps, a page at a time. A change in any app reads it again: the sidebar's
+ * useModuleRealtime refreshes every registered list.
+ */
+export function useIncomingModuleLinks(slug: string, recordId: string) {
+  const { sessionCacheScope } = useAuth();
+  const swr = useSWRInfinite<unknown>((pageIndex, previous) => {
+    if (!slug || !recordId) return null;
+    const cursor = pageIndex > 0 ? normalizeIncomingLinksPage(previous).nextCursor : null;
+    if (pageIndex > 0 && !cursor) return null;
+    return sessionSWRKey(sessionCacheScope, `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/incoming-links${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+  }, fetchModuleJson, { revalidateOnFocus: true, revalidateOnReconnect: true });
+  useEffect(
+    () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
+    [sessionCacheScope, slug, swr.mutate],
+  );
+  const pages = (swr.data ?? []).map(normalizeIncomingLinksPage);
+  return {
+    ...swr,
+    links: [...new Map(pages.flatMap((page) => page.links).map((link) => [link.id, link])).values()],
+    nextCursor: pages.at(-1)?.nextCursor ?? null,
+    loadMore: () => swr.setSize((size) => size + 1),
+    isLoadingMore: swr.isValidating && (swr.data?.length ?? 0) < swr.size,
+  };
+}
+
 export function useModuleRecord(slug: string, collectionKey: string, recordId: string) {
   const { sessionCacheScope } = useAuth();
   const key = slug && collectionKey && recordId
@@ -239,19 +270,6 @@ export function useModuleRecord(slug: string, collectionKey: string, recordId: s
   });
   const record = useMemo(() => normalizeModuleRecordResponse(swr.data), [swr.data]);
   return { ...swr, record };
-}
-
-export function useModuleRelations(slug: string, recordId: string, enabled = true) {
-  const { sessionCacheScope } = useAuth();
-  const key = slug && recordId && enabled
-    ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/relations`
-    : null;
-  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
-    revalidateOnReconnect: true,
-  });
-  const relations = useMemo(() => normalizeModuleRelationsResponse(swr.data), [swr.data]);
-  return { ...swr, relations };
 }
 
 export function useResourceRelation(
@@ -280,22 +298,26 @@ export function useResourceRelationOptions(
   recordId: string,
   fieldKey: string,
   query: string,
+  /** The first 25, or up to 100 of the same search. */
+  limit: 25 | 100,
   enabled = true,
 ) {
   const { sessionCacheScope } = useAuth();
-  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  const suffix = `?${new URLSearchParams({ ...(query.trim() ? { q: query.trim() } : {}), limit: String(limit) })}`;
   const key = slug && recordId && fieldKey && enabled
     ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/resource-relations/${encodeURIComponent(fieldKey)}/options${suffix}`
     : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
     revalidateOnFocus: false,
     revalidateOnReconnect: true,
+    // The first ones stay on the page while the rest are fetched; another search starts empty.
+    keepPreviousData: limit > 25,
   });
   const options = useMemo<ResourceProjection[]>(
     () => normalizeResourceOptionsResponse(swr.data),
     [swr.data],
   );
-  return { ...swr, options };
+  return { ...swr, options, hasMore: (swr.data as { has_more?: unknown } | undefined)?.has_more === true };
 }
 
 export function useModuleRecordActivity(recordId: string, enabled = true) {

@@ -91,8 +91,8 @@ async function make(agent: Agent, room: string, whose: string, changes: object =
 }
 
 const row = async (id: string) => (await db.select().from(agentSchedules).where(eq(agentSchedules.id, id)))[0]!;
-/** Due by the database's clock and by the server's, which may be a little behind it. */
-const JUST_NOW = sql`now() - interval '1 second'`;
+/** Due by the database's clock and by the server's, which may be some seconds behind it. */
+const JUST_NOW = sql`now() - interval '10 seconds'`;
 /** Runs the schedule as if its time had come `minutesAgo`. */
 async function due(id: string, minutesAgo = 0) {
   await ws.run(sql`UPDATE agent_schedules SET next_run_at = ${JUST_NOW} - ${minutesAgo} * interval '1 minute' WHERE id = ${id}`);

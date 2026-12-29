@@ -6,7 +6,7 @@ import { groupHandleRefusal } from '@deft/shared/native-mentions';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
 import { NamingForm } from '@/components/naming-form';
@@ -72,7 +72,7 @@ export default function GroupsPage() {
   const [saving, setSaving] = useState(false);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const toast = useToast();
-  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
+  const failed = (once: string, what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error', once });
   const [groupToDelete, setGroupToDelete] = useState<Group | null>(null);
 
   async function loadGroups() {
@@ -137,7 +137,7 @@ export default function GroupsPage() {
   const handleCreate = async () => {
     if (!name.trim() || !handle.trim()) return;
     const refusal = groupHandleRefusal(handle);
-    if (refusal) return failed('Could not create the group.', refusal);
+    if (refusal) return failed('group-create', 'Could not create the group.', refusal);
     setSaving(true);
     try {
       const res = await api.post('/api/groups', {
@@ -147,6 +147,7 @@ export default function GroupsPage() {
       });
       if (res.ok) {
         const group = await res.json();
+        withdrawToast('group-create');
         setGroups((prev) => [...prev, { ...group, member_count: 0, members: [] }]);
         setName('');
         setHandle('');
@@ -155,10 +156,10 @@ export default function GroupsPage() {
         setExpandedGroupId(group.id);
         await loadGroupDetails(group.id);
       } else {
-        failed('Could not create the group.', (await res.json().catch(() => null))?.error ?? 'Try again.');
+        failed('group-create', 'Could not create the group.', (await res.json().catch(() => null))?.error ?? 'Try again.');
       }
     } catch {
-      failed('Could not create the group.', 'Check your connection and try again.');
+      failed('group-create', 'Could not create the group.', 'Check your connection and try again.');
     } finally {
       setSaving(false);
     }
@@ -168,10 +169,11 @@ export default function GroupsPage() {
     setGroupToDelete(null);
     const deleted = await send(api.delete(`/api/groups/${id}`));
     if (deleted.ok) {
+      withdrawToast(`group-delete:${id}`);
       setGroups((prev) => prev.filter((group) => group.id !== id));
       if (expandedGroupId === id) setExpandedGroupId(null);
     } else {
-      failed('Could not delete the group.', deleted.reason);
+      failed(`group-delete:${id}`, 'Could not delete the group.', deleted.reason);
     }
   };
 
@@ -201,14 +203,18 @@ export default function GroupsPage() {
   const handleAddMember = async (groupId: string, userId: string) => {
     if (!userId) return;
     const added = await send(api.post(`/api/groups/${groupId}/members`, { user_ids: [userId] }));
-    if (!added.ok) failed('Could not add the member.', added.reason);
-    else setMemberPicker((prev) => ({ ...prev, [groupId]: '' }));
+    if (!added.ok) failed(`group-member:${groupId}:${userId}`, 'Could not add the member.', added.reason);
+    else {
+      withdrawToast(`group-member:${groupId}:${userId}`);
+      setMemberPicker((prev) => ({ ...prev, [groupId]: '' }));
+    }
     await readMembersAgain(groupId);
   };
 
   const handleRemoveMember = async (groupId: string, userId: string) => {
     const removed = await send(api.delete(`/api/groups/${groupId}/members/${userId}`));
-    if (!removed.ok) failed('Could not remove the member.', removed.reason);
+    if (!removed.ok) failed(`group-member:${groupId}:${userId}`, 'Could not remove the member.', removed.reason);
+    else withdrawToast(`group-member:${groupId}:${userId}`);
     await readMembersAgain(groupId);
   };
 
@@ -299,7 +305,7 @@ export default function GroupsPage() {
                       <span className="min-w-0 text-[0.6875rem] font-mono text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">@{group.handle}</span>
                     </div>
                     <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--on-surface-variant)]">
-                      {group.member_count ?? group.members?.length ?? 0} members{group.description ? ` - ${group.description}` : ''}
+                      {group.member_count ?? group.members?.length ?? 0} {(group.member_count ?? group.members?.length) === 1 ? 'member' : 'members'}{group.description ? ` - ${group.description}` : ''}
                     </div>
                   </button>
                   <button onClick={() => setEditingGroupId(editingGroupId === group.id ? null : group.id)} aria-expanded={editingGroupId === group.id} className="deft-icon-button" aria-label={`Edit ${group.name}`}>

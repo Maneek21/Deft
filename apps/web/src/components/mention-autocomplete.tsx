@@ -128,6 +128,8 @@ function agentAvailabilityLabel(agent: Member, isDefty: boolean): string | null 
     if (agent.agent_channel_connected === false) return 'Offline';
     return 'Not connected';
   }
+  // A guest is not told how it is woken, only whether it is there.
+  if (agent.agent_channel_connected != null) return agent.agent_channel_connected ? 'Listener' : 'Offline';
   return null;
 }
 
@@ -456,7 +458,7 @@ export function MentionAutocomplete({
           onMouseEnter={() => setSelectedIndex(idx)}>
           <Users size={16} strokeWidth={1.5} className="mx-1 flex-shrink-0" aria-hidden="true" />
           <span className="min-w-0"><span className="block truncate">@{group.handle}</span><span className="block truncate text-[12px] font-normal leading-4" style={{ color: 'var(--outline)' }}>{group.name}</span></span>
-          <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{group.member_count ?? 0} members</span>
+          <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{group.member_count ?? 0} {group.member_count === 1 ? 'member' : 'members'}</span>
         </button>
       );
     }),

@@ -87,11 +87,12 @@ export function EventDetailModal({
   briefGenerator?: 'agent' | 'fallback' | 'native' | null;
   onClose: () => void;
   onDeleted?: () => void;
-  onUpdated?: () => void;
+  onUpdated?: (left: boolean) => void;
   /** The viewer answered: the event stays open. */
   onAnswered?: () => void;
 }) {
-  const [showEdit, setShowEdit] = useState(false);
+  /** The event as it was when Edit was pressed: what the form was filled with is what its changes are compared to. */
+  const [edited, setEdited] = useState<CalEvent | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const deftyUserId = useDeftyUserId();
   const [deleting, setDeleting] = useState(false);
@@ -176,12 +177,12 @@ export function EventDetailModal({
     setCreatingNotes(false);
   };
 
-  if (showEdit && canEdit) {
+  if (edited && canEdit) {
     return (
       <CreateEventModal
-        onClose={() => setShowEdit(false)}
-        onCreated={() => { setShowEdit(false); onUpdated?.(); }}
-        editEvent={event}
+        onClose={() => setEdited(null)}
+        onCreated={(left) => { if (!left) setEdited(null); onUpdated?.(left); }}
+        editEvent={edited}
       />
     );
   }
@@ -213,7 +214,7 @@ export function EventDetailModal({
             </div>
             {canEdit && (
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setShowEdit(true)} className="deft-btn deft-btn-secondary deft-btn-sm">
+                <button type="button" onClick={() => setEdited(event)} className="deft-btn deft-btn-secondary deft-btn-sm">
                   <Edit2 size={12} aria-hidden="true" />
                   Edit
                 </button>

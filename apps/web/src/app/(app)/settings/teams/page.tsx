@@ -649,7 +649,12 @@ export default function TeamsSettingsPage() {
     }
   }
 
-  const leadName = detail?.lead?.name ?? (detail?.team.lead_user_id ? 'Assigned lead' : 'No lead yet');
+  // Everybody who leads it: the named lead first, then whoever has the role as well.
+  const leads = detail ? [
+    ...(detail.lead ? [detail.lead] : []),
+    ...detail.members.filter((member) => member.role === 'lead' && member.user_id !== detail.lead?.id),
+  ] : [];
+  const leadName = leads.map((person) => person.name).join(', ') || (detail?.team.lead_user_id ? 'Assigned lead' : 'No lead yet');
 
   return (
     <div className="h-full min-w-0 overflow-x-hidden overflow-y-auto">
@@ -839,7 +844,7 @@ export default function TeamsSettingsPage() {
                         {detail.team.is_archived && <Pill tone="warning">Archived</Pill>}
                       </div>
                       <p className="mt-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-                        #{detail.team.handle} - Lead: {leadName}
+                        #{detail.team.handle} - {leads.length > 1 ? 'Leads' : 'Lead'}: {leadName}
                       </p>
                       {detail.team.description && (
                         <p className="mt-3 max-w-3xl text-[13px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>

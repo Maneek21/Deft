@@ -23,7 +23,7 @@ import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../.
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
-import { resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
+import { exactlyNamed, resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -37,7 +37,7 @@ import { allowedNextStatuses, isValidTransition } from '../../../task-status-mac
 import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { emitVisibleNotification } from '../../../notification-delivery.js';
 import { createNotificationIfAllowed } from '../../../notification-policy.js';
-import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
+import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
@@ -228,7 +228,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.prefix, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
@@ -239,7 +239,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
       AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
       AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
-    GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    GROUP BY p.id, p.name, p.prefix, lead.id, lead.name, p.is_archived, p.created_at, p.updated_at
     ORDER BY p.updated_at DESC
     LIMIT ${limit}
   `);
@@ -251,18 +251,15 @@ export async function humanResolveProject(args: { query?: string; limit?: number
   if (scopeError) return scopeError;
   const query = args.query?.trim();
   if (!query) return errorResult('resolve_project requires query');
-  const lookupQuery = query.includes('-') ? (query.split('-')[0] ?? query) : query;
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
+    SELECT p.id, p.name, p.prefix, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND p.is_archived = false
       AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
     ORDER BY p.updated_at DESC
-    LIMIT 200
   `);
   const projectsRows = (((rows as any).rows ?? []) as Array<Record<string, unknown>>)
     .map((project) => ({ ...project, is_deleted: false })) as Array<{
@@ -273,15 +270,17 @@ export async function humanResolveProject(args: { query?: string; limit?: number
       is_deleted: boolean;
       [key: string]: unknown;
     }>;
-  const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: lookupQuery });
+  const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: query });
   const limit = Math.min(Math.max(1, args.limit ?? 5), 20);
   const candidates = resolution.candidates.slice(0, limit);
+  // The caller goes on with this project, so one that is only similar is for the person to confirm.
+  const sure = resolution.status === 'resolved' && exactlyNamed(projectsRows, query)?.id === resolution.project.id;
   return textResult({
     query,
-    status: resolution.status === 'missing' ? 'not_found' : resolution.status,
-    selected: resolution.status === 'resolved' ? resolution.project : null,
+    status: resolution.status === 'missing' ? 'not_found' : sure ? 'resolved' : 'ambiguous',
+    selected: sure ? resolution.project : null,
     candidates,
-    needs_confirmation: resolution.status !== 'resolved',
+    needs_confirmation: !sure,
     confidence: candidates[0]?.confidence ?? 0,
   });
 }
@@ -293,7 +292,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
   if (!(await userCanSeeProject(ctx, args.project_id))) return errorResult('project_get: project not found');
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.description, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.prefix, p.description, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false)::int AS total_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status = 'done')::int AS done_tasks
@@ -305,7 +304,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
       AND p.id = ${args.project_id}
       AND p.is_deleted = false
       AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
-    GROUP BY p.id, p.name, p.prefix, p.description, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    GROUP BY p.id, p.name, p.prefix, p.description, lead.id, lead.name, p.is_archived, p.created_at, p.updated_at
     LIMIT 1
   `);
   const project = ((rows as any).rows ?? [])[0];
@@ -998,17 +997,27 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     // without a lead. A new one is connected to nothing they can see
     // (lib/project-visibility.ts), and the prefix check would tell them which
     // prefixes other projects use.
-    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
-      return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
-    }
+    const refused = () => textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
+    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) return refused();
     const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });
     if (leadResult.error) return leadResult.error;
     const personal = await personalLeadRefusal(ctx, 'project_create', leadResult.user?.id);
     if (personal) return personal;
     const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, ctx.org_id), eq(projects.prefix, prefix))).limit(1);
     if (duplicate) return errorResult(`Project prefix ${prefix} is already in use`);
-    const [created] = await db.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id: leadResult.user?.id ?? null }).returning();
-    return textResult({ created: true, project: created, url: `/tasks?project=${created!.id}` });
+    const lead_id = leadResult.user?.id ?? null;
+    const created = await db.transaction(async (tx) => {
+      if (lead_id) {
+        if (!(await holdNamedPeopleInTx(tx, ctx.org_id, [lead_id]))) return 'gone' as const;
+        // Somebody who is made a guest at this moment does not start one and lead it.
+        if ((await peopleViewer(ctx.org_id, ctx.user_id, tx)).guest) return 'refused' as const;
+      }
+      const [project] = await tx.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id }).returning();
+      return project!;
+    });
+    if (created === 'gone') return errorResult('project_create: the lead must be an active member of this workspace');
+    if (created === 'refused') return refused();
+    return textResult({ created: true, project: created, url: `/tasks?project=${created.id}` });
   });
 }
 
@@ -1062,8 +1071,13 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       }
       return errorResult('At least one editable project field is required');
     }
-    const [updated] = await db.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
-      expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+    const updated = await db.transaction(async (tx) => {
+      if (typeof updates.lead_id === 'string' && !(await holdNamedPeopleInTx(tx, ctx.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
+        expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+      return row;
+    });
+    if (updated === 'gone') return errorResult('project_update: the lead must be an active member of this workspace');
     if (!updated) {
       const refusal = expectedLead !== undefined ? await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, expectedLead) : null;
       if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);

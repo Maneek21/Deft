@@ -7,7 +7,7 @@ import { getTableColumns, eq, and, desc, sql, or, isNull, isNotNull, asc, gte, l
 import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
-import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
+import { heldDocumentScopesInTx, heldScopesInTx, isDocumentScope, readDocumentAccess, readRecordChangeAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx, type ManagedAgent } from '../lib/agent-management.js';
 import {
   TEAM_LOSES_IT,
@@ -93,7 +93,7 @@ import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-r
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
 import { nextDailyReset, oneAgentUsage, personRole } from '../lib/agent-usage.js';
-import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../lib/agent-diagnostics.js';
 import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -198,22 +198,6 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
 function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
   return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
-}
-
-/** What a row and its profile say of where else the agent works, and for whom: ids, and how many. */
-const WORKS_ELSEWHERE = ['space_ids', 'project_ids', 'mcp_connection_ids', 'trigger_subscriptions', 'heartbeat_config', 'heartbeat_overrides', 'connection_notes'];
-/** What it says of how much it does, and when it last did something. Whether it is connected stays, as with a person. */
-const WORK_DONE = [
-  'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'last_work_outcome_at', 'updated_at', 'last_turn_at', 'recent_turn_count_24h', 'avg_latency_ms_24h',
-];
-const PROFILE_ELSEWHERE = ['allowed_user_ids', 'allowed_team_ids', 'invoke_summary', 'resource_summary', 'legacy_broad_project_access'];
-
-/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Whether it has a key is for the workspace. Their own stays whole. */
-function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
-  const { access_profile: profile } = row as { access_profile?: { owner_user_id?: string | null } };
-  if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
-  const without = (source: object, fields: string[]) => Object.fromEntries(Object.entries(source).filter(([field]) => !fields.includes(field)));
-  return { ...without(row, [...WORKS_ELSEWHERE, ...WORK_DONE, 'has_key']), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
 }
 
 /**
@@ -2422,6 +2406,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
+        if (row && data.project_ids !== undefined) await endWaitingCheckIns(tx, user.org_id, id);
         if (row && data.name !== undefined) await syncAgentAccountName(tx, row, agent.ownerLeft);
         if (row && data.job_title !== undefined) {
           await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
@@ -2477,6 +2462,12 @@ const patchSchema = z.object({
   max_daily_actions: z.number().int().min(1).max(1000).optional(),
   heartbeat_enabled: z.boolean().optional(),
 });
+
+/** A check-in that waits lists tasks of the projects of before. The next one is made with those of now. */
+async function endWaitingCheckIns(tx: Pick<typeof db, 'update'>, orgId: string, employeeId: string) {
+  await tx.update(agentActions).set({ approval_status: 'expired', updated_at: new Date() }).where(and(eq(agentActions.org_id, orgId),
+    eq(agentActions.agent_employee_id, employeeId), eq(agentActions.action, 'heartbeat_tick'), eq(agentActions.approval_status, 'pending')));
+}
 
 async function getOrgRole(userId: string, orgId: string): Promise<string | null> {
   const [m] = await db
@@ -3773,6 +3764,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       mcp_token: null,
       // What its live MCP tokens let it do with workspace documents (VID-Q5; lib/agent-document-access.ts).
       document_access: await readDocumentAccess(db, user.org_id, employee.id),
+      // "Can change records in apps" (write:modules).
+      change_app_records: await readRecordChangeAccess(db, user.org_id, employee.id),
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_token_masked: activeChannelToken ? `${activeChannelToken.token_prefix}********` : null,
       channel_token: null,
@@ -4523,6 +4516,9 @@ const regenerateMcpTokenSchema = z.strictObject({
   // VID-Q5: true carries the document scopes the live tokens hold now over to the new token, read under the
   // issuance lock; any document scope in `mcp_resource_scopes` is then ignored. The Developer page sends it.
   keep_document_access: z.boolean().default(false),
+  // True carries over every right the live tokens hold now, read under the same lock; the scopes in the request are
+  // then ignored. The Developer page sends it, so a new key never loses a right without a word.
+  keep_access: z.boolean().default(false),
 });
 
 /** Read after management authorization and keep the row locked through issuance. */
@@ -4553,6 +4549,7 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
     const managed = await manageAgent({ userId: user.id, changes: { rotateToken: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       const employee = await employeeForNewKey(tx, user.org_id, id);
       if (!employee) return null;
+      const kept = parsed.data.keep_access ? await heldScopesInTx(tx, user.org_id, employee.id) : null;
       const issuedMcpToken = await issueMcpToken({
         executor: tx,
         prepared,
@@ -4560,13 +4557,13 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
         employeeId: employee.id,
         employeeName: employee.name,
         createdBy: user.id,
-        appScopes: parsed.data.mcp_app_scopes,
-        resourceScopes: parsed.data.keep_document_access
+        appScopes: kept?.app ?? parsed.data.mcp_app_scopes,
+        resourceScopes: kept?.resource ?? (parsed.data.keep_document_access
           ? [
             ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
             ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
           ]
-          : parsed.data.mcp_resource_scopes,
+          : parsed.data.mcp_resource_scopes),
         deactivateExisting: true,
       });
       return { employee, issuedMcpToken };
@@ -4588,12 +4585,15 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
   }
 });
 
-const documentAccessSchema = z.strictObject({ read: z.boolean(), write: z.boolean() });
+const documentAccessSchema = z.strictObject({ read: z.boolean().optional(), write: z.boolean().optional(), change_app_records: z.boolean().optional() })
+  .refine((change) => Object.values(change).some((value) => value !== undefined), 'Send read, write or change_app_records');
 
-// PATCH /api/agent-employees/:id/document-access { read, write } (VID-Q5): sets
-// what the agent's live MCP tokens let it do with workspace documents
-// (read:workspace, write:workspace; edit implies read). Owners and admins only,
-// through the management choke point; the tokens keep working.
+// PATCH /api/agent-employees/:id/document-access { read?, write?, change_app_records? }
+// (VID-Q5): sets what the agent's live MCP tokens let it do with workspace
+// documents (read:workspace, write:workspace; edit implies read, no read means no edit)
+// and whether they change records in apps. At least one is sent; what is not sent
+// stays exactly as the tokens hold it, read under the same lock. Owners and admins
+// only, through the management choke point; the tokens keep working.
 agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -4610,12 +4610,15 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
       const [employee] = await tx.select({ removed: agentEmployees.is_deleted }).from(agentEmployees)
         .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
       if (!employee || employee.removed) return null;
-      return setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent);
+      return {
+        document_access: await setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent),
+        change_app_records: await readRecordChangeAccess(tx, user.org_id, id),
+      };
     });
     if (!managed.ok) return managementRefused(c, managed);
     if (!managed.value) return c.json(REMOVED_AGENT, 404);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
-    return c.json({ document_access: managed.value });
+    return c.json(managed.value);
   } catch (err) {
     console.error('Failed to change agent document access:');
     return c.json({ error: 'Failed to change document access', code: 'INTERNAL_ERROR' }, 500);
@@ -4803,6 +4806,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           .set(updates)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
+        if (data.project_ids !== undefined) await endWaitingCheckIns(tx, user.org_id, id);
         const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, employeeId: id });
 
         return {
@@ -4974,8 +4978,9 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           org_id: live.org_id,
           user_id: cloneUser!.id,
           // A "Post messages only" clone keeps the listed channels this admin
-          // may list; every clone keeps the source's switched-off tools.
+          // may list; every clone keeps the source's switched-off tools and projects.
           space_ids: listed ?? (rooms.length > 0 ? rooms : null),
+          project_ids: live.project_ids,
           disabled_tools: live.disabled_tools,
           name: newName,
           slug: candidate,

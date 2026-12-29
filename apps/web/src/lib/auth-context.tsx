@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { leaveAddressApps, signOutWaits } from './address-app-leave';
 import { beginSignIn, endBrowserPush, revokeWebSessionBestEffort } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
@@ -421,6 +422,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!refreshToken) {
       // Memory only: the other window has emptied storage, and the next sign-in may be on its way there.
       api.useStoredTokens(null, null);
+      // This window's own sign-out is under way: logout ends it, and knows where to go then.
+      if (signOutWaits()) return;
       if (!shownSession.current) return;
       setConnectionInterrupted(false);
       authGeneration.current.advance();
@@ -614,16 +617,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const accessToken = app ? readStoredAccessToken() : null;
     // Before the identity check has answered, the stored session says whose it is.
     const account = app ? appPushAccount(user, org) ?? storedSessionIdentity()?.split(':').slice(0, 2).join(':') ?? null : null;
-    authGeneration.current.advance();
-    // Before the tokens go: another tab that sees them go ends the subscription too.
+    const generation = authGeneration.current.advance();
+    // From here to the wait everything happens in one step, at the press: the tokens are gone, an app at its own address
+    // that is open here is hidden and told, and the notifications of this device begin to end.
+    const appsLeft = leaveAddressApps();
+    // Named before the tokens go: another tab that sees them go ends the subscription too, and so does this one.
     const ended = app ? undefined : endBrowserPush(refreshToken, { session: options.revokeServer !== false });
     api.clearTokens();
-    leaveSession(true);
-    router.replace(options.destination ?? '/login');
+    // Nothing new shows or rings from here on, also while an app is waited for.
+    disconnectSocket();
+    // In the phone app the session's last request removes this device, for a few seconds at most, before the server
+    // ends the session.
+    const forgotten = app ? forgetAppDevice(app, { account, accessToken, refreshToken }) : null;
+    // Only for such an app, a second at most: it forgets its own session before its frame goes. Nothing else is waited for.
+    if (appsLeft) await appsLeft;
+    // Unless another window has signed somebody in meanwhile.
+    if (authGeneration.current.isCurrent(generation)) {
+      leaveSession(true);
+      router.replace(options.destination ?? '/login');
+    }
+    // The page is signed out by now.
     if (!app) return ended;
-    // The page is signed out by now. In the phone app the session's last request removes this device, for a few
-    // seconds at most, before the server ends the session.
-    await forgetAppDevice(app, { account, accessToken, refreshToken });
+    await forgotten;
     if (refreshToken && options.revokeServer !== false) await revokeWebSessionBestEffort(refreshToken);
   };
 

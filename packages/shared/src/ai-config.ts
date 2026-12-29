@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
-export const DEFAULT_DEFTY_OPENAI_MODEL = 'gpt-5.6-sol';
+/** With an OpenAI key: Defty, agents and longer answers. */
+export const DEFAULT_DEFTY_OPENAI_MODEL = 'gpt-6.3-astra';
+/** With an OpenAI key: the small jobs (sorting, summaries, finding tasks). */
+export const DEFAULT_SMALL_OPENAI_MODEL = 'gpt-6-luna';
 
 /** Provider-specific support is checked by the provider; the host validates a bounded token. */
 export const ModelRouteSchema = z.object({

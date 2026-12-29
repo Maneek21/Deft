@@ -92,8 +92,12 @@ test('calendar events enforce live owner custody for human, employee MCP and nat
       for (const id of [ids.owner, ids.peerNative, ids.peerIcs, ids.peerConnected, ids.foreign]) {
         assert.equal(employee.has(id), false);
       }
-      const employeeNative = await executeToolCall('check_calendar', { date: '2037-06-15' },
+      // An employee that reads for a person shows only what is on both calendars: here, nothing.
+      const employeeForOwner = await executeToolCall('check_calendar', { date: '2037-06-15' },
         orgId, ownerId, undefined, employeeId);
+      assert.deepEqual(employeeForOwner.result, []);
+      const employeeNative = await executeToolCall('check_calendar', { date: '2037-06-15' },
+        orgId, employeeUserId, undefined, employeeId);
       const employeeTitles = new Set((employeeNative.result as Array<{ title: string }>).map(row => row.title));
       assert.equal(employeeTitles.has(names.employee), true);
       for (const name of [names.owner, names.peerNative, names.peerIcs, names.peerConnected, names.foreign]) {

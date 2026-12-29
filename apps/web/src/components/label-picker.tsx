@@ -4,11 +4,11 @@ import { useState, useEffect, useRef } from 'react';
 import { isComposingKey } from '@/lib/composing-key';
 import { api } from '@/lib/api';
 import { sendTaskChange } from '@/lib/task-change';
-import { startTaskChange, tryChangeAgain, unsavedNotice } from '@/lib/task-saves';
+import { isRefusedForGood, noticeOfRefusal, startTaskChange, tryChangeAgain } from '@/lib/task-saves';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 
 type Label = {
   id: string;
@@ -64,7 +64,7 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
   const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
   /** Adds or takes off one label. Answers why not, or null. A label that is so already is no refusal. */
-  const change = async (label: Label, on: boolean, tryAgain = false): Promise<{ reason: string } | null> => {
+  const change = async (label: Label, on: boolean, tryAgain = false): Promise<{ reason: string; code: string } | null> => {
     const path = `/api/tasks/${taskId}/labels`;
     const own = startTaskChange(taskId, [`label.${label.id}`]);
     const answer = await own.send(() => sendTaskChange(() => (on
@@ -78,13 +78,21 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
   };
   const changeLabel = async (label: Label, on: boolean) => {
     const refusal = await change(label, on);
-    if (!refusal) return;
+    if (refusal) sayRefused(label, on, refusal);
+  };
+  const sayRefused = (label: Label, on: boolean, { reason, code }: { reason: string; code: string }) => {
     const thing = `label.${label.id}`;
     toast({
-      message: `The label “${label.name}” was not ${on ? 'added' : 'removed'}. ${refusal.reason}`,
+      message: `The label “${label.name}” was not ${on ? 'added' : 'removed'}. ${reason}`,
       tone: 'error',
-      once: unsavedNotice(taskId, thing),
-      action: { label: 'Try again', run: tryChangeAgain(taskId, thing, () => change(label, on, true)) },
+      once: noticeOfRefusal(taskId, thing, code),
+      ...(!isRefusedForGood(code) && { action: { label: 'Try again', run: tryChangeAgain(taskId, thing, async () => {
+        const refusal = await change(label, on, true);
+        if (!isRefusedForGood(refusal?.code)) return refusal;
+        // Another message in the place of this one, once this one has let the keyboard go.
+        setTimeout(() => sayRefused(label, on, refusal!));
+        return null;
+      }) } }),
     });
   };
 
@@ -92,11 +100,12 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
     if (!trimmed) return;
     const created = await sendTaskChange(() => api.post('/api/tasks/labels', { name: trimmed, color: colorFor(trimmed) }));
     if (!created.ok) {
-      toast({ message: `The label “${trimmed}” was not created. ${created.reason}`, tone: 'error', once: 'label-create' });
+      toast({ message: `The label “${trimmed}” was not created. ${created.reason}`, tone: 'error', once: `label-create:${trimmed}` });
       // It may be there all the same, when only the answer was lost: then the list offers it.
       setLoadCount((count) => count + 1);
       return;
     }
+    withdrawToast(`label-create:${trimmed}`);
     const label: Label = { id: created.data.id, name: created.data.name, color: created.data.color };
     setAllLabels(prev => [...prev, label]);
     setQuery('');

@@ -256,6 +256,42 @@ test('after a refused change the sections of the server show: an order, a delete
   await app.shows([['Later', []], ['Third', []], ['Fourth', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
 });
 
+test('that a move was not saved is said until that move is saved, whatever else is', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  const move = async (to: string) => {
+    await app.options('launch').click({ force: true });
+    await app.page.getByRole('menuitemradio', { name: to }).click();
+  };
+  await app.page.evaluate(() => { (window as any).__refuse = { status: 500, body: {} }; });
+  await move('Work');
+  const said = app.page.getByText('Your sections could not be saved. Try again.');
+  await said.waitFor();
+  const before = (await app.asked()).length;
+  await app.menu.getByRole('button', { name: 'Later', exact: true }).click();
+  for (let i = 0; i < 100 && (await app.asked()).length === before; i += 1) await app.page.waitForTimeout(20);
+  await app.page.waitForTimeout(200);
+  assert.equal(await said.count(), 1, 'folding another section saves something else');
+  await move('Work');
+  await said.waitFor({ state: 'detached' });
+});
+
+test('which section could not be closed is said, and no longer once that section is deleted', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  await app.page.evaluate(() => { (window as any).__refuse = { status: 500, body: {} }; });
+  await app.menu.getByRole('button', { name: 'Work', exact: true }).click();
+  await app.page.getByText('The section “Work” could not be closed. Try again.').waitFor();
+  await app.page.evaluate(() => { (window as any).__refuse = { status: 500, body: {} }; });
+  await app.menu.getByRole('button', { name: 'Later', exact: true }).click();
+  await app.page.getByText('The section “Later” could not be closed. Try again.').waitFor();
+  assert.equal(await app.page.getByText('The section “Work” could not be closed. Try again.').count(), 1, 'the other one was not saved either');
+  await app.menu.getByRole('button', { name: 'Options for section Work' }).focus();
+  await app.page.keyboard.press('Enter');
+  await app.page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await app.page.getByRole('button', { name: 'Delete section' }).click();
+  await app.page.getByText('The section “Work” could not be closed. Try again.').waitFor({ state: 'detached' });
+  assert.equal(await app.page.getByText('The section “Later” could not be closed. Try again.').count(), 1, 'the section that is still there');
+});
+
 test('a saved move stays where it is when the next one is refused', async (t) => {
   const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
   await app.page.evaluate(() => {
@@ -276,6 +312,22 @@ test('a saved move stays where it is when the next one is refused', async (t) =>
   await app.page.getByText('Section not found').first().waitFor();
   await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
   assert.equal(await app.page.evaluate(() => (window as any).__back), 0);
+});
+
+test('a change that still waits when somebody else signs in is not sent for them', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  await app.page.evaluate(() => { (window as any).__late = 1500; });
+  for (const [name, to] of [['launch', 'Work'], ['design', 'Later']] as const) {
+    await app.options(name).click({ force: true });
+    await app.page.getByRole('menuitemradio', { name: to }).click();
+  }
+  assert.deepEqual((await app.asked()).map(([, where]: string[]) => where), ['/channels/launch'], 'one at a time');
+  const before = await reads(app.page);
+  // Another tab: this one has not heard of it yet.
+  await app.page.evaluate(() => { for (const key of ['deft-access-token', 'deft-refresh-token']) localStorage.setItem(key, 'somebody-else'); });
+  await app.page.getByText('Your sections could not be saved. Try again.').first().waitFor();
+  await app.page.waitForTimeout(200);
+  assert.deepEqual([(await app.asked()).length, await reads(app.page)], [1, before], 'nor are their sections read into this list');
 });
 
 for (const phone of [false, true]) test(`with a running call the options stand beside what the row shows (${phone ? 'phone' : 'desktop'})`, async (t) => {

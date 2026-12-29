@@ -1,3 +1,4 @@
+import { agentActionReceipts } from '../lib/agent-action-receipts.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
@@ -153,10 +154,12 @@ async function hydrateApprovals(
   const visibleIds = actionIds.filter((id) => visible.has(id));
   const reviewAuthority = await viewerReviewAuthority(viewer, visibleIds);
   const facts = await approvalReviewFacts(viewer, visibleIds);
+  // What was decided says who did it, to what and when, as the same line does in its room.
+  const receipts = await agentActionReceipts(viewer, actions.filter((action) => action.approval_status !== 'pending').map((action) => action.id));
   const byId = new Map(actions.map((action) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(action, viewer.id);
-    return [action.id, { ...shown, ...facts.get(action.id), ...reviewAuthority.get(action.id) }] as const;
+    return [action.id, { ...shown, ...facts.get(action.id), ...reviewAuthority.get(action.id), receipt: receipts.get(action.id) ?? null }] as const;
   }));
   return rows.filter((item) => item.source_type !== 'agent_action' || byId.has(item.source_id)).map((item) => ({
     ...projectAttentionItem(item),
@@ -437,8 +440,8 @@ attentionRoutes.post('/mark-all-seen', async (c) => {
     eq(attentionItems.state, 'open_unseen'),
     lane ? eq(attentionItems.lane, lane) : sql`true`,
   );
-  // The unseen items are locked first, so none changes source type before the
-  // update reads it (lib/attention.ts, writeAttentionWithSourceTypes).
+  // The unseen items are locked first, so none changes its source type or what
+  // it names before the update reads them (lib/attention.ts, writeAttentionWithSourceTypes).
   // Only the locked items change: one that arrives or reopens meanwhile stays
   // unseen, whole, as if it had arrived a moment later. Their events commit
   // with the change, in batches (a statement may have at most 65,535

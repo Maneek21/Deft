@@ -39,6 +39,7 @@ import { bringIntoView, read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { selectionInList } from '@/lib/people-selection';
 import { memberIdentityLine } from '@/lib/member-identity';
+import { zoneText } from '@/lib/time-zones';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -61,7 +62,8 @@ type AgentMeta = {
   id: string;
   name: string | null;
   role: string | null;
-  trust_level: string | null;
+  /** Not for a guest, like how it is doing. */
+  trust_level?: string | null;
   runtime_kind: string | null;
   certification_status: string | null;
   is_active: boolean | null;
@@ -147,6 +149,8 @@ type OffboardingPreview = {
   links_outside?: { kept: number; waiting: number; on: boolean };
   /** The general room they are in: they leave it when they become a guest. */
   leaves_as_guest?: string | null;
+  stops_leading_teams?: { names: string[]; count: number };
+  stops_leading_projects?: { names: string[]; count: number };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -211,8 +215,20 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; 
   ].filter(Boolean).join(' ');
 }
 
-function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {
-  return room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.';
+/** "project Apollo", or "projects" with up to three names and how many more. */
+function someNamed(kind: 'project' | 'team', all: string[], total: number): string {
+  const names = all.slice(0, 3), more = Math.max(total, all.length) - names.length;
+  const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(more > 0 ? [...names, `${more} more`] : names);
+  return `${kind}${names.length + more === 1 ? '' : 's'} ${list}`;
+}
+
+function becomingGuestText({ leaves_as_guest: room, stops_leading_teams: teams, stops_leading_projects: projects }: OffboardingPreview): string {
+  return [
+    room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.',
+    projects?.names.length ? `The ${someNamed('project', projects.names, projects.count)} will have no lead.` : '',
+    // A team can have more than one lead.
+    teams?.names.length ? `They stop leading the ${someNamed('team', teams.names, teams.count)}.` : '',
+  ].filter(Boolean).join(' ');
 }
 
 function counted(count: number, label: string) {
@@ -1283,7 +1299,7 @@ export default function MembersPage() {
 
                 <div className="flex flex-wrap gap-1.5">
                   {detail.member.expertise_tags.map((tag) => <Pill key={tag}>{tag}</Pill>)}
-                  {detail.member.timezone && <Pill>{detail.member.timezone}</Pill>}
+                  {detail.member.timezone && <Pill>{zoneText(detail.member.timezone)}</Pill>}
                   {detail.member.status_text && <Pill>{detail.member.status_emoji} {detail.member.status_text}</Pill>}
                 </div>
 
@@ -1315,10 +1331,16 @@ export default function MembersPage() {
                       Agent employee
                     </div>
                     <div className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
-                      <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
-                      <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
-                      <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
+                      {/* A guest is told which program it is, and when it cannot work. */}
+                      {detail.member.agent.trust_level === undefined ? <>
+                        <p>{detail.member.agent.runtime_kind || 'custom'}</p>
+                        {agentStateOf(detail.member) && <p>{agentStateOf(detail.member)}</p>}
+                      </> : <>
+                        <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
+                        <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
+                        <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
+                        <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
+                      </>}
                     </div>
                   </div>
                 )}

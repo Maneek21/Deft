@@ -1,3 +1,4 @@
+import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from './app-reminder-action.js';
 import { NATIVE_MENTION_CONTENT_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
@@ -63,6 +64,7 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
  * not one of them: runs of connected tools exist without an App.
  */
 export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  APP_REMINDER_ACTION,
   'app_runtime_action_request',
   ...[...RUNTIME_WORKFLOW_TOOL_SCHEMAS, ...MODULE_AGENT_TOOLS, ...APP_ACTION_AGENT_TOOLS]
     .map((tool) => tool.name).filter((name) => name !== 'app_run_get'),
@@ -169,7 +171,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       type: 'object' as const,
       properties: {
         title: { type: 'string', description: 'Task title' },
-        project_name: { type: 'string', description: 'Project name (e.g., "Deft v1")' },
+        project_name: { type: 'string', description: 'The exact name of the project (e.g., "Deft v1")' },
         priority: {
           type: 'string',
           enum: ['p0', 'p1', 'p2', 'p3'],
@@ -376,6 +378,11 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       },
       required: ['content', 'remind_at'],
     },
+  },
+  {
+    name: APP_REMINDER_ACTION,
+    description: APP_REMINDER_DESCRIPTION,
+    input_schema: { type: 'object' as const, properties: APP_REMINDER_PROPERTIES, required: APP_REMINDER_REQUIRED },
   },
   {
     name: 'add_dependency',
@@ -608,7 +615,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: 'object' as const,
       properties: {
-        space_name: { type: 'string', description: 'Name of the space to add knowledge to' },
+        space_name: { type: 'string', description: 'The full name of the space to add knowledge to' },
         type: { type: 'string', enum: ['decision', 'resource', 'action_item', 'note'], description: 'Entry type' },
         title: { type: 'string', description: 'Entry title' },
         content: { type: 'string', description: 'Entry content/details' },
@@ -1060,6 +1067,7 @@ export const ACTION_TOOLS = new Set([
   'assign_task',
   'post_message',
   'create_reminder',
+  APP_REMINDER_ACTION,
   'add_knowledge',
   'wiki_write',
   // Task 3.4 — new task-mutation tools

@@ -1,0 +1,14 @@
+[
+  { "ref": "laptop", "collection": "items", "data": { "name": "Laptop 4", "tag": "HL-PC4", "kind": "computer", "state": "out", "kept_at": "Office" } },
+  { "ref": "tripod", "collection": "items", "data": { "name": "Tripod", "tag": "HL-T1", "kind": "camera", "state": "missing", "kept_at": "Studio cupboard" } },
+  { "ref": "lights", "collection": "items", "data": { "name": "Lighting kit", "tag": "HL-L1", "kind": "light", "state": "out", "kept_at": "Studio cupboard", "check_on": "today+90" } },
+  { "ref": "camera", "collection": "items", "data": { "name": "Camera 1", "tag": "HL-C1", "kind": "camera", "state": "out", "kept_at": "Studio cupboard", "check_on": "today+30" } },
+  { "ref": "projector", "collection": "items", "data": { "name": "Projector", "tag": "HL-P1", "kind": "other", "state": "here", "kept_at": "Meeting room", "check_on": "today+5" } },
+  { "ref": "drone", "collection": "items", "data": { "name": "Drone", "tag": "HL-D1", "kind": "camera", "state": "repair", "kept_at": "Studio cupboard", "check_on": "today-6" } },
+  { "collection": "handovers", "data": { "person": "Luis O., freelancer", "out_on": "today-2", "due_back": "today+4", "state": "out" }, "links": { "item_id": "lights" } },
+  { "collection": "handovers", "data": { "person": "Tom B.", "out_on": "today-9", "due_back": "today-5", "state": "back_damaged", "back_on": "today-5", "condition": "One propeller is cracked. Tom says it was cracked before." }, "links": { "item_id": "drone" } },
+  { "collection": "handovers", "data": { "person": "Noor H.", "out_on": "today-12", "due_back": "today-3", "state": "out" }, "links": { "item_id": "camera" } },
+  { "collection": "handovers", "data": { "person": "Tom B.", "out_on": "today-31", "due_back": "today-28", "state": "back_ok", "back_on": "today-28", "condition": "Fine, battery charged." }, "links": { "item_id": "camera" } },
+  { "collection": "handovers", "data": { "person": "Sam R., freelancer", "out_on": "today-45", "due_back": "today-40", "state": "not_back" }, "links": { "item_id": "tripod" } },
+  { "collection": "handovers", "data": { "person": "Priya N.", "out_on": "today-60", "state": "out" }, "links": { "item_id": "laptop" } }
+]

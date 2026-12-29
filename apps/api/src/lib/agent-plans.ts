@@ -16,12 +16,13 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
 export { planCreatorKeepsRoomsSql };
 import { executeToolCall } from './agent-context.js';
+import { AGENT_TOOL_REFUSED, refusedLookup } from './lookup-refusal.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
 import {
   executeActionDirect,
@@ -144,6 +145,9 @@ export const PLAN_EMPLOYEE_FOR_MEMBERS_ERROR = 'Plans are given to agents by wor
 /** Recorded on a plan stopped because its creator lost its conversation. Names no room. */
 export const PLAN_ROOM_LOST_ERROR = 'The person who asked no longer has access to the conversation this plan came from';
 
+/** Recorded on a plan whose job failed for good (lib/queues.ts). */
+export const PLAN_GAVE_UP_ERROR = 'This plan stopped before it was done. Resume it to go on.';
+
 
 // Binding is not generally an administrative operation. Preserve shared
 // employee access and require both creator and operator on personal programs.
@@ -172,11 +176,15 @@ function planWorkAllowedSql() {
   })})`;
 }
 
-export async function assertPlanMayRun(orgId: string, planId: string) {
+async function planMayRun(orgId: string, planId: string): Promise<boolean> {
   const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
     eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
   ));
-  if (!permitted) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+  return permitted !== undefined;
+}
+
+export async function assertPlanMayRun(orgId: string, planId: string) {
+  if (!await planMayRun(orgId, planId)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**
@@ -634,7 +642,9 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
   };
 }
 
-/** Plans with connected steps are created and approved for workspace members. */
+export const PLAN_CONNECTED_STEP_NEEDS_AGENT_ERROR = 'A step that uses a connected tool needs an agent. Choose the agent whose tool it is.';
+
+/** Plans with connected steps are created and approved for workspace members, and given to the agent whose tools they use. */
 export async function assertPlanStepsAllowedFor(orgId: string, userId: string, steps: unknown, agentEmployeeId?: string | null): Promise<void> {
   // Consult confirm C5: a step id names a context entry and a $step reference, so it is a plain token.
   if (Array.isArray(steps) && !planStepIdsWellFormed(steps)) throw new PlanAccessError(PLAN_STEP_ID_ERROR);
@@ -658,6 +668,8 @@ export async function assertPlanStepsAllowedFor(orgId: string, userId: string, s
   if (hasConnectedStep && await isWorkspaceGuest(orgId, userId)) {
     throw new PlanAccessError(CONNECTED_TOOL_UNAVAILABLE_ERROR);
   }
+  if (hasConnectedStep && steps.some((step) => isConnectedToolName((step as { tool?: unknown } | null)?.tool)
+    && (step as { status?: unknown }).status !== 'completed') && await answersAsDefty(orgId, agentEmployeeId)) throw new PlanAccessError(PLAN_CONNECTED_STEP_NEEDS_AGENT_ERROR);
 }
 
 export function planStepRequestKey(
@@ -705,11 +717,14 @@ async function executeReviewedPlanDependency(params: {
     throw new PlanApprovalBoundaryError(`Plan step '${params.step.id}' has multiple approval actions`);
   }
   const [prior] = priorActions;
+  // The project of an agent's task was settled with its action, and stays what it was when others were added since.
+  const settled = params.agentEmployeeId && params.step.tool === 'create_task'
+    ? (prior?.params as Record<string, unknown> | undefined)?.resolved_project_id : undefined;
   let canonicalParams: Record<string, any>;
   try {
     canonicalParams = await preflightPlanActionInput(
       params.step.tool,
-      params.resolvedParams,
+      typeof settled === 'string' ? { resolved_project_id: settled, ...params.resolvedParams } : params.resolvedParams,
       params.orgId,
       params.userId,
       params.agentEmployeeId ?? undefined,
@@ -840,7 +855,33 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
     const refused = runs.find(runRefusedForGood);
     return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
   }
-  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
+  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done before you go on with the rest.`);
+}
+
+/**
+ * The job of a plan failed for good: a plan that is not over is paused and says so, instead of looking as if it still ran.
+ * Not one that somebody resumed meanwhile, which has a job of its own, and not one whose worker is only slow: it still holds
+ * the plan (executePlan) and writes the outcome itself. A step that had begun waits again; what it did is known (earlierRun). A run in
+ * the name of anybody but its maker was refused, and changes nothing here either.
+ */
+export async function pauseGivenUpPlan(orgId: string, planId: string, userId: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const { rows: [lock] } = await tx.execute<{ free: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${planLockKey(orgId, planId)}, 0)) AS free`);
+    if (!lock?.free) return;
+    await tx.update(agentPlans)
+      .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
+      .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.user_id, userId), inArray(agentPlans.status, ['approved', 'executing']),
+        sql`NOT EXISTS (SELECT 1 FROM job_queue WHERE queue = 'agent-jobs' AND name = 'plan-executor' AND status IN ('pending', 'running') AND data->>'planId' = ${planId})`));
+  });
+}
+
+/** One worker at a time runs a plan, and holds this lock while it does. */
+const planLockKey = (orgId: string, planId: string) => `agent-plan:${orgId}:${planId}`;
+
+/** The steps of a stored plan that stops, with the one that was under way waiting again. */
+function begunStepsWaitAgainSql() {
+  return sql`(select coalesce(jsonb_agg(case when step ->> 'status' = 'running' then step || '{"status":"pending"}'::jsonb else step end order by place), '[]'::jsonb)
+    from jsonb_array_elements(${agentPlans.steps}) with ordinality listed(step, place))`;
 }
 
 export async function executePlan(
@@ -850,7 +891,7 @@ export async function executePlan(
   onEvent?: (event: PlanEvent) => void,
 ): Promise<void> {
   return withDbAdvisoryLock(
-    `agent-plan:${orgId}:${planId}`,
+    planLockKey(orgId, planId),
     () => executePlanUnlocked(planId, orgId, userId, onEvent),
   );
 }
@@ -1077,8 +1118,14 @@ async function executePlanUnlocked(
   let trustLevel: TrustLevel = 'standard';
   if (plan.agent_employee_id) {
     const employeePolicy = await getActiveAgentToolPolicy(orgId, plan.agent_employee_id);
-    if (!employeePolicy) throw new Error('Plan agent employee is inactive, deleted, or outside this organization');
-    await assertPlanMayRun(orgId, planId);
+    if (!employeePolicy || !await planMayRun(orgId, planId)) {
+      // Trying again would change nothing, so it says why it waits (resuming asks the same again).
+      await db.update(agentPlans)
+        .set({ status: 'paused', error: PLAN_EMPLOYEE_UNAVAILABLE_ERROR, steps: begunStepsWaitAgainSql(), updated_at: new Date() })
+        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing'])));
+      onEvent?.({ type: 'plan:pause', data: { reason: 'agent_unavailable' } });
+      return;
+    }
     trustLevel = employeePolicy.trustLevel;
   } else {
     const [org] = await db
@@ -1114,7 +1161,7 @@ async function executePlanUnlocked(
     const refused = asDefty ? await agentToolPolicyError(orgId, plan.agent_employee_id, tool) : null;
     // A further plan is given to the same row, so that it follows the same settings.
     const agentId = asDefty && tool !== 'create_plan' ? undefined : plan.agent_employee_id ?? undefined;
-    return refused ? { result: { error: refused } } : executeToolCall(
+    return refused ? { result: { error: refused, code: AGENT_TOOL_REFUSED } } : executeToolCall(
       tool, params, orgId, userId, plan.conversation_id ?? undefined, agentId, origin,
     );
   };
@@ -1215,7 +1262,7 @@ async function executePlanUnlocked(
     if (plan.agent_employee_id) {
       const mayGoOn = await claimPlanStep(planId, orgId);
       if (mayGoOn !== 'ok') {
-        onEvent?.({ type: 'plan:pause', data: { reason: mayGoOn === 'stopped' ? 'externally paused' : 'source_room_access_lost' } });
+        onEvent?.({ type: 'plan:pause', data: { reason: CLAIM_REFUSED[mayGoOn] } });
         return;
       }
     }
@@ -1329,12 +1376,8 @@ async function executePlanUnlocked(
       // creator still reads its rooms, checked under the creator's room-access
       // lock, so a loss cannot commit between this check and the start.
       const claim = await claimPlanStep(planId, orgId);
-      if (claim === 'stopped') {
-        onEvent?.({ type: 'plan:pause', data: { reason: 'externally paused' } });
-        return;
-      }
-      if (claim === 'room_lost') {
-        onEvent?.({ type: 'plan:pause', data: { reason: 'source_room_access_lost' } });
+      if (claim !== 'ok') {
+        onEvent?.({ type: 'plan:pause', data: { reason: CLAIM_REFUSED[claim] } });
         return;
       }
       onEvent?.({ type: 'step:start', stepId: step.id });
@@ -1357,6 +1400,8 @@ async function executePlanUnlocked(
         if ((result as { error?: unknown } | null)?.error === CONNECTED_TOOL_UNAVAILABLE_ERROR) {
           throw new PlanApprovalBoundaryError(CONNECTED_TOOL_UNAVAILABLE_ERROR);
         }
+        const refused = refusedLookup(result);
+        if (refused) throw new Error(refused);
         completeStep(step, resolvedParams, result);
       } else {
         // Write action — check if it's a dependency and if it should auto-execute
@@ -1457,7 +1502,7 @@ async function executePlanUnlocked(
       // failed before its claim.
       const stillCurrent = await claimPlanStep(planId, orgId).catch(() => 'stopped' as const);
       if (stillCurrent !== 'ok') {
-        onEvent?.({ type: 'plan:pause', stepId: step.id, data: { reason: stillCurrent === 'room_lost' ? 'source_room_access_lost' : 'externally paused' } });
+        onEvent?.({ type: 'plan:pause', stepId: step.id, data: { reason: CLAIM_REFUSED[stillCurrent] } });
         return;
       }
       emitTaskProgress(i, step.description, 'failed', errorMsg);
@@ -1686,15 +1731,18 @@ async function rollbackCompletedSteps(
 /** Context keys that are not step results. */
 const RESERVED_PLAN_CONTEXT_KEYS = new Set(['source_message_id', 'task_id', 'created_via']);
 
+/** Why a plan went no further, as its live event says it. */
+const CLAIM_REFUSED = { stopped: 'externally paused', room_lost: 'source_room_access_lost', agent_unavailable: 'agent_unavailable' } as const;
+
 /**
  * Check 13: whether the next step may start. Under the creator's room-access
  * lock (shared; lib/room-access-lock.ts) the plan is read afresh: it must
  * still be executing, and its creator must still read its rooms. A plan
- * whose creator lost a room is paused with the reason (only while still
- * executing, so an abort is never undone). A loss that commits after this
+ * whose creator lost a room, or may not give its agent work any more, is paused with the reason (only while still
+ * executing, so an abort is never undone), and a step that had not begun waits again. A loss that commits after this
  * returns lets this step finish, as an approval made before a loss does.
  */
-async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | 'stopped' | 'room_lost'> {
+async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | keyof typeof CLAIM_REFUSED> {
   const [given] = await db.select({ makerId: agentPlans.user_id, agentId: agentPlans.agent_employee_id }).from(agentPlans)
     .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId))).limit(1);
   const mayGiveWork = !given?.agentId || await personMayGiveAgentWork(orgId, given.makerId, given.agentId);
@@ -1708,12 +1756,15 @@ async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | 'sto
       .from(agentPlans)
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)))
       .limit(1);
-    if (!current || current.status !== 'executing' || !current.mayRun) return 'stopped';
-    if (current.keepsRooms && mayGiveWork) return 'ok';
+    if (!current || current.status !== 'executing') return 'stopped';
+    if (current.keepsRooms && current.mayRun && mayGiveWork) return 'ok';
     await tx.update(agentPlans)
-      .set({ status: 'paused', error: current.keepsRooms ? PLAN_EMPLOYEE_UNAVAILABLE_ERROR : PLAN_ROOM_LOST_ERROR, updated_at: new Date() })
+      .set({
+        status: 'paused', error: current.keepsRooms ? PLAN_EMPLOYEE_UNAVAILABLE_ERROR : PLAN_ROOM_LOST_ERROR, updated_at: new Date(),
+        steps: begunStepsWaitAgainSql(),
+      })
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.status, 'executing')));
-    return 'room_lost';
+    return current.keepsRooms ? 'agent_unavailable' : 'room_lost';
   });
 }
 

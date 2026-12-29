@@ -109,6 +109,8 @@ export type DashboardAttention = {
   action_id?: string;
   task_id?: string;
   wiki_page_id?: string;
+  /** A decision that no longer holds. */
+  is_reversed?: boolean;
   at: string | null;
 };
 
@@ -143,7 +145,6 @@ export type DashboardCore = {
   projects: Project[];
   attention?: DashboardAttention[];
   agent_activity?: DashboardAgentActivity[];
-  unread_notifications?: number;
   recent_decisions?: DashboardDecision[];
   calendar_events?: unknown[];
   github_activity?: unknown[];

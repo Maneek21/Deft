@@ -232,12 +232,13 @@ const SAMPLES: Record<string, Sample> = {
   write_canvas: { target: room, params: { space_name: 'marker room', title: M('title'), content: M('content') } },
   link_decision_to_tasks: { params: { decision_id: 'marker-decision', task_ids: ['marker-task-1', 'marker-task-2'], context: M('context') } },
   mark_decision_implemented: { params: { decision_id: 'marker-decision' } },
+  app_reminder_propose: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { summary: M('the reminder in one sentence, by name'), module_name: 'marker app', module_id: 'com.marker', collection_key: 'list', date_field: 'due', days_before: 7, person_field: 'owner', stand_in: 'user-1' }, elsewhere: ['com.marker', 'list', 'due', '7', 'owner', 'user-1'] },
   module_record_task_link: { params: { resource_id: 'module_record:marker', task_identifier: 'WEB-101' } },
   module_record_task_unlink: { params: { resource_id: 'module_record:marker', task_identifier: 'WEB-101' } },
   module_record_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', data: { name: M('name'), score: 41, vip: true }, relations: { owner: ['marker-owner'] } }, elsewhere: ['com.marker'] },
   module_record_bulk_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', source_file_name: M('file'), rows: [{ data: { name: M('first'), score: 41 } }, { data: { name: M('second') }, relations: { owner: ['marker-owner'] } }] }, elsewhere: ['com.marker'] },
-  module_record_update: { params: { record_id: 'marker-record', patch: { role: M('role'), old: null }, unset_fields: ['marker_unset'], relations: { owner: ['marker-owner'] }, expected_revision: 4 } },
-  module_record_archive: { params: { record_id: 'marker-record', expected_revision: 4 } },
+  module_record_update: { params: { record_id: 'marker-record', patch: { role: M('role'), old: null }, unset_fields: ['marker_unset'], relations: { owner: ['marker-owner'] }, expected_revision: 4 }, elsewhere: ['4'] },
+  module_record_archive: { params: { record_id: 'marker-record', expected_revision: 4 }, elsewhere: ['4'] },
   mcp__books__send_invoice: { params: { org_id: 'marker-org', user_id: 'marker-user', confidence: 0.41, source_content: M('source'), idempotency_key: 'marker-key', to: [M('to')], lines: [{ item: M('item'), price: 12 }], options: { currency: 'MRK' }, note: null, send_at: 'not a date', dry: false } },
 };
 /** They only read, or keep the agent's own log: none is ever an approval. */
@@ -437,6 +438,16 @@ test('a task proposed from a chat message shows its own fields, and none of what
   const own = approvalContent({ ...row, action: 'mcp__tracker__create', connected_tool: true, target: null, params: { title: 'Collect', source_message_content: 'Its own words', source_message_space_id: 'S-1' } }).blocks;
   assert.deepEqual(own.map((block) => [block.name, block.kind === 'field' ? block.value : block.kind === 'text' ? block.text : null]),
     [['title', 'Collect'], ['source_message_content', 'Its own words'], ['source_message_space_id', 'S-1']]);
+});
+
+test('a task Defty was asked for in a room shows nothing of what the server keeps about the request', () => {
+  const kept = { command_message_id: 'hidden-command', context_mode: 'discussion', discussion_source_message_ids: ['hidden-one', 'hidden-two'] };
+  const asked = { title: 'Book the crane', source_message_id: 'hidden-source', origin_message_id: 'hidden-origin', origin_space_id: 'hidden-room' };
+  for (const action of ['create_task', 'comment_on_task']) assert.equal(contentText(action, { ...asked, metadata: kept }), 'Book the crane', action);
+  // What the proposal itself puts there is still read out.
+  const own = contentText('create_task', { ...asked, metadata: { ...kept, budget: '1200 euro' } });
+  assert.match(own, /1200 euro/);
+  assert.doesNotMatch(own, /hidden|discussion/);
 });
 
 test('who asked through an agent is under Details, not in the content', () => {

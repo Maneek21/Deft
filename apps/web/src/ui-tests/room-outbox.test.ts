@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { beforeEach } from 'node:test';
+import test, { beforeEach, type TestContext } from 'node:test';
 import { savedForSends } from '../lib/pending-sends';
 import { api } from '../lib/api';
 import { chatDraftKey, keepOnlyChatDraftsFor } from '../lib/chat-drafts';
@@ -199,7 +199,73 @@ test('a kept message never fails because the page goes; a failure before that, a
   assert.equal(reloads, 0);
 });
 
-test('a page the browser kept is loaded anew only while a kept message is on its way', (t) => {
+test('closing the tab asks first once a message failed or has waited long for its answer', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-22T11:00:00.000Z') });
+  const me = storeFor(t);
+  const page = new EventTarget();
+  watchPage(page as unknown as Window);
+  const asks = () => !page.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  const a = room('a');
+  const keep = (content: string) => ({ draftKey: chatDraftKey(me, 'a'), path: '/api/messages/a', post: { content }, doc: { type: 'doc' }, kept: () => {} });
+  const attached = { quote: null, files: [file('plan')], documents: [] };
+  a.change(() => ({ files: attached.files }));
+  assert.equal(asks(), false, 'nothing was sent');
+  a.begin(message('p'), 'body', attached, [], 1, keep('Hello'));
+  assert.equal(asks(), true, 'it waits for its turn');
+  a.leave('p', []);
+  t.mock.timers.tick(1_000);
+  assert.equal(asks(), false, 'the browser goes on with it');
+  t.mock.timers.tick(3_000);
+  assert.equal(asks(), true, 'the server does not answer');
+  a.fail('p', 'key-p');
+  assert.equal(asks(), true, 'it is in the box');
+  a.change(() => ({ files: [] }));
+  assert.equal(asks(), false, 'the person took it out');
+
+  a.schedule('s', 'later', nothing, 2, keep('Later'));
+  a.leave('s', []);
+  assert.equal(asks(), false);
+  t.mock.timers.tick(4_000);
+  assert.equal(asks(), true);
+  a.accept('s', null);
+  assert.equal(asks(), false);
+  a.begin(message('long'), 'long', nothing, [], 3, keep('\u4f60'.repeat(6_000)));
+  a.leave('long', []);
+  assert.equal(asks(), true, 'too long for the browser to go on with');
+  a.accept('long', message('saved'));
+  a.begin(message('q'), 'other', nothing, [], 3);
+  t.mock.timers.tick(4_000);
+  clearSessionLocalData();
+  assert.equal(asks(), false, 'the person logged out');
+});
+
+test('a kept message does not fail while the person thinks about the question', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-22T11:00:00.000Z') });
+  const page = Object.assign(new EventTarget(), { location: { reload: () => {} } });
+  watchPage(page as unknown as Window);
+  let cut = () => {};
+  t.mock.method(api, 'post', () => new Promise((_, reject) => { cut = () => reject(new TypeError('Failed to fetch')); }));
+  room('a').begin(message('p'), 'body', nothing, [], 1);
+  t.mock.timers.tick(4_000);
+  const leave = async (goes: boolean) => {
+    let told = '';
+    postMessage('/api/messages/a', { content: 'Hello' }, 'key', true).catch((error) => { told = error.message; });
+    assert.equal(page.dispatchEvent(new Event('beforeunload', { cancelable: true })), false);
+    // The page stands still until the answer.
+    t.mock.timers.tick(60_000);
+    cut();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (goes) page.dispatchEvent(new Event('pagehide'));
+    await new Promise((resolve) => setTimeout(resolve, goes ? 5 : 1_050));
+    if (goes) page.dispatchEvent(new Event('pageshow'));
+    return told;
+  };
+  assert.equal(await leave(true), '');
+  assert.equal(await leave(false), 'Failed to fetch', 'the page stayed after all');
+});
+
+/** The tab's storage, for somebody signed in. */
+function storeFor(t: TestContext) {
   const stored = new Map<string, string>();
   const storage = {
     get length() { return stored.size; }, key: (at: number) => [...stored.keys()][at] ?? null, getItem: (key: string) => stored.get(key) ?? null,
@@ -209,6 +275,11 @@ test('a page the browser kept is loaded anew only while a kept message is on its
   t.after(() => { delete (globalThis as { window?: unknown }).window; });
   const me = { orgId: 'o1', userId: 'me' };
   keepOnlyChatDraftsFor(me);
+  return me;
+}
+
+test('a page the browser kept is loaded anew only while a kept message is on its way', (t) => {
+  const me = storeFor(t);
   let reloads = 0;
   const page = Object.assign(new EventTarget(), { location: { reload: () => { reloads += 1; } } });
   watchPage(page as unknown as Window);

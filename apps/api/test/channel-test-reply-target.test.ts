@@ -317,6 +317,7 @@ mock.module('../src/lib/agent-channel.js', {
 
 mock.module('../src/lib/mcp-tools/writes.js', {
   namedExports: {
+    approvedMessageChat: async (_params: unknown, spaceId: string) => ({ spaceId }),
     executeSendMessage: async (args: Record<string, unknown>) => {
       capturedReplySendArgs = args;
       return {
@@ -338,6 +339,7 @@ mock.module('../src/lib/mcp-tools/writes.js', {
     verifyParentMessageMatches: async () => true,
     executeTaskCreate: async () => ({ isError: false, content: [] }),
     projectForNewTask: async () => null,
+    loadAccessibleTaskForEmployee: async () => null,
     taskReplyCommentRefusal: async () => null,
     taskCreate: async () => ({ isError: false, content: [] }),
     taskUpdate: async () => ({ isError: false, content: [] }),

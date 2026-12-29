@@ -274,6 +274,7 @@ for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-e
 
   app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🌙', status_text: 'Do Not Disturb' });
   await app.until('on from another tab', () => app.moons() === 1);
+  assert.ok(!app.document.body.textContent.includes('could not be turned on'), 'and says no longer that it could not be');
   await app.userMenu();
   app.click(app.menuItem('Disable Do Not Disturb'));
   await app.until('it says so', () => app.document.body.textContent.includes('Do Not Disturb could not be turned off. Try again.'));
@@ -283,6 +284,12 @@ for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-e
   app.click(app.named('Clear'));
   await app.until('it says so', () => app.document.body.textContent.includes('Your status could not be cleared. Try again.'));
   assert.equal(app.moons(), 1, 'still on');
+  app.data.fail = {};
+  await app.until('the menu has closed', () => !app.menuItem('Log out'));
+  await app.userMenu();
+  app.click(app.named('Clear'));
+  await app.until('it is cleared', () => app.moons() === 0);
+  await app.until('and says no longer that it could not be', () => !app.document.body.textContent.includes('could not be cleared'));
 });
 
 test('Set your status is a window with named fields; it stays with what was typed when a save fails, and then shows the status', async (t) => {
@@ -404,6 +411,18 @@ test('a status goes from the side menu when it ends, without a reload', async (t
   app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🍕', status_text: 'Pizza', status_expires_at: new Date(Date.now() + 600).toISOString() });
   await app.until('it shows', () => app.aside().textContent.includes('🍕'));
   await app.until('it ends too', () => !app.aside().textContent.includes('🍕'));
+});
+
+test('a status that ends by itself leaves the notice that a change of it failed', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 3000).toISOString() }, fail: { '/api/users/dnd': 'network-error' } });
+  const said = () => app.document.body.textContent.includes('Do Not Disturb could not be turned on. Try again.');
+  await app.userMenu();
+  app.click(app.menuItem('Do Not Disturb'));
+  await app.until('it says so', said);
+  assert.ok(app.aside().textContent.includes('🍜'), 'the status has not ended yet');
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  await settle();
+  assert.ok(said(), 'it is still not on');
 });
 
 test('my own row in the list of people loses the status when it ends, and nobody else does', async (t) => {
@@ -675,6 +694,8 @@ const unreadTotal = (app: any) => Number(/^Chat, (\d+) unread$/.exec([...app.doc
 test('unread counts follow the page: in the open chat, out of it, and as the page changes', async (t) => {
   const app = await open(t);
   await settle();
+  // The page reads the rooms again a second after a message close to an answer. The stand-in has nothing unread, so it does not answer.
+  app.window.__deftTestData.hold = { '/api/spaces': new Promise(() => {}) };
   let id = 0;
   const arrives = (space_id = 'space-a') => app.window.__deftDeliver('message:new', { id: `m-${id += 1}`, space_id, user_id: 'u-1' });
   const says = async (count: number, why: string) => { await settle(); assert.equal(unreadTotal(app), count, why); };

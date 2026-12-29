@@ -451,7 +451,7 @@ const NEEDS_MANY = {
     overdue: [task(1), task(2), task(3)],
     attention: [
       ...[1, 2, 3].map((n) => ({ kind: 'overdue_task', severity: 'critical', title: `Write the notes for week ${n} and send them to everyone on the release list before the Friday call`, href: `/tasks?task=DEF-${n}`, task_id: `task-${n}`, at: null })),
-      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, at: null })),
+      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, ...(n === 2 && { is_reversed: true }), at: null })),
     ],
   },
   '/api/attention': { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 34, unseen: 2 }, updates: { count: 0, unseen: 0 } }, next_cursor: null },
@@ -463,6 +463,9 @@ for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px:
     const link = card(page, 'Needs you').getByRole('link', { name: 'All 34 in Notifications' });
     await link.waitFor();
     const where = `${w}x${h}`;
+    // A decision that no longer holds says so.
+    assert.deepEqual(await card(page, 'Needs you').getByRole('link', { name: /ship the notes on Fridays/ }).allInnerTexts(),
+      [1, 2, 3].map((n) => `${n === 2 ? 'Reversed: ' : ''}Decision ${n}: ship the notes on Fridays`), where);
     const seen = async () => link.evaluate((el: Element) => {
       const scroller = el.closest('.widget-shell')!.querySelector(':scope > div')! as HTMLElement;
       const a = el.getBoundingClientRect();

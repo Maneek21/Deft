@@ -1648,15 +1648,18 @@ test('Activity says who made each change, and has a new one without a reload', a
   const entries = [
     entry('l4', 'reverse', { performed_by_name: 'Jonas Weber' }),
     entry('l3', 'update', { details: { by_agent: true, updated_fields: ['content'] } }),
-    entry('l2b', 'update', { performed_by_name: 'Scout', performed_by_kind: 'agent', details: { by_agent: true } }),
-    entry('l2', 'lint', { performed_by: 'system', performed_by_name: null }),
-    entry('l1', 'create', { performed_by: null, performed_by_name: null }),
+    entry('l2b', 'update', { performed_by_name: 'Scout', performed_by_kind: 'agent', details: { changed_fields: ['title', 'content'], previous_version: 1, version: 2, source_message_id: null } }),
+    entry('l2', 'contradiction', { performed_by: 'system', performed_by_name: null, details: { issue: 'contradiction', page_a: { title: 'Hours' }, description: 'Two pages name other hours.' } }),
+    entry('l1', 'create', { performed_by: null, performed_by_name: null, details: { type: 'fact', source_message_id: null } }),
   ];
   const { page, errors } = await open(t, '/knowledge?view=activity', { answers: (method, url) => (url.pathname === '/api/wiki/log' ? { body: { entries } }
     : method === 'POST' && url.pathname === '/api/wiki' ? { status: 201, body: { id: 'n', slug: 'n' } } : undefined) });
   const rows = () => page.locator('#knowledge-view .deft-label.ml-auto').evaluateAll((found: HTMLElement[]) => found.map((who) => who.textContent!.replace(/ · .*$/, '')));
   await page.getByText('Jonas Weber').waitFor();
   assert.deepEqual(await rows(), ['Jonas Weber', 'Priya Shah, through an agent', 'Scout', 'Deft', 'Someone']);
+  const said = await page.locator('#knowledge-view').innerText();
+  for (const words of ['Changed: text', 'Changed: title, text', 'Two pages name other hours.']) assert.ok(said.includes(words), words);
+  assert.doesNotMatch(said, /[{}]|source_message|previous_version/);
 
   // A page made here is in the list at once.
   entries.unshift(entry('l5', 'create', { page_title: 'Desk hours', performed_by_name: 'Mina Sato' }));

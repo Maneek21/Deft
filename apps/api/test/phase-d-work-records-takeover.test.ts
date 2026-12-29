@@ -13,6 +13,7 @@ import {
   WORK_RECORD_TOOL_SCHEMAS,
   WorkRecordError,
   canEmployeeSeeWorkRecordAnchor,
+  canUserReconcileWorkRecord,
   canUserSeeWorkRecordAnchor,
   deriveWorkRecordRowId,
   getWorkRecord,
@@ -756,6 +757,31 @@ describe('Portable takeover & live source permission re-verification', () => {
       && (err as Error).message === 'Only the person working on this, an owner or an admin can pass it on');
     assert.equal((await take('rec-held-shared', USER_BOB, { kind: 'employee', id: EMP_A })).record.owner_id, EMP_A);
     assert.equal((await take('rec-held-private', USER_ALICE)).record.owner_id, USER_ALICE);
+  });
+
+  test('a guest acts only on work they hold themselves', async () => {
+    const hold = (id: string, owner_kind: 'employee' | 'human', owner_id: string) => upsertWorkRecord({
+      org_id: ORG_A, work_record_id: id, anchor_kind: 'task', anchor_id: 'task-1', goal: 'Prepare the launch notes', owner_kind, owner_id, log_employee_id: EMP_A,
+    }, h.deps);
+    const bob = h.humans.get(keyOf(ORG_A, USER_BOB))!;
+    const role = bob.role;
+    for (const [id, kind, holder] of [['rec-guest-agent', 'employee', EMP_A], ['rec-guest-own', 'human', USER_BOB]] as const) {
+      await hold(id, kind, holder);
+      const own = kind === 'human';
+      for (const as of ['guest', 'member'] as const) {
+        const { allowed } = await canUserReconcileWorkRecord(ORG_A, { id: USER_BOB, role: as }, { owner_kind: kind, owner_id: holder }, h.deps);
+        assert.equal(allowed, own || as === 'member', `${id} as ${as}`);
+      }
+    }
+    bob.role = 'guest';
+    const take = (id: string) => takeoverWorkRecord({
+      org_id: ORG_A, work_record_id: id, next_owner_kind: 'employee', next_owner_id: EMP_B, initiated_by_user_id: USER_BOB,
+    }, h.deps);
+    await assert.rejects(() => take('rec-guest-agent'), (err: unknown) => err instanceof WorkRecordError && err.code === 'takeover_not_allowed'
+      && err.message === 'Guests can pass on only work they hold themselves');
+    assert.equal((await getWorkRecord(ORG_A, 'rec-guest-agent', h.deps))?.version, 1);
+    assert.equal((await take('rec-guest-own')).record.owner_id, EMP_B);
+    bob.role = role;
   });
 
   test('two people taking over the same work at once: one gets it, the other is told it changed', async () => {

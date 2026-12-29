@@ -13,15 +13,17 @@ import { AttachmentAppReview } from '@/components/apps/attachment-app-review';
 import { RuntimeAppSetup } from '@/components/apps/runtime-app-setup';
 import { AppInstallationStatus } from '@/components/apps/app-management-summary';
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
+import { AddressAppsSection, findAddressApps } from '@/components/apps/home/address-apps-section';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
-import { AgentAccessPicker, type AgentAccess } from '@/components/apps/home/app-tiles';
+import { hasRemindersPage, stoppedRemindersText } from '@/lib/app-date-reminders';
+import { AgentAccessPicker, RemindersLink, type AgentAccess } from '@/components/apps/home/app-tiles';
 import { TemplateGallery } from '@/components/apps/home/template-gallery';
 import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/components/apps/home/app-file-editor';
 import { ManifestSummary } from '@/components/apps/manifest-summary';
 import { agentAccessPatchFor } from '@/lib/module-describe';
-import { APP_TEMPLATES, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
-import { checkModuleManifestEdit, saveModuleManifestEdit } from '@/lib/module-version-bump';
+import { APP_TEMPLATES, appTemplateInstallName, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
+import { fetchModuleCheck, saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
@@ -29,6 +31,7 @@ import { useAuth } from '@/lib/auth-context';
 import { appApiError, canEnableAppWithoutReview, canStageConnectedUpgrade, isConnectedAppManifest, normalizeAppInspection, type AppInspection, type AppInstallation } from '@/lib/apps';
 import {
   moduleApiError,
+  moduleUpdateError,
   normalizeModuleInstallation,
   previewModuleManifestJson,
   type BundledModule,
@@ -45,16 +48,19 @@ import {
   moduleUploadRequest,
   planModuleUpload,
   readableManifestError,
-  uniqueAppName,
 } from '@/lib/app-upload-routing';
+import { useAddressApps } from '@/hooks/use-address-apps';
 import { refreshApps, useAppRealtime, useApps } from '@/hooks/use-apps';
 import { refreshModuleCaches, useBundledModules, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 
 type UploadTarget = { kind: 'module'; module: ModuleInstallation } | { kind: 'package'; app: AppInstallation } | null;
-type PendingModule = { source: string; preview: ModuleManifestPreview; decision: ModuleManifestUploadDecision };
+type PendingModule = { source: string; preview: ModuleManifestPreview; decision: ModuleManifestUploadDecision; refusal: string | null; stopped: string };
 type Message = { tone: 'error' | 'success'; text: string; href?: string; hrefLabel?: string };
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback;
+
+/** The server's no to an update, as opposed to a server that is busy or fails. */
+const isUpdateRefusal = (response: Response) => response.status < 500 && response.status !== 429;
 
 export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const { user } = useAuth();
@@ -79,6 +85,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const [attachmentUpgrade,setAttachmentUpgrade]=useState<{installation_id:string;target:AttachmentUpgradeTarget}|null>(null);
   const [pairing, setPairing] = useState<{ code: string; expires_at: string } | null>(null);
   const [query, setQuery] = useState('');
+  const besides = useAddressApps().data ? findAddressApps(query).length : 0;
   const [copied, setCopied] = useState(false);
   const messageRef = useRef<HTMLDivElement>(null);
   const selectedApp = apps.find((app) => app.id === selectedId);
@@ -117,7 +124,17 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         const decision = planModuleUpload(preview, installedModules.modules, target?.kind === 'module' ? target.module.id : null);
         setAgentRead(false);
         setEditingId(null);
-        setPendingModule({ source, preview, decision });
+        let refusal: string | null = null, stopped = '';
+        if (decision.mode === 'upgrade') {
+          // The look before the update: the server tries it and takes it back.
+          const request = moduleUploadRequest(decision);
+          const response = await fetchModuleCheck(`${request.path}/check`, { method: 'POST', headers: request.headers, body: source });
+          if (!response.ok) refusal = await moduleUpdateError(response, `Unable to check ${preview.name}.`);
+          // Not about the file: the server is busy, or failed.
+          if (refusal && !isUpdateRefusal(response)) throw new Error(refusal);
+          if (response.ok) stopped = stoppedRemindersText(await response.json().catch(() => null), true);
+        }
+        setPendingModule({ source, preview, decision, refusal, stopped });
         return;
       }
       if (target?.kind === 'module') throw new Error(`This is an App Kit package. To update ${target.module.manifest.name || target.module.slug}, choose its app file.`);
@@ -150,15 +167,20 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       const request = moduleUploadRequest(decision);
       const response = await api.fetch(request.path, { method: 'POST', headers: request.headers, body: source });
       if (!response.ok) {
-        throw new Error(await moduleApiError(response, decision.mode === 'upgrade' ? `Unable to update ${preview.name}.` : `Unable to install ${preview.name}.`));
+        const text = await (decision.mode === 'upgrade' ? moduleUpdateError(response, `Unable to update ${preview.name}.`) : moduleApiError(response, `Unable to install ${preview.name}.`));
+        if (decision.mode !== 'upgrade' || !isUpdateRefusal(response)) throw new Error(text);
+        // The look before had said yes: the review now says why not.
+        setPendingModule((current) => current === pendingModule ? { ...current, refusal: text } : current);
+        return;
       }
+      const stopped = decision.mode === 'upgrade' ? stoppedRemindersText(await response.json().catch(() => null)) : '';
       const accessPatch = decision.mode === 'install' ? agentAccessPatchFor(agentRead) : null;
       const accessSet = accessPatch ? await api.patch(`/api/modules/${encodeURIComponent(preview.slug)}`, accessPatch).then((r) => r.ok, () => false) : true;
       await refreshModuleCaches(preview.slug);
       setPendingModule((current) => current === pendingModule ? null : current);
       if (!accessSet) { setMessage({ tone: 'error', text: `${preview.name} is installed, but Defty's access could not be set. Set it with Defty and agents on its card.` }); return; }
       setMessage(decision.mode === 'upgrade'
-        ? { tone: 'success', text: `${preview.name} is updated to v${preview.version}. Every record was kept.` }
+        ? { tone: 'success', text: `${preview.name} is updated to v${preview.version}. Every record was kept.${stopped}` }
         : { tone: 'success', text: `${preview.name} is installed${accessPatch ? ' and Defty can read its records' : ''}.`, href: `/modules/${encodeURIComponent(preview.slug)}`, hrefLabel: `Open ${preview.name}` });
     } catch (reason) {
       setMessage({ tone: 'error', text: errorText(reason, 'Unable to apply this app file.') });
@@ -168,7 +190,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const installTemplate = async (template: AppTemplate, name: string, withSamples: boolean) => {
     setBusy('template'); setMessage(null);
     try {
-      const result = await installAppTemplate({ template, name: uniqueAppName(name, installedModules.modules), withSamples, installed: installedModules.modules });
+      const result = await installAppTemplate({ template, name: appTemplateInstallName(name, installedModules.modules), withSamples, installed: installedModules.modules });
       await refreshModuleCaches(result.slug);
       setMessage(result.seedError
         ? { tone: 'error', text: `${result.name}: ${result.seedError}`, href: `/modules/${encodeURIComponent(result.slug)}`, hrefLabel: `Open ${result.name}` }
@@ -213,8 +235,9 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
     try {
       const response = await api.post(`/api/modules/bundled/${encodeURIComponent(module.slug)}/update`);
       if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${name}.`));
+      const stopped = stoppedRemindersText(await response.json().catch(() => null));
       await refreshModuleCaches(module.slug);
-      setMessage({ tone: 'success', text: `${name} is updated. Every record was kept.` });
+      setMessage({ tone: 'success', text: `${name} is updated. Every record was kept.${stopped}` });
     } catch (reason) {
       setMessage({ tone: 'error', text: errorText(reason, `Unable to update ${name}.`) });
     } finally { setBusy(null); }
@@ -312,7 +335,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
           <div className="flex items-start justify-between gap-3"><div><h2 className="deft-section-title">One-time Codex pairing</h2><p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Enter this only in the CLI prompt. It expires at {new Date(pairing.expires_at).toLocaleTimeString()} and cannot be replayed.</p></div><button type="button" onClick={() => setPairing(null)} aria-label="Dismiss pairing" className="deft-icon-button shrink-0"><X size={16} aria-hidden /></button></div>
           <div className="mt-3 flex items-center gap-2"><code className="rounded-lg px-3 py-2 text-base font-semibold tracking-widest" style={{ background: 'var(--surface-container-high)' }}>{pairing.code}</code><button type="button" className="deft-btn deft-btn-secondary" onClick={() => void copyOrShow(pairing.code).then(setCopied)}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {copied ? 'Copied' : 'Copy'}</button></div>
         </section>}
-        {pendingModule && <ModuleUploadReview preview={pendingModule.preview} decision={pendingModule.decision} busy={busy === pendingModule.preview.slug} locked={busy !== null} onCancel={() => { setPendingModule(null); focusUpload(); }} onConfirm={() => void confirmModule()} summary={
+        {pendingModule && <ModuleUploadReview preview={pendingModule.preview} decision={pendingModule.decision} refusal={pendingModule.refusal} stopped={pendingModule.stopped} busy={busy === pendingModule.preview.slug} locked={busy !== null} onCancel={() => { setPendingModule(null); focusUpload(); }} onConfirm={() => void confirmModule()} summary={
           <ManifestSummary
             manifest={pendingModule.preview.manifest}
             {...(pendingModule.decision.mode === 'install'
@@ -320,7 +343,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               : { installedCollectionKeys: pendingModule.decision.target.manifest.collections.map(({ key }) => key) })}
           />
         } />}
-        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await checkModuleManifestEdit(source, { version: base.version, moduleId: editingModule.moduleId, slug: editingModule.slug }); return checked.ok ? { ok: true, version: checked.preview.version } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null }; } finally { setBusy(null); } }} />}
+        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await tryModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); return checked.ok ? { ok: true, version: checked.preview.version, stopped: checked.stopped } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null, stopped: saved.stopped }; } finally { setBusy(null); } }} />}
         {pending && <InspectionCard pending={pending.inspection} upgradeTarget={pending.upgradeTarget} busy={busy === 'stage'} locked={busy !== null} onCancel={() => { setPending(null); focusUpload(); }} onStage={() => void stage()} />}
         {selectedId ? (
           isLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" /></div>
@@ -335,12 +358,17 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Choose what Defty and agent employees may do in each app this package added.</p>
               <div className="mt-3 space-y-1.5">{selectedParts.map((part) => <AgentAccessPicker key={part.id} module={part} label={part.manifest.name || part.slug} disabled={busy !== null} onChange={(value) => void updateModule(part, { agent_access: value })} />)}</div>
             </section>}
+            {canManage && selectedParts.some(hasRemindersPage) && <section aria-labelledby="package-reminders-title" className="deft-soft-card p-4">
+              <h2 id="package-reminders-title" className="text-sm font-semibold">Reminders</h2>
+              <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Tell people when a date in a record is near.</p>
+              <div className="mt-1 flex flex-col">{selectedParts.map((part) => <RemindersLink key={part.id} module={part} label={`Reminders for ${part.manifest.name || part.slug}`} />)}</div>
+            </section>}
             {selectedApp.manifest.schema_version === '6' && <PublicCancellationOwnerPanel installationId={selectedApp.id} />}
           </>
         ) : <>
           {isGuest ? <EmptyState icon={<AppWindow size={20} />} title="Apps aren’t available to guests" description="Ask a workspace owner or admin if you need to use an app here." /> : <>
           <BuildYourOwnPanel canManage={canManage} busy={busy !== null || !installedModules.data || Boolean(installedModules.error)} pairingAvailable={pairingAvailable} onUpload={() => choosePackage()} onPair={() => void createPairing()} />
-          {canManage && <TemplateGallery templates={APP_TEMPLATES} busy={busy === 'template'} locked={busy !== null || !installedModules.data} onInstall={installTemplate} />}
+          {canManage && <TemplateGallery templates={APP_TEMPLATES} busy={busy === 'template'} locked={busy !== null || !installedModules.data} nameFor={(name) => appTemplateInstallName(name, installedModules.modules)} onInstall={installTemplate} />}
           {canManage && APP_RESOURCE_SYNC_ENABLED && <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Your private App resources</Link>}
           {listLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" style={{ color: 'var(--primary)' }} /></div>
             : listFailed ? <EmptyState icon={<AppWindow size={20} />} title="Apps did not load" description={errorText(installedModules.error, 'Try again.')} action={{ label: 'Try again', onClick: retry }} />
@@ -350,7 +378,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
               {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
-              <AppsHomeLists home={home} query={query} canManage={canManage} busyKey={busy} handlers={{
+              <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
                 onInstallBundled: (module) => void installBundled(module),
                 onToggleModule: (module) => void updateModule(module, { enabled: !module.enabled }),
@@ -363,6 +391,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 </>,
               }} />
             </>}
+          <AddressAppsSection canManage={canManage} query={query} />
           </>}
         </>}
       </div>

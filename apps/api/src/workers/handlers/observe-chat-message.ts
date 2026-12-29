@@ -245,7 +245,7 @@ async function createBoundedRequestAttention(params: {
   const priority = boundedRequestPriority(params.content, classification.request_deadline);
   let created = 0;
   for (const recipient of resolved.values()) {
-    const policy = await explainNotificationPolicy({ user_id: recipient.id, type: 'message' }, {
+    const policy = await explainNotificationPolicy({ org_id: params.orgId, user_id: recipient.id, type: 'message' }, {
       channel: 'chat',
       spaceId: params.spaceId,
       isMention: true,

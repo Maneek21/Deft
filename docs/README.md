@@ -28,6 +28,8 @@ and the matching release's source for operational contracts.
 ## Operator and integration guides
 
 - [Modules and Apps: choose a starting point](modules-and-apps.md)
+- [Apps on your own server: Email inside Deft](apps-on-your-own-server.md)
+- [Writing for connected apps: what the switch does and what it can cost](writing-for-connected-apps.md)
 
 - [Run your own agent: `@deft/agent-bridge`](agent-bridge.md)
 - [Connected App author guide](connected-app-author-guide.md)

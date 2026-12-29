@@ -405,6 +405,16 @@ test('an agent that cannot open a document is told what it needs, the same for o
   assert.equal(refused.content.code, 'DOCUMENT_NOT_FOUND', refused.text);
   assert.match(refused.content.error, /only when it is shared with the agent itself, even when everyone in the workspace can open it/);
   assert.equal((await employee('document_get', { document_id: randomUUID() })).text, refused.text);
+  // The same for a search with no result, whether there is such a document or not.
+  const searched = await employee('document_search', { query: token('needsshare') });
+  assert.deepEqual([searched.isError, searched.content.documents, searched.content.count], [false, [], 0]);
+  assert.match(searched.content.note, /only documents that are shared with the agent itself/);
+  assert.equal((await employee('document_search', { query: token('nosuchword') })).text, searched.text);
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'view');
+  const found = await employee('document_search', { query: 'Open to everyone' });
+  assert.ok(found.content.documents.some((hit: any) => hit.id === doc.id), found.text);
+  assert.equal('note' in found.content, false);
+  assert.equal('note' in (await person('document_search', { query: token('nosuchword') })).content, false);
   // A person's own app opens what the person can, and reads the plain refusal.
   assert.equal((await person('document_get', { document_id: randomUUID() })).content.error, 'Document not found, or you can\'t open it');
 });

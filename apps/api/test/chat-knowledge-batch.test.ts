@@ -15,6 +15,7 @@ import {
   spaceMembers,
   spaces,
   users,
+  wikiCitations,
   wikiOpsLog,
   wikiPages,
   workIntents,
@@ -117,6 +118,7 @@ async function intentsForMessages(messageIds: string[]) {
   return db
     .select({
       id: workIntents.id,
+      source_message_id: workIntents.source_message_id,
       kind: workIntents.kind,
       proposed_action: workIntents.proposed_action,
       proposed_params: workIntents.proposed_params,
@@ -184,6 +186,7 @@ after(async () => {
   await db.delete(workIntents).where(eq(workIntents.org_id, ORG_ID));
   await db.delete(agentEmployees).where(eq(agentEmployees.org_id, ORG_ID));
   await db.delete(wikiOpsLog).where(eq(wikiOpsLog.org_id, ORG_ID));
+  await db.delete(wikiCitations).where(eq(wikiCitations.org_id, ORG_ID));
   await db.delete(wikiPages).where(eq(wikiPages.org_id, ORG_ID));
   await db.delete(messageClassifications).where(eq(messageClassifications.org_id, ORG_ID));
   await db.delete(messages).where(eq(messages.org_id, ORG_ID));
@@ -327,6 +330,136 @@ test('chat-knowledge-batch prefers updating related wiki over creating duplicate
   assert.equal(((intents[0]?.proposed_params as Record<string, any>).slug), slug);
   assert.equal((intents[0]?.metadata as Record<string, unknown>).related_wiki_update, true);
 });
+
+test('the page names the message that says it as its source, not the last one of the discussion', async () => {
+  const spaceId = await createSpace('batch-source');
+  const messageIds = [
+    await seedMessage(spaceId, 'Which paper do we take for the client menus?', 0),
+    await seedMessage(spaceId, 'From now on every client menu is printed on recycled paper, that is our standard process.', 40, USER_TWO_ID),
+    await seedMessage(spaceId, "Good. I'll tell the others.", 80),
+  ];
+
+  await runBatch(spaceId);
+
+  const intents = await intentsForMessages(messageIds);
+  assert.deepEqual(intents.map((intent) => intent.source_message_id), [messageIds[1]]);
+});
+
+for (const [who, scope, saved] of [['the room', 'space', 0], ['the person alone', 'user', 1]] as const) {
+  test(`a decision somebody saved by hand for ${who} gets ${saved === 0 ? 'no' : 'a'} page of its own from the batch`, async () => {
+    const spaceId = await createSpace(`batch-by-hand-${scope}`);
+    const decision = `Decision: the ${scope === 'space' ? 'harbour' : 'mountain'} client orders are invoiced on the last Friday of the month.`;
+    const messageId = await seedMessage(spaceId, decision, 0, USER_ID, { confidence: 0.95, decision: decision.slice(10) });
+    const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+    await db.insert(wikiPages).values({
+      id: pageId, org_id: ORG_ID, scope, type: 'decision', title: 'When we send the bill', slug: `by-hand-${scope}-${RUN_ID}`,
+      summary: '', content: 'Once a month.', confidence: 1, user_id: USER_ID, ...(scope === 'space' ? { space_id: spaceId } : {}),
+    });
+    await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: messageId, source_space_id: spaceId, source_user_id: USER_ID });
+
+    await runBatch(spaceId);
+
+    assert.equal((await intentsForMessages([messageId])).length, saved);
+  });
+}
+
+const BY_HAND = { decision: 'the seaside client orders are invoiced on the last Friday of the month.' };
+test('a reply is no reason for a second page when the message that counts was saved by hand', async () => {
+  const discussion = async (name: string) => {
+    const spaceId = await createSpace(name);
+    return { spaceId, first: await seedMessage(spaceId, 'We asked if we could take cards. From now on every client pays by bank transfer, that is our standard process.', 0),
+      reply: await seedMessage(spaceId, "Good. I'll tell the others.", 60, USER_TWO_ID) };
+  };
+  const open = await discussion('batch-agreed');
+  await runBatch(open.spaceId);
+  assert.equal((await intentsForMessages([open.first, open.reply])).length, 1, 'worth a page while nobody saved it');
+
+  const { spaceId, first, reply } = await discussion('batch-agreed-by-hand');
+  const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+  await db.insert(wikiPages).values({
+    id: pageId, org_id: ORG_ID, scope: 'space', space_id: spaceId, type: 'decision', title: 'Money', slug: `agreed-${RUN_ID}`, summary: '', content: 'No cards.', confidence: 1, user_id: USER_ID,
+  });
+  await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: first, source_space_id: spaceId, source_user_id: USER_ID });
+  await runBatch(spaceId);
+  assert.deepEqual(await intentsForMessages([first, reply]), []);
+});
+const DECIDED = `Decision: ${BY_HAND.decision}`;
+// In everyday words, and with a word that is also said about work still to do.
+const IN_PASSING = 'From this month we invoice the seaside client on the last Friday. We should tell the office today.';
+const DOOR = 'Always lock the side door after ten in the evening.';
+const NO_CARDS = 'The seaside client pays by bank transfer from now on, no cards.';
+for (const [name, saved, second, kept] of [
+  ['a second decision', DECIDED, ['Decision: the seaside client pays by bank transfer only, no cards.', { decision: 'the seaside client pays by bank transfer only, no cards.' }], /bank transfer only/],
+  ['a fact in everyday words', DECIDED, [DOOR, { facts: [DOOR] }], /side door/],
+  ['a fact in everyday words, in a talk about work to do,', IN_PASSING, [DOOR, { facts: [DOOR] }], /side door/],
+  // Neither of the two is stored as a decision or a fact: a rule is what the page is about, a remark leaves it about the discussion.
+  ['a rule', DECIDED, ['Our policy is bank transfer only for the seaside client, no cards.', {}], /bank transfer only/],
+  ['a statement in a talk about work to do', IN_PASSING, [NO_CARDS, {}], /seaside client/],
+  ['a statement that ends with a question', DECIDED, ['Every client pays by bank transfer from now on, that is our standard process. Okay for everyone?', {}], /standard process$/],
+  ['a statement above a question', DECIDED, ['<p>Every client pays by bank transfer from now on, that is our standard process</p><p>Okay for everyone?</p>', {}], /standard process$/],
+  ['a statement that asks for a nod', DECIDED, ['Every client pays by bank transfer from now on, that is our standard process, okay?', {}], /standard process$/],
+  ['a question about it', DECIDED, ['Do we tell the seaside client about the new invoice day of every month?', {}], null],
+  ['a question with a number in it', DECIDED, ['Did we approve the policy for the seaside client, e.g. 5.5 percent?!', {}], null],
+] as const) {
+  test(`${name} beside a decision that was saved by hand is ${kept ? 'kept' : 'no reason for a second page'}`, async () => {
+    const spaceId = await createSpace(`batch-beside-${crypto.randomUUID().slice(0, 8)}`);
+    const first = await seedMessage(spaceId, saved, 0, USER_ID, { confidence: 0.95, ...BY_HAND });
+    const other = await seedMessage(spaceId, second[0], 180, USER_TWO_ID, { confidence: 0.95, ...second[1], ...('facts' in second[1] ? { facts: [...second[1].facts] } : {}) } as any);
+    const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+    await db.insert(wikiPages).values({
+      id: pageId, org_id: ORG_ID, scope: 'space', space_id: spaceId, type: 'decision', title: 'When the seaside client gets the bill', slug: `seaside-${crypto.randomUUID()}`,
+      summary: '', content: 'Once a month.', confidence: 1, user_id: USER_ID,
+    });
+    await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: first, source_space_id: spaceId, source_user_id: USER_ID });
+
+    await runBatch(spaceId);
+
+    const intents = await intentsForMessages([first, other]);
+    assert.deepEqual(intents.map((intent) => intent.source_message_id), kept ? [other] : []);
+    // The page is about what is new, not about what has its page.
+    if (kept) assert.match(String((intents[0]!.proposed_params as Record<string, unknown>).title), kept);
+  });
+}
+
+test('a decision that comes after the first run goes into the page the first run made', async () => {
+  const spaceId = await createSpace('batch-later-decision');
+  const say = (decision: string, at: number, userId: string) => seedMessage(spaceId, `Decision: ${decision}`, at, userId, { confidence: 0.95, decision });
+  const first = await say('the lakeside client orders are invoiced on the last Friday of the month.', 0, USER_ID);
+  await runBatch(spaceId);
+  const made = await db.select({ id: wikiPages.id }).from(wikiPages).innerJoin(wikiCitations, eq(wikiCitations.page_id, wikiPages.id)).where(eq(wikiCitations.source_id, first));
+  assert.equal(made.length, 1);
+
+  const second = await say('the lakeside client pays by bank transfer only, no cards.', 180, USER_TWO_ID);
+  await runBatch(spaceId);
+  const later = await intentsForMessages([second]);
+  assert.deepEqual(later.map((intent) => intent.proposed_action), ['wiki_update']);
+  assert.match(JSON.stringify(later[0]!.proposed_params), /bank transfer only/);
+
+  // Both have their page now: a third run adds nothing, also after a word of thanks.
+  await runBatch(spaceId);
+  await seedMessage(spaceId, 'Thanks, that works for me.', 240, USER_ID);
+  await runBatch(spaceId);
+  assert.equal((await intentsForMessages([first, second])).length, 2);
+});
+
+for (const [name, words] of [
+  ['a remark', 'Great, I will let the client know this afternoon.'],
+  ['a word of thanks that names the decision', 'Thanks for the decision, I will tell the client.'],
+  ['a rule', 'Our policy is bank transfer only for the riverside client, no cards.'],
+  ['a change of it', 'Update the decision so that the riverside client orders are invoiced on the first Monday of the month.'],
+] as const) {
+  test(`${name} after a decision that has its page goes into that page`, async () => {
+    const spaceId = await createSpace(`batch-after-${crypto.randomUUID().slice(0, 8)}`);
+    const first = await seedMessage(spaceId, 'Decision: the riverside client orders are invoiced on the last Friday of the month.', 0, USER_ID,
+      { confidence: 0.95, decision: 'the riverside client orders are invoiced on the last Friday of the month.' });
+    await runBatch(spaceId);
+    const after = await seedMessage(spaceId, words, 120, USER_TWO_ID, { confidence: 0.7 });
+    await runBatch(spaceId);
+    assert.deepEqual((await intentsForMessages([after])).map((intent) => intent.proposed_action), ['wiki_update']);
+    const pages = await db.selectDistinct({ id: wikiPages.id }).from(wikiPages).innerJoin(wikiCitations, eq(wikiCitations.page_id, wikiPages.id)).where(inArray(wikiCitations.source_id, [first, after]));
+    assert.equal(pages.length, 1);
+  });
+}
 
 test('chat-knowledge-batch never captures an incoming webhook post; the same words from a person are captured', async () => {
   // Its own wording: the launch-decision test above already captured the Sun Gold one in this workspace.

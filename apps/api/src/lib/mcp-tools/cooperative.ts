@@ -28,7 +28,7 @@
  * self-hosted surface consistent with the native agent's action log.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
@@ -51,9 +51,9 @@ import { canReadTask } from './attachments.js';
 import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
-import { askedInValues } from './request-space.js';
+import { askedInValues, unansweredActionSql } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
+import { loadAccessibleTaskForEmployee, projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
@@ -70,6 +70,8 @@ import {
   ownNamedEventActionOrUnboundWorkSql,
   renewUnifiedWorkLease,
   resolveOwnNamedChannelEvent,
+  triggerOfferedSql,
+  waitingWorkOrder,
 } from '../agent-work-lease.js';
 import { ownEventWorkItemForUnread } from './documents.js';
 
@@ -488,6 +490,9 @@ export async function requestHumanApproval(
   if (refusal) return errorResult(refusal);
 
   if (normalized.action === 'task_update') {
+    // As task_update itself does: a change is proposed only for a task the agent works with.
+    const taskId = typeof normalized.params.task_id === 'string' ? normalized.params.task_id : '';
+    if (!(await loadAccessibleTaskForEmployee(taskId, ctx))) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${taskId} not found`);
     const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
     if (duplicate) return duplicate;
   }
@@ -509,11 +514,13 @@ export async function requestHumanApproval(
   }
 
   // As task_create itself does: the project is settled now, not when it is approved.
-  let taskProject: { project_id: string } | null = null;
+  let taskProject: { project_id: string } | null = null, projectName: string | undefined;
   if (normalized.action === 'task_create') {
-    const project = await projectForNewTask(ctx, normalized.params.project_id);
+    const project = await projectForNewTask(ctx, normalized.params);
     if ('refusal' in project) return errorResult(project.refusal);
     taskProject = { project_id: project.projectId };
+    projectName = project.projectName;
+    delete normalized.params.project_name;
   }
 
   const [emp] = await db
@@ -573,6 +580,7 @@ export async function requestHumanApproval(
     ok: true,
     action_id: row!.id,
     status: 'pending',
+    ...(projectName ? { project_name: projectName } : {}),
     message:
       'Queued for human review. Poll `poll_pending_work` to check for a ' +
       'resolution.',
@@ -610,6 +618,8 @@ export async function pollPendingWork(
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),
     workForRoomSql(ctx),
+    triggerOfferedSql(),
+    unansweredActionSql(ownEvent?.id),
   );
 
   const leaseExclusionConditions = [
@@ -659,7 +669,7 @@ export async function pollPendingWork(
     .where(pendingQueryWhere)
     .orderBy(
       ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
-      desc(agentActions.created_at),
+      ...waitingWorkOrder,
     )
     .limit(fetchLimit);
 
@@ -692,7 +702,7 @@ export async function pollPendingWork(
       channel_event_id: channelEventId,
       message_id: _messageId,
       ...shown
-    } = documentTextParamsForViewer(row, reader);
+    } = documentTextParamsForViewer(row, reader, 'agent');
     return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
       ? { ...shown, channel_event_id: channelEventId }
       : shown;

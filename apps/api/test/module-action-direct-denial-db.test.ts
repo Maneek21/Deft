@@ -18,6 +18,7 @@ import {
 } from '../src/lib/module-service.js';
 import { verifyReceipt } from '../src/lib/receipts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const TEST_DATABASE_URL = safeTestDatabaseUrl();
 const canRun = Boolean(TEST_DATABASE_URL);
@@ -338,6 +339,7 @@ before(async () => {
        'Direct denial test', 'standard', 50, 0, true, true, $5)`,
     [EMPLOYEE_ID, ORG_ID, EMPLOYEE_USER_ID, `module-direct-${suffix}`, OWNER_ID],
   );
+  await agentMayChangeRecords(ORG_ID, EMPLOYEE_ID);
   const installed = await installBundledModule(adminActor, 'contacts');
   manifestDigest = installed.manifest_digest;
   await updateModuleInstallation(adminActor, 'contacts', { agent_access: 'write' });

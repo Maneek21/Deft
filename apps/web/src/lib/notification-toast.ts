@@ -13,7 +13,7 @@
  * The browser-alert switches and quiet hours are for browser and phone alerts; pop-ups, like the chat's own
  * toasts, do not follow them.
  */
-import { stripHtml } from './strip-html';
+import { attentionPreview } from './attention-preview';
 
 /** How long a card stays before it fades, unless the pointer or keyboard focus is on it. */
 export const NOTIFICATION_TOAST_MS = 6000;
@@ -127,7 +127,7 @@ export function notificationToastFor(notification: unknown, context: Notificatio
     && context.topLevelMessageIds?.has(linkedMessage)) return null;
   if (context.doNotDisturb && !isCritical(metadata)) return null;
   // A notice's body is stored as HTML (api lib/mention-preview-text.ts); shown as text, as the Inbox shows it.
-  const body = stripHtml(typeof value.body === 'string' ? value.body : null);
+  const body = attentionPreview(typeof value.body === 'string' ? value.body : null);
   return { id, title: cut(title, TITLE_MAX), body: body ? cut(body, BODY_MAX) : null, href: notificationToastHref(value.link), chat };
 }
 
