@@ -3514,7 +3514,7 @@ type Tab = Awaited<ReturnType<typeof open>>['tab'];
 test('a table whose rows are not equally long gets the cells it misses before its cells are used, and keeps its words', async () => {
   const browser = await launch();
   try {
-    // A cell holds words, a box to tick, or a table. One that begins with "3x3 " is three columns wide and three rows high.
+    // A cell holds words, a box to tick, or a table. One that begins with "3x2 " is three columns wide and two rows high.
     type Cell = string | ReadonlyArray<readonly Cell[]>;
     const inCell = (cell: Cell): Made => {
       if (typeof cell !== 'string') return { type: 'table', content: cell.map(row) };
@@ -3522,14 +3522,19 @@ test('a table whose rows are not equally long gets the cells it misses before it
       const words: Made = { type: 'paragraph', content: [box ? cell.slice(4) : cell] };
       return box ? { type: 'taskList', content: [{ type: 'taskItem', content: [words] }] } : words;
     };
-    const row = (cells: readonly Cell[]): Made => ({ type: 'tableRow', content: cells.map((cell) => (typeof cell === 'string' && cell.startsWith('3x3 ')
-      ? { type: 'tableCell', attrs: { colspan: 3, rowspan: 3 }, content: [inCell(cell.slice(4))] } : { type: 'tableCell', content: [inCell(cell)] })) });
+    const row = (cells: readonly Cell[]): Made => ({ type: 'tableRow', content: cells.map((cell) => {
+      const size = typeof cell === 'string' ? /^([1-9])x([1-9]) (.*)$/.exec(cell) : null;
+      return size ? { type: 'tableCell', attrs: { colspan: Number(size[1]), rowspan: Number(size[2]) }, content: [inCell(size[3]!)] } : { type: 'tableCell', content: [inCell(cell)] };
+    }) });
     const readRows = (table: any): unknown => table.content.map((one: any) => (one.content ?? []).map((cell: any) => {
       const [block] = cell.content;
       if (block.type === 'table') return readRows(block);
       if (block.type === 'taskList') return `[${block.content[0].attrs.checked ? 'x' : ' '}] ${block.content[0].content[0].content[0].text}`;
       return cell.type === 'tableCell' ? cell.content.map((each: any) => each.content?.[0]?.text ?? '').join() : cell.type;
     }));
+    // Cells that lie over each other: the library parts them, with many cells.
+    const over = (words: string) => [[`${words}1`, `3x3 ${words}2`], [`3x3 ${words}3`], [`${words}4`]] as const;
+    const parted = (words: string) => ([[[1, 2], 20], [[3], 20], [[4], 19]] as const).map(([at, empty]) => [...at.map((n) => `${words}${n}`), ...new Array<string>(empty).fill('')]);
     for (const [how, rows, change, left, above = ['Before'], below = []] of [
       ['many cells emptied', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
         await tab.getByText('B1', { exact: true }).click();
@@ -3588,6 +3593,17 @@ test('a table whose rows are not equally long gets the cells it misses before it
           editor.chain().setTextSelection({ from: 1, to: inTable }).toggleBlockquote().run();
         });
       }, [['A1', ''], ['A2', 'B2']]],
+      ['an arrow key in a table in it whose cells lie over each other', [[over('In')], ['A2', 'B2']], async (tab: Tab) => {
+        await tab.getByText('In1', { exact: true }).click();
+        await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+        await tab.keyboard.press('ArrowRight');
+      }, [[parted('In'), ''], ['A2', 'B2']]],
+      ['a row whose cells lie over others chosen from its end', [['A1', 'B1', 'C1', 'D1'], ['A2', '2x2 B2'], ['2x1 A3']], async (tab: Tab) => {
+        await tab.getByText('D1', { exact: true }).click();
+        await tab.getByText('A1', { exact: true }).click({ modifiers: ['Shift'] });
+        for (const words of ['A1', 'B1', 'C1', 'D1']) await tab.locator('.selectedCell').getByText(words, { exact: true }).waitFor({ timeout: 3_000 });
+        assert.equal(await tab.locator('.selectedCell').getByText('A2', { exact: true }).count(), 0);
+      }, [['A1', 'B1', 'C1', 'D1', ''], ['A2', 'B2', '', ''], ['', '', 'A3']]],
       ['a column deleted with its button', [['A1', 'B1'], ['A2'], ['A3', 'B3']], async (tab: Tab) => {
         await tab.getByText('B1', { exact: true }).click();
         await tab.getByRole('toolbar', { name: 'Table' }).getByRole('button', { name: 'Delete column' }).click();
@@ -3595,8 +3611,7 @@ test('a table whose rows are not equally long gets the cells it misses before it
       ...([
         ['Backspace', [['A1', 'B1'], ['A2']], [['A1', 'B1'], ['A2', '']]], ['Delete', [['A1', 'B1'], ['A2']], [['A1', 'B1'], ['A2', '']]],
         ['Backspace', [['A1', [['In1', 'In2'], ['In3']]], ['A2']], [['A1', [['In1', 'In2'], ['In3', '']]], ['A2', '']]],
-        // Cells that lie over each other: the library parts them, with many cells.
-        ['Backspace', [['A1', '3x3 B1'], ['3x3 A2'], ['A3']], [['A1', 'B1', ...new Array<string>(20).fill('')], ['A2', ...new Array<string>(20).fill('')], ['A3', ...new Array<string>(19).fill('')]]],
+        ['Backspace', over('A'), parted('A')],
       ] as const).map(([key, uneven, even]) => [`all of it chosen with ${key} from the line next to it`, uneven, async (tab: Tab) => {
         const line = key === 'Delete' ? 'Before' : 'After';
         await tab.getByText(line, { exact: true }).click();
@@ -3615,13 +3630,34 @@ test('a table whose rows are not equally long gets the cells it misses before it
       const tables = (block: any): any[] => (block.type === 'table' ? [block] : (block.content ?? []).flatMap(tables));
       const stored = (at = 0) => readRows(tables(yDocToJson(doc))[at]);
       const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'Before' });
-      assert.equal(JSON.stringify(stored()), JSON.stringify(rows).replaceAll('3x3 ', ''), `${how}: opening it wrote nothing`);
+      assert.equal(JSON.stringify(stored()), JSON.stringify(rows).replace(/[1-9]x[1-9] /g, ''), `${how}: opening it wrote nothing`);
       await change(tab);
       await eventually(() => JSON.stringify(stored()) === JSON.stringify(left), how, 3_000).catch(() => assert.deepEqual(stored(), left, how));
       assert.deepEqual(stored(1), [['X1'], ['X2', 'Y2']], `${how}: another table stays as it is`);
       assert.deepEqual(errors, [], how);
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a table without any cell goes away once it is chosen', async () => {
+  const browser = await launch();
+  try {
+    const doc = new Y.Doc();
+    const line = (words: string) => yElement({ type: 'paragraph', content: [words] });
+    doc.getXmlFragment('default').insert(0, [line('Before'), yElement({ type: 'table', content: [{ type: 'tableRow', content: [] }, { type: 'tableRow', content: [] }] }), line('After')]);
+    const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'After' });
+    const kinds = () => (yDocToJson(doc) as { content: Array<{ type: string }> }).content.map((block) => block.type).join();
+    assert.equal(kinds(), 'paragraph,table,paragraph', 'opening it wrote nothing');
+    await tab.getByText('After', { exact: true }).click();
+    await tab.keyboard.press('Home');
+    await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.state.selection.$from.parentOffset === 0);
+    await tab.keyboard.press('Backspace');
+    await eventually(() => kinds() === 'paragraph,paragraph', 'the table goes', 3_000);
+    await tab.getByText('Before', { exact: true }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }

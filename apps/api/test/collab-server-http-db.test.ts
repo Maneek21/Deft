@@ -1057,7 +1057,7 @@ test('a failed store retries and the document stays loaded', { skip: !url && SKI
   const editor = await open(t, doc, fx!.people.member);
   const drop = await failWrites(doc);
   t.after(drop);
-  const failures = collabStateForTest().storeFailures;
+  const { storeFailures: failures, underivedFinals: withoutText } = collabStateForTest();
   editor.typeText('Stored on retry');
   await pollUntil(() => !editor.provider.hasUnsyncedChanges, 'the edit reached the server');
   editor.destroy();
@@ -1071,6 +1071,7 @@ test('a failed store retries and the document stays loaded', { skip: !url && SKI
   await pollUntil(async () => storedStateText(await stored(doc)).includes('Stored on retry'), 'the retry stored it', 10_000);
   await pollUntil(() => !collabStateForTest().loadedDocumentIds.includes(doc), 'it unloads after the successful store', 5_000);
   // A try whose first write still failed stores the words without their plain copy: that follows as somebody opens it.
+  if (collabStateForTest().underivedFinals === withoutText) assert.ok((await stored(doc)).content_text.includes('Stored on retry'));
   await open(t, doc, fx!.people.member);
   await pollUntil(async () => (await stored(doc)).content_text.includes('Stored on retry'), 'its text is stored too', 10_000);
 });

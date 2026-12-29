@@ -186,16 +186,17 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
  * is missing, the library takes the whole first row for it. Each goes to the end of its row, so that every cell stays in
  * its column.
  */
-function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>, looks = 10): Transaction | null {
+function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>): Transaction | null {
   const tr = state.tr;
   // A table chosen as a whole begins where the selection does: look inside it.
   const from = state.selection.from + (state.selection instanceof NodeSelection ? 1 : 0);
-  let overEachOther = false;
+  let forLibrary = false;
   state.doc.nodesBetween(kept ? 0 : from, kept ? state.doc.content.size : from, (node, at, parent) => {
     if (parent === state.doc && kept?.has(node)) return false;
     const problems = (node.type.name === 'table' && TableMap.get(node).problems) || [];
-    // Cells that lie over each other are for the library to part: until then some place stays empty, however many are added.
-    if (problems.some((problem) => problem.type === 'collision')) return overEachOther = true;
+    // Cells that lie over each other are for the library to part: until then some place stays empty, however many are
+    // added. So is a table without any cell, which it takes away.
+    if (problems.some(({ type }) => type === 'collision' || type === 'zero_sized')) return forLibrary = true;
     const missing = new Map(problems.flatMap((problem) => (problem.type === 'missing' ? [[problem.row, problem.n]] : [])));
     if (missing.size > 0) node.forEach((row, offset, index) => {
       const cell = missing.has(index) && (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
@@ -203,13 +204,17 @@ function missingCells(state: EditorState, kept?: ReadonlySet<PmNode>, looks = 10
     });
     return true;
   });
-  if (!overEachOther || kept) return tr.docChanged ? tr : null;
-  // After a change the library does so by itself, before a use it is asked. It may take more than one look.
-  const around = state.doc.childAfter(from).node;
-  const parted = fixTables(state, inPlace(state, state, new Set(state.doc.content.content.filter((block) => block !== around))));
-  const rest = parted && looks > 1 ? missingCells(EditorState.create({ doc: parted.doc, selection: parted.selection }), undefined, looks - 1) : null;
-  for (const step of rest?.steps ?? []) parted!.step(step);
-  return parted ?? null;
+  if (!forLibrary || kept) return tr.docChanged ? tr : null;
+  // After a change the library does its part by itself, before a use it is asked, each time after the other tables of this
+  // block were filled. It may take more than one look. The selection waits for the end: a row can't be chosen halfway.
+  const others = new Set(state.doc.content.content.filter((block) => block !== state.doc.childAfter(from).node));
+  for (let look = 0; look < 20; look += 1) {
+    const now = EditorState.create({ doc: tr.doc });
+    const next = missingCells(now, others) ?? fixTables(now, inPlace(now, now, others));
+    if (!next?.docChanged) break;
+    for (const step of next.steps) tr.step(step);
+  }
+  return tr.docChanged ? tr : null;
 }
 export function addMissingCells(view: EditorView): boolean {
   const added = view.editable ? missingCells(view.state) : null;
