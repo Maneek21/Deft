@@ -543,6 +543,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/old-records-retention.js');
       return mod.handleOldRecordsRetention;
     }
+    case 'deleted-app-erase': {
+      const mod = await import('./handlers/deleted-app-erase.js');
+      return mod.handleDeletedAppErase;
+    }
     case 'document-suggestion-expired-notice': {
       const mod = await import('./handlers/document-suggestion-expired-notice.js');
       return mod.handleDocumentSuggestionExpiredNotice;
@@ -958,11 +962,12 @@ function trackBackground<T>(promise: Promise<T>): Promise<T> {
 
 /** Every key reconcileRecurringJobs keeps queued; with all of them present it changes nothing. */
 async function recurringKeys(): Promise<RecurringKeys> {
-  const [reset, expiry, retention, oldRecords] = await Promise.all([
+  const [reset, expiry, retention, oldRecords, deletedApps] = await Promise.all([
     import('./handlers/agent-daily-reset.js'),
     import('./handlers/document-suggestion-expiry.js'),
     import('./handlers/document-history-retention.js'),
     import('./handlers/old-records-retention.js'),
+    import('./handlers/deleted-app-erase.js'),
   ]);
   const now = new Date();
   return {
@@ -975,6 +980,7 @@ async function recurringKeys(): Promise<RecurringKeys> {
       expiry.documentSuggestionExpiryKey(expiry.nextDocumentSuggestionExpiryRun(now)),
       retention.documentHistoryRetentionKey(retention.nextDocumentHistoryRetentionRun(now)),
       oldRecords.oldRecordsRetentionKey(oldRecords.nextOldRecordsRetentionRun(now)),
+      deletedApps.deletedAppEraseKey(deletedApps.nextDeletedAppEraseRun(now)),
     ],
   };
 }
@@ -988,6 +994,8 @@ async function reconcileRecurringJobs(): Promise<void> {
   await import('./handlers/document-history-retention.js').then((mod) => mod.ensureDocumentHistoryRetention());
   // The next day's clean-up of old notices and logs, likewise.
   await import('./handlers/old-records-retention.js').then((mod) => mod.ensureOldRecordsRetention());
+  // The next day's clean-up of deleted apps, likewise.
+  await import('./handlers/deleted-app-erase.js').then((mod) => mod.ensureDeletedAppErase());
   await ensureMissingCronJobs(RECURRING_CRON_JOBS);
 }
 
