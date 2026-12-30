@@ -393,6 +393,7 @@ export function RichComposer({
         placeholder: () => placeholderRef.current,
         disable: ['link', 'codeBlock', 'heading'],
         onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
+        chatCommandsOnly: () => slashOnlyRef.current,
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
         nativeMentionBroadcasts: broadcasts,
         onPersonTagged: (id) => personTaggedRef.current(id),
@@ -1319,6 +1320,13 @@ export function RichComposer({
                 title={shortcutHint('Inline code', 'Mod+E', isMac)}
               >
                 <Code size={16} strokeWidth={1.7} />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isActive('codeBlock')}
+                onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+                title="Code block"
+              >
+                <CodeSquare size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('bulletList')}

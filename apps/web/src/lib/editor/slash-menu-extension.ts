@@ -22,12 +22,37 @@ export type SlashMenuOptions = {
    */
   onChatCommand?: ChatCommandHandler;
   /**
+   * Optional live allowlist getter for chat `group === 'commands'` items
+   * (e.g. `['note']` in thread composers). Undefined keeps every command.
+   */
+  chatCommandsOnly?: () => readonly string[] | undefined;
+  /**
    * Told whether the popup is open with something to pick. The chat composer uses
    * this to know when to *not* swallow Enter in its own `editorProps.handleKeyDown` —
    * so the Suggestion plugin gets a chance to dispatch the selected command.
    */
   onMenuStateChange?: (takesKeys: boolean) => void;
 };
+
+/**
+ * Filter only chat `group === 'commands'` items against an active allowlist.
+ * Formatting/block commands and non-chat or unrestricted callers remain intact.
+ */
+export function isSlashCommandAllowed(
+  command: Pick<SlashCommand, 'id' | 'group'>,
+  surface: EditorSurface,
+  allowedNames: readonly string[] | undefined,
+): boolean {
+  if (surface !== 'chat' || command.group !== 'commands' || allowedNames === undefined) {
+    return true;
+  }
+  if (command.id === 'chat-mute-toggle') {
+    return allowedNames.includes('mute') || allowedNames.includes('unmute');
+  }
+  if (!command.id.startsWith('chat-')) return false;
+  const name = command.id.slice('chat-'.length);
+  return name.length > 0 && allowedNames.includes(name);
+}
 
 /** True when the slash is at the very first character of the document. */
 function isAtStartOfDoc(state: EditorState, slashFrom: number) {
@@ -45,6 +70,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
   addProseMirrorPlugins() {
     const surface = this.options.surface;
     const onChatCommand = this.options.onChatCommand;
+    const getChatCommandsOnly = this.options.chatCommandsOnly;
     const onMenuStateChange = this.options.onMenuStateChange;
 
     return [
@@ -55,7 +81,8 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
         // Allow trigger after start, space, or newline.
         allowedPrefixes: [' ', '\n'],
         items: ({ query, editor: ed }) => {
-          const all = slashRegistry.all();
+          const allowedNames = getChatCommandsOnly?.();
+          const all = slashRegistry.all().filter((cmd) => isSlashCommandAllowed(cmd, surface, allowedNames));
           // The Suggestion plugin doesn't pass `range` into `items`, so derive
           // start-of-message from the current selection — the slash is one
           // char back from selection.from while the user is typing the query.
@@ -65,6 +92,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
           return filterCommands(all, query, surface, { isStartOfMessage: isStart });
         },
         command: ({ editor, range, props }) => {
+          if (!isSlashCommandAllowed(props, surface, getChatCommandsOnly?.())) return;
           const ctx: SlashCommandContext = {
             editor,
             range,

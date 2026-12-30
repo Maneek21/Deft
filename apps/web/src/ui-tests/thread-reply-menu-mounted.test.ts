@@ -23,10 +23,14 @@ before(async () => {
   const result = await build({
     stdin: { contents: `import './test/mounted/defty-chat-harness';
 import { createRoot } from 'react-dom/client';
+import { Editor } from '@tiptap/core';
+import { StarterKitWithOwnClasses } from '@deft/doc-schema/own-classes';
+import { handleEditBoxKeyDown } from './src/components/message-edit-box';
 import { Toasts } from './src/components/toast';
 import { SavedMessages } from './src/components/saved-messages';
 import { unsavedNow } from './src/lib/unsaved-changes';
 window.__unsaved = unsavedNow;
+window.__editBoxUnit = { Editor, StarterKitWithOwnClasses, handleEditBoxKeyDown };
 const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
 const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
@@ -1196,4 +1200,233 @@ test('after a lost connection the saved messages are read once, for the room, th
     await page.getByRole('dialog', { name: 'Saved messages' }).getByText('I will write').waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
+
+test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229) and code-block Enter/Shift+Enter/Ctrl/Cmd+Enter', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const result = await page.evaluate(() => {
+      const { Editor, StarterKitWithOwnClasses, handleEditBoxKeyDown } = (window as any).__editBoxUnit;
+      const makeEvent = (overrides: Record<string, unknown>) => {
+        let prevented = false;
+        let stopped = false;
+        return {
+          key: 'Enter',
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          isComposing: false,
+          keyCode: 13,
+          preventDefault: () => { prevented = true; },
+          stopPropagation: () => { stopped = true; },
+          ...overrides,
+          get prevented() { return prevented; },
+          get stopped() { return stopped; },
+        };
+      };
+
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const proseEditor = new Editor({
+        element: host,
+        content: '<p>hello</p>',
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false })],
+      });
+      proseEditor.commands.focus('end');
+      let saves = 0;
+      let cancels = 0;
+      const actions = { onSave: () => { saves += 1; }, onCancel: () => { cancels += 1; } };
+
+      const composingTrue = makeEvent({ key: 'Enter', isComposing: true, keyCode: 13 });
+      const composing229 = makeEvent({ key: 'Enter', isComposing: false, keyCode: 229 });
+      const esc229 = makeEvent({ key: 'Escape', isComposing: false, keyCode: 229 });
+      const shiftEnter = makeEvent({ key: 'Enter', shiftKey: true });
+      const plainEnter = makeEvent({ key: 'Enter' });
+      const plainEsc = makeEvent({ key: 'Escape', keyCode: 27 });
+
+      const prose = {
+        composingTrueRet: handleEditBoxKeyDown(proseEditor.view, composingTrue, actions),
+        composingTruePrevented: composingTrue.prevented,
+        composing229Ret: handleEditBoxKeyDown(proseEditor.view, composing229, actions),
+        composing229Prevented: composing229.prevented,
+        esc229Ret: handleEditBoxKeyDown(proseEditor.view, esc229, actions),
+        esc229Stopped: esc229.stopped,
+        shiftEnterRet: handleEditBoxKeyDown(proseEditor.view, shiftEnter, actions),
+        savesBeforePlainEnter: saves,
+        cancelsBeforePlainEsc: cancels,
+        plainEnterRet: handleEditBoxKeyDown(proseEditor.view, plainEnter, actions),
+        plainEnterPrevented: plainEnter.prevented,
+        savesAfterPlainEnter: saves,
+        plainEscRet: handleEditBoxKeyDown(proseEditor.view, plainEsc, actions),
+        plainEscStopped: plainEsc.stopped,
+        cancelsAfterPlainEsc: cancels,
+      };
+      proseEditor.destroy();
+
+      const codeEditor = new Editor({
+        element: host,
+        content: '<pre><code>let a = 1;</code></pre>',
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false })],
+      });
+      const codeEndPos = 1 + (codeEditor.state.doc.firstChild?.content.size ?? 0);
+      codeEditor.commands.focus(codeEndPos);
+      let codeSaves = 0;
+      const codeActions = { onSave: () => { codeSaves += 1; }, onCancel: () => {} };
+
+      const code229 = makeEvent({ key: 'Enter', keyCode: 229 });
+      handleEditBoxKeyDown(codeEditor.view, code229, codeActions);
+      const after229 = codeEditor.state.doc.firstChild?.textContent ?? '';
+
+      const codeEnter = makeEvent({ key: 'Enter' });
+      const codeEnterRet = handleEditBoxKeyDown(codeEditor.view, codeEnter, codeActions);
+      const codeShiftEnter = makeEvent({ key: 'Enter', shiftKey: true });
+      const codeShiftRet = handleEditBoxKeyDown(codeEditor.view, codeShiftEnter, codeActions);
+      const afterNewlines = codeEditor.state.doc.firstChild?.textContent ?? '';
+      const savesAfterNewlines = codeSaves;
+
+      const codeCtrlEnter = makeEvent({ key: 'Enter', ctrlKey: true });
+      const ctrlRet = handleEditBoxKeyDown(codeEditor.view, codeCtrlEnter, codeActions);
+      const codeMetaEnter = makeEvent({ key: 'Enter', metaKey: true });
+      const metaRet = handleEditBoxKeyDown(codeEditor.view, codeMetaEnter, codeActions);
+
+      codeEditor.destroy();
+      host.remove();
+      return {
+        prose,
+        code: {
+          after229,
+          codeEnterRet,
+          codeEnterPrevented: codeEnter.prevented,
+          codeShiftRet,
+          codeShiftPrevented: codeShiftEnter.prevented,
+          afterNewlines,
+          savesAfterNewlines,
+          ctrlRet,
+          metaRet,
+          codeSaves,
+        },
+      };
+    });
+
+    assert.deepEqual(result.prose, {
+      composingTrueRet: true,
+      composingTruePrevented: false,
+      composing229Ret: true,
+      composing229Prevented: false,
+      esc229Ret: false,
+      esc229Stopped: true,
+      shiftEnterRet: false,
+      savesBeforePlainEnter: 0,
+      cancelsBeforePlainEsc: 0,
+      plainEnterRet: true,
+      plainEnterPrevented: true,
+      savesAfterPlainEnter: 1,
+      plainEscRet: true,
+      plainEscStopped: true,
+      cancelsAfterPlainEsc: 1,
+    });
+    assert.deepEqual(result.code, {
+      after229: 'let a = 1;',
+      codeEnterRet: true,
+      codeEnterPrevented: true,
+      codeShiftRet: true,
+      codeShiftPrevented: true,
+      afterNewlines: 'let a = 1;\n\n',
+      savesAfterNewlines: 0,
+      ctrlRet: true,
+      metaRet: true,
+      codeSaves: 2,
+    });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode 229 Escape stays open, Shift+Enter keeps break, and hint names shortcuts', async () => {
+  const { page, errors, close } = await open({ onDocument: true });
+  try {
+    await openMenu(page, 'r1');
+    await pick(page, 'Edit');
+    const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
+    await box.waitFor();
+    const hint = await reply(page, 'r1').getByText('Escape to cancel').innerText();
+    assert.match(hint, /Shift\+Enter/);
+    assert.match(hint, /Ctrl\/Cmd\+Enter in code/);
+
+    // Neither isComposing Enter nor Safari keyCode 229 Enter saves the edit.
+    await box.evaluate((el: HTMLElement) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(80);
+    assert.equal(await box.count(), 1, 'edit box stays open on composition Enter/Escape');
+    assert.equal(await reply(page, 'r2').count(), 1, 'thread stays open on keyCode 229 Escape');
+    assert.deepEqual(await calls(page, 'PATCH'), []);
+
+    // Shift+Enter keeps a prose break; plain Enter saves.
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('next line');
+    assert.deepEqual(await calls(page, 'PATCH'), []);
+    await page.keyboard.press('Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.deepEqual(await calls(page, 'PATCH'), ['/api/messages/r1']);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /<br\s*\/?>next line<\/p>$/);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+Enter, Meta+Enter, and Save button save and return focus', async () => {
+  const { page, errors, close } = await open();
+  try {
+    // Replace r1 with a code-block reply via live edit before editing.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><code>const a = 1;</code></pre>',
+      edited_at: '2026-10-22T10:04:00.000Z',
+    });
+    await reply(page, 'r1').locator('pre').getByText('const a = 1;').waitFor();
+
+    const startCodeEdit = async () => {
+      await openMenu(page, 'r1');
+      await pick(page, 'Edit');
+      const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
+      await box.waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await box.locator('code').click();
+      await page.keyboard.press('End');
+      return box;
+    };
+
+    // Enter and Shift+Enter add newlines inside code; Ctrl+Enter saves and returns focus to menu button.
+    let box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('const b = 2;');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('const c = 3;');
+    assert.deepEqual(await calls(page, 'PATCH'), [], 'Enter and Shift+Enter in code do not save');
+    assert.equal((await box.locator('pre').innerText()).trim(), 'const a = 1;\nconst b = 2;\nconst c = 3;');
+    await page.keyboard.press('Control+Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.deepEqual(await calls(page, 'PATCH'), ['/api/messages/r1']);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /const a = 1;\nconst b = 2;\nconst c = 3;/);
+    await page.waitForFunction(() => document.activeElement?.matches('[data-thread-reply="r1"] [data-reply-more]'));
+
+    // Meta+Enter saves from code.
+    box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('// meta');
+    await page.keyboard.press('Meta+Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.equal((await calls(page, 'PATCH')).length, 2);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /\/\/ meta/);
+
+    // Clicking the Save button (✓) saves from code.
+    box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('// click');
+    await reply(page, 'r1').getByRole('button', { name: 'Save message' }).click();
+    await box.waitFor({ state: 'detached' });
+    assert.equal((await calls(page, 'PATCH')).length, 3);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /\/\/ click/);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
 });
