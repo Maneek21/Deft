@@ -200,6 +200,7 @@ before(async () => {
 
         window.mountReadOnly = ({ content, tallParagraphs = false }) => {
           window.editor = null;
+          window.readOnlyEditor = null;
           root.render(<Harness key={Math.random()} initial={{ mode: 'read-only', content, tallParagraphs }} />);
         };
 
@@ -304,6 +305,21 @@ before(async () => {
           contents: args.path === 'next/link'
             ? "import { createElement } from 'react'; export default function Link({ children, prefetch, ...rest }) { return createElement('a', rest, children); }"
             : 'export default function dynamic() { return () => null; }',
+          loader: 'js',
+          resolveDir: web,
+        }));
+        b.onResolve({ filter: /(?:^@\/lib\/|[/\\]lib[/\\])document-read-only-fill(?:\.ts)?$/ }, (args: any) => {
+          const realPath = path.join(web, 'src/lib/document-read-only-fill.ts');
+          return { path: realPath, namespace: args.namespace === 'ro-capture' ? 'file' : 'ro-capture' };
+        });
+        b.onLoad({ filter: /.*/, namespace: 'ro-capture' }, () => ({
+          contents: `
+            import { fillReadOnlyLater as realFillReadOnlyLater } from ${JSON.stringify(path.join(web, 'src/lib/document-read-only-fill.ts'))};
+            export function fillReadOnlyLater(editor, ...rest) {
+              window.readOnlyEditor = editor;
+              return realFillReadOnlyLater(editor, ...rest);
+            }
+          `,
           loader: 'js',
           resolveDir: web,
         }));
@@ -977,9 +993,9 @@ test('stored read-only and paused readers update TOC on local toggle fold/reopen
     ],
   };
 
-  for (const mode of ['read-only', 'paused'] as const) {
+  for (const mode of ['stored', 'paused'] as const) {
     const { page, errors, outgoingRequests } = await openPage(t);
-    if (mode === 'read-only') {
+    if (mode === 'stored') {
       await evalBounded(page, (content: unknown) => (window as any).mountReadOnly({ content }), toggleDoc);
     } else {
       await evalBounded(page, (initialDoc: unknown) => (window as any).mountLive({ initialDoc, editable: false }), toggleDoc);
@@ -989,98 +1005,144 @@ test('stored read-only and paused readers update TOC on local toggle fold/reopen
     const openBtn = page.locator('.deft-toggle > button').nth(0);
     const closedBtn = page.locator('.deft-toggle > button').nth(1);
     await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), undefined, `${mode}: initial open toggle heading`);
+    await withTimeout(
+      page.waitForFunction((isStored: boolean) => Boolean(isStored ? (window as any).readOnlyEditor : (window as any).editor), mode === 'stored'),
+      BOUND_MS,
+      `${mode}: editor captured`,
+    );
     assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
 
-    // Fold persisted-open toggle locally -> heading hides from TOC.
-    await click(openBtn, `${mode}: fold persisted-open toggle`);
-    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: open toggle hidden`);
-    assert.deepEqual(await allTexts(nav.locator('button')), ['Top']);
-
-    // Reopen persisted-open toggle locally -> heading reappears in TOC.
-    await click(openBtn, `${mode}: reopen persisted-open toggle`);
-    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), undefined, `${mode}: open toggle restored`);
-    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
-
-    // Open persisted-closed toggle locally -> heading appears in TOC.
-    await click(closedBtn, `${mode}: open persisted-closed toggle`);
-    await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), undefined, `${mode}: closed toggle opened`);
-    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle', 'Inside closed toggle']);
-
-    // Keyboard jumps (Enter and Space) to a heading inside a locally reopened toggle preserve disclosure state across focus & blur.
-    const readClosedToggle = () => evalBounded(page, () => {
-      const toggle = document.querySelectorAll<HTMLElement>('.deft-toggle')[1]!;
-      const btn = toggle.querySelector<HTMLButtonElement>(':scope > button')!;
-      const content = toggle.querySelector<HTMLElement>('.deft-toggle-content, [data-type="detailsContent"]')!;
-      const heading = document.querySelector<HTMLElement>('[data-id="h-closed"]')!;
-      return {
-        openClass: toggle.classList.contains('deft-toggle-open'),
-        contentHidden: content.hidden || content.hasAttribute('hidden'),
-        ariaExpanded: btn.getAttribute('aria-expanded'),
-        activeId: document.activeElement?.getAttribute('data-id') ?? null,
-        headingTabIndex: heading.getAttribute('tabindex'),
+    const beforeStoredDocJson = await evalBounded<string>(page, (isStored: boolean) => {
+      const w = window as any;
+      const ed = isStored ? w.readOnlyEditor : w.editor;
+      if (!ed) throw new Error('missing editor instance');
+      w.docChangedCount = 0;
+      const onTx = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+        if (transaction.docChanged) w.docChangedCount += 1;
       };
-    });
-    for (const key of ['Enter', 'Space'] as const) {
-      await focusEl(nav.getByRole('button', { name: 'Inside closed toggle' }), `${mode}: focus reopened heading row (${key})`);
-      await pressKey(page, key);
-      await nextFrames(page);
-      const focused = await readClosedToggle();
-      assert.equal(focused.openClass, true, `${mode} (${key}): toggle keeps .deft-toggle-open`);
-      assert.equal(focused.contentHidden, false, `${mode} (${key}): toggle content stays unhidden`);
-      assert.equal(focused.ariaExpanded, 'true', `${mode} (${key}): toggle keeps aria-expanded="true"`);
-      assert.equal(focused.activeId, 'h-closed', `${mode} (${key}): focus lands on reopened heading across 2 frames`);
-      assert.equal(focused.headingTabIndex, '-1', `${mode} (${key}): heading carries temporary tabindex="-1"`);
-
-      await focusEl(nav.getByRole('button', { name: 'Top' }), `${mode}: blur reopened heading (${key})`);
-      await nextFrames(page);
-      const blurred = await readClosedToggle();
-      assert.equal(blurred.headingTabIndex, null, `${mode} (${key}): blur removes temporary tabindex="-1"`);
-      assert.equal(blurred.openClass, true, `${mode} (${key}): toggle stays open after blur`);
-      assert.equal(blurred.contentHidden, false, `${mode} (${key}): content stays unhidden after blur`);
-      assert.equal(blurred.ariaExpanded, 'true', `${mode} (${key}): aria-expanded stays "true" after blur`);
-    }
-    if (mode === 'paused') {
-      assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'reopened toggle keyboard jumps send zero Yjs writes');
-      assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'reopened toggle keyboard jumps add zero undo entries');
-      assert.equal(
-        await evalBounded(page, () => (window as any).readYDocJson().content.find((n: any) => n.attrs?.id === 't-closed')?.attrs?.open),
-        false,
-        'persisted closed toggle attr remains false in Yjs doc',
-      );
-    }
-
-    // Fold persisted-closed toggle back -> heading hides again.
-    await click(closedBtn, `${mode}: re-fold persisted-closed toggle`);
-    await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), { state: 'detached' }, `${mode}: closed toggle re-hidden`);
-    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
-
-    // Stale click on a newly folded toggle heading refreshes list without scrolling, focusing, or leaking tabindex.
-    const staleHidden = await evalBounded(page, () => {
-      (window as any).scrollCalls = [];
-      const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button'))
-        .find((el) => el.textContent === 'Inside open toggle')!;
-      document.querySelectorAll<HTMLButtonElement>('.deft-toggle > button')[0]!.click();
-      const wasConnected = btn.isConnected;
-      btn.click();
-      const heading = document.querySelector<HTMLElement>('[data-id="h-open"]');
-      return {
-        wasConnected,
-        activeId: document.activeElement?.getAttribute('data-id') ?? null,
-        headingTabIndex: heading?.getAttribute('tabindex') ?? null,
+      ed.on('transaction', onTx);
+      w.detachDocChangeWatch = () => {
+        ed.off('transaction', onTx);
+        w.detachDocChangeWatch = null;
       };
-    });
-    assert.equal(staleHidden.wasConnected, true);
-    assert.notEqual(staleHidden.activeId, 'h-open');
-    assert.equal(staleHidden.headingTabIndex, null);
-    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: stale hidden refreshed`);
-    assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, `${mode}: stale hidden click did not scroll`);
-    assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-open"]')?.getAttribute('tabindex') ?? null), null);
-    if (mode === 'paused') {
-      assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'paused local toggles send zero Yjs writes');
-      assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'paused local toggles add zero undo entries');
+      return JSON.stringify(ed.getJSON());
+    }, mode === 'stored');
+    assert.equal(
+      JSON.parse(beforeStoredDocJson).content.find((n: any) => n.attrs?.id === 't-closed')?.attrs?.open,
+      false,
+      `${mode}: initial snapshot captures persisted-closed toggle`,
+    );
+
+    try {
+      // Fold persisted-open toggle locally -> heading hides from TOC.
+      await click(openBtn, `${mode}: fold persisted-open toggle`);
+      await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: open toggle hidden`);
+      assert.deepEqual(await allTexts(nav.locator('button')), ['Top']);
+
+      // Reopen persisted-open toggle locally -> heading reappears in TOC.
+      await click(openBtn, `${mode}: reopen persisted-open toggle`);
+      await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), undefined, `${mode}: open toggle restored`);
+      assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
+
+      // Open persisted-closed toggle locally -> heading appears in TOC.
+      await click(closedBtn, `${mode}: open persisted-closed toggle`);
+      await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), undefined, `${mode}: closed toggle opened`);
+      assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle', 'Inside closed toggle']);
+
+      // Keyboard jumps (Enter and Space) to a heading inside a locally reopened toggle preserve disclosure state across focus & blur.
+      const readClosedToggle = () => evalBounded(page, () => {
+        const toggle = document.querySelectorAll<HTMLElement>('.deft-toggle')[1]!;
+        const btn = toggle.querySelector<HTMLButtonElement>(':scope > button')!;
+        const content = toggle.querySelector<HTMLElement>('.deft-toggle-content, [data-type="detailsContent"]')!;
+        const heading = document.querySelector<HTMLElement>('[data-id="h-closed"]')!;
+        return {
+          openClass: toggle.classList.contains('deft-toggle-open'),
+          contentHidden: content.hidden || content.hasAttribute('hidden'),
+          ariaExpanded: btn.getAttribute('aria-expanded'),
+          activeId: document.activeElement?.getAttribute('data-id') ?? null,
+          headingTabIndex: heading.getAttribute('tabindex'),
+        };
+      });
+      for (const key of ['Enter', 'Space'] as const) {
+        await focusEl(nav.getByRole('button', { name: 'Inside closed toggle' }), `${mode}: focus reopened heading row (${key})`);
+        await pressKey(page, key);
+        await nextFrames(page);
+        const focused = await readClosedToggle();
+        assert.equal(focused.openClass, true, `${mode} (${key}): toggle keeps .deft-toggle-open`);
+        assert.equal(focused.contentHidden, false, `${mode} (${key}): toggle content stays unhidden`);
+        assert.equal(focused.ariaExpanded, 'true', `${mode} (${key}): toggle keeps aria-expanded="true"`);
+        assert.equal(focused.activeId, 'h-closed', `${mode} (${key}): focus lands on reopened heading across 2 frames`);
+        assert.equal(focused.headingTabIndex, '-1', `${mode} (${key}): heading carries temporary tabindex="-1"`);
+
+        await focusEl(nav.getByRole('button', { name: 'Top' }), `${mode}: blur reopened heading (${key})`);
+        await nextFrames(page);
+        const blurred = await readClosedToggle();
+        assert.equal(blurred.headingTabIndex, null, `${mode} (${key}): blur removes temporary tabindex="-1"`);
+        assert.equal(blurred.openClass, true, `${mode} (${key}): toggle stays open after blur`);
+        assert.equal(blurred.contentHidden, false, `${mode} (${key}): content stays unhidden after blur`);
+        assert.equal(blurred.ariaExpanded, 'true', `${mode} (${key}): aria-expanded stays "true" after blur`);
+      }
+
+      // Fold persisted-closed toggle back -> heading hides again.
+      await click(closedBtn, `${mode}: re-fold persisted-closed toggle`);
+      await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), { state: 'detached' }, `${mode}: closed toggle re-hidden`);
+      assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
+
+      const afterJumps = await evalBounded<{ docChangedCount: number; docJson: string }>(page, (isStored: boolean) => {
+        const w = window as any;
+        const ed = isStored ? w.readOnlyEditor : w.editor;
+        return { docChangedCount: w.docChangedCount, docJson: JSON.stringify(ed.getJSON()) };
+      }, mode === 'stored');
+      assert.equal(afterJumps.docChangedCount, 0, `${mode}: zero docChanged transactions across reopen, Enter/Space jumps, blur, and re-fold`);
+      assert.equal(afterJumps.docJson, beforeStoredDocJson, `${mode}: editor JSON unchanged across reopen, Enter/Space jumps, blur, and re-fold`);
+      if (mode === 'paused') {
+        assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'reopened toggle keyboard jumps send zero Yjs writes');
+        assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'reopened toggle keyboard jumps add zero undo entries');
+        assert.equal(
+          await evalBounded(page, () => (window as any).readYDocJson().content.find((n: any) => n.attrs?.id === 't-closed')?.attrs?.open),
+          false,
+          'persisted closed toggle attr remains false in Yjs doc',
+        );
+      }
+
+      // Stale click on a newly folded toggle heading refreshes list without scrolling, focusing, or leaking tabindex.
+      const staleHidden = await evalBounded(page, () => {
+        (window as any).scrollCalls = [];
+        const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button'))
+          .find((el) => el.textContent === 'Inside open toggle')!;
+        document.querySelectorAll<HTMLButtonElement>('.deft-toggle > button')[0]!.click();
+        const wasConnected = btn.isConnected;
+        btn.click();
+        const heading = document.querySelector<HTMLElement>('[data-id="h-open"]');
+        return {
+          wasConnected,
+          activeId: document.activeElement?.getAttribute('data-id') ?? null,
+          headingTabIndex: heading?.getAttribute('tabindex') ?? null,
+        };
+      });
+      assert.equal(staleHidden.wasConnected, true);
+      assert.notEqual(staleHidden.activeId, 'h-open');
+      assert.equal(staleHidden.headingTabIndex, null);
+      await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: stale hidden refreshed`);
+      assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, `${mode}: stale hidden click did not scroll`);
+      assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-open"]')?.getAttribute('tabindex') ?? null), null);
+
+      const finalDoc = await evalBounded<{ docChangedCount: number; docJson: string }>(page, (isStored: boolean) => {
+        const w = window as any;
+        const ed = isStored ? w.readOnlyEditor : w.editor;
+        return { docChangedCount: w.docChangedCount, docJson: JSON.stringify(ed.getJSON()) };
+      }, mode === 'stored');
+      assert.equal(finalDoc.docChangedCount, 0, `${mode}: zero docChanged transactions through end of toggle test`);
+      assert.equal(finalDoc.docJson, beforeStoredDocJson, `${mode}: editor JSON unchanged through end of toggle test`);
+      if (mode === 'paused') {
+        assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'paused local toggles send zero Yjs writes');
+        assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'paused local toggles add zero undo entries');
+      }
+      assert.deepEqual(outgoingRequests, []);
+      assert.deepEqual(errors, []);
+    } finally {
+      await evalBounded(page, () => { (window as any).detachDocChangeWatch?.(); }).catch(() => {});
     }
-    assert.deepEqual(outgoingRequests, []);
-    assert.deepEqual(errors, []);
   }
 });
 
