@@ -751,7 +751,7 @@ admin turns that on. See [Writing for connected apps](writing-for-connected-apps
 | `DEFT_SUPPORT_EMAIL` | No | An address people in your workspace can write to for help. When set, the user menu shows "Get help" with it; when unset, there is no help item. Nothing is sent anywhere | none |
 | `METRICS_SCRAPE_TOKEN` | No | Bearer token for `/api/metrics` and `/health/queue`; unset disables detailed telemetry | none |
 | `DEFT_PAUSED_START` | No | Exactly `true` starts Deft read-only, for example to look at a restored copy before releasing it; see "Health checks and a paused start" below. Any value other than exactly `true` or `false` stops startup | unset (normal start) |
-| `DEFT_PAUSED_REASON` | No | Why a paused install is paused, shown to signed-in people: `restore_review`, `billing` or `emergency_stop` (the hosted service's emergency stop). Any other value stops startup. It changes nothing that is refused | `restore_review` |
+| `DEFT_PAUSED_REASON` | No | Why a paused install is paused, shown to signed-in people: `restore_review`, `billing` or `emergency_stop` (outgoing activity is stopped while a problem is looked into). Any other value stops startup. It changes nothing that is refused | `restore_review` |
 | `DEFT_HOSTED` and the hosted-only settings | Leave unset | For the hosted Deft service only. Unset `DEFT_HOSTED` means self-hosted; when set it must be exactly `true` or `false`, or startup stops. `DEFT_SETUP_TOKEN_SHA256`, `DEFT_SETUP_TOKEN_EXPIRES_AT`, `DEFT_CELL_ID`, `DEFT_SEAT_PUBLIC_KEYS`, `DEFT_SEAT_STATEMENT_URL`, `DEFT_SEAT_FETCH_TOKEN`, `DEFT_HOSTED_SEATS_URL` and the per-workspace limits (`DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE`, `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR`, `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES`, `DEFT_HOSTED_LIMIT_REMINDERS`, `DEFT_HOSTED_LIMIT_STORAGE_PERCENT`, `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB`) stop startup when they are defined, even empty, without `DEFT_HOSTED=true`: remove them from a self-hosted environment | unset |
 | `DEFT_TEST_FAILURE_SWITCHES` | Leave unset | For test installs only: it lets a tester make an approved assistant action fail, or an assistant reply hang, so failure handling can be checked. Never set it on an install people use. Only the process environment can set it (no screen or API can). Self-hosted, the value must be exactly `on`; any other value stops startup. With it on, startup logs a warning and only actions or messages that carry a test marker are affected: for a posted-message action (`post_message`), `deft-test-fail-final` or `deft-test-fail-retryable` in its proposed parameters makes its approval fail without running (the retryable one stays pending and runs normally on the next approval); other action kinds can behave differently, for example a wiki page proposal may still run, and `deft-test-hang-reply` in a message makes the assistant's reply wait until the worker job timeout (120 seconds by default). Remove the variable from any environment file you copy to another install | unset |
 
@@ -876,7 +876,8 @@ and switch in **Settings → Links outside**. What differs:
   install reports `"paused": true` on both endpoints: `/health` returns 200, and
   `/health/ready` returns 200 once its normal readiness checks pass, so that an
   operator can reach it. A load balancer must read that field and must not treat a
-  paused install as serving.
+  paused install as serving, except when you paused it so that people can read (see
+  "Going back to 171").
 
 `DEFT_PAUSED_START=true` starts Deft so an operator can look at it, without letting it
 work. The setting is read once, when the API process starts. While paused:
@@ -1476,10 +1477,24 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
   of this release; it also reads older backups.
 
 **Going back to 171.** On 171 everybody reads by the rules of 171 again, also
-what was written since the update. If guests use your workspace, don't go back:
-start the new version with `DEFT_PAUSED_START=true`, so that people can read
-and nothing changes, and update to the next release when it is out. The steps
-below are for workspaces without guests.
+what was written since the update. If guests use your workspace, don't go back.
+Start the new version read-only instead, and update to the next release when it
+is out. Put these two lines in `.env` and start Deft again:
+
+```bash
+DEFT_PAUSED_START=true
+DEFT_PAUSED_REASON=emergency_stop
+```
+
+People can then sign in, read chats, tasks, documents, sheets and Knowledge, and
+open and download files. Until you start normally again, these don't work:
+Notifications, the lists in apps (they look empty, but nothing is lost), the
+list of people (direct chats show "Unknown"), links for people without an
+account, calendar feeds, live updates, and everything agents and Defty do. To
+start normally again, take the two lines out and start Deft again, then ask
+everybody to reload the page.
+
+The steps below are for workspaces without guests.
 
 Going back was tried with a small workspace, back and forward again: nothing
 saved was lost. But 171.6 drops some of the work 172 leaves waiting, so take
