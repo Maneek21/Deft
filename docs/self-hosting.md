@@ -1475,9 +1475,15 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 - Backups now hold `uploads.tar`, not compressed. Restore them with the script
   of this release; it also reads older backups.
 
-**Going back to 171.** Tried with a small workspace, back and forward again:
-nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
-take these steps first, on 172. They are the same from 173 or newer, and back to
+**Going back to 171.** On 171 everybody reads by the rules of 171 again, also
+what was written since the update. If guests use your workspace, don't go back:
+start the new version with `DEFT_PAUSED_START=true`, so that people can read
+and nothing changes, and update to the next release when it is out. The steps
+below are for workspaces without guests.
+
+Going back was tried with a small workspace, back and forward again: nothing
+saved was lost. But 171.6 drops some of the work 172 leaves waiting, so take
+these steps first, on 172. They are the same from 173 or newer, and back to
 any 171:
 
 1. Turn **Personal agents** off and pause the ones that are connected. Don't
