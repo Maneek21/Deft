@@ -494,23 +494,28 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     // Idle detection: 5 minutes of no mouse/keyboard → idle
     let idleTimer: ReturnType<typeof setTimeout>;
     let isIdle = false;
+    let lastResetAt = 0;
 
-    const resetIdleTimer = () => {
+    const resetIdleTimer = (force = false) => {
       if (isIdle) {
         isIdle = false;
         socket.emit('presence:active');
+      } else if (!force && Date.now() - lastResetAt < 1000) {
+        return;
       }
+      lastResetAt = Date.now();
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         isIdle = true;
         socket.emit('presence:idle');
       }, 5 * 60 * 1000);
     };
+    const onActivity = () => resetIdleTimer(false);
 
-    window.addEventListener('mousemove', resetIdleTimer);
-    window.addEventListener('keydown', resetIdleTimer);
-    window.addEventListener('click', resetIdleTimer);
-    resetIdleTimer();
+    window.addEventListener('mousemove', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity);
+    window.addEventListener('click', onActivity);
+    resetIdleTimer(true);
 
     return () => {
       socket.off('presence:init', handlePresenceInit);
@@ -521,9 +526,9 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       socket.off('user:status_changed', handleStatusChanged);
       socket.off('workspace:updated', updateOrg);
       clearTimeout(idleTimer);
-      window.removeEventListener('mousemove', resetIdleTimer);
-      window.removeEventListener('keydown', resetIdleTimer);
-      window.removeEventListener('click', resetIdleTimer);
+      window.removeEventListener('mousemove', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('click', onActivity);
     };
   }, [user?.id, confirmStatus, showMemberStatus, liveUnread, roomOnScreen, shownReceipts]);
 

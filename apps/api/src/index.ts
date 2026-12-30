@@ -10,6 +10,7 @@ import { cors } from 'hono/cors';
 import { requestLogger } from './lib/request-logger.js';
 import { contentFreeErrorHandler } from './lib/content-free-error-handler.js';
 import { secureHeaders } from 'hono/secure-headers';
+import { compress } from 'hono/compress';
 import { sql } from 'drizzle-orm';
 import { db } from './lib/db.js';
 import {
@@ -240,6 +241,24 @@ const securityHeaders = secureHeaders({
 // Also applied to responses the request gate produces before routing.
 const edgeMiddleware = [requestLogger, corsPolicy, securityHeaders];
 for (const middleware of edgeMiddleware) app.use('*', middleware);
+const gzipCompress = compress();
+const COMPRESS_SKIP_PREFIXES = [
+  '/api/mcp/v1',
+  '/api/agent-channel/v1',
+  '/api/agent/stream',
+  '/api/app-runtime',
+];
+app.use('*', async (c, next) => {
+  const accept = c.req.header('accept') ?? '';
+  const path = c.req.path;
+  if (
+    accept.includes('text/event-stream')
+    || COMPRESS_SKIP_PREFIXES.some((prefix) => path.startsWith(prefix))
+  ) {
+    return next();
+  }
+  return gzipCompress(c, next);
+});
 // Hosted cells: any other 5xx answer becomes a scrubbed error event (lib/telemetry).
 app.use('*', telemetryResponseCapture);
 
@@ -545,16 +564,15 @@ app.get('/health/ready', async (c) => {
   try {
     const result = await db.execute(sql`
       SELECT
-        COUNT(*) FILTER (
-          WHERE table_name = 'agent_channel_events'
-            AND column_name IN ('claim_token', 'claim_owner', 'lease_expires_at')
-        )::int AS channel_column_count,
-        EXISTS (
-          SELECT 1 FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'wiki_memory_syncs'
-        ) AS has_memory_sync
-      FROM information_schema.columns
-      WHERE table_schema = 'public'
+        (
+          SELECT COUNT(*)::int
+          FROM pg_attribute
+          WHERE attrelid = to_regclass('public.agent_channel_events')
+            AND attnum > 0
+            AND NOT attisdropped
+            AND attname IN ('claim_token', 'claim_owner', 'lease_expires_at')
+        ) AS channel_column_count,
+        (to_regclass('public.wiki_memory_syncs') IS NOT NULL) AS has_memory_sync
     `);
     const rows = Array.isArray(result) ? result : ('rows' in result ? result.rows : []);
     const row = rows[0] as { channel_column_count?: number; has_memory_sync?: boolean } | undefined;

@@ -6,6 +6,40 @@ import type { Context } from 'hono';
 
 type ProxyLookup = (hostname: string) => Promise<readonly { address: string }[]>;
 
+const PROXY_DNS_CACHE_TTL_MS = 30_000;
+const PROXY_DNS_CACHE_MAX_ENTRIES = 500;
+const proxyDnsCache = new Map<string, { addresses: readonly { address: string }[]; expiresAt: number }>();
+
+async function defaultProxyLookup(hostname: string): Promise<readonly { address: string }[]> {
+  const now = Date.now();
+  const cached = proxyDnsCache.get(hostname);
+  if (cached && cached.expiresAt > now) {
+    proxyDnsCache.delete(hostname);
+    proxyDnsCache.set(hostname, cached);
+    return cached.addresses;
+  }
+  const resolved = await lookup(hostname, { all: true });
+  if (resolved.length > 0) {
+    proxyDnsCache.delete(hostname);
+    proxyDnsCache.set(hostname, { addresses: resolved, expiresAt: now + PROXY_DNS_CACHE_TTL_MS });
+    if (proxyDnsCache.size > PROXY_DNS_CACHE_MAX_ENTRIES) {
+      for (const [key, entry] of proxyDnsCache) {
+        if (entry.expiresAt <= now) proxyDnsCache.delete(key);
+      }
+      while (proxyDnsCache.size > PROXY_DNS_CACHE_MAX_ENTRIES) {
+        const oldest = proxyDnsCache.keys().next().value;
+        if (oldest === undefined) break;
+        proxyDnsCache.delete(oldest);
+      }
+    }
+  }
+  return resolved;
+}
+
+export function clearInviteProxyDnsCacheForTest(): void {
+  proxyDnsCache.clear();
+}
+
 function canonicalIp(value: string): string | null {
   const address = normalizeMappedIPv4(value);
   const family = isIP(address);
@@ -16,7 +50,7 @@ function canonicalIp(value: string): string | null {
 /** Shared client-address policy. No private/loopback range is implicitly trusted. */
 export function createInviteClientKey(
   configured = process.env.DEFT_INVITE_TRUSTED_PROXIES ?? '',
-  resolveProxy: ProxyLookup = hostname => lookup(hostname, { all: true }),
+  resolveProxy: ProxyLookup = defaultProxyLookup,
 ): (c: Context) => Promise<string> {
   const proxies = configured.split(',').map(value => value.trim()).filter(Boolean);
   return async c => {
