@@ -116,7 +116,7 @@ function action(content: Partial<Record<(typeof COLUMNS)[number], unknown>>, res
     // Most come from a room that many read, so that the target decides.
     conversation_id: chance(0.6) ? id(chance(0.75) ? 'launch' : pick(['plan', 'old', 'dm', 'ops', 'room-other'])) : null,
     message_id: chance(0.4) ? id(chance(0.75) ? 'msg-launch' : pick(['msg-plan', 'msg-old', 'msg-ops', 'msg-other'])) : null,
-    plan_id: chance(0.1) ? id(pick(['plan-launch', 'plan-ops', 'plan-none', 'plan-odd', 'plan-missing'])) : null,
+    plan_id: chance(0.1) ? id(pick(['plan-launch', 'plan-ops', 'plan-none', 'plan-odd', 'plan-list', 'plan-missing'])) : null,
     action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'external_decision', 'chat_mention',
       'task_update', 'task_update', 'message_post', 'memory_update']),
     // Most are done, so that the target decides.
@@ -174,7 +174,7 @@ before(async () => {
     ['plan-launch', 'launch', { task_id: id('task-restricted') }],
     ['plan-ops', 'ops', { task_id: id('task-open') }],
     ['plan-none', null, { origin_task_id: id('task-restricted') }],
-    ['plan-odd', 'launch', { task_id: { result: null } }],
+    ['plan-odd', 'launch', { task_id: { result: null } }], ['plan-list', 'launch', { origin_task_id: [id('task-open')] }],
   ] as const) {
     await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id,created_at,context) VALUES($1,$2,$3,'p','[]',$4,$5,$6)",
       [id(name), org, id('ann'), room && id(room), room ? at : later, context]);

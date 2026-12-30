@@ -617,7 +617,9 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
     const { content_omitted: marked, result, params, ...rest } = step;
     const completed = step.status === 'completed';
     const kept = completed && marked === true;
-    if (isPlainRecord(context) && typeof step.id === 'string' && step.id in context && !RESERVED_PLAN_CONTEXT_KEYS.has(step.id)) {
+    // What the plan was made for (a text) is no step's result. Anything else a step left under its name is.
+    const origin = isPlainRecord(context) && RESERVED_PLAN_CONTEXT_KEYS.has(String(step.id)) && typeof context[String(step.id)] === 'string';
+    if (isPlainRecord(context) && typeof step.id === 'string' && step.id in context && !origin) {
       const entry = context[step.id];
       context[step.id] = { result: documentStepResultForStorage(tool, params, isPlainRecord(entry) ? entry.result : null, kept) ?? null };
     }
