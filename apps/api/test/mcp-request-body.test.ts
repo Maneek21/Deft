@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MCP_REQUEST_BYTES, McpRequestBodyError, McpRequestRefusedError, readMcpRequestJson } from '../src/lib/mcp-request-body.js';
@@ -80,6 +82,28 @@ test('MCP takes a refused body to its end and returns the same error, with a dec
   await assert.rejects(readMcpRequestJson(request(pieces('true').stream, { 'content-length': '7' }, AbortSignal.abort()), 10, options),
     { name: 'AbortError' });
   assert.equal(checks, 4);
+});
+
+test('MCP keeps no piece of a refused body', async () => {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const held = () => { collect(); return process.memoryUsage().arrayBuffers; };
+  const piece = 1024 * 1024;
+  const before = held();
+  let left = 12;
+  let most = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      // Four pieces are taken before the check, the rest after it.
+      await new Promise((resolve) => setImmediate(resolve));
+      if (left <= 7) most = Math.max(most, held() - before);
+      if (left-- === 0) return controller.close();
+      controller.enqueue(new Uint8Array(piece));
+    },
+  }, { highWaterMark: 0 });
+  await assert.rejects(readMcpRequestJson(request(stream), 16 * piece,
+    { openBytes: 4 * piece, async admitLarger() { throw new Error('Request declined'); } }), McpRequestRefusedError);
+  assert.ok(most < 3 * piece, `${most} bytes held`);
 });
 
 test('MCP transport preserves maximum bounded bulk/App/document envelopes', async () => {
