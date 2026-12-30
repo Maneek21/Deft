@@ -238,11 +238,11 @@ export const FAILED_TASK_HANDOVER_WITHOUT_NAME = `An agent${FAILED_TASK_HANDOVER
  * and otherwise reads `FAILED_TASK_HANDOVER_WITHOUT_NAME`. Non-person lines,
  * NULL, self-written agent progress and full-view readers get the stored value
  * unchanged. So does the line of a sign-off: the task itself shows whom it was
- * asked of.
+ * asked of. `hidden` stands in place of the two texts, to ask whether a value is kept.
  */
 export function toldTaskActivityValueSql(
   value: SQLWrapper,
-  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper; oldValue?: SQLWrapper; actingAgentEmployeeId?: SQLWrapper }>,
+  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper; oldValue?: SQLWrapper; actingAgentEmployeeId?: SQLWrapper; hidden?: SQLWrapper }>,
   reader: PeopleViewer | Readonly<{
     orgId: string;
     fullViews: readonly SQL[];
@@ -286,14 +286,14 @@ export function toldTaskActivityValueSql(
          AND activity_agent.user_id = activity_person.id
         WHERE true${alsoSeen}
       ) THEN ${value}
-      ELSE ${FAILED_TASK_HANDOVER_WITHOUT_NAME}
+      ELSE ${entry.hidden ?? FAILED_TASK_HANDOVER_WITHOUT_NAME}
     END
     WHEN EXISTS (
       SELECT 1 FROM ${visibleRoomPeople}
       WHERE (activity_person.id = ${value}
           OR (COALESCE(${field} = 'assignee', false) AND activity_person.name = ${value}))${alsoSeen}
     ) THEN ${value}
-    ELSE 'someone else'
+    ELSE ${entry.hidden ?? sql`'someone else'`}
   END`;
 }
 

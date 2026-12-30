@@ -1112,10 +1112,19 @@ test('a failed task hand-over line names the agent only to readers who see it, w
       'Defty in room with guest after agent joined',
     );
 
-    // Agent row deleted afterwards: guest gets text without a name, member keeps stored text.
+    // Out of the guest's rooms again, its line reads like the one without a name, and it has another name since.
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
+    await c.query(`UPDATE task_activity SET new_value = $2 WHERE task_id = $1 AND action = 'agent_progress' AND id <> $3`, [taskIds.inOrg, unnamedText, selfLine]);
+    await c.query(`UPDATE agent_employees SET name = 'Lou Later' WHERE id = $1`, [employee]);
+    await readSurfaces(guest, 'guest, agent called "An agent"', unnamedText, [null, null], [employee, 'Lou Later']);
+    await readSurfaces(member, 'member, agent called "An agent"', unnamedText, [employee, 'Lou Later'], [employee, 'Lou Later']);
+    await c.query(`UPDATE task_activity SET new_value = $2 WHERE task_id = $1 AND action = 'agent_progress' AND id <> $3`, [taskIds.inOrg, namedText, selfLine]);
+
+    // Agent row deleted afterwards: guest gets text without a name, member keeps the stored line.
     await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
-    await readSurfaces(guest, 'guest after agent deleted', unnamedText, [null, null], [employee, null]);
-    await readSurfaces(member, 'member after agent deleted', namedText, [employee, null], [employee, null]);
+    const { rows: [left] } = await c.query('SELECT acting_agent_employee_id AS id FROM task_activity WHERE id = $1', [selfLine]);
+    await readSurfaces(guest, 'guest after agent deleted', unnamedText, [null, null], [left.id, null]);
+    await readSurfaces(member, 'member after agent deleted', namedText, [left.id, null], [left.id, null]);
   } finally {
     await c.query('UPDATE tasks SET assignee_id = NULL WHERE id = $1', [taskIds.inOrg]);
     await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
