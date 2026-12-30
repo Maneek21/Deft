@@ -251,6 +251,9 @@ jobs:
         name: Verify the Shared UI parts together run every test once
         run: node --test scripts/ui-test-parts.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the Test API parts together run every file once
+        run: node --test scripts/api-test-parts.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
         name: Verify container process supervision
         run: node --test scripts/docker-entrypoint.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
@@ -741,7 +744,7 @@ jobs:
           retention-days: 14
 
   test-shard:
-    name: Test API (shard ${{ matrix.shard }}/8)
+    name: Test API (shard ${{ matrix.shard }}/9)
     runs-on: ubuntu-latest
     # Start alongside Type Check rather than after it. Only the cheap gates
     # block the shards; Build still requires Type Check and every shard.
@@ -753,7 +756,7 @@ jobs:
       # Let every shard finish so one failure does not hide another.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     services:
       postgres:
         # The pinned Docker Hub digest, pulled through Google's public Docker Hub mirror.
@@ -840,7 +843,7 @@ jobs:
       - name: Run tests
         env:
           DEFT_PREVIEW_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-          DEFT_API_TEST_SHARD: ${{ matrix.shard }}/8
+          DEFT_API_TEST_SHARD: ${{ matrix.shard }}/9
         run: pnpm run test:email-preview-api
       - name: Preserve dedicated database logs and stop this runner fixture
         if: always()

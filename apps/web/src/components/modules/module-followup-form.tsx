@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { AppDialog } from '@/components/overlay-primitives';
+import { ModuleHeldNotice, useModulePageHold } from '@/components/modules/module-page-hold';
 import { useModuleMembers } from '@/hooks/use-modules';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -24,6 +25,7 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const members = useModuleMembers();
+  const heldReason = useModulePageHold(true);
   const intent = useRef(createNativeCreateIntent(`module-follow-up:${resourceId}`));
   const taskRef = useRef<string | null>(null);
   const requestKey = useRef<string | null>(null);
@@ -56,7 +58,7 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || heldReason) return;
     setBusy(true);
     setError(null);
     try {
@@ -83,10 +85,11 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
   const noticeStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)', borderColor: 'var(--ghost-border)' };
   return <AppDialog open title="New follow-up" description={`Create a native task linked to ${recordTitle}.`} onClose={close} width={520} footer={<div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
     <button type="button" disabled={busy} onClick={close} className="deft-btn deft-btn-ghost">{taskId ? 'Close' : 'Cancel'}</button>
-    <button type="submit" form="module-followup-form" disabled={busy || (!taskId && (loading || Boolean(loadError) || !projectId || !title.trim()))} className="deft-btn deft-btn-primary">{busy ? 'Saving…' : taskId ? 'Retry linking' : 'Create follow-up'}</button>
+    <button type="submit" form="module-followup-form" disabled={busy || Boolean(heldReason) || (!taskId && (loading || Boolean(loadError) || !projectId || !title.trim()))} className="deft-btn deft-btn-primary">{busy ? 'Saving…' : taskId ? 'Retry linking' : 'Create follow-up'}</button>
   </div>}>
     <form id="module-followup-form" onSubmit={(event) => void submit(event)} className="space-y-4">
       {taskId && <div role="status" className="rounded-lg p-3 text-sm" style={noticeStyle}>Task created. Linking to this record is still pending. <Link href={`/tasks?task=${encodeURIComponent(taskId)}`} className="underline">Open task</Link>. You can also attach this record from its References tab.</div>}
+      {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
       {error && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
       {loadError && <div role="alert" className="text-sm">{loadError} <button type="button" onClick={() => setAttempt((value) => value + 1)} className="min-h-11 underline">Try again</button></div>}
       {!loading && !loadError && projects.length === 0 && <p className="text-sm">Create a project in Tasks before adding a follow-up.</p>}

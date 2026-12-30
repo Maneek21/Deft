@@ -2463,6 +2463,8 @@ const patchSchema = z.object({
   max_daily_actions: z.number().int().min(1).max(1000).optional(),
   heartbeat_enabled: z.boolean().optional(),
 });
+/** The settings that only PUT stores. PATCH refuses them, so that nobody takes them for saved. */
+const PUT_ONLY = Object.keys(updateSchema.shape).filter((name) => !(name in patchSchema.shape));
 
 /** A check-in that waits lists tasks of the projects of before. The next one is made with those of now. */
 async function endWaitingCheckIns(tx: Pick<typeof db, 'update'>, orgId: string, employeeId: string) {
@@ -2674,6 +2676,8 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const parsed = patchSchema.safeParse(body);
     if (!parsed.success) return invalidAgentInput(c, parsed.error);
+    const notHere = PUT_ONLY.filter((name) => Object.hasOwn(body, name));
+    if (notHere.length) return c.json({ error: `PATCH does not change ${notHere.join(', ')}. Send it with PUT.`, code: 'VALIDATION_ERROR' }, 400);
 
     const [existing] = await db
       .select()

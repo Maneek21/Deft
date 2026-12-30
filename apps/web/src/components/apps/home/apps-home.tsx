@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { ArrowUpRight, Blocks, FileUp, KeyRound, PowerOff, Search } from 'lucide-react';
+import { APP_RESTORE_DAYS } from '@/lib/deleted-apps';
 import type { AppsHome } from '@/lib/app-upload-routing';
 import { AvailableAppTile, ModuleAppTile, PackageAppTile, type AgentAccess } from './app-tiles';
 import type { ModuleInstallation, BundledModule } from '@/lib/modules';
@@ -12,6 +13,7 @@ export type AppsHomeHandlers = {
   onUpload: () => void;
   onPair?: () => void;
   onInstallBundled: (module: BundledModule) => void;
+  onRestore: (app: { id: string; name: string }) => void;
   onToggleModule: (module: ModuleInstallation) => void;
   onAgentAccess: (module: ModuleInstallation, value: AgentAccess) => void;
   onUploadVersion: (module: ModuleInstallation) => void;
@@ -184,9 +186,10 @@ export function AppsHomeLists({
                 key={module.slug}
                 module={module}
                 canManage={canManage}
-                busy={busyKey === module.slug}
+                busy={busyKey === module.slug || (busyKey !== null && busyKey === module.recentlyDeletedId)}
                 locked={busyKey !== null}
                 onInstall={() => handlers.onInstallBundled(module)}
+                onRestore={(id) => handlers.onRestore({ id, name: module.name })}
               />
             ))}
           </div>
@@ -195,7 +198,7 @@ export function AppsHomeLists({
 
       <p className="flex items-start gap-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
         <PowerOff size={14} aria-hidden className="mt-0.5 shrink-0" />
-        <span>Installed apps can be turned off, but not deleted. Turning an app off hides it from everyone and keeps all of its records, so you can turn it back on later.</span>
+        <span>Turning an app off hides it from everyone and keeps all of its records, so you can turn it back on later. A deleted app can be brought back for {APP_RESTORE_DAYS} days, then it is erased with its records.</span>
       </p>
     </div>
   );

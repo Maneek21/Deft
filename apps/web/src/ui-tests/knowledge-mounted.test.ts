@@ -127,6 +127,15 @@ async function open(t: any, route: string, { width = 1280, height = 900, touch =
 }
 const box = async (locator: any) => (await locator.boundingBox())!;
 
+/**
+ * Opens the form for a new page. A dialog takes the cursor with the first frame after it opened, which can be late on a
+ * busy computer: words typed before it would go on at its Close button.
+ */
+const newPage = async (page: any) => {
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page.getByRole('dialog').locator(':focus').waitFor();
+};
+
 for (const width of [390, 360]) test(`${width} px: search has its own line, the two filters share the next, and about five rows show`, async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, touch: true });
   await page.getByText('Support hours').waitFor();
@@ -775,7 +784,7 @@ test('a text the server finds too long is answered in the server\'s own words, a
   const SAID = 'This text is too long. Make it shorter and try again.';
   const refuse: Answers = (method) => (method === 'POST' || method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_TOO_LONG' } } : undefined);
   const list = await open(t, '/knowledge?view=pages', { answers: refuse });
-  await list.page.getByRole('button', { name: 'New', exact: true }).click();
+  await newPage(list.page);
   const form = list.page.getByRole('dialog');
   await form.getByRole('textbox', { name: 'Title' }).fill('A long one');
   await form.getByRole('textbox', { name: 'Content' }).fill('Words.');
@@ -1503,7 +1512,7 @@ for (const { width, height, touch, theme } of [{ width: 390, height: 844, touch:
     for (let round = 1; round <= 5; round += 1) {
       stored.clear();
       state.lose = true;
-      await page.getByRole('button', { name: 'New', exact: true }).click();
+      await newPage(page);
       const form = page.getByRole('dialog');
       const create = form.getByRole('button', { name: 'Create', exact: true });
       await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
@@ -1531,7 +1540,7 @@ for (const { width, height, touch, theme } of [{ width: 390, height: 844, touch:
       assert.equal(state.sent, 4 * round);
     }
     // Made and answered: the same words written once more are another page.
-    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await newPage(page);
     await page.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
     await page.getByRole('textbox', { name: 'Content' }).fill('The desk opens at ten.');
     await page.getByRole('dialog').getByRole('button', { name: 'Create', exact: true }).click();
@@ -1663,7 +1672,7 @@ test('Activity says who made each change, and has a new one without a reload', a
 
   // A page made here is in the list at once.
   entries.unshift(entry('l5', 'create', { page_title: 'Desk hours', performed_by_name: 'Mina Sato' }));
-  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await newPage(page);
   await page.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
   await page.getByRole('textbox', { name: 'Content' }).fill('At nine.');
   await page.getByRole('dialog').getByRole('button', { name: 'Create', exact: true }).click();
@@ -1782,7 +1791,7 @@ for (const [way, go, there] of PAST_FORM) test(`the form for a new page is left 
   const form = page.getByRole('dialog', { name: 'Create page' });
   const asked = page.getByRole('dialog', DISCARD);
   const closing = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
-  const start = async () => { await page.getByRole('button', { name: 'New', exact: true }).click(); await form.waitFor(); };
+  const start = () => newPage(page);
   const title = form.getByRole('textbox', { name: 'Title' });
   await start();
   await title.fill('Desk hours');
@@ -1814,7 +1823,7 @@ test('the form for a new page asks nothing while it is untouched, or once the pa
     await linkBeside(page);
     await page.getByRole('button', { name: BEACON }).click();
     await reached(page, (search) => search.includes('slug=page-1'));
-    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await newPage(page);
     const form = page.getByRole('dialog', { name: 'Create page' });
     await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
     if (made) {
@@ -1988,7 +1997,7 @@ test('a new page: when the one made before is deleted meanwhile, the next press 
   const create = form.getByRole('button', { name: 'Create', exact: true });
   const said = form.getByText('The page could not be created. What you wrote is still here.');
   const write = async () => {
-    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await newPage(page);
     await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
     await form.getByRole('textbox', { name: 'Content' }).fill('At nine.');
   };
@@ -2047,7 +2056,7 @@ test('the answer about a new page closes its own window, not another one that is
   });
   const form = page.getByRole('dialog', { name: 'Create page' });
   const write = async (title: string) => {
-    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await newPage(page);
     await form.getByRole('textbox', { name: 'Title' }).fill(title);
     await form.getByRole('textbox', { name: 'Content' }).fill('At nine.');
   };

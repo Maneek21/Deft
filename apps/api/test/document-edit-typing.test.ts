@@ -8,7 +8,7 @@ import {
   BLOCK_ID_TYPES, DOCUMENT_FRAGMENT, ensureBlockIds, getDocumentSchema, jsonToMarkdown, jsonToText, jsonToYDoc,
   markdownToJson, markdownToJsonForImport, yDocToJson,
 } from '@deft/doc-schema';
-import { deriveContent, EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
+import { deriveContent, derivedIsBehind, EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { applyOpsToJson, applyProposalToJson, applyToFragment } from '../src/lib/document-edit.js';
 import { updateBlock } from '../src/lib/document-edit-text.js';
 
@@ -436,4 +436,25 @@ test('one comparison uses at most 65,536 pairs and a batch at most a million', (
   assert.equal(budget.cells, 1_000_000, 'too large for the table');
   for (let i = 0; i < 16; i++) rewrite(256);
   assert.equal(budget.cells, 1_000_000 - 15 * 65_536, 'the last table would exceed the edit budget');
+});
+
+test('blocks get their ids once, in a table that is read with other rows than it has too', () => {
+  const doc = new Y.Doc();
+  try {
+    const made = (type: string, content: Y.XmlElement[] = []) => { const element = new Y.XmlElement(type); element.insert(0, content); return element; };
+    const cells = (count: number) => Array.from({ length: count }, () => made('tableCell', [made('paragraph')]));
+    fragment(doc).insert(0, [made('table', [made('tableRow', cells(40)), ...Array.from({ length: 40 }, () => made('tableRow', cells(1)))])]);
+    const { json } = deriveContent(doc);
+    assert.equal(json.content![0]!.content!.length, 80, 'one cell in each row');
+    assert.deepEqual(deriveContent(doc).json, json);
+    assert.equal(derivedIsBehind(doc, json), false);
+    // As many rows as before, with other cells in them.
+    fragment(doc).insert(1, [made('table', [made('tableRow', cells(29)), made('tableRow', cells(1)), ...Array.from({ length: 28 }, () => made('tableRow'))])]);
+    const next = deriveContent(doc).json;
+    assert.equal(next.content![1]!.content!.length, 30);
+    assert.deepEqual(deriveContent(doc).json, next);
+    assert.equal(derivedIsBehind(doc, next), false);
+  } finally {
+    doc.destroy();
+  }
 });

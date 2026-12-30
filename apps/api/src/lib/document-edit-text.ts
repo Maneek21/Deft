@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { updateYFragment, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
-import { BLOCK_ID_TYPES, getDocumentSchema, jsonToText, withoutFileImageSources } from '@deft/doc-schema';
+import { BLOCK_ID_TYPES, getDocumentSchema, jsonToText, plainWords, withoutFileImageSources } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { matchingRanges, type Match } from './document-sequence.js';
 
@@ -83,7 +83,6 @@ export function idsIn(json: JSONContent): Set<string> {
 }
 
 const blockTypes = new Set<string>(BLOCK_ID_TYPES);
-const plain = (run: Y.XmlText): string => run.toDelta().map((part: { insert: string }) => part.insert).join('');
 
 /** Adjacent text nodes (including different marks) share one Y.XmlText between inline elements. */
 function runs(node: JSONContent) {
@@ -170,7 +169,7 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, write
     ranges = bestGap(old.length, next.length, (i, j) => {
       const live = old[i]!;
       const child = next[j]!;
-      if (typeof child === 'string') return live instanceof Y.XmlText ? similarity(plain(live), child) : 0;
+      if (typeof child === 'string') return live instanceof Y.XmlText ? similarity(plainWords(live), child) : 0;
       if (!(live instanceof Y.XmlElement) || live.nodeName !== child.type) return 0;
       return child.type === 'nativeMention' && live.getAttribute('id') === child.attrs?.id ? 2 : 1;
     });
@@ -198,7 +197,7 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, write
       const live = old[i];
       const child = next[j]!;
       if (typeof child === 'string' && live instanceof Y.XmlText) {
-        const before = plain(live);
+        const before = plainWords(live);
         if (before !== child) {
           const delta: Delta = [];
           changes(before, child, delta, budget);

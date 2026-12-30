@@ -160,6 +160,9 @@ function failure(c: Context, error: unknown) {
   if (isModuleError(error) && error.code === 'MODULE_IDENTITY_RESERVED') {
     return c.json({ error: error.message, code: error.code }, 409);
   }
+  if (isModuleError(error) && error.code === 'MODULE_RECENTLY_DELETED') {
+    return c.json({ error: error.message, code: error.code, details: error.details }, 409);
+  }
   if (isModuleError(error) && error.code === 'MODULE_ACCESS_DENIED') {
     return c.json({
       error: 'Only active workspace owners and admins can manage Apps',
