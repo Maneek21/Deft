@@ -1990,6 +1990,7 @@ describe('repeat task assignment vs job retry', () => {
     const priorityTools = await import('../src/lib/task-priority.js');
     const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
     const { isValidTransition, allowedNextStatuses } = await import('../src/lib/task-status-machine.js');
+    const { refusedMoveCopy } = await import('../src/lib/agent-approval-copy.js');
     const orm = await import('drizzle-orm');
     const schema = await import('@deft/db/schema');
     const { existsSync, readFileSync } = await import('node:fs');
@@ -2324,14 +2325,14 @@ describe('repeat task assignment vs job retry', () => {
         'db', 'orgId', 'userId', 'actionId', 'agentEmployeeId',
         'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
         'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
-        'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers', 'startTaskRules',
+        'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers', 'startTaskRules', 'options', 'refusedMoveCopy',
         `${compiledNative}; return runNative`,
       )(
         schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and, writableTaskCondition,
         mockDb, ORG_ID, HUMAN_USER_ID, 'act-native', null,
         priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
         isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
-        () => null, async () => {}, 'Defty', async () => {}, noTaskRules.startTaskRules,
+        () => null, async () => {}, 'Defty', async () => {}, noTaskRules.startTaskRules, undefined, refusedMoveCopy,
       );
       const res = await runNative(nc.action, nc.params);
       assert.equal(res.success, nc.expectOk, `${nc.action} from ${nc.startStatus} expected success=${nc.expectOk}, got ${JSON.stringify(res)}`);
