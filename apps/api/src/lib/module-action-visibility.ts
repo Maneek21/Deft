@@ -199,15 +199,11 @@ export function visibleAgentActionSourceSql(options?: {
  *    assigned admin keeps what it needs to decide;
  *  - the action is an App Run release or record-mirror nomination, which
  *    owners/admins approve by their own path;
- *  - otherwise, every room it came from is readable to them (a capture's
- *    room; a Defty action's conversation, message, source message and plan
- *    rooms, `sourceMessageRoomSql` history rule; a Defty action that names no
- *    room fails closed, its content may come from private notes or wiki), and
- *    every target it names by id is readable (`actionTargetsReadableSql`), and
- *    the action is from the time of the present readers of each Knowledge page
- *    it names (`actionSinceWikiReadersSql`), or it waits for this person's
- *    decision (`reviewsActionSql`, the check of the approve and reject
- *    routes), for which they read it in full.
+ *  - otherwise, they read the action's rooms (including the plan's rooms
+ *    for both Defty and outside agents) and targets (`actionTargetsReadableSql`).
+ *    Defty needs a room reference or a plan. Unless they decide a waiting
+ *    action (`reviewsActionSql`), they also need access to the plan's tasks
+ *    and the history of each Knowledge page it names (`actionSinceWikiReadersSql`).
  *    An employee action's source is already required by its row rule. What it
  *    asks to do is told to a member or guest by this point only once it was
  *    done and its result names what it touched (`agentRequestDoneSql`).
@@ -217,10 +213,10 @@ export function actionContentVisibleSql(
   options?: { userId?: string | SQL; orgId?: string | SQL },
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
-  const { reviewer, readable, done, sinceReaders } = actionContentParts(role, options.userId, options.orgId);
+  const { reviewer, readable, told } = actionContentParts(role, options.userId, options.orgId);
   // Who asked is read once, for both checks of the reviewer: each costs a backend memory to plan.
   return sql<boolean>`COALESCE(${withActionRequesterSql((requester) => sql`(${reviewer(requester)}
-    OR (${readable} AND ((${done} AND ${sinceReaders})
+    OR (${readable} AND (${told}
       OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(options.userId!, undefined, requester)}))))`)}, false)`;
 }
 
@@ -231,10 +227,10 @@ export function actionContentVisibleSql(
  * null.
  */
 export function actionContentStateSql(role: string | undefined, userId: string, orgId: string): SQL<'told' | 'decides' | null> {
-  const { reviewer, readable, done, sinceReaders } = actionContentParts(role, userId, orgId);
+  const { reviewer, readable, told } = actionContentParts(role, userId, orgId);
   return sql<'told' | 'decides' | null>`${withActionRequesterSql((requester) => sql`(CASE
     WHEN ${reviewer(requester)} THEN 'told'
-    WHEN ${readable} THEN CASE WHEN ${done} AND ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
+    WHEN ${readable} THEN CASE WHEN ${told} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
   END)`)}`;
 }
 
@@ -276,7 +272,17 @@ function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isA
       ELSE false END), false))`;
 }
 
-/** The parts of the rule above: its first two points, the rooms and the targets, and the time of the pages. */
+/** A step follows both the task of its plan and the task passed down from a parent plan. Only tasks in this workspace count. */
+function planTasksReadableSql(userId: string | SQL): SQL {
+  return sql`(CASE WHEN ${agentActions.plan_id} IS NULL THEN true ELSE NOT EXISTS (
+    SELECT 1 FROM agent_plans origin JOIN tasks plan_task ON plan_task.org_id = origin.org_id
+      AND plan_task.id IN (origin.context->>'task_id', origin.context->>'origin_task_id')
+    WHERE origin.id = ${agentActions.plan_id} AND origin.org_id = ${agentActions.org_id}
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('plan_task'))}
+  ) END)`;
+}
+
+/** Readers and decision makers need the plan's rooms. Only ordinary readers also need its tasks. */
 function actionContentParts(role: string | undefined, userId: string | SQL, orgId: string | SQL | undefined) {
   const specialApproval = role === 'owner' || role === 'admin'
     ? inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]) : sql`false`;
@@ -284,6 +290,8 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
+  const done = agentRequestDoneSql(role, userId, sql`(NOT ${isCapture} AND NOT ${isDefty})`);
+  const sinceReaders = actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`);
   // An update made from a guest's message repeats the whole page, which the guest may not read.
   const pageOfGuest = isGuestRole(role) ? sql`(NOT (${isCapture} AND ${agentActions.action} = 'wiki_update') OR EXISTS (SELECT 1 FROM ${wikiPages}
     WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
@@ -291,11 +299,10 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     reviewer: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR ${specialApproval}))`,
     readable: sql`((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
-        WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
-        ELSE true
+        WHEN ${isDefty} AND NOT ${namesRoom} THEN false
+        ELSE ${sourceMessageRoomSql(userId, 'history')}
       END) AND ${actionTargetsReadableSql(userId)})`,
-    done: agentRequestDoneSql(role, userId, sql`(NOT ${isCapture} AND NOT ${isDefty})`),
-    sinceReaders: actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`),
+    told: sql`(${done} AND ${sinceReaders} AND ${planTasksReadableSql(userId)})`,
   };
 }
 
