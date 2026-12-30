@@ -30,7 +30,7 @@ import type { MentionLabelResolver } from './mention-preview-text.js';
 import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { isPhoneEndpoint, pushAgentFor } from './push-endpoint.js';
-import { enqueue, QUEUE_NAMES } from './queues.js';
+import { enqueue, enqueueMany, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
 import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-notice-ids.js';
@@ -574,19 +574,25 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[], { room
   });
   if (deliveryValues.length === 0) return [];
 
-  const deliveries = await db
-    .insert(attentionDeliveries)
-    .values(deliveryValues.map(({ delay: _delay, ...value }) => value))
-    .onConflictDoNothing()
-    .returning();
   const delayByItem = new Map(deliveryValues.map((value) => [value.attention_item_id, value.delay]));
-  await Promise.all(deliveries.map((delivery) => enqueue(
-    QUEUE_NAMES.SCHEDULED_JOBS,
-    'attention-delivery',
-    { delivery_id: delivery.id },
-    { delay: delayByItem.get(delivery.attention_item_id) ?? 0, maxAttempts: PUSH_MAX_ATTEMPTS },
-  )));
-  return deliveries;
+  // Saved together: a delivery without its job would never be sent, nor queued again.
+  return db.transaction(async (tx) => {
+    const deliveries = await tx
+      .insert(attentionDeliveries)
+      .values(deliveryValues.map(({ delay: _delay, ...value }) => value))
+      .onConflictDoNothing()
+      .returning();
+    await enqueueMany(
+      QUEUE_NAMES.SCHEDULED_JOBS,
+      'attention-delivery',
+      deliveries.map((delivery) => ({
+        data: { delivery_id: delivery.id },
+        delay: delayByItem.get(delivery.attention_item_id) ?? 0,
+      })),
+      { maxAttempts: PUSH_MAX_ATTEMPTS, executor: tx },
+    );
+    return deliveries;
+  });
 }
 
 /** A room's entry as it was for one of its messages, with that message's own title and link; null once the message is gone. */
