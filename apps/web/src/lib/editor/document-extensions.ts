@@ -23,6 +23,9 @@
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { Fragment, Node as PmNode } from '@tiptap/pm/model';
+import { TableMap } from '@tiptap/pm/tables';
+import { Mapping } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
@@ -130,6 +133,43 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
   },
 });
 
+/** Visit the ends of short rows, including those in nested tables. */
+function shortRows(doc: PmNode, kept: Set<PmNode>, visit: (row: PmNode, end: number, count: number) => void) {
+  doc.descendants((table, start, parent) => {
+    if (parent === doc && kept.has(table)) return false;
+    if (table.type.name !== 'table') return;
+    const map = TableMap.get(table);
+    for (const gap of map.problems ?? []) if (gap.type === 'missing') {
+      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n);
+    }
+  });
+}
+
+/** Complete rows that were short before the edit. Leave newly short rows to the table plugin. */
+function completeShortRows(transactions: readonly Transaction[], state: EditorState): Transaction | null {
+  const edit = transactions[0]!;
+  // A later pass starts after the edit, when even a previously full row can look short.
+  if (edit.getMeta('appendedTransaction') || !edit.docChanged || isChangeOrigin(edit)) return null;
+  const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
+  shortRows(edit.before, new Set(edit.doc.content.content), (row, end, count) => {
+    const mapped = edit.mapping.mapResult(end, -1);
+    // Deleting a row can move another row by copying its content.
+    gaps.set(mapped.deleted ? row.content : edit.doc.resolve(mapped.pos).end(), { row, count });
+  });
+  if (!gaps.size) return null;
+  const tr = state.tr;
+  const later = new Mapping(transactions.slice(1).flatMap((t) => t.mapping.maps));
+  shortRows(edit.doc, new Set(edit.before.content.content), (row, end, count) => {
+    const missing = gaps.get(end) ?? gaps.get(row.content);
+    if (!missing) return;
+    const cell = (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
+    // A span above can change without the row itself losing any cells.
+    const add = row === missing.row ? count : Math.min(missing.count, count);
+    if (cell) tr.insert(tr.mapping.map(later.map(end)), Array(add).fill(cell));
+  });
+  return tr.docChanged ? tr : null;
+}
+
 /**
  * Opening a document changes nothing in it. Some extensions complete a document after any transaction: an empty line
  * after a last block that is no paragraph (TrailingNode), a table's missing cells (Table). After the first load, another
@@ -139,7 +179,7 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
 function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
   return (extension as Extension).extend({
     addProseMirrorPlugins() {
-      return (this.parent?.() ?? []).map((plugin) => {
+      const plugins = (this.parent?.() ?? []).map((plugin) => {
         const append = plugin.spec.appendTransaction;
         if (!append) return plugin;
         return new Plugin({
@@ -150,6 +190,10 @@ function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
           },
         });
       });
+      if (extension.name !== 'table') return plugins;
+      return [new Plugin({
+        appendTransaction: (transactions, _, state) => completeShortRows(transactions, state),
+      }), ...plugins];
     },
   });
 }

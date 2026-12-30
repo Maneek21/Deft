@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Editor, type JSONContent } from '@tiptap/core';
+import { history, undo } from '@tiptap/pm/history';
+import type { Node as PmNode } from '@tiptap/pm/model';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
+import { addRowAfter, deleteRow } from '@tiptap/pm/tables';
+import { prosemirrorJSONToYDoc, ySyncPluginKey } from '@tiptap/y-tiptap';
+import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema/extensions';
+import { createDocumentExtensions } from './document-extensions';
+
+const line = (text = ''): JSONContent => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] });
+const cell = (words: string, colspan = 1, rowspan = 1): JSONContent => ({
+  type: 'tableCell', attrs: { colspan, rowspan }, content: [line(words)],
+});
+function table(rows: (string | JSONContent)[][], headings = false): JSONContent {
+  return {
+    type: 'table',
+    content: rows.map((row, index) => ({
+      type: 'tableRow',
+      content: row.map((item) => {
+        const node = typeof item === 'string' ? cell(item) : item;
+        return headings && !index ? { ...node, type: 'tableHeader' } : node;
+      }),
+    })),
+  };
+}
+
+function stateOf(blocks: JSONContent[], libraryOnly = false) {
+  const content = { type: 'doc', content: [...blocks, line()] };
+  const provider = { awareness: {
+    clientID: 1, getStates: () => new Map(), getLocalState: () => ({}),
+    setLocalState() {}, setLocalStateField() {}, on() {}, off() {},
+  } };
+  const extensions = libraryOnly ? documentSchemaExtensions() : createDocumentExtensions({
+    ydoc: prosemirrorJSONToYDoc(getDocumentSchema(), content, 'default'),
+    provider: provider as never, user: { id: 'u', color: '#2563eb' }, nameFor: () => 'Mina', upload: null,
+  });
+  const editor = new Editor({ element: null, content, extensions });
+  return EditorState.create({ doc: editor.schema.nodeFromJSON(content), plugins: editor.extensionManager.plugins });
+}
+
+function rowsOf(doc: PmNode) {
+  const rows: string[][] = [];
+  doc.descendants((node) => {
+    if (node.type.name === 'tableRow') rows.push(node.content.content.map((item) => item.textContent));
+  });
+  return rows;
+}
+
+function placeOf(doc: PmNode, words: string) {
+  let at = -1;
+  doc.descendants((node, pos) => { if (node.text === words) at = pos; });
+  assert.ok(at >= 0, words);
+  return at;
+}
+
+test('typing keeps a short heading over its column and undo restores the original rows', () => {
+  const live = stateOf([table([['Name'], ['Pen', '10', 'Mon']], true)]);
+  const state = live.reconfigure({ plugins: [...live.plugins, history()] });
+  const edited = state.apply(state.tr.insertText('s', placeOf(state.doc, 'Name') + 4));
+  assert.deepEqual(rowsOf(edited.doc), [['Names', '', ''], ['Pen', '10', 'Mon']]);
+  assert.equal(edited.doc.firstChild!.firstChild!.lastChild!.type.name, 'tableHeader');
+  assert.ok(undo(edited, (tr) => {
+    // The live editor receives undo from the collaboration binding.
+    tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: true });
+    assert.ok(edited.apply(tr).doc.eq(state.doc));
+  }));
+});
+
+test('a short row inside a nested table keeps its words on the left', () => {
+  const inner = table([['A1'], ['A2', 'B2']]);
+  const state = stateOf([table([[{ type: 'tableCell', content: [inner] }]])]);
+  const edited = state.apply(state.tr.insertText('!', placeOf(state.doc, 'B2') + 2));
+  assert.deepEqual(rowsOf(edited.doc).slice(1), [['A1', ''], ['A2', 'B2!']]);
+});
+
+test('deleting a short row keeps the other rows in their columns', () => {
+  const cases: [string[][], string][] = [
+    [[['A'], ['B'], ['C', 'D', 'E']], 'A'],
+    [[['A', 'B'], ['C'], ['D', 'E'], ['F', 'G', 'H']], 'D'],
+  ];
+  for (const [rows, word] of cases) {
+    const state = stateOf([table(rows)]);
+    const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, word))));
+    assert.ok(deleteRow(selected, (tr) => {
+      const result = rowsOf(selected.apply(tr).doc);
+      for (const row of rows) {
+        const remaining = result.find((next) => next.includes(row[0]!));
+        if (remaining || !row.includes(word)) assert.deepEqual(remaining?.slice(0, row.length), row);
+      }
+    }));
+  }
+});
+
+test('a row stays left aligned when a merged cell moves to its end', () => {
+  const state = stateOf([table([[cell('A', 3), cell('B', 3, 2)], ['C'], ['D']])]);
+  const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'))));
+  assert.ok(deleteRow(selected, (tr) => {
+    const rows = rowsOf(selected.apply(tr).doc);
+    assert.equal(rows.find((row) => row.includes('D'))?.[0], 'D');
+  }));
+});
+
+test('a cell spanning two rows still counts toward the width of the second row', () => {
+  const state = stateOf([table([[cell('A', 1, 2), 'B'], ['C'], ['D', 'E', 'F']])]);
+  const edited = state.apply(state.tr.insertText('!', placeOf(state.doc, 'C') + 1));
+  assert.deepEqual(rowsOf(edited.doc), [['A', 'B', ''], ['C!', ''], ['D', 'E', 'F']]);
+});
+
+test('adding a row below merged cells keeps the next short row in its column', () => {
+  const state = stateOf([table([
+    [cell('A', 3, 2), 'B', cell('C', 2, 2), 'D'],
+    ['E'],
+  ])]);
+  const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'D'))));
+  assert.ok(addRowAfter(selected, (tr) => {
+    const rows = rowsOf(selected.apply(tr).doc);
+    assert.equal(rows.find((row) => row.includes('E'))?.[0], 'E');
+  }));
+});
+
+test('opening a table, moving the cursor and receiving a remote edit leave short rows alone', () => {
+  const state = stateOf([table([['A1'], ['A2', 'B2']])]);
+  const moved = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'A1'))));
+  assert.deepEqual(rowsOf(state.doc), [['A1'], ['A2', 'B2']]);
+  assert.ok(moved.doc.eq(state.doc));
+  const remote = moved.tr.insertText('!').setMeta(ySyncPluginKey, { isChangeOrigin: true });
+  assert.ok(moved.apply(remote).doc.eq(remote.doc));
+});
+
+test('typing across cells beside a merged cell leaves the same rows and selection as the table library', () => {
+  const grid = table([
+    ['A', 'B', '', '', '', ''],
+    ['Cat', 'Dog', cell('E', 3, 2), 'F'],
+    [cell('G', 2), ''],
+  ]);
+  const type = (state: EditorState) => {
+    const selection = TextSelection.create(state.doc, placeOf(state.doc, 'Dog') + 1, placeOf(state.doc, 'Cat') + 1);
+    const selected = state.apply(state.tr.setSelection(selection));
+    return selected.apply(selected.tr.insertText('x'));
+  };
+  const ours = type(stateOf([grid]));
+  const library = type(stateOf([grid], true));
+  // Each editor generates its own block ids.
+  const plain = (doc: PmNode) => JSON.stringify(doc.toJSON(), (key, value) => key === 'id' ? undefined : value);
+  assert.equal(plain(ours.doc), plain(library.doc));
+  assert.deepEqual(ours.selection.toJSON(), library.selection.toJSON());
+});
+
+test('deleting from above an even table leaves the remaining headings over their columns', () => {
+  for (const [to, expected] of [['Name', ['', 'Price', 'Date']], ['Price', ['', '', 'Date']]] as const) {
+    const state = stateOf([line('Above'), table([['Name', 'Price', 'Date'], ['Pen', '10', 'Mon']], true)]);
+    const selection = TextSelection.create(state.doc, placeOf(state.doc, 'Above') + 5, placeOf(state.doc, to) + to.length);
+    const selected = state.apply(state.tr.setSelection(selection));
+    assert.deepEqual(rowsOf(selected.apply(selected.tr.deleteSelection()).doc), [expected, ['Pen', '10', 'Mon']]);
+  }
+});
