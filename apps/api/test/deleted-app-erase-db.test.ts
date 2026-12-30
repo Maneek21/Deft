@@ -508,6 +508,34 @@ test('a plan that another plan made keeps nothing its maker read in the app; one
   assert.doesNotMatch(JSON.stringify([after, await planRow(maker.id), await messageRow(maker.message)]), /Quillfeather/);
 });
 
+test('a plan keeps no word of a record in an error, a title or a description after the erase', { skip }, async () => {
+  const app = await install('vendors', 'keeper');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: 'Quillfeather' });
+  const word = '$step.find.result.items.0.title';
+  const find = step('find', 'module_record_search', { query: 'Quillfeather' });
+  // The step names a room that does not exist, and its error repeats the word.
+  const failing = await plan([find, step('keep', 'add_knowledge', { space_name: word, title: 'Note', content: 'Words' })]);
+  // The made plan takes its title, its description and its step's description from the record. It has a condition, so it is cleared and ended.
+  const call = { ...step('call', 'create_task', { title: 'Call them' }), description: word, condition: { field: word, operator: 'eq', value: 'x' } };
+  const maker = await plan([find, step('make', 'create_plan', { title: word, description: word, steps: [call] })]);
+  const madeId = (await planRow(maker.id)).steps[1].result.plan_id as string;
+  const [failed, made] = await Promise.all([failing.id, madeId].map(planRow));
+  assert.match(String(failed.steps[1].error), /Quillfeather/, JSON.stringify(failed));
+  assert.deepEqual([made.title, made.description, made.steps[0].description], Array(3).fill('Quillfeather'));
+  await deleteApp(app);
+  await run();
+  const left: string[] = [];
+  for (const [name, id] of [['failed', failing.id], ['made', madeId]] as const) {
+    const row = await planRow(id);
+    for (const [place, value] of [['error', row.error], ['title', row.title], ['description', row.description],
+      ...row.steps.flatMap((one: PlanStep & { error?: string }) => [[`step ${one.id} error`, one.error], [`step ${one.id} description`, one.description]])] as const) {
+      if (String(value ?? '').includes('Quillfeather')) left.push(`${name}: ${place}`);
+    }
+  }
+  assert.deepEqual(left, []);
+});
+
 test('a cleared plan says nothing of a record in its errors, nor in its title and descriptions when another plan made it', { skip }, async () => {
   const word = 'Marshwhistle', found = '$step.find.result.items.0.title';
   const app = await install('vendors', 'keeper');
