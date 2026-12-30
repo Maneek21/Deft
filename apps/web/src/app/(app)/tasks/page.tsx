@@ -13,7 +13,7 @@ import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { PASTE_LIMIT, pastedLines } from '@/lib/pasted-tasks';
 import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePasteBox } from '@/lib/paste-boxes';
 import { onProjectChange } from '@/lib/project-changes';
-import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
+import { readProjectList, readProjectListAgain, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
@@ -242,6 +242,9 @@ export default function TasksPage() {
   const [projects, setProjects] = useState<Project[]>(() => keptProjects<Project>(sessionCacheScope));
   /** The server has said which projects there are; until then they are the remembered ones. */
   const [projectsKnown, setProjectsKnown] = useState(false);
+  /** The session and role whose fresh /api/projects response produced `projects` (never a cached member list for a guest). */
+  const [projectsPermissionsScope, setProjectsPermissionsScope] = useState<string | null>(null);
+  const lastProjectsRoleRef = useRef<string | undefined>(undefined);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
@@ -383,11 +386,16 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
-  // Guests can't make projects, and add tasks only where the server says so.
+  // Guests can't make projects, and add tasks only where a fresh server list for this session and role says so.
+  const projectPermissionScope = user ? `${sessionCacheScope ?? ''}:${user.id}:${user.role}` : null;
+  const guestPermissionsFresh = projectPermissionScope !== null && projectsPermissionsScope === projectPermissionScope;
   const canCreateProject = user?.role !== 'guest';
   const canAddTo = (project: Project | null | undefined) =>
-    user?.role === 'guest' ? project?.can_add_tasks === true : project?.can_add_tasks !== false;
+    user?.role === 'guest'
+      ? guestPermissionsFresh && project?.can_add_tasks === true
+      : project?.can_add_tasks !== false;
   const canAddTasks = canAddTo(selectedProject);
+  const canSaveTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && user?.role !== 'guest';
   const canApplyTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && canAddTasks;
   const currentTemplatePickerScope = selectedProject
     ? `${selectedProject.id}:${sessionCacheScope ?? ''}:${user?.role ?? ''}`
@@ -396,7 +404,8 @@ export default function TasksPage() {
   const templatePickerOpen =
     canApplyTemplate && currentTemplatePickerScope !== null && templatePickerScope === currentTemplatePickerScope;
   // Another project was chosen: a window opened for the one before is closed for good, and does not open by itself when the person comes back.
-  useEffect(() => { setPasteProjectId(null); setSaveTemplateOpen(false); }, [selectedProject?.id]);
+  useEffect(() => { setPasteProjectId(null); }, [selectedProject?.id]);
+  useEffect(() => { setSaveTemplateOpen(false); }, [currentTemplatePickerScope, canSaveTemplate]);
   useEffect(() => { setTemplatePickerScope(null); }, [currentTemplatePickerScope, canApplyTemplate]);
   const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
   const pasteBox = usePasteBox(pasteKey);
@@ -471,28 +480,38 @@ export default function TasksPage() {
 
   // Load projects
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      lastProjectsRoleRef.current = undefined;
+      setProjectsPermissionsScope(null);
+      return;
+    }
     let active = true;
     const session = api.getAccessToken();
     const readIn = boardsGeneration();
+    const requestedScope = projectPermissionScope;
+    const roleChanged = lastProjectsRoleRef.current !== undefined && lastProjectsRoleRef.current !== user.role;
+    lastProjectsRoleRef.current = user.role;
     async function loadProjects() {
       let data: Project[] | null = null;
       try {
-        // The side menu may have read the list a moment ago.
-        data = await readProjectList(sessionCacheScope, projectsAttempt === 0);
+        // The side menu may have read the list a moment ago, except after a role change.
+        data = roleChanged
+          ? await readProjectListAgain(sessionCacheScope)
+          : await readProjectList(sessionCacheScope, projectsAttempt === 0);
       } catch { /* refused, or no connection: shown as the same error */ }
       if (!active || !isSignedInStill(session)) return;
       if (data) {
         keepProjects(sessionCacheScope, data, readIn);
         setProjects(data);
         setProjectsKnown(true);
+        if (readIn === boardsGeneration()) setProjectsPermissionsScope(requestedScope);
       }
       setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
       setLoading(false);
     }
     void loadProjects();
     return () => { active = false; };
-  }, [user, projectsAttempt, sessionCacheScope]);
+  }, [user, projectsAttempt, sessionCacheScope, projectPermissionScope]);
 
   // A project was changed in its settings, here or in the side menu. One that is archived or deleted leaves at once, and
   // the page goes on to the first project when it was the open one.
@@ -507,7 +526,10 @@ export default function TasksPage() {
   }), [router, setTasks, sessionCacheScope]);
 
   // What this person may see has changed (lib/task-board-memory.ts): the projects are read again, and the list below.
-  useEffect(() => onBoardsForgotten(() => setProjectsAttempt((n) => n + 1)), []);
+  useEffect(() => onBoardsForgotten(() => {
+    setProjectsPermissionsScope(null);
+    setProjectsAttempt((n) => n + 1);
+  }), []);
 
   // A task that was opened from another project's task stays open, one of the project before it does not.
   useEffect(() => {
@@ -1580,7 +1602,6 @@ export default function TasksPage() {
   const note = noProject || personRefused ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total, undefined, Boolean(filters.dateFrom || filters.dateTo))}${filtered ? ', filtered' : ''}`;
-  const canSaveTemplate = Boolean(selectedProject) && user?.role !== 'guest';
   const hasProjectMenu = canSaveTemplate || (isMobile && canApplyTemplate);
   // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
   const importInMenu = isMobile && hasProjectMenu;
@@ -2008,7 +2029,13 @@ export default function TasksPage() {
         />
       )}
 
-      {saveTemplateOpen && selectedProject && <SaveTemplateDialog key={selectedProject.id} project={selectedProject} onClose={() => setSaveTemplateOpen(false)} />}
+      {saveTemplateOpen && canSaveTemplate && selectedProject && (
+        <SaveTemplateDialog
+          key={currentTemplatePickerScope ?? selectedProject.id}
+          project={selectedProject}
+          onClose={() => setSaveTemplateOpen(false)}
+        />
+      )}
 
       {templatePickerOpen && selectedProject && templatePickerScope && (
         <TemplatePickerModal

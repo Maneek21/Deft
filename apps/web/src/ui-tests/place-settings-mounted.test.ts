@@ -53,8 +53,25 @@ const PLACES = `(() => { const frame = ${SERVER}; const answer = (method, bare, 
   if (method !== 'GET') log.push({ method, bare, body, key: method === 'POST' ? window.__deftLastPostKey : undefined });
   const refused = data.refused && data.refused[method + ' ' + bare];
   if (refused) return refused;
-  if (bare === '/api/projects') return { body: data.projects.filter((p) => !p.is_deleted && (!p.is_archived || full.includes('include_archived=true'))) };
+  if (bare === '/api/projects') {
+    const reply = () => data.failProjects
+      ? { status: 500, body: { error: 'Projects unavailable', code: 'INTERNAL_ERROR' } }
+      : { body: data.projects.filter((p) => !p.is_deleted && (!p.is_archived || full.includes('include_archived=true'))) };
+    if (data.holdProjects) {
+      return new Promise((resolve) => {
+        window.__deftHeldProjects = window.__deftHeldProjects || [];
+        window.__deftHeldProjects.push(() => resolve(reply()));
+        window.__deftReleaseProjects = () => {
+          data.holdProjects = false;
+          const pending = (window.__deftHeldProjects || []).splice(0);
+          pending.forEach((fn) => fn());
+        };
+      });
+    }
+    return reply();
+  }
   if (bare === '/api/projects/recently-deleted') return { body: data.projects.filter((p) => p.is_deleted) };
+  if (/^\\/api\\/task-templates\\/projects\\/[^/]+\\/tasks$/.test(bare) && method === 'GET') return { body: { tasks: [] } };
   if (bare === '/api/task-templates' && method === 'GET') {
     const list = data.templates || [];
     return { body: { templates: data.role === 'guest' ? list.filter((t) => t.source === 'bundled' || t.source === 'marketplace') : list } };
@@ -533,7 +550,7 @@ test('Templates honors guest permissions, compact phone touch menu, missing proj
 test('Apply a template resets on project switch or permission loss and suppresses delayed completion after unmount', async (t) => {
   // Project switch closes picker and does not reopen when returning.
   const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', {
-    role: 'member', data: { templates: TEMPLATES, projects: [project('p1', 'Harbor Fest', { can_add_tasks: undefined }), project('p2', 'Print shop')] },
+    role: 'member', data: { templates: TEMPLATES },
   });
   await page.getByRole('button', { name: 'Templates', exact: true }).click();
   await dialog(page, 'Apply a template').waitFor();
@@ -545,15 +562,53 @@ test('Apply a template resets on project switch or permission loss and suppresse
   await page.waitForTimeout(150);
   assert.equal(await dialog(page, 'Apply a template').count(), 0);
 
-  // Permission loss (demoted to guest without explicit can_add_tasks: true) closes and resets picker.
+  // Demotion from explicit can_add_tasks: true to false with a delayed project reload closes Apply immediately
+  // and blocks reopening while stale, then stays blocked once false arrives.
   await page.getByRole('button', { name: 'Templates', exact: true }).click();
   await dialog(page, 'Apply a template').waitFor();
-  await page.evaluate(() => (window as any).__deftChangeUser({ role: 'guest' }));
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.holdProjects = true;
+    w.__deftTestData.projects = w.__deftTestData.projects.map((p: any) => (p.id === 'p1' ? { ...p, can_add_tasks: false } : p));
+    w.__deftChangeUser({ role: 'guest' });
+  });
   await gone(dialog(page, 'Apply a template'));
+  await page.waitForFunction(() => ((window as any).__deftHeldProjects?.length ?? 0) > 0);
+  assert.equal(await page.getByRole('button', { name: 'Templates', exact: true }).count(), 0, 'cannot reopen Apply while stale');
+  assert.equal(await page.getByRole('button', { name: 'Project actions' }).count(), 0);
+  await page.evaluate(() => (window as any).__deftReleaseProjects());
+  await page.waitForTimeout(150);
   assert.equal(await page.getByRole('button', { name: 'Templates', exact: true }).count(), 0);
-  await page.evaluate(() => (window as any).__deftChangeUser({ role: 'member' }));
+  assert.equal(await dialog(page, 'Apply a template').count(), 0);
+
+  // Re-promoted member: Apply stays closed; an already-open Save as template dialog closes immediately on demotion,
+  // and a failed project reload after demotion never leaves stale member can_add_tasks: true usable.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.projects = w.__deftTestData.projects.map((p: any) => (p.id === 'p1' ? { ...p, can_add_tasks: true } : p));
+    w.__deftChangeUser({ role: 'member' });
+  });
   await page.getByRole('button', { name: 'Templates', exact: true }).waitFor();
   assert.equal(await dialog(page, 'Apply a template').count(), 0);
+  await page.getByRole('button', { name: 'Project actions' }).click();
+  await page.getByRole('menuitem', { name: 'Save as template' }).click();
+  await dialog(page, 'Save as template').waitFor();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.failProjects = true;
+    w.__deftChangeUser({ role: 'guest' });
+  });
+  await gone(dialog(page, 'Save as template'));
+  await page.waitForTimeout(150);
+  assert.equal(await page.getByRole('button', { name: 'Templates', exact: true }).count(), 0, 'failed reload stays blocked');
+  assert.equal(await page.getByRole('button', { name: 'Project actions' }).count(), 0);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.failProjects = false;
+    w.__deftChangeUser({ role: 'member' });
+  });
+  await page.getByRole('button', { name: 'Templates', exact: true }).waitFor();
+  assert.equal(await dialog(page, 'Save as template').count(), 0);
 
   // Delayed response resolving after navigation away suppresses toast and post-apply refresh.
   const nav = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { templates: TEMPLATES, holdApply: true } });
