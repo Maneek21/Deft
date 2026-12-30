@@ -10,6 +10,33 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.178] — 2026-12-31 (prerelease)
+
+A small repair version: four things that people ran into.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 174 or newer there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
+- **To go back to 177,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Fixed
+
+- **Words stay under their headings when you edit a table whose rows have different numbers of cells.** The missing cells are added at the end of the short rows. Tables with even rows are as before, and opening a document changes nothing.
+- **"Open knowledge" is back on finished requests that named the page only by its id.** A link of that kind opens the page for people who may read it.
+- **When a task can't take the status you approved, a sentence says so:** which status was asked for, and that nothing was changed.
+
+### For people who connect to Deft
+
+- An owner or admin who approves or stops somebody else's plan gets the plan's id and its new status as the answer. The person who made the plan gets the whole plan as before.
+- New: `GET /api/wiki/by-id/:id` gives the name a Knowledge page has in its address, by the same rule as reading the page.
+
+### Known limits
+
+- **"Add column" in a table with uneven rows** can still put words under another heading. Use Undo straight away to get them back.
+- The known limits of 177 below still apply.
+
 ## [0.3.0-preview.177] — 2026-12-30 (prerelease)
 
 A repair version: tables inside tables, words typed without a connection, and a clearer read-only start.
