@@ -7,6 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken, issueScopedEmployeeMcpToken, mcpTokenVerificationCacheForTests } from '../src/lib/mcp-token.js';
+import { createMcpRateLimiter } from '../src/middleware/rate-limit.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -198,6 +199,20 @@ test('MCP reuses the verified employee hash for the second check of one large ca
   assert.ok(checks.gateway_compares > 0);
   assert.equal(cache.stats().gateway_compares, checks.gateway_compares);
   assert.equal(cache.stats().hits, checks.hits + 1);
+});
+
+test('MCP counts a refused large request like a small one, also when the rest of it does not arrive', async () => {
+  const limited = new Hono();
+  limited.use('*', createMcpRateLimiter({ failedAuthIpLimit: 3, resolveIp: () => 'one' }));
+  limited.route(paths[0], mcpServerV1Routes);
+  const send = async (body: string | ReadableStream<Uint8Array>, length: number) => (await limited.request(paths[0], {
+    method: 'POST', body, duplex: 'half',
+    headers: { 'content-type': 'application/json', 'content-length': String(length), authorization: `Bearer ${randomUUID()}` },
+  } as RequestInit)).status;
+  assert.equal(await send(call, call.length), 401);
+  assert.equal(await send(large, large.length), 401);
+  assert.equal(await send(declaredCall(async () => { throw new Error('Read failed'); }), large.length), 401);
+  assert.equal(await send(call, call.length), 429);
 });
 
 test('MCP answers a request that could not be read as before, large or small', async () => {

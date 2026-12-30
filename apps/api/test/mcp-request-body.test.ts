@@ -47,7 +47,7 @@ test('MCP admits only above the open byte limit, including with no or understate
   }
 });
 
-test('MCP takes a refused body to its end and returns the same error, with an oversize body taking precedence', async () => {
+test('MCP takes a refused body to its end and returns the same error, with a declared oversize taking precedence', async () => {
   const refusal = new Error('Request declined');
   let checks = 0;
   const options = { openBytes: 3, async admitLarger() { checks++; throw refusal; } };
@@ -63,9 +63,23 @@ test('MCP takes a refused body to its end and returns the same error, with an ov
   }
   assert.equal(checks, 2);
   const endless = pieces('true', '    ', '    ', '    ');
-  await assert.rejects(readMcpRequestJson(request(endless.stream), 10, options), { status: 413 });
+  const refused = (err: unknown) => err instanceof McpRequestRefusedError && err.reason === refusal;
+  await assert.rejects(readMcpRequestJson(request(endless.stream), 10, options), refused);
   assert.deepEqual(endless.state, { bytes: 12, cancelled: true });
   assert.equal(checks, 3);
+
+  // The refusal stays the answer when the rest cannot be read or the caller leaves.
+  const broken = new ReadableStream<Uint8Array>({ pull() { throw new Error('Read failed'); } }, { highWaterMark: 0 });
+  await assert.rejects(readMcpRequestJson(request(broken, { 'content-length': '7' }), 10, options), refused);
+  const leaving = new AbortController();
+  const waiting = readMcpRequestJson(request(new ReadableStream<Uint8Array>({}), { 'content-length': '7' }, leaving.signal), 10,
+    { openBytes: 3, async admitLarger() { setTimeout(() => leaving.abort(), 0); throw refusal; } });
+  await assert.rejects(waiting, refused);
+  assert.equal(checks, 4);
+  // A caller who has left already is not asked.
+  await assert.rejects(readMcpRequestJson(request(pieces('true').stream, { 'content-length': '7' }, AbortSignal.abort()), 10, options),
+    { name: 'AbortError' });
+  assert.equal(checks, 4);
 });
 
 test('MCP transport preserves maximum bounded bulk/App/document envelopes', async () => {
