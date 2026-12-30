@@ -1,9 +1,13 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { bodyLimit as honoBodyLimit } from 'hono/body-limit';
 
+/** The most that is read of one request with a body that is too large, and the most such requests read at a time. */
+const DISCARD_BYTES = 2 * 1024 * 1024;
+const MOST_DISCARDING = 16;
+let discarding = 0;
+
 /** Give a caller still writing a short chance to finish before sending the 413. */
-async function discardRemainder(c: Context, reader: ReadableStreamDefaultReader<Uint8Array>) {
-  let remaining = 2 * 1024 * 1024;
+async function discardRemainder(c: Context, reader: ReadableStreamDefaultReader<Uint8Array>, remaining: number) {
   const stop = () => {
     c.header('Connection', 'close');
     void reader.cancel().catch(() => undefined);
@@ -11,6 +15,7 @@ async function discardRemainder(c: Context, reader: ReadableStreamDefaultReader<
   const timeout = 1500;
   const deadline = performance.now() + timeout;
   const timer = setTimeout(stop, timeout);
+  discarding += 1;
   try {
     while (remaining > 0 && performance.now() < deadline) {
       const { done, value } = await reader.read();
@@ -21,6 +26,7 @@ async function discardRemainder(c: Context, reader: ReadableStreamDefaultReader<
   } catch {
     stop();
   } finally {
+    discarding -= 1;
     clearTimeout(timer);
     reader.releaseLock();
   }
@@ -50,7 +56,11 @@ export function bodyLimit(options: { maxSize: number; onError: (c: Context) => R
     return honoBodyLimit({
       ...options,
       onError: async (ctx) => {
-        await discardRemainder(ctx, reader ?? raw.body!.getReader());
+        // A chunked body was read up to the limit already.
+        const remaining = DISCARD_BYTES - (reader ? options.maxSize : 0);
+        const declared = reader ? 0 : Number(raw.headers.get('content-length'));
+        if (declared > remaining || discarding >= MOST_DISCARDING) ctx.header('Connection', 'close');
+        else await discardRemainder(ctx, reader ?? raw.body!.getReader(), remaining);
         return options.onError(ctx);
       },
     })(c, next);

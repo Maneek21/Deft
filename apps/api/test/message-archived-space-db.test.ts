@@ -103,7 +103,7 @@ for (const thread of [false, true]) {
         .where(and(eq(messages.space_id, liveId), eq(messages.content, content)));
       assert.deepEqual(stored, []);
     } finally {
-      await sending;
+      await sending?.catch(() => undefined);
       await db.update(spaces).set({ is_archived: false }).where(eq(spaces.id, liveId));
     }
   });

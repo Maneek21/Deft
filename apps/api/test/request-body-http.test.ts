@@ -62,22 +62,55 @@ test('a caller still writing reads the whole 413 for declared and chunked bodies
   assert.equal(received, 24);
   assert.ok(after - before < 2 * 1024 * 1024);
 
-  // Neither a stalled upload nor one that uses the entire discard budget
-  // can keep a connection open waiting for the declared bytes.
-  for (const bytes of [0, 2 * 1024 * 1024]) {
+  // Neither a stalled upload nor an endless one can keep a connection open. One that
+  // declares more than is ever discarded, and one more than are read at a time, are not waited for.
+  const refused = async (headers: string, endless = false) => {
     const socket = connect(address.port, '127.0.0.1');
     let answer = '';
     socket.on('data', (data) => { answer += data; });
+    socket.on('error', () => {});
     socket.setTimeout(5000, () => socket.destroy());
-    const closed = once(socket, 'close');
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
     const started = performance.now();
-    socket.write('POST /65536 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9999999\r\n\r\n');
-    for (let i = 0; i < bytes; i += piece.length) socket.write(piece);
+    socket.write(`POST /65536 HTTP/1.1\r\nHost: localhost\r\n${headers}\r\n\r\n`);
+    while (endless && !answer && !socket.destroyed) {
+      socket.write(piece.length.toString(16) + '\r\n');
+      socket.write(piece);
+      socket.write('\r\n');
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
     await closed;
-    assert.match(answer, /^HTTP\/1\.1 413 /);
-    assert.match(answer, /connection: close/i);
-    if (bytes) assert.ok(performance.now() - started < 1500);
-  }
+    // A caller that never stops writing can lose the answer when the connection ends.
+    if (!endless) {
+      assert.match(answer, /^HTTP\/1\.1 413 /);
+      assert.match(answer, /connection: close/i);
+    }
+    return performance.now() - started;
+  };
+  const stalled = 'Content-Length: 1900000';
+  assert.ok(await refused('Content-Length: 9999999') < 1000);
+  assert.ok(await refused('Transfer-Encoding: chunked', true) < 1500);
+  const waits = Array.from({ length: 16 }, () => refused(stalled));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok(await refused(stalled) < 1000);
+  for (const wait of await Promise.all(waits)) assert.ok(wait >= 1400);
+  assert.ok(await refused(stalled) >= 1400, 'the places are free again');
+
+  // After a body that was read to its end the connection serves the next request.
+  const kept = connect(address.port, '127.0.0.1');
+  kept.setTimeout(5000, () => kept.destroy());
+  t.after(() => { kept.destroy(); });
+  let answers = '';
+  kept.on('data', (data) => { answers += data; });
+  const heard = async (text: string) => {
+    while (!answers.includes(text) && !kept.destroyed) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(answers.includes(text), answers);
+  };
+  kept.write(`POST /65536 HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${piece.length * 4}\r\n\r\n`);
+  for (let i = 0; i < 4; i++) kept.write(piece);
+  await heard('Request body is too large');
+  kept.write('POST /65536 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nagain');
+  await heard('again');
 
   const response = await fetch(`http://127.0.0.1:${address.port}/65536`, {
     method: 'POST', body: new Blob(['hello']).stream(), duplex: 'half',
