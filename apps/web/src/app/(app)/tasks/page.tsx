@@ -50,6 +50,7 @@ import {
   FileText,
   FileUp,
   FileStack,
+  LayoutTemplate,
   Settings,
   Archive,
 } from 'lucide-react';
@@ -67,6 +68,7 @@ import { ProjectSettingsModal } from '@/components/project-settings-modal';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { OverflowMenu } from '@/components/overflow-menu';
 import { SaveTemplateDialog } from '@/components/save-template-dialog';
+import { TemplatePickerModal } from '@/components/template-picker-modal';
 import { ProjectHealthPill, useProjectHealth } from '@/components/project-health';
 import { ProjectUpdateLine } from '@/components/project-updates';
 import {
@@ -77,7 +79,6 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { deletedProjectText } from '@/lib/deleted-project';
 import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
@@ -348,7 +349,8 @@ export default function TasksPage() {
   const [importOpen, setImportOpen] = useState(false);
   /** An import made a project that neither this page nor the sidebar knows: both read it when the page loads again. */
   const importMadeProject = useRef(false);
-  const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
+  /** The opening project, session and role of the template picker: it never shows across a switch. */
+  const [templatePickerScope, setTemplatePickerScope] = useState<string | null>(null);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -381,16 +383,27 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
+  // Guests can't make projects, and add tasks only where the server says so.
+  const canCreateProject = user?.role !== 'guest';
+  const canAddTo = (project: Project | null | undefined) =>
+    user?.role === 'guest' ? project?.can_add_tasks === true : project?.can_add_tasks !== false;
+  const canAddTasks = canAddTo(selectedProject);
+  const canApplyTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && canAddTasks;
+  const currentTemplatePickerScope = selectedProject
+    ? `${selectedProject.id}:${sessionCacheScope ?? ''}:${user?.role ?? ''}`
+    : null;
   const pasteOpen = pasteProjectId !== null && pasteProjectId === selectedProject?.id;
+  const templatePickerOpen =
+    canApplyTemplate && currentTemplatePickerScope !== null && templatePickerScope === currentTemplatePickerScope;
   // Another project was chosen: a window opened for the one before is closed for good, and does not open by itself when the person comes back.
   useEffect(() => { setPasteProjectId(null); setSaveTemplateOpen(false); }, [selectedProject?.id]);
+  useEffect(() => { setTemplatePickerScope(null); }, [currentTemplatePickerScope, canApplyTemplate]);
   const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
   const pasteBox = usePasteBox(pasteKey);
   const pastedTaskTitles = useMemo(() => pastedLines(pasteBox.text), [pasteBox.text]);
   const pasteTooMany = pastedTaskTitles.length > PASTE_LIMIT;
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const projectButtonRef = useRef<HTMLButtonElement | null>(null);
-  const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
@@ -1500,9 +1513,6 @@ export default function TasksPage() {
     );
   }
 
-  // Guests can't make projects, and add tasks only where the server says so.
-  const canCreateProject = user?.role !== 'guest';
-  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
   const importProjects = projects.filter(canAddTo);
   const canImport = canCreateProject || importProjects.length > 0;
   const importDialog = importOpen && canImport && (
@@ -1570,8 +1580,8 @@ export default function TasksPage() {
   const note = noProject || personRefused ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total, undefined, Boolean(filters.dateFrom || filters.dateTo))}${filtered ? ', filtered' : ''}`;
-  const canAddTasks = canAddTo(selectedProject);
-  const hasProjectMenu = Boolean(selectedProject) && user?.role !== 'guest';
+  const canSaveTemplate = Boolean(selectedProject) && user?.role !== 'guest';
+  const hasProjectMenu = canSaveTemplate || (isMobile && canApplyTemplate);
   // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
   const importInMenu = isMobile && hasProjectMenu;
   const importButton = (
@@ -1585,17 +1595,8 @@ export default function TasksPage() {
     setQuickCreateDueDate(undefined);
     setQuickCreateOpen(true);
   };
-  const applyTemplate = async (template: { id: string; name: string }) => {
-    if (!selectedProject) return;
-    const once = `template-apply:${selectedProject.id}:${template.id}`;
-    const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
-    if (res.ok) {
-      const data = await res.json();
-      await loadTasks();
-      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`, once });
-    } else {
-      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error', once });
-    }
+  const openTemplatePicker = () => {
+    if (canApplyTemplate && currentTemplatePickerScope) setTemplatePickerScope(currentTemplatePickerScope);
   };
 
   return (
@@ -1669,30 +1670,10 @@ export default function TasksPage() {
           {isMyTasksView && !personId && canImport && importButton}
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
-              {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
-                <>
-                  <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
-                    Templates
-                    <ChevronDown size={13} aria-hidden="true" />
-                  </button>
-                  <AppMenu
-                    open={templatesDropdownOpen}
-                    onClose={() => setTemplatesDropdownOpen(false)}
-                    anchorRef={templatesButtonRef}
-                    width={264}
-                    ariaLabel="Templates"
-                    items={[
-                      ...resolvedConfig!.task_templates.map((template) => ({
-                        label: template.name,
-                        description: `${template.tasks.length} task${template.tasks.length === 1 ? '' : 's'}`,
-                        onSelect: () => applyTemplate(template),
-                      })),
-                      { label: 'See task templates', separatorBefore: true, onSelect: () => router.push('/settings/library') },
-                      { label: 'Automations', onSelect: () => router.push('/settings/workflows') },
-                      { label: 'Project recovery', onSelect: () => router.push('/settings/projects') },
-                    ]}
-                  />
-                </>
+              {canApplyTemplate && (
+                <button type="button" onClick={openTemplatePicker} className="deft-btn deft-btn-secondary max-md:hidden">
+                  Templates
+                </button>
               )}
               {canImport && canAddTasks && !importInMenu && importButton}
               {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteProjectId(selectedProject?.id ?? null)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
@@ -1703,7 +1684,8 @@ export default function TasksPage() {
               {hasProjectMenu && (
                 <OverflowMenu label="Project actions" items={[
                   ...(importInMenu && canImport && canAddTasks ? [{ label: 'Import CSV', icon: <FileUp size={15} aria-hidden="true" />, onClick: () => setImportOpen(true) }] : []),
-                  { label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) },
+                  ...(isMobile && canApplyTemplate ? [{ label: 'Apply a template', icon: <LayoutTemplate size={15} aria-hidden="true" />, onClick: openTemplatePicker }] : []),
+                  ...(canSaveTemplate ? [{ label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) }] : []),
                 ]} />
               )}
             </div>
@@ -2027,6 +2009,19 @@ export default function TasksPage() {
       )}
 
       {saveTemplateOpen && selectedProject && <SaveTemplateDialog key={selectedProject.id} project={selectedProject} onClose={() => setSaveTemplateOpen(false)} />}
+
+      {templatePickerOpen && selectedProject && templatePickerScope && (
+        <TemplatePickerModal
+          key={templatePickerScope}
+          projectId={selectedProject.id}
+          onClose={() => setTemplatePickerScope(null)}
+          onApplied={() => {
+            setTemplatePickerScope(null);
+            void loadTasks();
+            void readLabels();
+          }}
+        />
+      )}
 
       {selectionMode && (
         <TaskBulkBar

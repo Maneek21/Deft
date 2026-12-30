@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -31,23 +31,34 @@ export function TemplatePickerModal({
   const { apply, applying, error, clearError } = useApplyTemplate();
   const { user } = useAuth();
   const toast = useToast();
+  const mounted = useRef(true);
 
   useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     async function load() {
       setLoading(true);
       setLoadFailed(false);
       try {
         const res = await api.get('/api/task-templates');
+        if (!active) return;
         if (res.ok) {
           const body = await res.json();
+          if (!active) return;
           setTemplates(body.templates ?? []);
         } else setLoadFailed(true);
       } catch {
+        if (!active) return;
         setLoadFailed(true);
       }
-      setLoading(false);
+      if (active) setLoading(false);
     }
-    load();
+    void load();
+    return () => { active = false; };
   }, [reload]);
 
   const selected = templates.find((t) => t.id === selectedId) ?? null;
@@ -56,7 +67,7 @@ export function TemplatePickerModal({
   async function submit() {
     if (!selected || !start) return;
     const applied = await apply(projectId, selected, start);
-    if (!applied) return;
+    if (!applied || !mounted.current) return;
     toast({ message: appliedMessage(selected.name, applied) });
     onApplied(applied.count);
   }

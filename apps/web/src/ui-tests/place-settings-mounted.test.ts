@@ -25,6 +25,27 @@ const DRIVES = [
   drive('d-mine', 'My drive', { kind: 'personal', is_mine: true, owner_name: 'Priya Shah' }), drive('d1', 'Plans'),
   drive('d-org', 'Company', { kind: 'open', system_key: 'workspace', default_role: 'edit' }), drive('d-read', 'Read only', { role: 'edit' }),
 ];
+const TEMPLATES = [
+  {
+    id: 'tpl-org', name: 'Onboarding', source: 'org', org_id: 'org-1', description: 'First week checklist',
+    tasks: [
+      { title: 'Laptop', due_offset_days: 0, labels: ['IT'], subtasks: [{ title: 'Order it', due_offset_days: 0 }] },
+      { title: 'Meet the team', due_offset_days: 0 },
+    ],
+  },
+  {
+    id: 'tpl-built', name: 'Campaign', source: 'bundled', org_id: null, description: null,
+    tasks: [{ title: 'Launch post', due_offset_days: 0 }],
+  },
+];
+const boardTask = (id: string, number: number, title: string, more = {}) => ({
+  id, number, title, status: 'todo', priority: 'p2', assignee_id: null, assignee_name: null, assignee_avatar: null,
+  created_by: 'u-priya', creator_name: 'Priya Shah', due_date: '2027-01-30T00:00:00.000Z', start_date: null,
+  estimation: null, sort_order: number, source_message_id: null, is_deleted: false,
+  project_id: 'p1', project_prefix: 'HAR', project_name: 'Harbor Fest', project_color: null, labels: [],
+  parent_task_id: null, subtask_count: 0, subtask_done_count: 0, recurrence: null,
+  created_at: '2026-12-01T09:00:00.000Z', updated_at: '2026-12-01T09:00:00.000Z', ...more,
+});
 
 const PLACES = `(() => { const frame = ${SERVER}; const answer = (method, bare, full) => {
   const data = window.__deftTestData; const log = window.__deftWrites = window.__deftWrites || [];
@@ -34,7 +55,32 @@ const PLACES = `(() => { const frame = ${SERVER}; const answer = (method, bare, 
   if (refused) return refused;
   if (bare === '/api/projects') return { body: data.projects.filter((p) => !p.is_deleted && (!p.is_archived || full.includes('include_archived=true'))) };
   if (bare === '/api/projects/recently-deleted') return { body: data.projects.filter((p) => p.is_deleted) };
+  if (bare === '/api/task-templates' && method === 'GET') {
+    const list = data.templates || [];
+    return { body: { templates: data.role === 'guest' ? list.filter((t) => t.source === 'bundled' || t.source === 'marketplace') : list } };
+  }
+  if (bare === '/api/tasks/labels' && method === 'GET') return { body: data.labels || [] };
+  const applyTpl = /^\\/api\\/projects\\/([^/]+)\\/apply-template$/.exec(bare);
+  if (applyTpl && method === 'POST') {
+    const given = data.applyAnswers && data.applyAnswers.length ? data.applyAnswers.shift() : null;
+    const reply = () => {
+      if (given) return given;
+      const tpl = (data.templates || []).find((t) => t.id === body?.template_id);
+      const created = data.applyTasks || [];
+      if (created.length) {
+        data.projectTasks = data.projectTasks || {};
+        data.projectTasks[applyTpl[1]] = [...(data.projectTasks[applyTpl[1]] || []), ...created];
+      }
+      if (data.applyLabels && data.applyLabels.length) data.labels = [...(data.labels || []), ...data.applyLabels];
+      const count = tpl ? tpl.tasks.reduce((sum, item) => sum + 1 + (item.subtasks ? item.subtasks.length : 0), 0) : (created.length || 1);
+      return { status: 201, body: { count, labels_not_added: data.labelsNotAdded || [] } };
+    };
+    if (data.holdApply) return new Promise((resolve) => { window.__deftReleaseApply = () => { window.__deftReleaseApply = null; resolve(reply()); }; });
+    const out = reply();
+    return data.slow ? new Promise((resolve) => setTimeout(() => resolve(out), data.slow)) : out;
+  }
   const task = /^\\/api\\/projects\\/([^/]+)\\/tasks$/.exec(bare);
+  if (task && method === 'GET' && data.projectTasks) return { body: data.projectTasks[task[1]] || [] };
   if (task && method === 'POST') {
     // One answer for each time the line is asked for, before the usual ones.
     const given = data.answers && data.answers[body.title] && data.answers[body.title].shift();
@@ -102,6 +148,8 @@ async function open(t: any, screen: 'tasks' | 'drive' | 'recovery' | 'home' | 'f
   return { page, errors };
 }
 const writes = (page: any): Promise<any[]> => page.evaluate(() => ((window as any).__deftWrites ?? []).filter((w: any) => /^\/api\/(projects|drives)/.test(w.bare)));
+const apiGets = (page: any, path: string): Promise<number> =>
+  page.evaluate((p: string) => ((window as any).__deftApiCalls ?? []).filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === p).length, path);
 const dialog = (page: any, name: string | RegExp) => page.getByRole('dialog', { name });
 const gone = (locator: any) => locator.waitFor({ state: 'detached' });
 /** A window takes the focus a moment after it is drawn. What is filled in before that goes to its first field. */
@@ -369,6 +417,190 @@ test('Save as template belongs to the project it was opened for: another project
   await go(page, '/tasks?project=p2&view=board');
   await ended(page, 'Print shop');
   await gone(dialog(page, /template/i));
+});
+test('Templates opens on demand for members and admins, previews without writing, applies once on double press, refreshes tasks and labels and keeps filters', async (t) => {
+  for (const role of ['member', 'admin']) {
+    const label = { id: 'l-it', name: 'IT', color: '#94a3b8' };
+    const created = [boardTask('t-onb', 1, 'Laptop', { priority: 'p1', labels: [label] })];
+    const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board&priority=p1', {
+      role,
+      data: { templates: TEMPLATES, projectTasks: { p1: [] }, applyTasks: created, applyLabels: [label], holdApply: true },
+    });
+    const trigger = page.getByRole('button', { name: 'Templates', exact: true });
+    await trigger.waitFor();
+    assert.equal(await apiGets(page, '/api/task-templates'), 0, `${role}: no eager GET`);
+    // Keyboard open, preview, and Escape without writes; focus returns to Templates.
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const modal = dialog(page, 'Apply a template');
+    await modal.getByRole('button', { name: /^Onboarding/ }).click();
+    await modal.getByLabel('Start date').fill('2027-01-30');
+    await modal.getByText('3 tasks, due Jan 30, 2027').waitFor();
+    await page.keyboard.press('Escape');
+    await gone(modal);
+    assert.equal(await trigger.evaluate((el: Element) => el === document.activeElement), true, `${role}: focus returns`);
+    // Cancel after preview writes nothing either.
+    await trigger.click();
+    await modal.getByRole('button', { name: /^Onboarding/ }).click();
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    await gone(modal);
+    assert.deepEqual(await writes(page), [], `${role}: preview and cancel do not write`);
+    // Double press sends one keyed POST, closes, toasts once, refreshes tasks + labels and keeps filters.
+    await trigger.click();
+    await modal.getByRole('button', { name: /^Onboarding/ }).click();
+    await modal.getByLabel('Start date').fill('2027-01-30');
+    const tasksBefore = await apiGets(page, '/api/projects/p1/tasks');
+    const labelsBefore = await apiGets(page, '/api/tasks/labels');
+    await modal.getByRole('button', { name: 'Apply template' }).dblclick();
+    await modal.getByRole('button', { name: 'Applying…' }).waitFor();
+    await page.waitForFunction(() => typeof (window as any).__deftReleaseApply === 'function');
+    await page.evaluate(() => (window as any).__deftReleaseApply());
+    await gone(modal);
+    await page.getByText('3 tasks created from “Onboarding”.').waitFor();
+    assert.equal(await page.getByText(/created from “Onboarding”/).count(), 1, `${role}: toasts once`);
+    await page.locator('[data-task-card="t-onb"]').first().waitFor();
+    assert.ok(await apiGets(page, '/api/projects/p1/tasks') > tasksBefore, `${role}: refreshes tasks`);
+    assert.ok(await apiGets(page, '/api/tasks/labels') > labelsBefore, `${role}: refreshes labels`);
+    assert.equal(await page.evaluate(() => new URLSearchParams(location.search).get('priority')), 'p1', `${role}: keeps filters`);
+    const sent = await writes(page);
+    assert.equal(sent.length, 1, `${role}: one POST on double press`);
+    assert.equal(sent[0].bare, '/api/projects/p1/apply-template');
+    assert.deepEqual(sent[0].body, { template_id: 'tpl-org', start_date: '2027-01-30' });
+    assert.ok(sent[0].key, `${role}: keyed POST`);
+    assert.deepEqual(errors, [], role);
+  }
+});
+test('Templates honors guest permissions, compact phone touch menu, missing projects and My Tasks views', async (t) => {
+  // Eligible guest (can_add_tasks: true) on desktop sees Templates (built-ins only) and no Project actions menu.
+  const desktopGuest = await open(t, 'tasks', '/tasks?project=p1&view=board', { role: 'guest', data: { templates: TEMPLATES } });
+  await desktopGuest.page.getByRole('button', { name: 'Templates', exact: true }).click();
+  const desktopModal = dialog(desktopGuest.page, 'Apply a template');
+  await desktopModal.getByRole('button', { name: /^Campaign/ }).waitFor();
+  assert.equal(await desktopModal.getByRole('button', { name: /^Onboarding/ }).count(), 0);
+  await desktopModal.getByRole('button', { name: 'Cancel' }).click();
+  await gone(desktopModal);
+  assert.equal(await desktopGuest.page.getByRole('button', { name: 'Project actions' }).count(), 0);
+
+  // Eligible guest on phone uses compact Project actions (Import CSV + Apply a template, no Save), dialog fits 390px.
+  const phoneGuest = await open(t, 'tasks', '/tasks?project=p1&view=board', { role: 'guest', phone: true, data: { templates: TEMPLATES } });
+  await phoneGuest.page.getByRole('button', { name: 'Project actions' }).waitFor();
+  assert.equal(await phoneGuest.page.getByRole('button', { name: 'Import CSV' }).count(), 0);
+  assert.equal(await phoneGuest.page.getByRole('button', { name: 'Templates', exact: true }).filter({ visible: true }).count(), 0);
+  await phoneGuest.page.getByRole('button', { name: 'Project actions' }).tap();
+  const guestMenu = phoneGuest.page.getByRole('menu', { name: 'Project actions' });
+  await guestMenu.waitFor();
+  assert.deepEqual(await guestMenu.getByRole('menuitem').allTextContents(), ['Import CSV', 'Apply a template']);
+  await guestMenu.getByRole('menuitem', { name: 'Apply a template' }).tap();
+  await gone(dialog(phoneGuest.page, 'Project actions'));
+  const phoneModal = dialog(phoneGuest.page, 'Apply a template');
+  await phoneModal.getByRole('button', { name: /^Campaign/ }).waitFor();
+  const at = await phoneModal.boundingBox();
+  assert.ok(at.x >= 0 && at.x + at.width <= 390 && at.y >= 0 && at.y + at.height <= 844, JSON.stringify(at));
+  assert.ok(await phoneGuest.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await phoneModal.getByRole('button', { name: /^Campaign/ }).tap();
+  await phoneModal.getByRole('button', { name: 'Apply template' }).tap();
+  await gone(phoneModal);
+  await phoneGuest.page.getByText('1 task created from “Campaign”.').waitFor();
+  assert.deepEqual(phoneGuest.errors, []);
+
+  // Member on phone sees Import CSV, Apply a template, Save as template in order.
+  const phoneMember = await open(t, 'tasks', '/tasks?project=p1&view=board', { role: 'member', phone: true, data: { templates: TEMPLATES } });
+  await phoneMember.page.getByRole('button', { name: 'Project actions' }).tap();
+  const memberMenu = phoneMember.page.getByRole('menu', { name: 'Project actions' });
+  await memberMenu.waitFor();
+  assert.deepEqual(await memberMenu.getByRole('menuitem').allTextContents(), ['Import CSV', 'Apply a template', 'Save as template']);
+
+  // Ineligible guest (can_add_tasks: false or omitted) has no Templates or Project actions on desktop or phone.
+  for (const [label, canAdd, phone] of [['false desktop', false, false], ['omitted desktop', undefined, false], ['false phone', false, true]] as const) {
+    const noAdd = await open(t, 'tasks', '/tasks?project=p1&view=board', {
+      role: 'guest', phone, data: { templates: TEMPLATES, projects: [project('p1', 'Harbor Fest', { can_add_tasks: canAdd })] },
+    });
+    await ended(noAdd.page, 'Harbor Fest');
+    assert.equal(await noAdd.page.getByRole('button', { name: 'Templates', exact: true }).filter({ visible: true }).count(), 0, label);
+    assert.equal(await noAdd.page.getByRole('button', { name: 'Project actions' }).count(), 0, label);
+  }
+
+  // Missing project, My Tasks and person views never offer Templates or eagerly fetch them.
+  for (const atUrl of ['/tasks?project=gone', '/tasks?view=my', '/tasks?view=my&person=u-lead']) {
+    const other = await open(t, 'tasks', atUrl, { role: 'admin', data: { templates: TEMPLATES } });
+    if (atUrl.includes('gone')) await other.page.getByText('This project or task is not here').waitFor();
+    else await other.page.getByRole('heading', { level: 1, name: atUrl.includes('person=') ? /tasks$/i : 'My Tasks' }).waitFor();
+    assert.equal(await other.page.getByRole('button', { name: 'Templates', exact: true }).count(), 0, atUrl);
+    assert.equal(await other.page.getByRole('button', { name: 'Project actions' }).count(), 0, atUrl);
+    assert.equal(await apiGets(other.page, '/api/task-templates'), 0, atUrl);
+  }
+});
+test('Apply a template resets on project switch or permission loss and suppresses delayed completion after unmount', async (t) => {
+  // Project switch closes picker and does not reopen when returning.
+  const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', {
+    role: 'member', data: { templates: TEMPLATES, projects: [project('p1', 'Harbor Fest', { can_add_tasks: undefined }), project('p2', 'Print shop')] },
+  });
+  await page.getByRole('button', { name: 'Templates', exact: true }).click();
+  await dialog(page, 'Apply a template').waitFor();
+  await go(page, '/tasks?project=p2&view=board');
+  await ended(page, 'Print shop');
+  await gone(dialog(page, 'Apply a template'));
+  await go(page, '/tasks?project=p1&view=board');
+  await ended(page, 'Harbor Fest');
+  await page.waitForTimeout(150);
+  assert.equal(await dialog(page, 'Apply a template').count(), 0);
+
+  // Permission loss (demoted to guest without explicit can_add_tasks: true) closes and resets picker.
+  await page.getByRole('button', { name: 'Templates', exact: true }).click();
+  await dialog(page, 'Apply a template').waitFor();
+  await page.evaluate(() => (window as any).__deftChangeUser({ role: 'guest' }));
+  await gone(dialog(page, 'Apply a template'));
+  assert.equal(await page.getByRole('button', { name: 'Templates', exact: true }).count(), 0);
+  await page.evaluate(() => (window as any).__deftChangeUser({ role: 'member' }));
+  await page.getByRole('button', { name: 'Templates', exact: true }).waitFor();
+  assert.equal(await dialog(page, 'Apply a template').count(), 0);
+
+  // Delayed response resolving after navigation away suppresses toast and post-apply refresh.
+  const nav = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { templates: TEMPLATES, holdApply: true } });
+  await nav.page.getByRole('button', { name: 'Templates', exact: true }).click();
+  const modal = dialog(nav.page, 'Apply a template');
+  await modal.getByRole('button', { name: /^Onboarding/ }).click();
+  await modal.getByLabel('Start date').fill('2027-01-30');
+  await modal.getByRole('button', { name: 'Apply template' }).click();
+  await nav.page.waitForFunction(() => typeof (window as any).__deftReleaseApply === 'function');
+  await go(nav.page, '/drive');
+  await nav.page.getByRole('heading', { name: 'Another page' }).waitFor();
+  const tasksBefore = await apiGets(nav.page, '/api/projects/p1/tasks');
+  const labelsBefore = await apiGets(nav.page, '/api/tasks/labels');
+  await nav.page.evaluate(() => (window as any).__deftReleaseApply());
+  await nav.page.waitForTimeout(200);
+  assert.equal(await nav.page.getByText(/created from/).count(), 0);
+  assert.equal(await apiGets(nav.page, '/api/projects/p1/tasks'), tasksBefore);
+  assert.equal(await apiGets(nav.page, '/api/tasks/labels'), labelsBefore);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(nav.errors, []);
+});
+test('a paused workspace permits browsing templates, keeps selection and date on 503 PAUSED and retries manually with the same key', async (t) => {
+  const paused = 'Nothing was changed: this workspace is paused. See the notice at the top of the page.';
+  const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', {
+    data: { templates: TEMPLATES, applyAnswers: [coded(503, 'PAUSED', paused)] },
+  });
+  await page.getByRole('button', { name: 'Templates', exact: true }).click();
+  const modal = dialog(page, 'Apply a template');
+  const onboarding = modal.getByRole('button', { name: /^Onboarding/ });
+  await onboarding.click();
+  await modal.getByLabel('Start date').fill('2027-01-30');
+  await modal.getByText('3 tasks, due Jan 30, 2027').waitFor();
+  await modal.getByRole('button', { name: 'Apply template' }).click();
+  await modal.getByRole('alert').getByText(paused).waitFor();
+  assert.equal(await onboarding.getAttribute('aria-pressed'), 'true');
+  assert.equal(await modal.getByLabel('Start date').inputValue(), '2027-01-30');
+  await page.waitForTimeout(250);
+  assert.equal((await writes(page)).length, 1, 'waits for manual retry');
+  await modal.getByRole('button', { name: 'Apply template' }).click();
+  await gone(modal);
+  await page.getByText('3 tasks created from “Onboarding”.').waitFor();
+  const sent = await writes(page);
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].key);
+  assert.equal(sent[1].key, sent[0].key);
+  assert.deepEqual(sent[1].body, { template_id: 'tpl-org', start_date: '2027-01-30' });
+  assert.deepEqual(errors, []);
 });
 test('while lines are being made the window closes and opens again, and the work goes on', async (t) => {
   const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 150, failTitles: ['Line 20'] } });
