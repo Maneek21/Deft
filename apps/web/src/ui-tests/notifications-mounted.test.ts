@@ -125,16 +125,24 @@ const ran = () => ({ success: true, result: { message_id: 'm9', space_id: 'room-
 const request = (hoursAgo: number): Row => ({ ...listOf(1)[0]!, id: 'ask', kind: 'document_access_request', source_type: 'document_access_request', source_id: 'req-1', link: '/d/doc-1',
   last_event_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
   metadata: { document_id: 'doc-1', access_request_id: 'req-1', document_title: 'Board deck', role_requested: 'edit' } });
-const reminders = (length: number) => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
+type ReminderItem = { id: string; message: string; remind_at: string; source_message_id: string | null };
+const reminders = (length: number): ReminderItem[] => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
+const reminder = (id: string, message: string, offsetMs: number, source_message_id: string | null = null): ReminderItem => ({
+  id,
+  message,
+  remind_at: new Date(Date.now() + offsetMs).toISOString(),
+  source_message_id,
+});
 
 /** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. `deduping`: a list read this short ago is not read again. */
-type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
-async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
+type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; reminderList?: ReminderItem[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), reminderList, fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
+  await context.addInitScript('globalThis.__name = (value) => value;');
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const server = { rows, unseen, reminders: reminders(14), decided: [] as string[], posted: [] as string[], errors: [] as string[] };
+  const server = { rows, unseen, reminders: reminderList ? reminderList.map((one) => ({ ...one })) : reminders(14), decided: [] as string[], posted: [] as string[], errors: [] as string[] };
   page.on('pageerror', (e: Error) => server.errors.push(e.message));
   const reply = (route: any, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/*', async (route: any) => {
@@ -1150,3 +1158,411 @@ for (const width of [1280, 390]) {
     assert.deepEqual(server.errors, []);
   });
 }
+
+test('Reminders: All and Snoozed filter message reminders, show Open message only on sourced cards, and handle empty lists', async (t) => {
+  const mixed = [
+    reminder('p1', 'Call hotel', 3_600_000, null),
+    reminder('s1', 'Review the launch copy', 3_600_000, 'msg/a b?x=1'),
+    reminder('s2', 'Confirm venue deposit', -3_600_000, 'msg-past'),
+    reminder('p2', 'Check badges', 7_200_000, '   '),
+  ];
+  const { page, server } = await open(t, { width: 1440, height: 900, at: '/reminders', reminderList: mixed });
+  const allTab = page.getByRole('tab', { name: 'All', exact: true });
+  const snoozedTab = page.getByRole('tab', { name: 'Snoozed', exact: true });
+  await row(page, 's1').waitFor();
+
+  assert.equal(await allTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await snoozedTab.getAttribute('aria-selected'), 'false');
+  assert.match(await allTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), /underline/);
+  assert.equal(await snoozedTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), 'none');
+
+  // All shows both plain and sourced reminders; Open message appears only on non-empty source_message_id.
+  assert.equal(await row(page, 'p1').getByRole('link').count(), 0);
+  assert.equal(await row(page, 'p2').getByRole('link').count(), 0);
+  assert.equal(await row(page, 's1').getByRole('link', { name: 'Open message', exact: true }).getAttribute('href'), '/chat?message=msg%2Fa%20b%3Fx%3D1');
+  assert.equal(await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).getAttribute('href'), '/chat?message=msg-past');
+
+  // Switching to Snoozed filters before grouping into Upcoming/Past and updates the URL.
+  await snoozedTab.click();
+  await row(page, 'p1').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await snoozedTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await allTab.getAttribute('aria-selected'), 'false');
+  assert.match(await snoozedTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), /underline/);
+  assert.equal(await row(page, 'p2').count(), 0);
+  assert.equal(await row(page, 's1').getByRole('link', { name: 'Open message', exact: true }).getAttribute('href'), '/chat?message=msg%2Fa%20b%3Fx%3D1');
+  assert.equal(await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).getAttribute('href'), '/chat?message=msg-past');
+  assert.equal(await page.getByRole('heading', { name: 'Upcoming', level: 2 }).count(), 1);
+  assert.equal(await page.getByRole('heading', { name: 'Past', level: 2 }).count(), 1);
+
+  // Clicking Open message navigates directly to /chat?message=<encoded> with no extra lookups.
+  const lookups: string[] = [];
+  page.on('request', (req: any) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.startsWith('/api/') && pathname !== '/api/reminders') lookups.push(pathname);
+  });
+  await row(page, 's1').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg%2Fa%20b%3Fx%3D1']);
+  assert.deepEqual(lookups, []);
+  assert.deepEqual(server.errors, []);
+
+  // Plain-only list shows an empty Snoozed tab; completely empty list shows each tab's empty copy.
+  const plainOnly = await open(t, { width: 1280, height: 800, at: '/reminders', reminderList: [reminder('p1', 'Call hotel', 3_600_000, null)] });
+  await row(plainOnly.page, 'p1').waitFor();
+  await plainOnly.page.getByRole('tab', { name: 'Snoozed', exact: true }).click();
+  await plainOnly.page.getByText('No snoozed messages').waitFor();
+  await plainOnly.page.getByText('Choose Remind me on a message.').waitFor();
+  assert.equal(await plainOnly.page.locator('[data-notification]').count(), 0);
+  assert.deepEqual(plainOnly.server.errors, []);
+
+  const empty = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: [] });
+  await empty.page.getByText('No snoozed messages').waitFor();
+  await empty.page.getByText('Choose Remind me on a message.').waitFor();
+  await empty.page.getByRole('tab', { name: 'All', exact: true }).click();
+  await empty.page.getByText('No reminders').waitFor();
+  assert.equal(await empty.page.evaluate(() => window.location.pathname + window.location.search), '/reminders');
+  assert.deepEqual(empty.server.errors, []);
+});
+
+test('Reminders: /reminders?tab=snoozed direct link, Back scroll/focus restoration, tab Back, and refresh on return', async (t) => {
+  const list: ReminderItem[] = [
+    reminder('p1', 'Call hotel', 120_000, null),
+    ...Array.from({ length: 24 }, (_, i) => reminder(`s${i + 1}`, `Review note ${i + 1}`, (i + 1) * 3_600_000, `msg-${i + 1}`)),
+  ];
+  const { page, server } = await open(t, { width: 1280, height: 600, at: '/reminders?tab=snoozed', reminderList: list });
+  await row(page, 's20').waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await row(page, 'p1').count(), 0);
+
+  await row(page, 's20').scrollIntoViewIfNeeded();
+  const top = () => row(page, 's20').evaluate((el: HTMLElement) => Math.round(el.getBoundingClientRect().top));
+  const before = await top();
+  await row(page, 's20').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg-20']);
+
+  // Another snoozed message arrives above s20 while away; Back restores Snoozed, scroll place, and link focus.
+  server.reminders = [reminder('s0', 'Urgent reply', 60_000, 'msg-0'), ...server.reminders];
+  await page.goBack();
+  await row(page, 's20').waitFor();
+  await row(page, 's0').waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await focusedRow(page), 's20');
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLAnchorElement | null)?.getAttribute('href')), '/chat?message=msg-20');
+  assert.ok(Math.abs(await top() - before) <= 2, `${await top()} px, was ${before}`);
+
+  // Switching to All then going Back returns to Snoozed.
+  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  await row(page, 'p1').waitFor();
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders');
+  await page.goBack();
+  await row(page, 'p1').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+
+  // Deleting a snoozed card passes focus to the next card's Open message link; returning after sources vanish shows empty copy.
+  const two = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'First snooze', 3_600_000, 'm1'),
+      reminder('s2', 'Second snooze', 7_200_000, 'm2'),
+    ],
+  });
+  await button(row(two.page, 's1'), 'Delete reminder').focus();
+  await two.page.keyboard.press('Enter');
+  await row(two.page, 's1').waitFor({ state: 'detached' });
+  await two.page.waitForFunction(() => document.activeElement?.tagName === 'A'
+    && (document.activeElement.closest('[data-notification]') as HTMLElement | null)?.dataset.notification === 's2');
+
+  two.server.reminders = [];
+  const refreshed = two.page.waitForResponse((r: any) => new URL(r.url()).pathname === '/api/reminders');
+  await two.page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await refreshed;
+  await two.page.getByText('No snoozed messages').waitFor();
+  assert.equal(await two.page.locator('[data-notification]').count(), 0);
+  assert.deepEqual(server.errors, []);
+  assert.deepEqual(two.server.errors, []);
+});
+
+test('Reminders: cancel/delete prevents a late in-flight read from restoring the deleted row', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+
+  let releaseStale!: () => void;
+  const held = new Promise<void>((resolve) => { releaseStale = resolve; });
+  let heldOnce = false;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET' || heldOnce) return route.fallback();
+    heldOnce = true;
+    const staleSnapshot = JSON.stringify(server.reminders);
+    await held;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: staleSnapshot });
+  });
+
+  const refreshAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await refreshAsked;
+
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await row(page, 's1').waitFor({ state: 'detached' });
+
+  releaseStale();
+  await page.waitForTimeout(150);
+  assert.equal(await row(page, 's1').count(), 0, 'deleted row must not be restored by a late read');
+  assert.equal(await row(page, 's2').count(), 1);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: stale tab-switch responses (data and errors) are discarded', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders',
+    reminderList: [
+      reminder('p1', 'Call hotel', 3_600_000, null),
+      reminder('s1', 'Initial snooze', 7_200_000, 'm1'),
+    ],
+  });
+  await row(page, 'p1').waitFor();
+
+  // Case 1: slow read from All resolves after Snoozed has already loaded fresh data.
+  let releaseOldData!: () => void;
+  const oldDataGate = new Promise<void>((resolve) => { releaseOldData = resolve; });
+  let readCount = 0;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    readCount += 1;
+    if (readCount === 1) {
+      await oldDataGate;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([reminder('s-stale', 'Stale snooze from All', 3_600_000, 'm-stale')]),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([reminder('s-fresh', 'Fresh snoozed item', 3_600_000, 'm-fresh')]),
+    });
+  });
+
+  const firstAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await firstAsked;
+
+  await page.getByRole('tab', { name: 'Snoozed', exact: true }).click();
+  await row(page, 's-fresh').waitFor();
+
+  releaseOldData();
+  await page.waitForTimeout(150);
+  assert.equal(await row(page, 's-fresh').count(), 1);
+  assert.equal(await row(page, 's-stale').count(), 0);
+
+  // Case 2: slow failing read from Snoozed settles after switching back to All.
+  await page.unroute('**/api/reminders');
+  let releaseOldError!: () => void;
+  const oldErrorGate = new Promise<void>((resolve) => { releaseOldError = resolve; });
+  let errReadCount = 0;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    errReadCount += 1;
+    if (errReadCount === 1) {
+      await oldErrorGate;
+      return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Old tab boom', code: 'TEST' }) });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([reminder('p-fresh', 'Fresh all item', 3_600_000, null)]),
+    });
+  });
+
+  const failingAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await failingAsked;
+
+  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  await row(page, 'p-fresh').waitFor();
+
+  releaseOldError();
+  await page.waitForTimeout(150);
+  assert.equal(await row(page, 'p-fresh').count(), 1);
+  assert.equal(await page.getByText("Couldn't load your reminders.").count(), 0);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: paused, offline, and access-loss errors show fresh error states without stale rows', async (t) => {
+  const initial = [reminder('s1', 'Review the launch copy', 3_600_000, 'm1')];
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initial });
+  await row(page, 's1').waitFor();
+
+  // Paused 503 on delete: calm refusal copy, no extra GET retry, row stays.
+  let getsDuringPausedDelete = 0;
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') {
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This Deft install started paused: DEFT_PAUSED_START', code: 'PAUSED' }),
+      });
+    }
+    getsDuringPausedDelete += 1;
+    return route.fallback();
+  });
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await row(page, 's1').getByRole('alert').getByText('Nothing was changed: this workspace is paused. See the notice at the top of the page.').waitFor();
+  assert.equal(getsDuringPausedDelete, 0);
+  assert.equal(await row(page, 's1').count(), 1);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /DEFT_PAUSED_START/);
+
+  // Paused 503 on list read: shows calm paused message, hides stale rows, recovers on Try again.
+  await page.unroute('**/api/reminders**');
+  let pausedRead = true;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && pausedRead) {
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This Deft install started paused: DEFT_PAUSED_START', code: 'PAUSED' }),
+      });
+    }
+    return route.fallback();
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByText('This is not available while the workspace is paused. See the notice at the top of the page.').waitFor();
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  assert.equal(await page.getByText('No snoozed messages').count(), 0);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /DEFT_PAUSED_START|Review the launch copy/);
+  pausedRead = false;
+  await button(page, 'Try again').click();
+  await row(page, 's1').waitFor();
+
+  // Offline error on read: shows offline copy, hides stale rows, recovers on online event.
+  await page.unroute('**/api/reminders');
+  let offline = true;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && offline) return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.getByText("You're offline. Couldn't load your reminders.").waitFor();
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  assert.equal(await page.getByText('No snoozed messages').count(), 0);
+  offline = false;
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+  });
+  await row(page, 's1').waitFor();
+
+  // Access loss (403) clears old rows and stays refused across a subsequent 500 until a read works.
+  await page.unroute('**/api/reminders');
+  let accessStatus: number | null = 403;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && accessStatus !== null) {
+      return route.fulfill({ status: accessStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }) });
+    }
+    return route.fallback();
+  });
+  for (const status of [403, 500] as const) {
+    accessStatus = status;
+    await readAgain(page, '/api/reminders');
+    await page.getByText("You don't have access to these reminders.").waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 0, String(status));
+    assert.equal(await button(page, 'Try again').count(), 0, String(status));
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Review the launch copy|Forbidden/);
+  }
+  accessStatus = null;
+  server.reminders = [];
+  await readAgain(page, '/api/reminders');
+  await page.getByText('No snoozed messages').waitFor();
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders on phone (390x844): equal-width tabs and separate 44 px touch targets for Open message and trash', async (t) => {
+  const { page, server } = await open(t, {
+    width: 390,
+    height: 844,
+    touch: true,
+    mobile: true,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy before the evening handoff with marketing and engineering', 3_600_000, 'msg-launch'),
+      reminder('s2', 'Confirm hotel block count', 7_200_000, 'msg-hotel'),
+      reminder('p1', 'Call hotel', 10_800_000, null),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  const allTab = page.getByRole('tab', { name: 'All', exact: true });
+  const snoozedTab = page.getByRole('tab', { name: 'Snoozed', exact: true });
+  const [allBox, snoozedBox] = [await allTab.boundingBox(), await snoozedTab.boundingBox()];
+  assert.ok(Math.abs(allBox.width - snoozedBox.width) <= 1, `tabs should be equal width: ${allBox.width} vs ${snoozedBox.width}`);
+  assert.ok(allBox.height >= 43.5 && snoozedBox.height >= 43.5, `tabs should be >=44 px tall: ${allBox.height}, ${snoozedBox.height}`);
+  assert.ok(await takes44(allTab), 'All tab takes a 44 px tap');
+  assert.ok(await takes44(snoozedTab), 'Snoozed tab takes a 44 px tap');
+  assert.deepEqual(await tapFaults(page.locator('[role="tab"]')), []);
+
+  const openLink = row(page, 's1').getByRole('link', { name: 'Open message', exact: true });
+  const trashBtn = button(row(page, 's1'), 'Delete reminder');
+  const [linkBox, trashBox] = [await openLink.boundingBox(), await trashBtn.boundingBox()];
+  assert.ok(linkBox.width >= 43.5 && linkBox.height >= 43.5, JSON.stringify(linkBox));
+  assert.ok(trashBox.width >= 43.5 && trashBox.height >= 43.5, JSON.stringify(trashBox));
+  assert.ok(await takes44(openLink), 'Open message takes a 44 px tap');
+  assert.ok(await takes44(trashBtn), 'Delete reminder takes a 44 px tap');
+
+  // Verify expanded 44 px tap areas across tabs and card controls never overlap.
+  const boxes: Array<{ name: string; x: number; y: number; w: number; h: number }> = await page
+    .locator('[role="tab"], [data-notification] a, [data-notification] [data-row-action]')
+    .evaluateAll((all: HTMLElement[]) => all.map((el) => {
+      const b = el.getBoundingClientRect();
+      return { name: (el.getAttribute('aria-label') || el.innerText).trim().slice(0, 24), x: b.x, y: b.y, w: b.width, h: b.height };
+    }));
+  assert.equal(boxes.length, 6);
+  const taps = boxes.map((b) => ({
+    ...b,
+    x: b.x - Math.max(0, 44 - b.w) / 2,
+    y: b.y - Math.max(0, 44 - b.h) / 2,
+    w: Math.max(b.w, 44),
+    h: Math.max(b.h, 44),
+  }));
+  for (const [i, a] of taps.entries()) for (const b of taps.slice(i + 1)) {
+    const apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
+    assert.ok(apart, `${a.name} and ${b.name} overlap`);
+  }
+
+  // Single-column layout with no horizontal overflow.
+  const [card1Box, card2Box] = [await row(page, 's1').boundingBox(), await row(page, 's2').boundingBox()];
+  assert.ok(card2Box.y >= card1Box.y + card1Box.height - 0.5, 'cards stack in one column');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll');
+
+  // Tapping Open message navigates without triggering delete.
+  await openLink.tap();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg-launch']);
+  assert.equal(server.reminders.some((one) => one.id === 's1'), true);
+  assert.deepEqual(server.errors, []);
+});
