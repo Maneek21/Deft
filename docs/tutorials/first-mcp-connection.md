@@ -1,6 +1,6 @@
 # Connect your first AI client
 
-For Deft v0.3.0-preview.176.
+For Deft v0.3.0-preview.177.
 
 ## Choose the identity
 
