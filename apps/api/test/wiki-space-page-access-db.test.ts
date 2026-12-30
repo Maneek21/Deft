@@ -20,9 +20,10 @@ const unavailable = url ? '' : 'Set matching DATABASE_URL and DEFT_TEST_DATABASE
 const orgId = randomUUID();
 const room = randomUUID();
 const people = { author: randomUUID(), member: randomUUID(), outsider: randomUUID() };
+const guest = randomUUID();
 // An agent employee (Scout) and the user it acts as.
 const scout = { employee: randomUUID(), user: randomUUID() };
-const roles: Record<string, string> = { [people.author]: 'member', [people.member]: 'member', [people.outsider]: 'member' };
+const roles: Record<string, string> = { [people.author]: 'member', [people.member]: 'member', [people.outsider]: 'member', [guest]: 'guest' };
 let client: pg.Client | undefined;
 let seeded = false;
 let routes: Hono;
@@ -41,13 +42,13 @@ async function call(user: string, method: string, path: string, body?: unknown) 
 }
 
 /** A page with a word of its own, so search and context can look for it alone. */
-async function page(scope: 'space' | 'user' | 'org', spaceId: string | null) {
+async function page(scope: 'space' | 'user' | 'org', spaceId: string | null, workspace = orgId) {
   const id = randomUUID();
   const word = `quillmarker${id.replace(/-/g, '').slice(0, 10)}`;
   const slug = `space-access-${id}`;
   await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via)
     VALUES($1,$2,$3,$4,$5,'fact',$6,$7,$8,'manual')`,
-  [id, orgId, scope, spaceId, people.author, `Harbour notes ${word}`, slug, `Harbour notes about ${word} for the team.`]);
+  [id, workspace, scope, spaceId, people.author, `Harbour notes ${word}`, slug, `Harbour notes about ${word} for the team.`]);
   return { id, slug, word };
 }
 
@@ -94,7 +95,7 @@ before(async () => {
   await client.connect();
   await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Space page access', `space-page-access-${orgId}`]);
   seeded = true;
-  for (const [name, id] of Object.entries(people)) {
+  for (const [name, id] of Object.entries({ ...people, guest })) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [id, `${id}@example.test`, name]);
     await q('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,true)', [randomUUID(), orgId, id, roles[id]]);
   }
@@ -116,11 +117,71 @@ after(async () => {
     }
     await q('DELETE FROM agent_employees WHERE org_id=$1', [orgId]);
     await q('DELETE FROM orgs WHERE id=$1', [orgId]);
-    await q('DELETE FROM users WHERE id=ANY($1::text[])', [[...Object.values(people), scout.user]]);
+    await q('DELETE FROM users WHERE id=ANY($1::text[])', [[...Object.values(people), guest, scout.user]]);
     assert.equal((await q('SELECT id FROM wiki_pages WHERE org_id=$1', [orgId])).rowCount, 0, 'wiki fixtures cleaned');
   }
   await client?.end();
   await closeDb();
+});
+
+test('a page id gives a member and a guest in its room just the slug', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const target = await page('space', room);
+  for (const user of [people.member, guest]) {
+    await join(user);
+    try {
+      assert.equal((await call(user, 'GET', `/api/wiki/${target.slug}`)).status, 200);
+      const response = await call(user, 'GET', `/api/wiki/by-id/${target.id}`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { slug: target.slug });
+    } finally {
+      await leave(user);
+    }
+  }
+});
+
+test('unreadable, deleted, unknown and missing page ids answer like an unknown slug', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const missing = await call(people.member, 'GET', `/api/wiki/${randomUUID()}`);
+  assert.equal(missing.status, 404);
+  const body = await missing.text();
+  const inRoom = await page('space', room);
+  const company = await page('org', null);
+  const deleted = await page('org', null);
+  await db.update(wikiPages).set({ is_deleted: true }).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, deleted.id)));
+  for (const [user, id] of [
+    [people.outsider, inRoom.id], [guest, company.id], [people.member, deleted.id],
+    [people.member, randomUUID()], [people.member, ''],
+  ] as const) {
+    const response = await call(user, 'GET', `/api/wiki/by-id/${id}`);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), body);
+  }
+});
+
+test('a page id from another workspace answers like an unknown slug even for its author', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const other = randomUUID();
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [other, 'Other workspace', `other-${other}`]);
+  try {
+    const target = await page('user', null, other);
+    const missing = await call(people.author, 'GET', `/api/wiki/${target.slug}`);
+    const response = await call(people.author, 'GET', `/api/wiki/by-id/${target.id}`);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), await missing.text());
+  } finally {
+    await db.delete(wikiPages).where(eq(wikiPages.org_id, other));
+    await q('DELETE FROM orgs WHERE id=$1', [other]);
+  }
+});
+
+test('a page with the slug by-id still has its history', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const target = await page('org', null);
+  await db.update(wikiPages).set({ slug: 'by-id' }).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, target.id)));
+  const history = await call(people.member, 'GET', '/api/wiki/by-id/history');
+  assert.equal(history.status, 200);
+  assert.deepEqual(await history.json(), { versions: [] });
 });
 
 test('an author in the space reads, edits and deletes their space page like any member', async (t) => {

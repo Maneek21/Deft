@@ -445,8 +445,12 @@ export default function KnowledgePage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [detailSnapshot, setDetailSnapshot] = useState<WikiDetailSnapshot<WikiPageDetail> | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
-  const detailCurrent = selectedSlug !== null && detailSnapshot?.slug === selectedSlug;
-  const detailStatus = !selectedSlug ? null : detailCurrent ? detailSnapshot.status : 'loading';
+  const pageId = searchParams.has('slug') ? null : searchParams.get('id');
+  const [lookupFailure, setLookupFailure] = useState<{ id: string; status: 'error' | 'not_found' } | null>(null);
+  const detailCurrent = pageId === null && selectedSlug !== null && detailSnapshot?.slug === selectedSlug;
+  const detailStatus = pageId !== null
+    ? (lookupFailure?.id === pageId ? lookupFailure.status : 'loading')
+    : detailCurrent ? detailSnapshot.status : 'loading';
   const detail = detailCurrent && detailSnapshot.status === 'ready' ? detailSnapshot.detail : null;
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
@@ -520,13 +524,14 @@ export default function KnowledgePage() {
   const addressSlug = useRef<string | null>(null);
   const isPhone = useIsPhone();
   // A page opened from the map stands beside it (a sheet on a phone); any other opens as the whole page.
-  const mapPanel = showGraph && inPanel && selectedSlug !== null;
+  const mapPanel = pageId === null && showGraph && inPanel && selectedSlug !== null;
   /** A key press opened the page beside the map: the focus moves to it. */
   const focusPanel = useRef(false);
   // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
-  const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
-  const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
-  const activityShown = !showGraph && viewMode === 'activity' && selectedSlug === null;
+  const pageOpen = pageId !== null || Boolean(selectedSlug);
+  const graphShown = showGraph && (!pageOpen || mapPanel);
+  const pagesShown = !showGraph && viewMode === 'pages' && !pageOpen;
+  const activityShown = !showGraph && viewMode === 'activity' && !pageOpen;
   const shown = useRef({ graph: graphShown, pages: pagesShown, activity: activityShown });
   shown.current = { graph: graphShown, pages: pagesShown, activity: activityShown };
   const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
@@ -625,6 +630,36 @@ export default function KnowledgePage() {
       }
     }
   }, [page, filter, scopeFilter, debouncedSearchQuery]);
+
+  // Resolve an id in place so Back skips the lookup and the usual slug opens the page.
+  useEffect(() => {
+    setLookupFailure(null);
+    if (pageId === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      try {
+        const response = await api.fetch(`/api/wiki/by-id/${encodeURIComponent(pageId)}`, { method: 'GET', signal });
+        if (signal.aborted) return;
+        if (response.status === 404) {
+          dropCopyByHand();
+          setLookupFailure({ id: pageId, status: 'not_found' });
+          return;
+        }
+        const slug = response.ok && (await response.json())?.slug;
+        if (signal.aborted) return;
+        if (typeof slug !== 'string' || !slug) throw new Error('Missing page slug');
+        const next = new URLSearchParams(searchParams.toString());
+        next.delete('id');
+        next.set('slug', slug);
+        setSelectedSlug(slug);
+        router.replace(`/knowledge?${next.toString()}`);
+      } catch {
+        if (!signal.aborted) setLookupFailure({ id: pageId, status: 'error' });
+      }
+    })();
+    return () => controller.abort();
+  }, [pageId, router, searchParams, detailReloadToken]);
 
   // Sync deep-link state from URL params.
   useEffect(() => {
@@ -735,7 +770,7 @@ export default function KnowledgePage() {
     setShowHistory(false);
     setSaveError(null);
     setDeleteError(false);
-    if (searchParams.get('slug')) {
+    if (searchParams.get('slug') || searchParams.has('id')) {
       // The list this page was opened from is there already: no second one is written.
       const steps = stepsBackToList(searchParams);
       if (steps > 0) {
@@ -744,6 +779,7 @@ export default function KnowledgePage() {
       }
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
+      next.delete('id');
       const qs = next.toString();
       router.replace(qs ? `/knowledge?${qs}` : '/knowledge');
     }
@@ -784,6 +820,7 @@ export default function KnowledgePage() {
     } else {
       const next = withGraphScope(searchParams, graphScope.current);
       next.delete('slug');
+      next.delete('id');
       next.set('view', 'graph');
       router.replace(`/knowledge?${next.toString()}`);
     }
@@ -1163,6 +1200,7 @@ export default function KnowledgePage() {
     const next = view === 'graph' ? withGraphScope(searchParams, graphScope.current) : new URLSearchParams(searchParams.toString());
     next.set('view', view);
     next.delete('slug');
+    next.delete('id');
     router.push(`/knowledge?${next.toString()}`);
   };
   const openKnowledgeView = (view: KnowledgeView) => {
@@ -1548,7 +1586,7 @@ export default function KnowledgePage() {
         )}
       </div>
   );
-  if (selectedSlug && !mapPanel) return renderDetail(false);
+  if (pageOpen && !mapPanel) return renderDetail(false);
 
   const activeView: KnowledgeView = showGraph ? 'graph' : viewMode;
   const spinner = (label: string) => (
