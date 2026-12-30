@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { bodyLimit } from '../lib/request-body.js';
 import { z } from 'zod';
 import {
   APP_LIMITS,
