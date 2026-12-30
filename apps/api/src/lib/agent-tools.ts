@@ -81,13 +81,18 @@ export const ASK_IN_DIRECT_MESSAGE_TOOL: Anthropic.Tool = {
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
+const DEFTY_NATIVE_MENTIONS_SEARCH_DESCRIPTION =
+  'Find authorized people, agents, tasks and wikis. Copy the exact returned token into existing governed content writes; never invent IDs or use display labels as identity. Follow the native @ reference rules in the instructions.';
+
 export const AGENT_TOOLS: Anthropic.Tool[] = [
   ...RUNTIME_WORKFLOW_TOOL_SCHEMAS.map(tool => ({ name: tool.name, description: tool.description,
     input_schema: tool.inputSchema as Anthropic.Tool['input_schema'] })),
   {name:'app_runtime_action_request',description:'Request one declared Runtime action for a binding supplied in authorized context. The assigned owner must approve exact input before any external effect. Owner policy can deny requests; installation grants no autonomy. Never invent a binding or actor.',
     input_schema:{type:'object',additionalProperties:false,properties:{runtime_binding_id:{type:'string',format:'uuid'},idempotency_key:{type:'string',minLength:1,maxLength:80},input:{type:'object',additionalProperties:{anyOf:[{type:'string',maxLength:16384},{type:'number'},{type:'boolean'}]}}},required:['runtime_binding_id','idempotency_key','input']}},
   ...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map(tool => ({
-    name: tool.name, description: tool.description, input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
+    name: tool.name,
+    description: tool.name === 'native_mentions_search' ? DEFTY_NATIVE_MENTIONS_SEARCH_DESCRIPTION : tool.description,
+    input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
   })),
   {
     name: 'search_members',

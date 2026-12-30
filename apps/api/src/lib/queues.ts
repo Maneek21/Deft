@@ -33,6 +33,18 @@ export type EnqueueOptions = {
   executor?: QueueExecutor;
 };
 
+export type EnqueueManyJob = {
+  data: Record<string, unknown>;
+  delay?: number;
+  orgId?: string | null;
+  dedupeKey?: string | null;
+};
+
+export type EnqueueManyOptions = {
+  maxAttempts?: number;
+  executor?: QueueExecutor;
+};
+
 export type DequeuedJob = {
   id: string;
   name: string;
@@ -117,6 +129,8 @@ export function jobPriorityRank(queueName: QueueName | string, jobName: string):
   return 3;
 }
 
+const ENQUEUE_BATCH_SIZE = 500;
+
 /**
  * Enqueue a job. Existing callers can omit opts; producers that need durable
  * idempotency should provide a deterministic dedupeKey. A dedupe key remains
@@ -128,36 +142,65 @@ export async function enqueue(
   data: Record<string, unknown>,
   opts?: EnqueueOptions,
 ): Promise<void> {
+  await enqueueMany(
+    queueName,
+    jobName,
+    [{ data, delay: opts?.delay, orgId: opts?.orgId, dedupeKey: opts?.dedupeKey }],
+    { maxAttempts: opts?.maxAttempts, executor: opts?.executor },
+  );
+}
+
+/**
+ * Enqueue many jobs on one queue in one statement per batch (at most 500 rows
+ * so bound parameters stay well below PostgreSQL's 65,535 limit). Writes the
+ * same columns as `enqueue` and wakes waiting workers for inserted rows only.
+ */
+export async function enqueueMany(
+  queueName: QueueName,
+  jobName: string,
+  jobs: readonly EnqueueManyJob[],
+  opts?: EnqueueManyOptions,
+): Promise<void> {
+  if (jobs.length === 0) return;
   const executor = opts?.executor ?? db;
-  const delay = Math.max(0, opts?.delay ?? 0);
   const maxAttempts = positiveInteger(opts?.maxAttempts, 3);
-  const orgId = inferOrgId(data, opts?.orgId);
-  const dedupeKey = opts?.dedupeKey?.trim() || null;
 
   // A bare ON CONFLICT handles both the tenant-aware dedupe constraint and any
   // future producer-specific uniqueness without requiring executor metadata.
-  // The wake notice rides in the same statement: sent only for a row really
-  // inserted, delivered only when it commits (queue-wake-sql.ts).
-  await executor.execute(sql`
-    WITH queued AS (
-    INSERT INTO job_queue (
-      id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
-    ) VALUES (
-      ${crypto.randomUUID()},
-      ${orgId},
-      ${queueName},
-      ${jobName},
-      ${JSON.stringify(data)}::jsonb,
-      'pending',
-      ${maxAttempts},
-      now() + (${delay} * interval '1 millisecond'),
-      ${dedupeKey}
-    )
-    ON CONFLICT DO NOTHING
-    RETURNING queue, run_at
-    )
-    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke FROM queued
-  `);
+  // The wake notice rides in the same statement: sent only when at least one
+  // row is really inserted, delivered only when it commits (queue-wake-sql.ts).
+  for (let i = 0; i < jobs.length; i += ENQUEUE_BATCH_SIZE) {
+    const batch = jobs.slice(i, i + ENQUEUE_BATCH_SIZE);
+    const values = sql.join(batch.map((job) => {
+      const delay = Math.max(0, job.delay ?? 0);
+      const orgId = inferOrgId(job.data, job.orgId);
+      const dedupeKey = job.dedupeKey?.trim() || null;
+      return sql`(
+        ${crypto.randomUUID()},
+        ${orgId},
+        ${queueName},
+        ${jobName},
+        ${JSON.stringify(job.data)}::jsonb,
+        'pending',
+        ${maxAttempts},
+        now() + (${delay} * interval '1 millisecond'),
+        ${dedupeKey}
+      )`;
+    }), sql`, `);
+
+    await executor.execute(sql`
+      WITH queued AS (
+      INSERT INTO job_queue (
+        id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
+      ) VALUES ${values}
+      ON CONFLICT DO NOTHING
+      RETURNING queue, run_at
+      )
+      SELECT ${queueWakeNotify(sql`queued.queue`, sql`min(queued.run_at)`)} AS woke
+      FROM queued
+      GROUP BY queued.queue
+    `);
+  }
 }
 
 /** Enqueue one deduplicated delivery, or re-arm that exact delivery after its

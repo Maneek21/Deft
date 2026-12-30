@@ -20,8 +20,8 @@
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
 import { or, sql, eq, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, tasks } from '@deft/db/schema';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, tasks, users } from '@deft/db/schema';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql, type PeopleViewer } from './people-visibility-sql.js';
 
 /** The task columns the rules read, for a query that names `tasks` by an alias. */
 export type TaskVisibilityColumns = Readonly<{
@@ -222,6 +222,54 @@ export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
  */
 export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrapper = taskActivity.action): SQL {
   return sql`(${action} NOT IN ('parent_deleted', 'parent_changed') OR (${sql.join([...fullViews], sql` AND `)}))`;
+}
+
+/**
+ * One stored value (`old_value` or `new_value`) of a task's history as its
+ * reader may see it: lines that hold a person (`assignee_id`, `assignee`, or
+ * an additional assignee change) keep the value only when every reader may see
+ * that person, and otherwise read `'someone else'`. Non-person lines, NULL,
+ * and full-view readers get the stored value unchanged. So does the line of a
+ * sign-off: the task itself shows whom it was asked of.
+ */
+export function toldTaskActivityValueSql(
+  value: SQLWrapper,
+  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper }>,
+  reader: PeopleViewer | Readonly<{
+    orgId: string;
+    fullViews: readonly SQL[];
+    readerIds: readonly string[];
+    seen: (personId: SQLWrapper) => SQL;
+  }>,
+): SQL<string | null> {
+  if ('guest' in reader && !reader.guest) return sql<string | null>`${value}`;
+  const action = entry.action ?? taskActivity.action;
+  const field = entry.field ?? taskActivity.field;
+  const holdsPerson = sql`(COALESCE(${field} IN ('assignee_id', 'assignee'), false)
+    OR COALESCE(${action} IN ('added_an_assignee', 'removed_an_assignee'), false))`;
+  const anchor = 'guest' in reader
+    ? sql`${reader.userId}::text`
+    : sql`(SELECT activity_anchor.user_id
+        FROM unnest(${sql.param([...new Set(reader.readerIds)])}::text[]) activity_anchor(user_id)
+        WHERE NOT ${fullWorkspaceViewSql(sql.raw('activity_anchor.user_id'), sql`${reader.orgId}`)}
+        LIMIT 1)`;
+  const fullView = 'guest' in reader ? sql`` : sql` OR (${sql.join([...reader.fullViews], sql` AND `)})`;
+  const alsoSeen = 'guest' in reader ? sql`` : sql` AND ${reader.seen(sql.raw('activity_person.id'))}`;
+  return sql<string | null>`CASE
+    WHEN NOT ${holdsPerson} OR ${value} IS NULL${fullView} THEN ${value}
+    WHEN EXISTS (
+      SELECT 1 FROM (
+        SELECT visible_anchor.user_id FROM (SELECT ${anchor} AS user_id) visible_anchor
+        WHERE visible_anchor.user_id IS NOT NULL
+        UNION
+        ${sharedSpacePeopleSql({ orgId: reader.orgId, userId: anchor })}
+      ) activity_room_person
+      JOIN ${users} activity_person ON activity_person.id = activity_room_person.user_id
+      WHERE (activity_person.id = ${value}
+          OR (COALESCE(${field} = 'assignee', false) AND activity_person.name = ${value}))${alsoSeen}
+    ) THEN ${value}
+    ELSE 'someone else'
+  END`;
 }
 
 /**

@@ -18,7 +18,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, toldTaskActivityValueSql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -1819,20 +1819,26 @@ taskRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const newValue = toldTaskActivityValueSql(taskActivity.new_value, {}, viewer);
+    // The line about work handed to an agent names the agent twice: as the value and as its employee.
+    const actingAgent = <T extends typeof taskActivity.acting_agent_employee_id | typeof agentEmployees.name>(column: T) => (viewer.guest
+      ? sql<string | null>`CASE WHEN ${taskActivity.action} = 'agent_handoff_queued' AND ${newValue} IS DISTINCT FROM ${taskActivity.new_value} THEN NULL ELSE ${column} END`
+      : column);
     const result = await db.select({
       id: taskActivity.id,
       task_id: taskActivity.task_id,
       user_id: taskActivity.user_id,
       action: taskActivity.action,
       field: taskActivity.field,
-      old_value: taskActivity.old_value,
-      new_value: taskActivity.new_value,
+      old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
+      new_value: newValue,
       created_at: taskActivity.created_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
       user_kind: users.kind,
-      acting_agent_employee_id: taskActivity.acting_agent_employee_id,
-      agent_employee_name: agentEmployees.name,
+      acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
+      agent_employee_name: actingAgent(agentEmployees.name),
     })
       .from(taskActivity)
       .leftJoin(users, eq(taskActivity.user_id, users.id))

@@ -60,25 +60,29 @@ const MISFIT_TEXT = `The file is fine, but 1 record in this app does not fit it:
 const BUSY = { error: 'Another check is running. Try again in a few seconds.', code: 'MODULE_CHECK_BUSY' };
 const file = (name: string, value: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value, null, 2)) });
 
-// Failure-only diagnostics for a page that does not finish loading: what the
-// page logged, which requests failed and which were still open. Methods and
+// Failure-only diagnostics for a page that does not get on: what it shows and
+// logged, where it went, which requests failed and which were still open. Methods and
 // URLs only (every URL here is the test's own fixture origin); no headers or bodies.
 function watchPage(tab: any) {
-  const consoleLines: string[] = [], failed: string[] = [], pending = new Set<any>();
+  const consoleLines: string[] = [], failed: string[] = [], pending = new Set<any>(), went: string[] = [];
   tab.on('console', (message: any) => consoleLines.push(`${message.type()}: ${message.text()}`));
   tab.on('pageerror', (error: Error) => consoleLines.push(`pageerror: ${error.message}`));
+  tab.on('framenavigated', (frame: any) => went.push(frame.url()));
   tab.on('request', (request: any) => pending.add(request));
   tab.on('requestfinished', (request: any) => pending.delete(request));
   tab.on('requestfailed', (request: any) => {
     pending.delete(request);
     failed.push(`${request.method()} ${request.url()} (${request.failure()?.errorText ?? 'unknown'})`);
   });
-  return (step: string) => (error: Error) => {
+  return (step: string) => async (error: Error) => {
     if (error?.name === 'TimeoutError') {
+      const shown: string = tab.isClosed() ? '' : await tab.locator('body').innerText({ timeout: 3_000 }).catch(() => '(the page gave no answer)');
       const last = (lines: string[]) => (lines.length ? lines.slice(-40).map((line) => `  ${line}`).join('\n') : '  (none)');
       console.log([
         `[apps-page diagnostics] ${step} timed out`,
         `url: ${tab.isClosed() ? '(page closed)' : tab.url()}`,
+        `loaded (${went.length}):\n${last(went)}`,
+        `shown:\n${shown.slice(0, 3_000)}`,
         `console (${consoleLines.length}, last 40):\n${last(consoleLines)}`,
         `failed requests (${failed.length}):\n${last(failed)}`,
         `pending requests (${pending.size}):\n${last([...pending].map((request) => `${request.method()} ${request.url()} [${request.resourceType()}]`))}`,
@@ -282,6 +286,7 @@ test('Apps page: templates install with no file, the Defty question sets access,
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
     const tab = await context.newPage();
     tab.setDefaultTimeout(15_000);
+    const diagnoseTimeout = watchPage(tab);
     await tab.route('**/*', async (route: any) => {
       const request = route.request(), url = new URL(request.url()), method = request.method(), p = url.pathname;
       const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -321,7 +326,7 @@ test('Apps page: templates install with no file, the Defty question sets access,
 
     // Answering yes to the Defty question sets read access after install.
     await tab.getByLabel('Choose an app file').setInputFiles(file('vendors.json', vendors));
-    await tab.getByRole('radio', { name: 'Yes' }).check();
+    await tab.getByRole('radio', { name: 'Yes' }).check().catch(diagnoseTimeout('the question about Defty after a file was chosen'));
     await tab.getByRole('button', { name: 'Install Vendor tracker' }).click();
     await tab.getByText('Vendor tracker is installed and Defty can read its records.').waitFor();
     assert.deepEqual(calls.filter((call) => call.method === 'PATCH').map((call) => [call.path, JSON.parse(call.body!)]), [['/api/modules/vendors', { agent_access: 'read' }]]);

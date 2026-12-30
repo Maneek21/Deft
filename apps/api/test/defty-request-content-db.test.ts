@@ -27,7 +27,7 @@ const { runAgentQuery } = await import('../src/lib/agent-runner.js');
 const { closeDb } = await import('../src/lib/db.js');
 
 type Step = { tools?: string[]; input?: Record<string, unknown>; text?: string };
-type Sent = { system: Array<{ text: string; cache_control?: unknown }>; tools: Array<{ name: string }>; messages: any[] };
+type Sent = { system: Array<{ text: string; cache_control?: unknown }>; tools: Array<{ name: string; description?: string }>; messages: any[] };
 let script: Step[] = [];
 let sent: Sent[] = [];
 mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
@@ -243,7 +243,13 @@ test('App tools follow the state of an installed App: offered when active or dis
   await c.query('DELETE FROM app_installations WHERE org_id=$1', [org]);
 });
 
-const { NATIVE_MENTION_PERSON_GUIDANCE } = await import('../src/lib/native-mention-agent-contract.js');
+const {
+  NATIVE_MENTION_AGENT_GUIDANCE,
+  NATIVE_MENTION_AGENT_TOOL_SCHEMAS,
+  NATIVE_MENTION_CONTENT_GUIDANCE,
+  NATIVE_MENTION_PERSON_GUIDANCE,
+} = await import('../src/lib/native-mention-agent-contract.js');
+const { toolSchemas: mcpToolSchemas } = await import('../src/lib/mcp-tools/index.js');
 
 test('the instructions name the calendar, App record and mention tools only when they are offered', async () => {
   const says = () => ({
@@ -269,6 +275,96 @@ test('the instructions name the calendar, App record and mention tools only when
     if (mentionsBefore === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
     else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentionsBefore;
   }
+});
+
+test('native mention rules appear once per request whenever native_mentions_search is offered, while MCP schemas stay unchanged', async (t) => {
+  const mentionsBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  const agentUserId = randomUUID();
+  const employeeId = randomUUID();
+  const projectId = randomUUID();
+  t.after(async () => {
+    if (mentionsBefore === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+    else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentionsBefore;
+    await c.query('DELETE FROM agent_employees WHERE id=$1', [employeeId]).catch(() => undefined);
+    await c.query('DELETE FROM org_members WHERE org_id=$1 AND user_id=$2', [org, agentUserId]).catch(() => undefined);
+    await c.query('DELETE FROM users WHERE id=$1', [agentUserId]).catch(() => undefined);
+    await c.query('DELETE FROM projects WHERE id=$1', [projectId]).catch(() => undefined);
+  });
+
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  await c.query(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$1||'@agent.test','Scoped Agent','agent',true)`, [agentUserId]);
+  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)`, [randomUUID(), org, agentUserId]);
+  await c.query(`INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Scoped Project','SCP',$3)`, [projectId, org, asker]);
+  await c.query(
+    `INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,created_by,is_byoa,runtime_kind,project_ids,disabled_tools)
+     VALUES($1,$2,$3,'Scoped Agent',$4,'custom','Scoped agent prompt.',$5,false,'custom_mcp',$6,$7)`,
+    [employeeId, org, agentUserId, `scoped-${employeeId}`, asker, [projectId], []],
+  );
+
+  const guidanceMarker = 'Required workflow before writing or proposing referenced content:';
+  const countInRequest = (request = sent[0]!) => JSON.stringify(request).split(guidanceMarker).length - 1;
+
+  // An ordinary direct message: the rules are in the request once.
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm');
+  assert.ok(offered().includes('native_mentions_search'));
+  assert.ok(instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE));
+  assert.equal(countInRequest(), 1, 'native mention guidance appears once across instructions and tool definitions');
+
+  const searchTool = sent[0]!.tools.find((tool) => tool.name === 'native_mentions_search');
+  assert.ok(searchTool?.description);
+  assert.ok(searchTool.description.startsWith('Find authorized people, agents, tasks and wikis. Copy the exact returned token into existing governed content writes; never invent IDs or use display labels as identity.'));
+  assert.ok(!searchTool.description.includes(NATIVE_MENTION_PERSON_GUIDANCE));
+  assert.ok(!searchTool.description.includes(NATIVE_MENTION_AGENT_GUIDANCE));
+  assert.ok(!searchTool.description.includes('read:workspace'));
+  assert.match(searchTool.description, /instructions/i);
+
+  // A search's result comes back without a second copy.
+  await ask('Hello there', [{ tools: ['native_mentions_search'], input: { query: '' } }, { text: 'Hello.' }], 'dm');
+  assert.equal(sent.length, 2);
+  assert.match(JSON.stringify(sent[1]!.messages.at(-1)), /enabled/);
+  assert.equal(countInRequest(sent[1]!), 1, 'the request after a search sends guidance once');
+
+  // Every run variant that offers native_mentions_search must include the guidance once.
+  await ask('Only list my open tasks, do not change anything', [{ text: 'None.' }], 'dm');
+  assert.ok(offered().includes('native_mentions_search'), 'read-only DM offers search');
+  assert.ok(instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE), 'read-only DM includes guidance');
+  assert.equal(countInRequest(), 1, 'read-only DM sends guidance once');
+
+  await ask('Check wiki details', [{ text: 'Checked.' }], 'dm', { mode: 'background', systemPromptOverride: 'Answer briefly.' });
+  assert.ok(offered().includes('native_mentions_search'), 'background workflow run offers search');
+  assert.ok(instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE), 'background workflow run includes guidance');
+  assert.equal(countInRequest(), 1, 'background workflow run sends guidance once');
+
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm', { agentEmployeeId: employeeId });
+  assert.ok(offered().includes('native_mentions_search'), 'project-scoped agent offers search');
+  assert.ok(instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE), 'project-scoped agent includes guidance');
+  assert.equal(countInRequest(), 1, 'project-scoped agent sends guidance once');
+
+  // Disabling only native_mentions_resolve still offers native_mentions_search, so instructions must still hold the rules.
+  await c.query('UPDATE agent_employees SET disabled_tools=$2 WHERE id=$1', [employeeId, ['native_mentions_resolve']]);
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm', { agentEmployeeId: employeeId });
+  assert.ok(offered().includes('native_mentions_search'), 'employee with resolve disabled still offers search');
+  assert.ok(!offered().includes('native_mentions_resolve'));
+  assert.ok(instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE), 'instructions still include guidance when only search is offered');
+  assert.equal(countInRequest(), 1, 'single-tool employee run sends guidance once');
+
+  // Disabling native_mentions_search omits both the tool and the guidance.
+  await c.query('UPDATE agent_employees SET disabled_tools=$2 WHERE id=$1', [employeeId, ['native_mentions_search']]);
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm', { agentEmployeeId: employeeId });
+  assert.ok(!offered().includes('native_mentions_search'));
+  assert.ok(!instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE));
+  assert.equal(countInRequest(), 0);
+
+  // MCP clients continue to receive the exported schemas unchanged, with full agent guidance and scopes.
+  for (const expected of NATIVE_MENTION_AGENT_TOOL_SCHEMAS) {
+    const actual = mcpToolSchemas.find((tool) => tool.name === expected.name);
+    assert.deepEqual(actual, expected, `MCP schema for ${expected.name} is unchanged`);
+  }
+  const mcpSearch = mcpToolSchemas.find((tool) => tool.name === 'native_mentions_search');
+  assert.ok(mcpSearch?.description.includes(NATIVE_MENTION_AGENT_GUIDANCE));
+  assert.ok(mcpSearch?.description.includes('Requires read:workspace plus read:tasks/read:wiki for those types.'));
+  const postMessageProps = AGENT_TOOLS.find((tool) => tool.name === 'post_message')!.input_schema.properties as Record<string, { description?: string }>;
+  assert.ok(postMessageProps.content?.description?.includes(NATIVE_MENTION_CONTENT_GUIDANCE));
 });
 
 test('a workflow\'s own instructions go before the time, which stays last and outside the cached part', async () => {
