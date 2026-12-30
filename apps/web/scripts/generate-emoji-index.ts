@@ -1,12 +1,72 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { EmojiIndexEntry, EmojiSearchIndex } from '../src/lib/emoji-data';
+import {
+  EMOJI_DATA,
+  LEGACY_REACTION_ALIASES,
+  normalizeEmojiQuery,
+  type EmojiIndexEntry,
+  type EmojiSearchIndex,
+} from '../src/lib/emoji-data';
 
 export const CLDR_VERSION = '47.0.0';
 export const CLDR_SOURCE_NAME = 'Unicode CLDR JSON (cldr-annotations-full, cldr-annotations-derived-full)';
 export const CLDR_ATTRIBUTION = 'Unicode CLDR English Emoji Annotations — Copyright © Unicode, Inc. (https://cldr.unicode.org/)';
 export const CLDR_LICENSE = 'Unicode License v3 (Unicode-3.0) — https://www.unicode.org/license.txt';
+export const CLDR_LICENSE_NOTICE = [
+  'UNICODE LICENSE V3',
+  '',
+  'COPYRIGHT AND PERMISSION NOTICE',
+  '',
+  'Copyright © 2015-2024 Unicode, Inc.',
+  '',
+  'NOTICE TO USER: Carefully read the following legal agreement. BY',
+  'DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR',
+  'SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE',
+  'TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT',
+  'DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.',
+  '',
+  'Permission is hereby granted, free of charge, to any person obtaining a',
+  'copy of data files and any associated documentation (the "Data Files") or',
+  'software and any associated documentation (the "Software") to deal in the',
+  'Data Files or Software without restriction, including without limitation',
+  'the rights to use, copy, modify, merge, publish, distribute, and/or sell',
+  'copies of the Data Files or Software, and to permit persons to whom the',
+  'Data Files or Software are furnished to do so, provided that either (a)',
+  'this copyright and permission notice appear with all copies of the Data',
+  'Files or Software, or (b) this copyright and permission notice appear in',
+  'associated Documentation.',
+  '',
+  'THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY',
+  'KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF',
+  'MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF',
+  'THIRD PARTY RIGHTS.',
+  '',
+  'IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE',
+  'BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,',
+  'OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,',
+  'WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,',
+  'ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA',
+  'FILES OR SOFTWARE.',
+  '',
+  'Except as contained in this notice, the name of a copyright holder shall',
+  'not be used in advertising or otherwise to promote the sale, use or other',
+  'dealings in these Data Files or Software without prior written',
+  'authorization of the copyright holder.',
+  '',
+  'SPDX-License-Identifier: Unicode-3.0',
+].join('\n');
+
+export type CldrIdentity = {
+  language?: string;
+  territory?: string;
+  script?: string;
+  variant?: string;
+  version?: {
+    _cldrVersion?: string;
+    _unicodeVersion?: string;
+  };
+};
 
 export type CldrAnnotationRecord = {
   default?: string[];
@@ -15,14 +75,14 @@ export type CldrAnnotationRecord = {
 
 export type CldrAnnotationsFile = {
   annotations?: {
-    identity?: { language?: string };
+    identity?: CldrIdentity;
     annotations?: Record<string, CldrAnnotationRecord>;
   };
 };
 
 export type CldrAnnotationsDerivedFile = {
   annotationsDerived?: {
-    identity?: { language?: string };
+    identity?: CldrIdentity;
     annotations?: Record<string, CldrAnnotationRecord>;
   };
 };
@@ -101,73 +161,68 @@ export const EXPLICIT_SHORTCODE_ALIASES: Readonly<Record<string, readonly string
   '🔓': ['unlock'],
 };
 
-const MINUS_ONE_SENTINEL = '\u0000MINUS1\u0000';
+const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const PINNED_V1_FILENAME = 'cldr-en-v1.json';
 
 function stripVariationSelectors(value: string): string {
   return value.replace(/\uFE0F/g, '');
-}
-
-function normalizeToken(value: string): string {
-  const stripped = value.trim().replace(/^:+|:+$/g, '').trim().toLowerCase();
-  if (!stripped) return '';
-  if (stripped === '+1' || stripped === '-1') return stripped;
-  return stripped
-    .replace(/(^|[\s_])-1(?=$|[\s_])/g, `$1${MINUS_ONE_SENTINEL}`)
-    .replace(/[-_\s]+/g, ' ')
-    .replaceAll(MINUS_ONE_SENTINEL, '-1')
-    .trim();
 }
 
 function formatCodePoints(value: string): string {
   return [...value].map((ch) => `U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`).join(' ');
 }
 
-/** Extract the distinct selectable grid emojis in deterministic category order from emoji-data.ts source. */
-export function extractGridEmojisFromSource(source: string): string[] {
-  const blockMatch = source.match(/export const EMOJI_DATA[\s\S]*?\n\};/);
-  if (!blockMatch) {
-    throw new Error('Could not locate EMOJI_DATA block in emoji-data.ts');
-  }
-  const seen = new Set<string>();
-  const emojis: string[] = [];
-  for (const arrayMatch of blockMatch[0].matchAll(/emoji:\s*\[([^\]]*)\]/g)) {
-    for (const itemMatch of arrayMatch[1]!.matchAll(/'([^']+)'/g)) {
-      const emoji = itemMatch[1]!;
-      if (!seen.has(emoji)) {
-        seen.add(emoji);
-        emojis.push(emoji);
-      }
-    }
-  }
-  if (emojis.length === 0) {
-    throw new Error('Extracted zero grid emojis from EMOJI_DATA');
-  }
-  return emojis;
-}
-
-/** Extract LEGACY_REACTION_ALIASES entries from emoji-data.ts source. */
-export function extractLegacyAliasesFromSource(source: string): Record<string, string> {
-  const blockMatch = source.match(/export const LEGACY_REACTION_ALIASES[\s\S]*?\n\};/);
-  if (!blockMatch) {
-    throw new Error('Could not locate LEGACY_REACTION_ALIASES block in emoji-data.ts');
-  }
-  const aliases: Record<string, string> = {};
-  for (const match of blockMatch[0].matchAll(/(?:'([^']+)'|([a-zA-Z0-9_]+))\s*:\s*'([^']+)'/g)) {
-    const key = match[1] ?? match[2];
-    const emoji = match[3];
-    if (key && emoji) aliases[key] = emoji;
-  }
-  return aliases;
-}
-
-function defaultEmojiDataPath(): string {
-  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(scriptDir, '..', 'src', 'lib', 'emoji-data.ts');
+function defaultGridEmojis(): string[] {
+  return [...new Set(Object.values(EMOJI_DATA).flatMap((category) => category.emoji))];
 }
 
 function defaultOutputPath(): string {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(scriptDir, '..', 'public', 'emoji', 'cldr-en-v1.json');
+  return path.resolve(scriptDir, '..', 'public', 'emoji', PINNED_V1_FILENAME);
+}
+
+function validateCldrVersion(version: string): void {
+  if (!SEMVER_RE.test(version)) {
+    throw new Error(`Invalid CLDR version ${JSON.stringify(version)}: expected semver X.Y.Z (e.g. ${CLDR_VERSION})`);
+  }
+}
+
+function validateCldrIdentity(identity: CldrIdentity | undefined, label: string, version: string): void {
+  if (!identity || typeof identity !== 'object') {
+    throw new Error(`Invalid CLDR ${label} JSON: missing identity metadata`);
+  }
+  if (identity.language !== 'en') {
+    throw new Error(
+      `Invalid CLDR ${label} JSON: expected English identity.language="en", got ${JSON.stringify(identity.language ?? null)}`,
+    );
+  }
+  for (const field of ['territory', 'script', 'variant'] as const) {
+    if (identity[field] !== undefined && identity[field] !== '') {
+      throw new Error(
+        `Invalid CLDR ${label} JSON: expected generic English locale without identity.${field} (got ${JSON.stringify(identity[field])})`,
+      );
+    }
+  }
+  const cldrVersion = identity.version?._cldrVersion;
+  if (cldrVersion !== undefined) {
+    const major = version.split('.')[0];
+    if (cldrVersion !== version && cldrVersion !== major) {
+      throw new Error(
+        `Invalid CLDR ${label} JSON: identity.version._cldrVersion=${JSON.stringify(cldrVersion)} does not match expected CLDR version ${version}`,
+      );
+    }
+  }
+}
+
+function assertMutableOutputTarget(outPath: string, version: string): void {
+  const isPinnedV1 =
+    path.resolve(outPath) === path.resolve(defaultOutputPath()) ||
+    path.basename(outPath) === PINNED_V1_FILENAME;
+  if (isPinnedV1 && version !== CLDR_VERSION) {
+    throw new Error(
+      `Refusing to write CLDR ${version} to ${outPath}: ${PINNED_V1_FILENAME} is pinned to CLDR ${CLDR_VERSION}; upgrades require a new versioned filename (e.g. cldr-en-v2.json).`,
+    );
+  }
 }
 
 function buildAliasMap(
@@ -178,7 +233,7 @@ function buildAliasMap(
   const byEmoji = new Map<string, Set<string>>();
   const addAlias = (emoji: string, rawAlias: string) => {
     if (!gridSet.has(emoji)) return;
-    const normalized = normalizeToken(rawAlias);
+    const normalized = normalizeEmojiQuery(rawAlias);
     if (!normalized) return;
     let bucket = byEmoji.get(emoji);
     if (!bucket) {
@@ -233,6 +288,11 @@ export function buildEmojiSearchIndex(options: {
   legacyAliases?: Readonly<Record<string, string>>;
   version?: string;
 }): EmojiSearchIndex {
+  const version = options.version ?? CLDR_VERSION;
+  validateCldrVersion(version);
+  validateCldrIdentity(options.annotations.annotations?.identity, 'annotations', version);
+  validateCldrIdentity(options.derived.annotationsDerived?.identity, 'annotationsDerived', version);
+
   const baseMap = options.annotations.annotations?.annotations;
   const derivedMap = options.derived.annotationsDerived?.annotations;
   if (!baseMap || typeof baseMap !== 'object') {
@@ -242,16 +302,8 @@ export function buildEmojiSearchIndex(options: {
     throw new Error('Invalid CLDR derived annotations JSON: expected annotationsDerived.annotations object');
   }
 
-  let emojis: readonly string[];
-  let legacyAliases: Readonly<Record<string, string>>;
-  if (options.emojis && options.legacyAliases) {
-    emojis = options.emojis;
-    legacyAliases = options.legacyAliases;
-  } else {
-    const emojiDataSource = readFileSync(defaultEmojiDataPath(), 'utf8');
-    emojis = options.emojis ?? extractGridEmojisFromSource(emojiDataSource);
-    legacyAliases = options.legacyAliases ?? extractLegacyAliasesFromSource(emojiDataSource);
-  }
+  const emojis = options.emojis ?? defaultGridEmojis();
+  const legacyAliases = options.legacyAliases ?? LEGACY_REACTION_ALIASES;
 
   const distinctEmojis: string[] = [];
   const seen = new Set<string>();
@@ -269,7 +321,7 @@ export function buildEmojiSearchIndex(options: {
   for (const emoji of distinctEmojis) {
     const record = lookupCldrRecord(emoji, baseMap, derivedMap);
     const rawName = record?.tts?.[0] ?? '';
-    const name = normalizeToken(rawName);
+    const name = normalizeEmojiQuery(rawName);
     if (!record || !name) {
       missing.push(`${emoji} (${formatCodePoints(emoji)})`);
       continue;
@@ -277,7 +329,7 @@ export function buildEmojiSearchIndex(options: {
 
     const keywordSet = new Set<string>();
     for (const rawKeyword of record.default ?? []) {
-      const normalized = normalizeToken(rawKeyword);
+      const normalized = normalizeEmojiQuery(rawKeyword);
       if (normalized) keywordSet.add(normalized);
     }
     const keywords = [...keywordSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -295,9 +347,10 @@ export function buildEmojiSearchIndex(options: {
     locale: 'en',
     source: {
       name: CLDR_SOURCE_NAME,
-      version: options.version ?? CLDR_VERSION,
+      version,
       attribution: CLDR_ATTRIBUTION,
       license: CLDR_LICENSE,
+      licenseNotice: CLDR_LICENSE_NOTICE,
     },
     entries,
   };
@@ -313,7 +366,8 @@ export function serializeEmojiSearchIndex(index: EmojiSearchIndex): string {
     `    "name": ${JSON.stringify(index.source.name)},`,
     `    "version": ${JSON.stringify(index.source.version)},`,
     `    "attribution": ${JSON.stringify(index.source.attribution)},`,
-    `    "license": ${JSON.stringify(index.source.license)}`,
+    `    "license": ${JSON.stringify(index.source.license)},`,
+    `    "licenseNotice": ${JSON.stringify(index.source.licenseNotice)}`,
     '  },',
     '  "entries": [',
   ];
@@ -337,6 +391,11 @@ export function generateEmojiIndexFiles(options: {
   legacyAliases?: Readonly<Record<string, string>>;
   version?: string;
 }): { index: EmojiSearchIndex; json: string; outPath: string } {
+  const version = options.version ?? CLDR_VERSION;
+  const outPath = options.outPath ?? defaultOutputPath();
+  validateCldrVersion(version);
+  assertMutableOutputTarget(outPath, version);
+
   const annotations = JSON.parse(readFileSync(options.annotationsPath, 'utf8')) as CldrAnnotationsFile;
   const derived = JSON.parse(readFileSync(options.derivedPath, 'utf8')) as CldrAnnotationsDerivedFile;
   const index = buildEmojiSearchIndex({
@@ -344,10 +403,9 @@ export function generateEmojiIndexFiles(options: {
     derived,
     emojis: options.emojis,
     legacyAliases: options.legacyAliases,
-    version: options.version,
+    version,
   });
   const json = serializeEmojiSearchIndex(index);
-  const outPath = options.outPath ?? defaultOutputPath();
   mkdirSync(path.dirname(outPath), { recursive: true });
   writeFileSync(outPath, json, 'utf8');
   return { index, json, outPath };
@@ -386,7 +444,7 @@ function parseCliArgs(argv: readonly string[]): {
 
   if (!annotationsPath || !derivedPath) {
     throw new Error(
-      'Usage: node apps/web/scripts/generate-emoji-index.ts --annotations <local-annotations.json> --derived <local-derived.json> [--out <output.json>] [--version 47.0.0]',
+      'Usage: tsx apps/web/scripts/generate-emoji-index.ts --annotations <local-annotations.json> --derived <local-derived.json> [--out <output.json>] [--version 47.0.0]',
     );
   }
   return { annotationsPath, derivedPath, outPath, version };

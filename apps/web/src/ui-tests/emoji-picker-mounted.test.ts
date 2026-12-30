@@ -134,10 +134,16 @@ test('Q07: searching rocket lists one rocket, and picking it works', async (t) =
   assert.equal((await page.locator('#picked').textContent())?.trim(), '🚀');
 });
 
+async function waitForFrames(page: any): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
+}
+
 test('the picker lazily fetches the CLDR index on open, resolves :fox:/:thumbsup:/+1/-1, and caches across reopens', async (t) => {
   const { page, indexRequests, pageErrors } = await open(t);
   // Zero network fetch while the picker stays closed.
-  await page.waitForTimeout(100);
+  await waitForFrames(page);
   assert.equal(indexRequests.length, 0, 'no fetch before the picker opens');
 
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
@@ -165,7 +171,7 @@ test('the picker lazily fetches the CLDR index on open, resolves :fox:/:thumbsup
   await picker.waitFor();
   await picker.getByRole('textbox', { name: 'Search emoji' }).fill(':fox:');
   assert.equal((await picker.locator('button:not([aria-label])').first().textContent())?.trim(), '🦊');
-  await page.waitForTimeout(100);
+  await waitForFrames(page);
   assert.equal(indexRequests.length, 1, 'cached index is reused on reopen');
   assert.deepEqual(pageErrors, []);
 });
@@ -195,23 +201,44 @@ test('the picker falls back safely to built-in keywords when CLDR index fetch fa
 });
 
 test('closing the picker before CLDR fetch resolves causes no stale update or error', async (t) => {
+  const parsedCldr = JSON.parse(cldrJson) as {
+    schemaVersion: 1;
+    locale: string;
+    source: Record<string, string>;
+    entries: Array<{ emoji: string; name: string; aliases: string[]; keywords: string[] }>;
+  };
+  const staleCldrJson = JSON.stringify({
+    ...parsedCldr,
+    entries: parsedCldr.entries.map((entry) =>
+      entry.emoji === '🦊'
+        ? { emoji: '🦊', name: 'stale first attempt', aliases: ['stale_first_attempt'], keywords: ['stale'] }
+        : entry,
+    ),
+  });
+
   let sawRequest!: () => void;
   const requestArrived = new Promise<void>((resolve) => { sawRequest = resolve; });
   let releaseFirst!: () => void;
   const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markFirstRouteSettled!: () => void;
+  const firstRouteSettled = new Promise<void>((resolve) => { markFirstRouteSettled = resolve; });
   let attempt = 0;
 
-  const { page, pageErrors } = await open(t, {
+  const { page, indexRequests, pageErrors } = await open(t, {
     onIndexRequest: async (route) => {
       attempt += 1;
       if (attempt === 1) {
         sawRequest();
         await holdFirst;
-        await route.fulfill({
-          status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          body: cldrJson,
-        }).catch(() => {});
+        try {
+          await route.fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: staleCldrJson,
+          }).catch(() => {});
+        } finally {
+          markFirstRouteSettled();
+        }
         return;
       }
       await route.fulfill({
@@ -226,6 +253,16 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
   page.on('console', (msg: any) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
+  const failedIndexRequests: string[] = [];
+  let markFirstRequestFailed!: () => void;
+  const firstRequestFailed = new Promise<void>((resolve) => { markFirstRequestFailed = resolve; });
+  page.on('requestfailed', (request: any) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/emoji/cldr-en-v1.json') {
+      failedIndexRequests.push(pathname);
+      markFirstRequestFailed();
+    }
+  });
 
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
@@ -234,21 +271,30 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
 
   await page.keyboard.press('Escape');
   await picker.waitFor({ state: 'detached' });
+  await waitForFrames(page);
 
   releaseFirst();
-  await page.waitForTimeout(100);
+  await Promise.all([firstRequestFailed, firstRouteSettled]);
+  await waitForFrames(page);
+  assert.deepEqual(failedIndexRequests, ['/emoji/cldr-en-v1.json'], 'first in-flight request was aborted');
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
 
-  // Reopening fetches cleanly and resolves CLDR-only search terms.
+  // Reopening fetches cleanly (attempt 2) and never reuses attempt 1's sentinel payload.
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   await picker.waitFor();
-  await picker.getByRole('textbox', { name: 'Search emoji' }).fill(':fox:');
+  const search = picker.getByRole('textbox', { name: 'Search emoji' });
+  await search.fill(':fox:');
   await page.waitForFunction(() => {
     const buttons = [...document.querySelectorAll('[role="dialog"][aria-label="Emoji"] button:not([aria-label])')];
     return buttons.length > 0 && buttons[0]?.textContent?.trim() === '🦊';
   });
+  assert.equal(attempt, 2);
+  assert.equal(indexRequests.length, 2);
+  await search.fill('stale_first_attempt');
+  await picker.getByText('No emoji found').waitFor();
   assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
 });
 
 // Round 2: the picker has one height, so it stays against its button after a search and after a tab switch,

@@ -110,6 +110,7 @@ export type EmojiSearchIndex = {
     version: string;
     attribution: string;
     license: string;
+    licenseNotice: string;
   };
   entries: EmojiIndexEntry[];
 };
@@ -200,7 +201,9 @@ export function isValidEmojiSearchIndex(value: unknown): value is EmojiSearchInd
     typeof source.name !== 'string' ||
     typeof source.version !== 'string' ||
     typeof source.attribution !== 'string' ||
-    typeof source.license !== 'string'
+    typeof source.license !== 'string' ||
+    typeof source.licenseNotice !== 'string' ||
+    source.licenseNotice.length === 0
   ) {
     return false;
   }
@@ -223,12 +226,14 @@ export function isValidEmojiSearchIndex(value: unknown): value is EmojiSearchInd
   return true;
 }
 
-let cachedSearchIndex: EmojiSearchIndex | null = null;
-let inFlightLoad: {
+type InFlightEmojiLoad = {
   controller: AbortController;
   waiters: number;
   promise: Promise<EmojiSearchIndex | null>;
-} | null = null;
+};
+
+let cachedSearchIndex: EmojiSearchIndex | null = null;
+let inFlightLoad: InFlightEmojiLoad | null = null;
 
 export function getLoadedEmojiSearchIndex(): EmojiSearchIndex | null {
   return cachedSearchIndex;
@@ -264,26 +269,23 @@ export async function loadEmojiSearchIndex(options: {
   let load = inFlightLoad;
   if (!load) {
     const controller = new AbortController();
-    const current = {
-      controller,
-      waiters: 0,
-      promise: (async (): Promise<EmojiSearchIndex | null> => {
-        try {
-          const response = await fetcher(url, { signal: controller.signal });
-          if (!response.ok) return null;
-          const payload: unknown = await response.json();
-          if (!isValidEmojiSearchIndex(payload)) return null;
-          if (controller.signal.aborted) return null;
-          cachedSearchIndex = payload;
-          return payload;
-        } catch {
-          return null;
-        } finally {
-          if (inFlightLoad === current) inFlightLoad = null;
-        }
-      })(),
-    };
+    const current: InFlightEmojiLoad = { controller, waiters: 0, promise: Promise.resolve(null) };
     inFlightLoad = current;
+    current.promise = (async (): Promise<EmojiSearchIndex | null> => {
+      try {
+        const response = await fetcher(url, { signal: controller.signal });
+        if (!response.ok) return null;
+        const payload: unknown = await response.json();
+        if (!isValidEmojiSearchIndex(payload)) return null;
+        if (controller.signal.aborted) return null;
+        cachedSearchIndex = payload;
+        return payload;
+      } catch {
+        return null;
+      } finally {
+        if (inFlightLoad === current) inFlightLoad = null;
+      }
+    })();
     load = current;
   }
 

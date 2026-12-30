@@ -150,12 +150,21 @@ test('loadEmojiSearchIndex caches valid data and falls back cleanly on error, ba
   });
   assert.equal(badJson, null);
 
-  // Wrong schema.
+  // Wrong schema (including missing licenseNotice).
   const badSchema = await loadEmojiSearchIndex({
     fetcher: async () => Response.json({ schemaVersion: 2, entries: [] }),
   });
   assert.equal(badSchema, null);
   assert.equal(isValidEmojiSearchIndex({ schemaVersion: 2, entries: [] }), false);
+  const missingNotice = {
+    ...CLDR_INDEX,
+    source: { ...CLDR_INDEX.source, licenseNotice: '' },
+  };
+  assert.equal(isValidEmojiSearchIndex(missingNotice), false);
+  assert.equal(
+    await loadEmojiSearchIndex({ fetcher: async () => Response.json(missingNotice) }),
+    null,
+  );
 
   // Aborted before fetch starts.
   const preAborted = new AbortController();
@@ -207,6 +216,39 @@ test('loadEmojiSearchIndex caches valid data and falls back cleanly on error, ba
   });
   assert.equal(cached, loaded);
   assert.equal(fetchCount, 1);
+});
+
+test('loadEmojiSearchIndex recovers from synchronous fetcher throws and permits retry', async (t) => {
+  t.after(() => resetEmojiSearchIndex());
+  resetEmojiSearchIndex();
+
+  const syncFailed = await loadEmojiSearchIndex({
+    fetcher: () => {
+      throw new Error('sync boom');
+    },
+  });
+  assert.equal(syncFailed, null);
+  assert.equal(getLoadedEmojiSearchIndex(), null);
+
+  let retryCalls = 0;
+  const retried = await loadEmojiSearchIndex({
+    fetcher: async () => {
+      retryCalls += 1;
+      return Response.json(CLDR_INDEX);
+    },
+  });
+  assert.ok(retried);
+  assert.equal(retryCalls, 1);
+  assert.equal(getLoadedEmojiSearchIndex(), retried);
+
+  const cached = await loadEmojiSearchIndex({
+    fetcher: async () => {
+      retryCalls += 1;
+      return Response.json(CLDR_INDEX);
+    },
+  });
+  assert.equal(cached, retried);
+  assert.equal(retryCalls, 1);
 });
 
 test('displayEmoji shares legacy reaction alias resolution and keeps Unicode and unknown tokens literal', () => {
