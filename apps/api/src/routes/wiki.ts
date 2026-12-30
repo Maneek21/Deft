@@ -1025,6 +1025,29 @@ wikiRoutes.post('/ask', async (c) => {
   }
 });
 
+wikiRoutes.get('/by-id/:id', async (c, next) => {
+  const id = c.req.param('id');
+  // The page with slug "by-id" has its version list at /by-id/history.
+  if (id === 'history') return next();
+  try {
+    const user = c.get('user');
+    const [page] = await db.select({ slug: wikiPages.slug })
+      .from(wikiPages)
+      .where(and(
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.id, id),
+        eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(user.id),
+      ))
+      .limit(1);
+    if (!page) return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
+    return c.json(page);
+  } catch {
+    console.error('Failed to fetch wiki page slug');
+    return c.json({ error: 'Failed to fetch page', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 wikiRoutes.get('/:slug', async (c) => {
   try {
     const user = c.get('user');

@@ -49,6 +49,16 @@ test('a receipt says who did what and where, who approved it and when, and offer
   }
 });
 
+test('a Knowledge receipt uses the slug first and accepts page_id only for wiki actions', () => {
+  const line = (action: string, result: Record<string, unknown>) =>
+    inApp(<ActionReceipt action={posted({ action, result, target: null })} />);
+  const changed = { page_id: 'w&1', version: 2, changed_fields: ['content'] };
+  assert.match(line('wiki_update', changed), /href="\/knowledge\?id=w%261"/);
+  assert.match(line('wiki_create', { result: changed }), /Open knowledge/);
+  assert.match(line('wiki_update', { ...changed, slug: 'launch' }), /href="\/knowledge\?slug=launch"/);
+  assert.doesNotMatch(line('edit_document', changed), /Open knowledge/);
+});
+
 test('what needed no approval says so, and a task an agent has says who has it, with no Undo', () => {
   const alone = said({ receipt: receipt({ approved_by_name: null, ran_without_approval: true }) });
   assert.match(alone, new RegExp(`Ran without approval, as this workspace allows, ${TIME}\\.`, 'i'));
