@@ -22,6 +22,7 @@
 //   read-only.
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
+import { ReactNodeViewRenderer } from '@tiptap/react';
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Fragment, Node as PmNode } from '@tiptap/pm/model';
 import { fixTables, TableMap } from '@tiptap/pm/tables';
@@ -41,6 +42,8 @@ import { WordPaste } from './word-paste';
 import { WikiLink } from './wiki-link-extension';
 import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortcuts } from './document-shortcuts';
 import { DocumentImageWithView } from './blocks/document-image';
+import { CodeBlock } from './blocks/code-block';
+import { DocumentCodeBlockView } from '@/components/documents/code-block-node';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
 import { AgentHighlights } from './agent-highlights';
 import { SuggestionPreview } from './suggestion-preview';
@@ -223,6 +226,49 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
   });
 }
 
+const DocumentCodeBlock = CodeBlock.extend({
+  addOptions() {
+    return {
+      ...CodeBlock.options,
+      ...this.parent?.(),
+      HTMLAttributes: {},
+      defaultLanguage: null,
+    };
+  },
+  addProseMirrorPlugins() {
+    return this.parent?.() ?? [];
+  },
+  addNodeView() {
+    const render = ReactNodeViewRenderer(DocumentCodeBlockView, {
+      stopEvent: ({ event }) => {
+        const target = event.target;
+        return target instanceof Element
+          && Boolean(target.closest('[data-code-block-controls]'))
+          && !event.type.startsWith('drag')
+          && event.type !== 'drop';
+      },
+    });
+    return (props) => ((props.editor as { contentComponent?: unknown }).contentComponent ? render(props) : undefined as never);
+  },
+});
+
+/** StarterKit with Docs' lazy-coloured code block view in place of its plain codeBlock child. */
+function withDocumentCodeBlock(starterKit: AnyExtension): AnyExtension {
+  return (starterKit as Extension).extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((child) => (
+        child.name === 'codeBlock'
+          ? DocumentCodeBlock.configure({
+              HTMLAttributes: child.options.HTMLAttributes,
+              defaultLanguage: child.options.defaultLanguage,
+              languageClassPrefix: child.options.languageClassPrefix,
+            })
+          : child
+      ));
+    },
+  });
+}
+
 /**
  * The document schema with the editor's own views: images through the
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
@@ -230,7 +276,10 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
  */
 function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void, embedsAsLinks = false): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
-    if (mode === 'live' && extension.name === 'starterKit') return quietTrailingLine(stripInheritedHeadingShortcuts(extension));
+    if (extension.name === 'starterKit') {
+      const kit = withDocumentCodeBlock(extension);
+      return mode === 'live' ? quietTrailingLine(stripInheritedHeadingShortcuts(kit)) : kit;
+    }
     if (mode === 'live' && extension.name === 'table') return onlyAfterOwnChange(extension);
     if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
