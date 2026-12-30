@@ -4,7 +4,7 @@ import { Editor, type JSONContent } from '@tiptap/core';
 import { history, undo } from '@tiptap/pm/history';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
-import { addRowAfter, deleteRow } from '@tiptap/pm/tables';
+import { addRowAfter, deleteColumn, deleteRow } from '@tiptap/pm/tables';
 import { prosemirrorJSONToYDoc, ySyncPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema/extensions';
 import { createDocumentExtensions } from './document-extensions';
@@ -127,6 +127,27 @@ test('opening a table, moving the cursor and receiving a remote edit leave short
   assert.ok(moved.doc.eq(state.doc));
   const remote = moved.tr.insertText('!').setMeta(ySyncPluginKey, { isChangeOrigin: true });
   assert.ok(moved.apply(remote).doc.eq(remote.doc));
+});
+
+test('deleting several blocks above a table keeps its short row in its columns', () => {
+  const state = stateOf([line('One'), line('Two'), line('Three'), line('Four'), table([['Name'], ['Pen', '10', 'Mon']])]);
+  const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'One') + 1, placeOf(state.doc, 'Four') + 2)));
+  assert.equal(rowsOf(selected.apply(selected.tr.deleteSelection()).doc)[0]![0], 'Name');
+});
+
+test('deleting a column at the end of a short row keeps the rest of the row in its columns', () => {
+  const state = stateOf([table([['A', 'B'], ['C', 'D', 'E']])]);
+  const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'))));
+  assert.ok(deleteColumn(selected, (tr) => {
+    assert.deepEqual(rowsOf(selected.apply(tr).doc), [['A', ''], ['C', 'E']]);
+  }));
+});
+
+test('another person\'s edit that this editor turns into a link keeps a short row in its columns', () => {
+  const state = stateOf([table([['Name'], ['Pen', '10', 'Mon']])]);
+  const at = placeOf(state.doc, 'Mon') + 3;
+  const remote = state.apply(state.tr.insertText(' https://example.com ', at).setMeta(ySyncPluginKey, { isChangeOrigin: true }));
+  assert.equal(rowsOf(remote.doc)[0]![0], 'Name');
 });
 
 test('typing across cells beside a merged cell leaves the same rows and selection as the table library', () => {
