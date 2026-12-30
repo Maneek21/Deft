@@ -20,7 +20,7 @@ import { endedModuleProposalParams } from './agent-actions.js';
 import { holdPlan, NEUTRAL_STEP_ERROR, neutralPlanTitle, neutralStepDescription, planWithDocumentReferences } from './agent-plans.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
-import { planStepsForHistory, sanitizeAgentBlocksForStorage, sanitizeAgentToolCallsForStorage } from './module-agent-history.js';
+import { moduleToolParamsForHistory, planStepsForHistory, sanitizeAgentBlocksForStorage, sanitizeAgentToolCallsForStorage } from './module-agent-history.js';
 import { KEPT_HOURS } from './module-deletion.js';
 import { sanitizeModuleActionParamsForHistory, storedModuleName } from './module-service.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
@@ -98,11 +98,11 @@ const withoutErrors = (steps: unknown): unknown => !Array.isArray(steps) ? steps
   return { ...withoutError(step), result: { ...withoutError(result), ...says } };
 });
 
-/** Whether a step calls a tool of apps, names an app or links to a record, also inside a step that makes a plan. */
-const useApps = (steps: unknown): boolean => Array.isArray(steps) && steps.some((step: unknown) => isRecord(step) && ((typeof step.tool === 'string' && step.tool.startsWith('module_'))
-  || (isRecord(step.params) && ('module_id' in step.params || 'link_record' in step.params || useApps(step.params.steps)))));
+/** Whether a step calls a tool of apps, names an app, links to a record or has a condition, also inside a step that makes a plan. */
+const useApps = (steps: unknown): boolean => Array.isArray(steps) && steps.some((step: unknown) => isRecord(step) && ((typeof step.tool === 'string' && step.tool.startsWith('module_')) || isRecord(step.condition)
+  || (isRecord(step.params) && (Boolean(step.params.module_id || step.params.link_record) || useApps(step.params.steps)))));
 
-/** The texts of a plan that another plan made, and of the plans in its steps: its maker can have put there what it read. */
+/** A plan that another plan made, and the plans in its steps, without the texts and params that its maker gave them: it can have put there what it read. */
 const inNeutralWords = (kept: unknown): { title: string; description: null; steps: unknown[] } => {
   const steps: unknown[] = Array.isArray(kept) ? kept : [];
   return {
@@ -111,7 +111,7 @@ const inNeutralWords = (kept: unknown): { title: string; description: null; step
     steps: steps.map((step, index) => !isRecord(step) ? null : {
       ...step,
       description: neutralStepDescription(index, step.tool),
-      ...(step.tool === 'create_plan' && isRecord(step.params) ? { params: { ...step.params, ...inNeutralWords(step.params.steps) } } : {}),
+      params: step.tool === 'create_plan' ? inNeutralWords(isRecord(step.params) ? step.params.steps : null) : moduleToolParamsForHistory(step.tool, step.params) ?? {},
     }),
   };
 };
@@ -122,7 +122,7 @@ const inNeutralWords = (kept: unknown): { title: string; description: null; step
  * record of it. On purpose the whole plan, not only its steps in this app: they refer to each other, and a read of one
  * app names records of others. A plan that such a plan made need not name the app, and what its maker read can stand in
  * a condition or in a step for another app. With such a place it is treated the same, and without one it stays as it is.
- * Its title and descriptions can hold it too. It belongs to the same person as its maker.
+ * Its title, descriptions and params can hold it too. It belongs to the same person as its maker.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
   const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
