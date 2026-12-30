@@ -61,6 +61,15 @@ test('self-hosted, or a hosting setting missing: no request and no word about em
   assert.equal(service.mails.length + service.statusRequests.length, 0);
 });
 
+test('hosted mail needs an explicit on to send or check an invitation', async () => {
+  for (const value of [undefined, 'off', 'true', 'ON', ' on ']) {
+    inviteMailDeps.env = { ...HOSTED_ENV, DEFT_HOSTED_MAIL: value };
+    assert.deepEqual(await sendInviteMail(invite()), {});
+    assert.deepEqual(await inviteMailStates([{ id: 'a', token: token() }]), {});
+  }
+  assert.equal(service.mails.length + service.statusRequests.length, 0);
+});
+
 test('DEFT_TELEMETRY has no say: a person asked for this email', async () => {
   inviteMailDeps.env = { ...HOSTED_ENV, DEFT_TELEMETRY: 'off' };
   assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
