@@ -75,8 +75,8 @@ test('certification checks the exact candidate revision and builds without publi
 });
 
 test('certification uses real pgvector and proves matched backup, restore, and key continuity', () => {
-  // A fresh install only knows the image that docker-compose.yml names; a newer one is refused.
-  const image = /pgvector\/pgvector@sha256:[0-9a-f]{64}/.exec(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8'))[0];
+  // A fresh install only knows the image that docker-compose.yml names; any other is refused.
+  const image = /(?<=^\s*image: )pgvector\/pgvector@sha256:[0-9a-f]{64}/m.exec(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8'))[0];
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.equal(orchestrator.split(image).length - 1, 2);
   assert.ok(release.includes(`image: ${image}\n`) || release.includes(`image: ${image}\r\n`));
