@@ -70,6 +70,7 @@ import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
+import { refusedMoveCopy } from '../agent-approval-copy.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { threadRootId } from '../thread-root.js';
@@ -747,9 +748,8 @@ export async function executeTaskUpdate(
     const editedAlready = await refuseIfEdited(existingTask);
     if (editedAlready) return editedAlready;
 
-    // The answer to an approval is kept with the request, for everybody who reads it: the status stays with the task.
     const refuseMove = (refused: { current_status: string; requested_status: string; allowed_next_statuses: string[] }) => errorResult(opts?.review
-      ? `This task can’t go to “${refused.requested_status === 'todo' ? 'to do' : refused.requested_status.replace('_', ' ')}” from the status it has now. Nothing was changed. Open the task to see its status.`
+      ? refusedMoveCopy(refused.requested_status)
       : JSON.stringify({ error: 'task_update: invalid status transition', code: 'INVALID_TRANSITION', ...refused }));
 
     if (patch.status !== undefined && !isTaskStatus(patch.status)) {
