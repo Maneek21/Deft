@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
+import { contentFreeErrorHandler } from '../src/lib/content-free-error-handler.js';
+import { bufferedEventsForTest } from '../src/lib/telemetry/error-reporter.js';
+import { telemetryResponseCapture } from '../src/lib/telemetry/http-capture.js';
+import { HOSTED_ENV, restoreErrorReporter, useErrorReporter } from './fixtures/telemetry.js';
 import { invalidJson } from '../src/middleware/invalid-json.js';
 
 const app = new Hono();
-app.onError((_, c) => c.json({ code: 'INTERNAL_ERROR' }, 500));
+app.onError(contentFreeErrorHandler);
 app.use('*', cors());
+app.use('*', telemetryResponseCapture);
 app.use('/api/*', invalidJson);
 app.use('/api/*', async (c, next) => {
   c.header('Cache-Control', 'no-store');
@@ -16,12 +21,29 @@ app.use('/api/*', async (c, next) => {
 app.post('/api/caught', async c => {
   try {
     return c.json(await c.req.json());
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return c.json({ code: 'INTERNAL_ERROR' }, 500);
   }
 });
 app.post('/api/uncaught', async c => c.json(await c.req.json()));
 app.post('/api/optional', async c => c.json(await c.req.json().catch(() => ({}))));
+app.post('/api/retry', async c => {
+  await c.req.json().catch(() => ({}));
+  try {
+    return c.json(await c.req.json());
+  } catch {
+    return c.json({ code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+app.post('/api/throw', async c => {
+  await c.req.json().catch(() => ({}));
+  throw new Error('unrelated failure');
+});
+app.post('/api/return', async c => {
+  await c.req.json().catch(() => ({}));
+  return c.json({ code: 'INTERNAL_ERROR' }, 500);
+});
 app.post('/api/custom', async c => {
   await c.req.json().catch(() => null);
   return c.json({ code: 'CUSTOM' }, 422);
@@ -34,16 +56,20 @@ app.post('/api/raw', async c => c.text(await c.req.text()));
 app.post('/api/limited', bodyLimit({ maxSize: 2, onError: c => c.text('Too large', 413) }),
   async c => c.json(await c.req.json()));
 app.post('/api/mcp/*', async c => {
-  await c.req.json().catch(() => null);
-  return c.json({ jsonrpc: '2.0' }, 500);
+  try { await c.req.json(); } catch { return c.json({ jsonrpc: '2.0' }, 500); }
+  return c.body(null, 204);
 });
+
+beforeEach(() => { useErrorReporter(HOSTED_ENV); });
+afterEach(restoreErrorReporter);
 
 function post(path: string, body?: string) {
   return app.request('/api/' + path, { method: 'POST', body });
 }
 
-for (const [path, body] of [['caught', undefined], ['uncaught', '{']] as const) {
-  test(`invalid JSON returns 400 with existing headers (${path})`, async () => {
+for (const [path, body] of [['caught', undefined], ['uncaught', '{'], ['retry', '{']] as const) {
+  test(`invalid JSON keeps headers without reporting a server fault (${path})`, async t => {
+    const log = t.mock.method(console, 'error', () => {});
     const response = await post(path, body);
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), {
@@ -51,6 +77,9 @@ for (const [path, body] of [['caught', undefined], ['uncaught', '{']] as const) 
     });
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.has('X-Deft-Error-Reference'), false);
+    assert.equal(log.mock.callCount(), 0);
+    assert.deepEqual(bufferedEventsForTest(), []);
   });
 }
 
@@ -63,11 +92,19 @@ test('routes can recover or return their own error', async () => {
   assert.deepEqual(await custom.json(), { code: 'CUSTOM' });
 });
 
-test('a syntax error after reading valid JSON stays a server error', async () => {
-  assert.equal((await post('fault', '{}')).status, 500);
-});
+for (const [path, body] of [['throw', undefined], ['return', '{'], ['fault', '{}']] as const) {
+  test(`a server fault after a recovered or valid body is reported (${path})`, async t => {
+    const log = t.mock.method(console, 'error', () => {});
+    const response = await post(path, body);
+    assert.equal(response.status, 500);
+    assert.equal(response.headers.has('X-Deft-Error-Reference'), path !== 'return');
+    assert.equal(log.mock.callCount(), path === 'return' ? 0 : 1);
+    assert.deepEqual(bufferedEventsForTest().map(event => [event.status, event.count]), [[500, 1]]);
+  });
+}
 
-test('a broken body stream stays a read failure', async () => {
+test('a broken body stream stays a read failure', async t => {
+  t.mock.method(console, 'error', () => {});
   const body = new ReadableStream({ start(controller) { controller.error(new TypeError('disconnected')); } });
   const response = await app.request('/api/caught', { method: 'POST', body, duplex: 'half' } as RequestInit);
   assert.equal(response.status, 500);

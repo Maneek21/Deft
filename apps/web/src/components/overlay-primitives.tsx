@@ -77,7 +77,8 @@ export function openerChain(from: Element | null): HTMLElement[] {
 }
 /** With its first frame a dialog takes the focus: to `first`, else to its first control. A person who is in it by then stays. */
 function focusInto(panel: HTMLElement | null, first?: HTMLElement | null) {
-  if (!panel?.contains(document.activeElement)) (first ?? getFocusable(panel)[0])?.focus();
+  if (!panel || panel.contains(document.activeElement)) return;
+  (first ?? getFocusable(panel)[0])?.focus();
 }
 const stillThere = (openers: HTMLElement[]) => openers.find((el) => el.isConnected) ?? null;
 
