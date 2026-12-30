@@ -140,6 +140,20 @@ async function waitForFrames(page: any): Promise<void> {
   );
 }
 
+async function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 test('the picker lazily fetches the CLDR index on open, resolves :fox:/:thumbsup:/+1/-1, and caches across reopens', async (t) => {
   const { page, indexRequests, pageErrors } = await open(t);
   // Zero network fetch while the picker stays closed.
@@ -177,19 +191,21 @@ test('the picker lazily fetches the CLDR index on open, resolves :fox:/:thumbsup
 });
 
 test('the picker falls back safely to built-in keywords when CLDR index fetch fails', async (t) => {
-  let sawFailRequest!: () => void;
-  const failHandled = new Promise<void>((resolve) => { sawFailRequest = resolve; });
   const { page, indexRequests, pageErrors } = await open(t, {
-    onIndexRequest: async (route) => {
-      await route.fulfill({ status: 500, body: 'server error' });
-      sawFailRequest();
-    },
+    onIndexRequest: (route) => route.fulfill({ status: 500, body: 'server error' }),
   });
+
+  const failResponse = page.waitForResponse(
+    (response: any) => new URL(response.url()).pathname === '/emoji/cldr-en-v1.json',
+    { timeout: 5_000 },
+  );
 
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
-  await failHandled;
+  const response = await failResponse;
+  assert.equal(response.status(), 500);
+  await waitForFrames(page);
   const search = picker.getByRole('textbox', { name: 'Search emoji' });
 
   await search.fill('coffee');
@@ -220,6 +236,7 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
   const requestArrived = new Promise<void>((resolve) => { sawRequest = resolve; });
   let releaseFirst!: () => void;
   const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  t.after(() => releaseFirst());
   let markFirstRouteSettled!: () => void;
   const firstRouteSettled = new Promise<void>((resolve) => { markFirstRouteSettled = resolve; });
   let attempt = 0;
@@ -257,7 +274,7 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
-  await requestArrived;
+  await withTimeout(requestArrived, 'initial CLDR request', 5_000);
 
   const firstRequestFailed = page.waitForEvent('requestfailed', {
     predicate: (request: any) => new URL(request.url()).pathname === '/emoji/cldr-en-v1.json',
@@ -269,7 +286,10 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
   await waitForFrames(page);
 
   releaseFirst();
-  const [failedRequest] = await Promise.all([firstRequestFailed, firstRouteSettled]);
+  const [failedRequest] = await Promise.all([
+    firstRequestFailed,
+    withTimeout(firstRouteSettled, 'first CLDR route settlement', 5_000),
+  ]);
   await waitForFrames(page);
   assert.equal(new URL(failedRequest.url()).pathname, '/emoji/cldr-en-v1.json', 'first in-flight request was aborted');
   assert.deepEqual(pageErrors, []);
