@@ -1,4 +1,5 @@
 import { splitStepsNote } from './agent-refused-writes.js';
+import { isTaskStatus } from './task-priority.js';
 
 /** Where else a waiting approval is listed. Added to a reply that already points at its card. */
 export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';
@@ -31,6 +32,14 @@ export function normalizeApprovalSurfaceCopy(text: string): string {
   const mentionsInlineCard = /\b(?:approval card|approve\/reject (?:button|card)|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);
   return mentionsInlineCard ? normalized : `${normalized.trim()}\n\n${APPROVAL_CARD_COPY}`;
 }
+
+/**
+ * What a person reads when the change of status they approved is refused for the task as it is. It is kept with the
+ * request, for everybody who reads that: the task's own status is read on the task.
+ */
+export const refusedMoveCopy = (asked: unknown) => (isTaskStatus(asked)
+  ? `This task can’t go to “${asked === 'todo' ? 'to do' : asked.replace('_', ' ')}” from the status it has now. Nothing was changed. Open the task to see its status.`
+  : 'The status that was asked for does not exist. Nothing was changed.');
 
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(reply: string, outcome: string): string {
