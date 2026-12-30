@@ -160,23 +160,20 @@ function completeShortRows(transactions: readonly Transaction[], before: EditorS
   const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
   shortRows(before.doc, (row, end, count) => {
     const mapped = mapping.mapResult(end, -1);
-    // A selection across rows can leave the old end attached to a different first cell.
+    // A selection across rows can leave the old end attached to a different first cell, or to the cells of the next row.
     const first = mapping.mapResult(end - row.content.size);
-    if (!mapped.deletedAcross && !first.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
+    if (!mapped.deletedAcross && !first.deletedAcross && (row.content.size || !first.deleted)) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
     // Deleting a row can move another row by copying its content. All rows without cells have the same content.
     if (mapped.deleted && row.content.size) gaps.set(row.content, { row, count });
   });
   if (!gaps.size) return null;
   // Filling only some gaps can make the library switch sides on another row.
   // Leave a table alone if the library already puts all its missing cells on the right.
-  const inverse = mapping.invert();
   const prepend = new Set<number>();
   shortRows(state.doc, (row, end, _count, start) => {
     const first = end - row.content.size;
-    // A row without cells has no words that could move, and its left end is also its right end.
-    if (!row.content.size || library.mapping.map(first, -1) === library.mapping.map(first)) return;
-    // A copied row can have fresh block ids and no corresponding end in the old document.
-    if (gaps.has(end) || gaps.has(row.content) || inverse.mapResult(end, -1).deletedAcross) prepend.add(start);
+    // Any row can move, also one that was full. One without cells has no words, and its left end is also its right end.
+    if (row.content.size && library.mapping.map(first, -1) !== library.mapping.map(first)) prepend.add(start);
   });
   if (!prepend.size) return null;
   const tr = state.tr;

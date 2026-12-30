@@ -227,3 +227,18 @@ test('deleting from above an even table leaves the remaining headings over their
     assert.deepEqual(rowsOf(selected.apply(selected.tr.deleteSelection()).doc), [expected, ['Pen', '10', 'Mon']]);
   }
 });
+
+test('typing over cells below a short row keeps the full row in its columns', () => {
+  for (const middle of [['G', 'H'], ['G'], []]) {
+    const state = stateOf([table([['A', 'B', 'C'], middle, ['D', 'E', 'F']])]);
+    const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'E'), placeOf(state.doc, 'F') + 1)));
+    const rows = rowsOf(selected.apply(selected.tr.insertText('x')).doc);
+    assert.deepEqual(rows, [['A', 'B', 'C'], ['G', 'H', ''].map((word) => (middle.includes(word) ? word : '')), ['D', 'x', '']]);
+  }
+});
+
+test('deleting a row without cells and the next row\'s first cell keeps the rest in its columns', () => {
+  const state = stateOf([table([[], ['Name', 'Price', 'Date'], ['Pen', '10', 'Mon']])]);
+  const edited = state.apply(state.tr.delete(2, placeOf(state.doc, 'Price') - 2));
+  assert.deepEqual(rowsOf(edited.doc), [['', 'Price', 'Date'], ['Pen', '10', 'Mon']]);
+});
