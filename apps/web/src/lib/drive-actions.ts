@@ -5,6 +5,7 @@
 import { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import type { DriveListItem } from '@/lib/drive-tree';
+import { pausedRefusalMessage } from '@/lib/paused-notice';
 import { sessionSWRKey } from '@/lib/session-cache';
 
 export const DRIVES_KEY = '/api/drives';
@@ -63,12 +64,17 @@ export async function fetchJson<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export type WriteOutcome<T = unknown> = { ok: true; body: T } | { ok: false; status: number | null; message: string };
+export type WriteOutcome<T = unknown> = { ok: true; body: T } | { ok: false; status: number | null; message: string; paused?: true };
 
 export async function driveWrite<T = unknown>(request: () => Promise<Response>, fallback: string): Promise<WriteOutcome<T>> {
   try {
     const res = await request();
-    if (!res.ok) return { ok: false, status: res.status, message: await errorMessage(res, fallback) };
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+      const paused = pausedRefusalMessage(body, res.status);
+      const message = typeof body?.error === 'string' && body.error.trim() ? body.error : fallback;
+      return { ok: false, status: res.status, message, ...(paused ? { paused: true as const } : {}) };
+    }
     return { ok: true, body: await res.json().catch(() => ({})) as T };
   } catch {
     return { ok: false, status: null, message: 'Could not reach the server. Check your connection and try again.' };

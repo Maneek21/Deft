@@ -191,7 +191,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
   const [creating, setCreating] = useState(false);
   /** Held here and not by the drive's row, so the window stays when the drive leaves the list. */
   const [settingsDrive, setSettingsDrive] = useState<DriveListItem | null>(null);
-  const [mineFailed, setMineFailed] = useState(false);
+  const [mineState, setMineState] = useState<'ok' | 'paused' | 'failed'>('ok');
   const asked = useRef(false);
   const { mine, others } = sidebarDrives(data?.drives ?? []);
   const isGuest = role === 'guest';
@@ -203,7 +203,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
     void ensureMyDrive(data.drives, api).then((outcome) => {
       if (!outcome) return;
       if (outcome.ok) void mutate();
-      else setMineFailed(true);
+      else setMineState(outcome.paused ? 'paused' : 'failed');
     });
   }, [data, mutate]);
   return (
@@ -212,7 +212,8 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
       <GroupName>{DRIVES}</GroupName>
       {error && !data && <p role="alert" className={note}>Could not load your drives.</p>}
       {!data && !error && <p className={note}>Loading drives...</p>}
-      {mineFailed && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
+      {mineState === 'paused' && !mine && <p className={note}>My drive will be here when Deft is open again.</p>}
+      {mineState === 'failed' && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
       {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />}
       {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />)}
       {!isGuest && (

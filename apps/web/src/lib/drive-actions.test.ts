@@ -85,4 +85,10 @@ test('the sidebar creates My drive once when none of the listed drives is the ca
   const c2 = client(async () => reply(200, {}));
   assert.equal(await ensureMyDrive([drive({ kind: 'personal', is_mine: true })], c2), null);
   assert.deepEqual(c2.calls, []);
+
+  // A 503 PAUSED refusal is distinguished so the sidebar does not report an error.
+  const pausedClient = client(async () => reply(503, { code: 'PAUSED', error: 'Nothing was changed: this workspace is paused.' }));
+  const outcome = await ensureMyDrive([shared], pausedClient);
+  assert.equal(outcome?.ok, false);
+  assert.equal(outcome && !outcome.ok ? outcome.paused : undefined, true);
 });

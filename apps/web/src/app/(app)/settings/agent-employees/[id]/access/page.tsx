@@ -15,6 +15,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { pausedResponseMessage } from '@/lib/paused-notice';
 import { useChatContext } from '@/lib/chat-context';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView, send } from '@/lib/settings-request';
@@ -79,7 +80,8 @@ export default function EmployeeAccessPage() {
   const [channels, setChannels] = useState<ChannelChoice[]>([]);
   const [teams, setTeams] = useState<TeamChoice[]>([]);
   const [members, setMembers] = useState<MemberChoice[]>([]);
-  const [audienceLoadError, setAudienceLoadError] = useState<string | null>(null);
+  const [teamsLoadError, setTeamsLoadError] = useState<string | null>(null);
+  const [membersLoadError, setMembersLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<AccessMode>('everything');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [preset, setPreset] = useState<AgentAccessPreset>('workspace');
@@ -122,12 +124,12 @@ export default function EmployeeAccessPage() {
         const [channelsResult, teamsResult, membersResult] = await Promise.allSettled([
           fetchChannelChoices((path) => api.fetch(path)),
           api.fetch('/api/teams').then(async (r) => {
-            if (!r.ok) throw new Error('Could not load teams.');
+            if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load teams.');
             const body = await r.json();
             return Array.isArray(body) ? (body as TeamChoice[]) : [];
           }),
           api.fetch('/api/members').then(async (r) => {
-            if (!r.ok) throw new Error('Could not load workspace people.');
+            if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load workspace people.');
             const body = await r.json();
             return Array.isArray(body) ? (body as MemberChoice[]) : [];
           }),
@@ -142,20 +144,20 @@ export default function EmployeeAccessPage() {
           setErr((channelsResult.reason as Error)?.message ?? 'Could not load channels.');
         }
 
-        const audienceErrors: string[] = [];
         if (teamsResult.status === 'fulfilled') {
           setTeams(teamsResult.value);
           setSelectedTeamIds((chosen) => stillThere(chosen, teamsResult.value));
+          setTeamsLoadError(null);
         } else {
-          audienceErrors.push('Could not load teams.');
+          setTeamsLoadError((teamsResult.reason as Error)?.message ?? 'Could not load teams.');
         }
         if (membersResult.status === 'fulfilled') {
           setMembers(membersResult.value);
           setSelectedUserIds((chosen) => stillThere(chosen, membersResult.value));
+          setMembersLoadError(null);
         } else {
-          audienceErrors.push('Could not load workspace people.');
+          setMembersLoadError((membersResult.reason as Error)?.message ?? 'Could not load workspace people.');
         }
-        setAudienceLoadError(audienceErrors.length > 0 ? audienceErrors.join(' ') : null);
       }
     } catch {
       setLoadFailed({ refused: false });
@@ -366,7 +368,8 @@ export default function EmployeeAccessPage() {
                 selectedUserIds={selectedUserIds}
                 teams={teams}
                 members={members}
-                audienceLoadError={audienceLoadError}
+                teamsLoadError={teamsLoadError}
+                membersLoadError={membersLoadError}
                 preview={presetPreview}
                 previewing={previewingPreset}
                 saving={savingPreset}

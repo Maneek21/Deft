@@ -101,7 +101,7 @@ export function _setPausedStartForTest(value: boolean, reason: PausedReason = 'r
 }
 
 export const PAUSED_ERROR = {
-  error: 'This Deft install started paused: it is read-only until it is restarted without DEFT_PAUSED_START',
+  error: 'Deft is read-only for now, so nothing can be changed. Whoever runs this Deft can open it again.',
   code: 'PAUSED',
 } as const;
 

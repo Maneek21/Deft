@@ -29,6 +29,10 @@ export const PAUSED_READ_MESSAGE = 'This is not available while the workspace is
 export const PAUSED_PASSWORD_MESSAGE =
   'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
 
+/** On the invitation page, where nobody is signed in: no reason. */
+export const PAUSED_INVITE_MESSAGE =
+  'Deft is read-only for now, so this invitation cannot be accepted yet. You can accept it later once Deft is open again.';
+
 /** Fired on window whenever the API or realtime refuses something as paused. */
 export const PAUSED_REFUSED_EVENT = 'deft:paused-refused';
 
@@ -71,6 +75,17 @@ export function pausedRefusalMessage(body: unknown, status?: number): string | n
 export async function pausedResponseMessage(response: Response | null | undefined): Promise<string | null> {
   if (!response || response.status !== 503) return null;
   return pausedRefusalMessage(await response.clone().json().catch(() => null), response.status);
+}
+
+/**
+ * Calms a 503 PAUSED reply from XMLHttpRequest (uploads), reporting it and
+ * swapping in the calm message in place of the server's raw body.
+ */
+export function calmPausedBody(status: number, body: unknown, method = 'POST'): unknown {
+  if (!pausedRefusalMessage(body, status)) return body;
+  const write = !READ_METHODS.has(method.toUpperCase());
+  reportPausedRefusal();
+  return { error: write ? PAUSED_WRITE_MESSAGE : PAUSED_READ_MESSAGE, code: 'PAUSED' };
 }
 
 /**

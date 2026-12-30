@@ -184,3 +184,15 @@ test('paused: ensureWorkspaceDriveOnRead performs no database write while paused
   assert.equal(created?.system_key, 'workspace');
   assert.equal(inserts, 1);
 });
+
+test('PAUSED_ERROR uses plain wording for people while the startup log keeps the operator wording', async () => {
+  const { PAUSED_ERROR, logPausedStart } = await import('../src/lib/paused-start.js');
+  assert.equal(PAUSED_ERROR.code, 'PAUSED');
+  assert.doesNotMatch(PAUSED_ERROR.error, /DEFT_PAUSED_START/);
+  assert.match(PAUSED_ERROR.error, /read-only/i);
+  _setPausedStartForTest(true);
+  const lines: string[] = [];
+  logPausedStart((line) => lines.push(line));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /DEFT_PAUSED_START/);
+});

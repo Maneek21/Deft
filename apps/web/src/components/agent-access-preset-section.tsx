@@ -357,6 +357,8 @@ export type AccessPresetSectionProps = {
   teams: readonly TeamChoice[];
   members: readonly MemberChoice[];
   audienceLoadError?: string | null;
+  teamsLoadError?: string | null;
+  membersLoadError?: string | null;
   preview: AccessPresetTransitionPreview | null;
   previewing?: boolean;
   saving?: boolean;
@@ -389,6 +391,8 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
     teams,
     members,
     audienceLoadError,
+    teamsLoadError,
+    membersLoadError,
     preview,
     previewing = false,
     saving = false,
@@ -531,8 +535,12 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                     <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
                       Teams ({selectedTeamIds.size})
                     </div>
-                    {teams.length === 0 ? (
-                      <p className="text-xs" style={MUTED}>No active teams in this workspace.</p>
+                    {teamsLoadError ? (
+                      <p role="alert" className="text-xs" style={MUTED}>{teamsLoadError}</p>
+                    ) : teams.length === 0 ? (
+                      <p className="text-xs" style={MUTED}>
+                        {audienceLoadError ? 'Teams could not be loaded.' : 'No active teams in this workspace.'}
+                      </p>
                     ) : (
                       <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">
                         {teams.map((team) => (
@@ -566,8 +574,12 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                       The owner can always use it. Tick anyone else who should.
                     </p>
                   )}
-                  {humanMembers.length === 0 ? (
-                    <p className="text-xs" style={MUTED}>No active workspace people available.</p>
+                  {membersLoadError ? (
+                    <p role="alert" className="text-xs" style={MUTED}>{membersLoadError}</p>
+                  ) : humanMembers.length === 0 ? (
+                    <p className="text-xs" style={MUTED}>
+                      {audienceLoadError ? 'Workspace people could not be loaded.' : 'No active workspace people available.'}
+                    </p>
                   ) : (
                     <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">
                       {humanMembers.map((member) => (
