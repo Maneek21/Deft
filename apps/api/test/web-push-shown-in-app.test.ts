@@ -8,7 +8,7 @@ const item = {
   metadata: { legacy_notification_id: 'notice' },
 };
 const row = {
-  item, delivery: { status: 'queued', delivery_version: 1, attempt_count: 0 },
+  item, delivery: { status: 'queued', delivery_version: 1, attempt_count: 0, created_at: new Date() },
   preferences: { push: { enabled: true, tasks: true } },
 };
 const devices = [{ endpoint: 'first' }, { endpoint: 'second' }];
