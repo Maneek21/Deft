@@ -1025,8 +1025,6 @@ wikiRoutes.post('/ask', async (c) => {
   }
 });
 
-wikiRoutes.get('/by-id/', (c) => c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404));
-
 wikiRoutes.get('/by-id/:id', async (c, next) => {
   const id = c.req.param('id');
   // The page with slug "by-id" has its version list at /by-id/history.

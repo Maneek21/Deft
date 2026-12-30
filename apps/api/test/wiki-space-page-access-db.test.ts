@@ -140,7 +140,7 @@ test('a page id gives a member and a guest in its room just the slug', async (t)
   }
 });
 
-test('unreadable, deleted, unknown and missing page ids answer like an unknown slug', async (t) => {
+test('unreadable, deleted and unknown page ids answer like an unknown slug', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const missing = await call(people.member, 'GET', `/api/wiki/${randomUUID()}`);
   assert.equal(missing.status, 404);
@@ -151,7 +151,7 @@ test('unreadable, deleted, unknown and missing page ids answer like an unknown s
   await db.update(wikiPages).set({ is_deleted: true }).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, deleted.id)));
   for (const [user, id] of [
     [people.outsider, inRoom.id], [guest, company.id], [people.member, deleted.id],
-    [people.member, randomUUID()], [people.member, ''],
+    [people.member, randomUUID()],
   ] as const) {
     const response = await call(user, 'GET', `/api/wiki/by-id/${id}`);
     assert.equal(response.status, 404);

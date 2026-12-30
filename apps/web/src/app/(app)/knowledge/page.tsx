@@ -9,7 +9,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { createWikiExportDownload } from '@/lib/wiki-export-download';
-import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loader';
+import { loadWikiDetail, wikiDetailFailureStatus, type WikiDetailSnapshot } from '@/lib/wiki-detail-loader';
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
@@ -445,7 +445,8 @@ export default function KnowledgePage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [detailSnapshot, setDetailSnapshot] = useState<WikiDetailSnapshot<WikiPageDetail> | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
-  const pageId = searchParams.has('slug') ? null : searchParams.get('id');
+  // A link by page id, until its slug is found.
+  const pageId = searchParams.get('slug') ? null : searchParams.get('id') || null;
   const [lookupFailure, setLookupFailure] = useState<{ id: string; status: 'error' | 'not_found' } | null>(null);
   const detailCurrent = pageId === null && selectedSlug !== null && detailSnapshot?.slug === selectedSlug;
   const detailStatus = pageId !== null
@@ -641,18 +642,21 @@ export default function KnowledgePage() {
       try {
         const response = await api.fetch(`/api/wiki/by-id/${encodeURIComponent(pageId)}`, { method: 'GET', signal });
         if (signal.aborted) return;
-        if (response.status === 404) {
-          dropCopyByHand();
-          setLookupFailure({ id: pageId, status: 'not_found' });
+        if (!response.ok) {
+          const status = wikiDetailFailureStatus(response.status);
+          if (status === 'not_found') dropCopyByHand();
+          setLookupFailure({ id: pageId, status });
           return;
         }
-        const slug = response.ok && (await response.json())?.slug;
+        const slug = (await response.json())?.slug;
         if (signal.aborted) return;
         if (typeof slug !== 'string' || !slug) throw new Error('Missing page slug');
         const next = new URLSearchParams(searchParams.toString());
         next.delete('id');
         next.set('slug', slug);
+        // Open at once, and as the address's own page: gone again if the address goes elsewhere first.
         setSelectedSlug(slug);
+        addressSlug.current = slug;
         router.replace(`/knowledge?${next.toString()}`);
       } catch {
         if (!signal.aborted) setLookupFailure({ id: pageId, status: 'error' });
@@ -687,7 +691,7 @@ export default function KnowledgePage() {
     // Back from a page beside the map, after the map's scope was changed: the map stays as chosen, and the address
     // says so. Otherwise the address sets the scope.
     const held = scopeAfterBack.current;
-    const landed = held !== null && !searchParams.get('slug');
+    const landed = held !== null && !searchParams.get('slug') && !searchParams.get('id');
     if (landed) scopeAfterBack.current = null;
     if (held && landed && addressView === 'graph') {
       router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
@@ -770,7 +774,7 @@ export default function KnowledgePage() {
     setShowHistory(false);
     setSaveError(null);
     setDeleteError(false);
-    if (searchParams.get('slug') || searchParams.has('id')) {
+    if (searchParams.get('slug') || searchParams.get('id')) {
       // The list this page was opened from is there already: no second one is written.
       const steps = stepsBackToList(searchParams);
       if (steps > 0) {

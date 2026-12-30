@@ -1239,6 +1239,43 @@ test('an unavailable page id shows the missing page and Back clears the id', asy
   assert.deepEqual(errors, []);
 });
 
+test('Back from an unavailable page id goes to the list it was opened from', async (t) => {
+  for (const status of [404, 403]) {
+    const { page, errors } = await open(t, '/knowledge?view=pages', {
+      answers: (_, url) => url.pathname === '/api/wiki/by-id/gone' ? { status } : undefined,
+    });
+    const search = page.getByRole('textbox', { name: 'Search Knowledge' });
+    await search.waitFor();
+    const before = await place(page);
+    await page.evaluate(() => (window as any).__deftRouter.push('/knowledge?view=pages&id=gone'));
+    await page.getByRole('heading', { name: 'Page unavailable' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Try again' }).count(), 0);
+    await page.getByRole('status').getByRole('button', { name: 'Back to Knowledge' }).click();
+    await search.waitFor();
+    assert.deepEqual((await place(page)).slice(0, 2), before.slice(0, 2));
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('Back before the address has the slug of a page id shows the list, not the page', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages', {
+    answers: (_, url) => url.pathname === '/api/wiki/by-id/w1' ? { body: { slug: 'page-1' } } : undefined,
+  });
+  const search = page.getByRole('textbox', { name: 'Search Knowledge' });
+  await search.waitFor();
+  // The address is written late, as after a long transition.
+  await page.evaluate(() => {
+    const router = (window as any).__deftRouter;
+    router.replace = (to: string) => { (window as any).__asked = to; };
+    router.push('/knowledge?view=pages&id=w1');
+  });
+  await page.waitForFunction(() => (window as any).__asked === '/knowledge?view=pages&slug=page-1');
+  await page.goBack();
+  await search.waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Beacon architecture' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('a failed page id lookup can be tried again and opens beside the map when requested', async (t) => {
   let attempts = 0;
   const { page, errors } = await open(t, '/knowledge?view=graph&id=w1', {
