@@ -133,13 +133,13 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
   },
 });
 
-/** Each row with too few cells, in nested tables too: its last position, how many it lacks, and its table. */
-function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number, table: PmNode, start: number) => void) {
+/** Each row with too few cells, in nested tables too: its last position, how many it lacks, and its table's position. */
+function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number, start: number) => void) {
   doc.descendants((table, start) => {
     if (table.type.name !== 'table') return;
     const map = TableMap.get(table);
     for (const gap of map.problems ?? []) if (gap.type === 'missing') {
-      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n, table, start);
+      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n, start);
     }
   });
 }
@@ -157,19 +157,31 @@ function completeShortRows(transactions: readonly Transaction[], before: EditorS
   const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
   shortRows(before.doc, (row, end, count) => {
     const mapped = mapping.mapResult(end, -1);
-    // Where the row ended can lie in another row once its own end is deleted.
-    if (!mapped.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
+    // A selection across rows can leave the old end attached to a different first cell.
+    const first = mapping.mapResult(end - row.content.size);
+    if (!mapped.deletedAcross && !first.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
     // Deleting a row can move another row by copying its content.
     if (mapped.deleted) gaps.set(row.content, { row, count });
   });
   if (!gaps.size) return null;
+  // Filling only some gaps can make the library switch sides on another row.
+  // Leave a table alone if the library already puts all its missing cells on the right.
+  const inverse = mapping.invert();
+  const prepend = new Set<number>();
+  shortRows(state.doc, (row, end, _count, start) => {
+    const first = end - row.content.size;
+    if (library.mapping.map(first, -1) === library.mapping.map(first)) return;
+    // A copied row can have fresh block ids and no corresponding end in the old document.
+    if (gaps.has(end) || gaps.has(row.content) || inverse.mapResult(end, -1).deletedAcross) prepend.add(start);
+  });
+  if (!prepend.size) return null;
   const tr = state.tr;
-  shortRows(state.doc, (row, end, count, table, start) => {
+  shortRows(state.doc, (row, end, count, start) => {
     const missing = gaps.get(end) ?? gaps.get(row.content);
-    if (!missing || library.doc.nodeAt(library.mapping.map(start)) === table) return;
+    if (!missing || !prepend.has(start)) return;
     const cell = (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
-    // A span above can change without the row itself losing any cells.
-    const add = row === missing.row ? count : Math.min(missing.count, count);
+    // A wider table can leave the same cells inside a row with new markup.
+    const add = row.content === missing.row.content ? count : Math.min(missing.count, count);
     if (cell) tr.insert(tr.mapping.map(end), Array(add).fill(cell));
   });
   return tr.docChanged ? tr : null;

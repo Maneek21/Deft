@@ -4,7 +4,7 @@ import { Editor, type JSONContent } from '@tiptap/core';
 import { history, undo } from '@tiptap/pm/history';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
-import { addRowAfter, deleteColumn, deleteRow } from '@tiptap/pm/tables';
+import { addColumnAfter, addColumnBefore, addRowAfter, deleteColumn, deleteRow } from '@tiptap/pm/tables';
 import { prosemirrorJSONToYDoc, ySyncPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema/extensions';
 import { createDocumentExtensions } from './document-extensions';
@@ -133,6 +133,27 @@ test('deleting several blocks above a table keeps its short row in its columns',
   const state = stateOf([line('One'), line('Two'), line('Three'), line('Four'), table([['Name'], ['Pen', '10', 'Mon']])]);
   const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'One') + 1, placeOf(state.doc, 'Four') + 2)));
   assert.equal(rowsOf(selected.apply(selected.tr.deleteSelection()).doc)[0]![0], 'Name');
+});
+
+test('adding a column keeps short rows under their headings', () => {
+  const grid = [['A', 'B', 'C'], ['D', 'E', 'F', 'G'], ['H'], ['I', 'J', 'K']];
+  for (const [command, word, headings, nested] of [
+    [addColumnAfter, 'K', false, false],
+    [addColumnBefore, 'G', true, false],
+    [addColumnAfter, 'F', true, true],
+  ] as const) {
+    const inner = table(grid, headings);
+    const state = stateOf([nested ? table([[{ type: 'tableCell', content: [inner] }]]) : inner]);
+    const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, word))));
+    assert.ok(command(selected, (tr) => {
+      const rows = rowsOf(selected.apply(tr).doc);
+      for (const expected of [
+        ['A', 'B', 'C', '', ''], ['D', 'E', 'F', '', 'G'], ['H', '', '', '', ''], ['I', 'J', 'K', '', ''],
+      ]) {
+        assert.deepEqual(rows.find((cells) => cells.includes(expected[0]!)), expected);
+      }
+    }));
+  }
 });
 
 test('deleting a column at the end of a short row keeps the rest of the row in its columns', () => {
