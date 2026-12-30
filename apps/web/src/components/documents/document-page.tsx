@@ -14,7 +14,8 @@
 // merely offline (changes made offline sync on reconnect). Otherwise:
 // - live editing off (`live: false`, or 4503), busy (4429), crowded (4430),
 //   or a paused workspace (4503 `paused`): the stored JSON, read-only, with no
-//   toolbar, read again every 15 s;
+//   toolbar, read again every 15 s (busy or crowded with changes that wait to
+//   be saved: the live text, read-only);
 // - too large (4413/1009): this Y.Doc is thrown away and the document opens
 //   again from the server, with "This document is too large. Split it into
 //   sub-pages.";
@@ -143,7 +144,10 @@ export function caretColor(userId: string): string {
 }
 
 /** What the page says about the live connection, if anything. */
-export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean): string | null {
+export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean, keepsUnsaved = false): string | null {
+  if (keepsUnsaved) {
+    return `${status === 'crowded' ? 'Too many people have this document open' : 'Live editing is full'} right now: keep this tab open until your latest changes are saved.`;
+  }
   switch (status) {
     case 'busy': return 'Busy, try again. Live editing is full right now, so this is a read-only copy. It tries again every 15 seconds.';
     case 'crowded': return 'Busy, try again. Too many people have this document open, so this is a read-only copy for now.';
@@ -157,7 +161,7 @@ export function collabNotice(status: CollabStatus, everLive: boolean, editable: 
   }
 }
 
-type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean };
+type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean; unsaved: boolean };
 
 /**
  * One live connection for the document while `documentId` is set. A too-large
@@ -190,10 +194,11 @@ function useCollab(scope: string | null, documentId: string | null, onStatus: (s
           status,
           everLive: prev.everLive || status === 'live',
           readOnlyScope: prev.session.readOnlyScope,
+          unsaved: prev.session.unsaved,
         } : prev));
       },
     });
-    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope });
+    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope, unsaved: session.unsaved });
     return () => {
       session?.release();
       setCollab(null);
@@ -508,8 +513,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
   const status: CollabStatus | null = !document ? null : live ? (collab?.status ?? 'connecting') : 'live_off';
   const everLive = collab?.everLive ?? false;
-  const fallback = status !== null && (READ_ONLY_STATUSES.has(status) || (status === 'offline' && !everLive));
-  const content = useSWR<{ document: DocumentView }>(live && fallback ? contentKey : null, fetchScopedJson, {
+  // Busy or crowded: what this person typed while offline stays on screen until there is room; the stored copy hasn't got it.
+  const keepsUnsaved = (status === 'busy' || status === 'crowded') && everLive && !!collab?.unsaved && canEditRole(document?.role);
+  const fallback = status !== null && !keepsUnsaved && (READ_ONLY_STATUSES.has(status) || (status === 'offline' && !everLive));
+  // With the live text on screen too: this read is what tells that access has ended while there is no connection.
+  const content = useSWR<{ document: DocumentView }>(live && (fallback || keepsUnsaved) ? contentKey : null, fetchScopedJson, {
     refreshInterval: READ_ONLY_RETRY_MS,
     onError: onReadError,
   });
@@ -783,8 +791,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const history = canSeeHistory(document.role, user?.role === 'guest');
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
   // Paused, live editing off, busy or crowded: the page is read-only, the title too.
-  const titleEditable = canEdit && !fallback;
-  const notice = status ? collabNotice(status, everLive, editable) : null;
+  const titleEditable = canEdit && !fallback && !keepsUnsaved;
+  const notice = status ? collabNotice(status, everLive, editable, keepsUnsaved) : null;
   const encodedId = encodeURIComponent(documentId);
 
   const saveTitle = async (title: string) => {
@@ -870,6 +878,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     } else if (collab && everLive && me) {
       body = (
         <LazySheetEditor
+          // A sheet that closes writes the cell still open for typing; one that only turns read-only drops it.
+          key={keepsUnsaved ? 'waits' : 'live'}
           documentId={documentId}
           ydoc={collab.session.ydoc}
           provider={collab.session.provider}
