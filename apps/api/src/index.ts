@@ -154,6 +154,7 @@ import {createMountedAppIntegrationCaptureRoutes} from './routes/app-integration
 import { APPS_ENABLED, APP_DEVELOPER_PAIRING_ENABLED } from './lib/env.js';
 import { moduleTaskLinkRoutes } from './routes/module-task-links.js';
 import { authMiddleware, authenticateWebRequest, releaseWebRequest } from './middleware/auth.js';
+import { invalidJson } from './middleware/invalid-json.js';
 import { installRequestGate, isPublicApiRequest } from './middleware/request-gate.js';
 import { PAUSED_ERROR, isPausedStart, isRefusedWhilePaused } from './lib/paused-start.js';
 import { getSchemaApplied } from './lib/schema-applied.js';
@@ -242,6 +243,7 @@ const edgeMiddleware = [requestLogger, corsPolicy, securityHeaders];
 for (const middleware of edgeMiddleware) app.use('*', middleware);
 // Hosted cells: any other 5xx answer becomes a scrubbed error event (lib/telemetry).
 app.use('*', telemetryResponseCapture);
+app.use('/api/*', invalidJson);
 
 // Public routes
 app.route('/.well-known', oauthWellKnownRoutes);
