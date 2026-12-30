@@ -19,6 +19,7 @@ import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
@@ -123,7 +124,7 @@ import {
 } from '../lib/document-send.js';
 import { clientSafeErrorText } from '../lib/client-safe-error.js';
 import {
-  DOCUMENT_DRAFT_ACTION, documentTextParamsForViewer, draftOutcomeReferences, isDraftTextAction, receiptForViewer, scrubDocumentDraftItems,
+  DOCUMENT_DRAFT_ACTION, actionResultForPerson, documentTextParamsForViewer, draftOutcomeReferences, isDraftTextAction, receiptForViewer, scrubDocumentDraftItems,
   settledDocumentDraftParamsSql,
 } from '../lib/document-draft-params.js';
 
@@ -1651,7 +1652,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         return c.json(approvedButFailedBody(settled.error, settled.action, settled.result));
       }
     }
-    return c.json({
+    return approvalResultResponse(c, user, action, {
       status: result.status,
       message: 'message' in result ? result.message : undefined,
       result: 'result' in result ? result.result : undefined,
@@ -1677,7 +1678,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
       || (current.approval_status === 'approved' && current.executed_at === null)) {
       return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
     }
-    return settledApprovalResponse(c, current);
+    return settledApprovalResponse(c, user, current);
   }
   return leased.value;
 }
@@ -1715,11 +1716,32 @@ async function loadOrgAction(actionId: string, orgId: string) {
   return row ?? null;
 }
 
-function settledApprovalResponse(c: Context, row: typeof agentActions.$inferSelect) {
+/** Read the settled action as the reviewer's card would, including on a second approval. */
+async function approvalResultResponse(
+  c: Context,
+  user: ActionReviewer,
+  action: typeof agentActions.$inferSelect,
+  body: Record<string, unknown> & { result: unknown },
+) {
+  if (body.result === undefined) return c.json(body);
+  let visible = false;
+  try {
+    const membership = await getActiveOrgMembership(user.org_id, user.id);
+    if (membership) {
+      const [row] = await withContentVisible({ ...user, role: membership.role }, [{ id: action.id }]);
+      visible = row?.content_visible === true;
+    }
+  } catch {
+    console.warn('[approve] The result visibility could not be read');
+  }
+  return c.json({ ...body, result: visible ? actionResultForPerson(action.action, action.params, body.result) : undefined });
+}
+
+function settledApprovalResponse(c: Context, user: ActionReviewer, row: typeof agentActions.$inferSelect) {
   if (row.approval_status === 'approved') {
     if (row.error) return c.json(approvedButFailedBody(row.error, row.action, row.result));
     // M7 fix round 5: a draft tool's result as references, whenever it was stored.
-    return c.json({ status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
+    return approvalResultResponse(c, user, row, { status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
   }
   if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: 'already rejected' });
   if (row.approval_status === 'expired') return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
@@ -1786,9 +1808,9 @@ async function approveOrdinaryActionLeased(
     }
     const settled = await loadReviewableAction(actionId, user);
     if (!settled) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return settledApprovalResponse(c, settled);
+    return settledApprovalResponse(c, user, settled);
   }
-  if (current.approval_status !== 'pending') return settledApprovalResponse(c, current);
+  if (current.approval_status !== 'pending') return settledApprovalResponse(c, user, current);
   // A bulk create left pending after its rows were scrubbed (by an older
   // failure) cannot run: refuse it before the claim, so it stays as it is.
   if (isModuleRecordBulkCreateAction(current.action) && !moduleBulkCreateParamsRunnable(current.params)) {
@@ -1815,7 +1837,7 @@ async function approveOrdinaryActionLeased(
   if (!token) {
     const winner = await loadReviewableAction(actionId, user);
     if (!winner || winner.approval_status === 'pending') return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return settledApprovalResponse(c, winner);
+    return settledApprovalResponse(c, user, winner);
   }
   const outcome = await executeClaimedApproval(
     { ...current, approval_status: 'approved', approved_by_user_id: user.id },
@@ -1915,7 +1937,7 @@ async function ownedApprovalResponse(
     return c.json(approvedButFailedBody(refusal ? WIKI_PROPOSAL_REFUSALS[refusal] : error, action.action, execResult.result));
   }
 
-  return c.json(legacyResultBody);
+  return approvalResultResponse(c, reviewer, action, legacyResultBody);
 }
 
 agentRoutes.post('/actions/:id/reject', async (c) => {
