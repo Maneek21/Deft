@@ -224,7 +224,10 @@ export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrappe
   return sql`(${action} NOT IN ('parent_deleted', 'parent_changed') OR (${sql.join([...fullViews], sql` AND `)}))`;
 }
 
-/** How the line of a hand-over that failed ends, after the agent's name; and the line for a reader who may not see that agent. */
+/**
+ * How the line of a hand-over that failed ends, after the agent's name; and the line for a reader who may not see that
+ * agent. Stored lines are recognised by this end: when the words change, keep the old ones here too.
+ */
 export const FAILED_TASK_HANDOVER_SUFFIX = ' could not be told about this task. Try again.';
 export const FAILED_TASK_HANDOVER_WITHOUT_NAME = `An agent${FAILED_TASK_HANDOVER_SUFFIX}`;
 

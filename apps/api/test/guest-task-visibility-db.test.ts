@@ -1081,6 +1081,10 @@ test('a failed task hand-over line names the agent only to readers who see it, w
       const detail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, viewer);
       const detailRows = (detail.result.activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress');
       assert.deepEqual(detailRows.map((row) => row.new_value), [selfText, expectedText], `${label} Defty get_task_detail`);
+
+      const progress = await executeToolCall('get_project_progress', { project_name: `gtv ${prefixOf(pIn)}` }, org, viewer);
+      const progressRows = (progress.result.recent_activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress');
+      assert.deepEqual(progressRows.map((row) => row.new_value), [selfText, expectedText], `${label} Defty get_project_progress`);
     };
 
     // Agent in none of the guest's rooms.

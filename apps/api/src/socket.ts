@@ -481,7 +481,7 @@ async function deliverToVisiblePeople(
 }
 
 /** The account of the agent a progress text names, and the text for a reader of the task who may not see it. */
-type NamedAgent = { userId: string | null; withoutName: string };
+type NamedAgent = { userId: string; withoutName: string };
 
 /**
  * Emit `task:agent_progress` with audience-gated detail:
@@ -529,7 +529,7 @@ async function deliverTaskAgentProgress(
   if (allUserIds.length === 0) return;
 
   const fullMember = sql`active_om.role IN ('owner', 'admin', 'member')`;
-  const seesAgent = !agentNamed ? sql`true` : !agentNamed.userId ? fullMember
+  const seesAgent = !agentNamed ? sql`true`
     : sql`(${fullMember} OR ${agentNamed.userId} IN (${sharedSpacePeopleSql({ orgId, userId: sql`viewer.user_id` })}))`;
 
   const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
