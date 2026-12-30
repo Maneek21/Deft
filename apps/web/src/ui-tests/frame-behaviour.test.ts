@@ -1011,35 +1011,85 @@ for (const [label, failure, expectedMessage] of [
       },
     });
     const dialog = () => findDndDialog(app.document);
+    const RealDate: any = app.window.Date;
+    let offsetMs = 0;
+    const shiftedDate: any = new Proxy(RealDate, {
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, args.length === 0 ? [RealDate.now() + offsetMs] : args, newTarget === shiftedDate ? target : newTarget);
+      },
+      apply(target, thisArg, args) {
+        return args.length === 0 ? new RealDate(RealDate.now() + offsetMs).toString() : Reflect.apply(target, thisArg, args);
+      },
+      get(target, prop, receiver) {
+        if (prop === 'now') return () => RealDate.now() + offsetMs;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    app.window.Date = shiftedDate;
+    try {
+      await app.userMenu();
+      app.click(app.menuItem('Pause for\u2026'));
+      await app.until('dialog opens', dialog);
+      app.click(app.named('1 hour', dialog()));
+      await app.until('inline error appears', () => dialog()?.querySelector('[role="alert"]')?.textContent === expectedMessage);
+      await settle();
 
-    await app.userMenu();
-    app.click(app.menuItem('Pause for\u2026'));
-    await app.until('dialog opens', dialog);
-    app.click(app.named('1 hour', dialog()));
-    await app.until('inline error appears', () => dialog()?.querySelector('[role="alert"]')?.textContent === expectedMessage);
-    await settle();
+      const firstAttempt = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+      assert.ok(dialog(), 'dialog stays open on failure');
+      assert.equal(statusPatchCalls(app.window).length, 1, 'no automatic retry of failed write');
+      assert.equal(app.named('1 hour', dialog()).getAttribute('data-selected'), 'true', 'chosen duration stays selected');
+      assert.equal(app.moons(), 0, 'status stays unchanged on failure');
+      assert.ok(app.aside().textContent.includes('Online'));
+      const retryBtn = app.named('Try again', dialog());
+      assert.ok(retryBtn, 'inline Try again button is shown');
 
-    assert.ok(dialog(), 'dialog stays open on failure');
-    assert.equal(statusPatchCalls(app.window).length, 1, 'no automatic retry of failed write');
-    assert.equal(app.named('1 hour', dialog()).getAttribute('data-selected'), 'true', 'chosen duration stays selected');
-    assert.equal(app.moons(), 0, 'status stays unchanged on failure');
-    assert.ok(app.aside().textContent.includes('Online'));
-    const retryBtn = app.named('Try again', dialog());
-    assert.ok(retryBtn, 'inline Try again button is shown');
-
-    // Retry succeeds cleanly and closes the dialog.
-    shouldFail = false;
-    const beforeRetry = Date.now();
-    app.click(retryBtn);
-    await app.until('dialog closes after retry succeeds', () => !dialog());
-    assert.equal(statusPatchCalls(app.window).length, 2, 'retry sends one new PATCH');
-    const retried = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
-    assert.deepEqual([retried.emoji, retried.text], ['🌙', 'Do Not Disturb']);
-    const mins = (Date.parse(retried.expires_at) - beforeRetry) / 60_000;
-    assert.ok(mins >= 59.5 && mins <= 60.5, `retried 1 hour delta: ${mins}`);
-    assert.equal(app.moons(), 1);
+      // Advance clock by +2 minutes before retrying to verify retry computes a fresh expiry ISO.
+      offsetMs = 2 * 60_000;
+      shouldFail = false;
+      const beforeRetry = app.window.Date.now();
+      app.click(retryBtn);
+      await app.until('dialog closes after retry succeeds', () => !dialog());
+      assert.equal(statusPatchCalls(app.window).length, 2, 'retry sends one new PATCH');
+      const retried = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+      assert.deepEqual([retried.emoji, retried.text], ['🌙', 'Do Not Disturb']);
+      const advanceMs = Date.parse(retried.expires_at) - Date.parse(firstAttempt.expires_at);
+      assert.ok(advanceMs >= 115_000 && advanceMs <= 135_000, `retry recomputed fresh expiry (+${advanceMs} ms)`);
+      const mins = (Date.parse(retried.expires_at) - beforeRetry) / 60_000;
+      assert.ok(mins >= 59.5 && mins <= 60.5, `retried 1 hour delta: ${mins}`);
+      assert.equal(app.moons(), 1);
+    } finally {
+      app.window.Date = RealDate;
+    }
   });
 }
+
+test('an unsupported profile timezone falls back cleanly without throwing or locking the timed DND picker', async (t) => {
+  const futureIso = new Date(Date.now() + 60 * 60_000).toISOString();
+  const app = await open(t, {
+    user: { timezone: 'Invalid/Timezone', status_emoji: '🌙', status_text: 'Do Not Disturb', status_expires_at: futureIso },
+  });
+  const dialog = () => findDndDialog(app.document);
+  await app.userMenu();
+  const menu = app.menuItem('Log out').closest('[data-overlay]') as any;
+  assert.ok(menu.textContent.includes('Until '), 'menu header still formats Until time via safe fallback zone');
+
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog opens with unsupported timezone', dialog);
+  app.click(app.named('Until tomorrow at 9 AM', dialog()));
+  await app.until('dialog closes after saving with fallback timezone', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 1);
+  const saved = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+  assert.deepEqual([saved.emoji, saved.text], ['🌙', 'Do Not Disturb']);
+  assert.equal(new Date(saved.expires_at).toISOString(), saved.expires_at);
+
+  // Picker remains unlocked for subsequent selections.
+  await app.userMenu();
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog reopens unlocked', dialog);
+  app.click(app.named('30 minutes', dialog()));
+  await app.until('second selection succeeds', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 2);
+});
 
 test('on a phone, Pause for… opens from the sidebar menu and shows the single header moon on success', async (t) => {
   const app = await open(t, { width: 390 });

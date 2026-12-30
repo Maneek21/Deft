@@ -148,7 +148,6 @@ test('timed Do Not Disturb round-trips its expiry and GET /members never writes 
     [activeMember.status_emoji, activeMember.status_text, activeMember.status_expires_at],
     ['🌙', 'Do Not Disturb', futureIso],
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', futureIso]);
 
   // 3. Colleague reading GET /members after status has expired masks it without writing to DB.
@@ -162,21 +161,33 @@ test('timed Do Not Disturb round-trips its expiry and GET /members never writes 
     [expiredMember.status_emoji, expiredMember.status_text, expiredMember.status_expires_at],
     [null, null, null],
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(
     await storedStatus(person),
     ['🌙', 'Do Not Disturb', expiredIso],
     'GET /members must not mutate users.status_* on read',
   );
 
-  // 4. Replacing timed DND with a later expiry updates DB, event, and GET /members cleanly.
+  // 4. Overlapping colleague GET /members reads with PATCH /users/status replacement never clear or revert the new expiry.
   const laterIso = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
-  const replaceResponse = await app.request('/users/status', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', 'x-test-user': person },
-    body: JSON.stringify({ emoji: '🌙', text: 'Do Not Disturb', expires_at: laterIso }),
-  });
+  const [readDuring1, replaceResponse, readDuring2, readDuring3] = await Promise.all([
+    memberRowAs(colleague, person),
+    app.request('/users/status', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+      body: JSON.stringify({ emoji: '🌙', text: 'Do Not Disturb', expires_at: laterIso }),
+    }),
+    memberRowAs(colleague, person),
+    memberRowAs(colleague, person),
+  ]);
   assert.equal(replaceResponse.status, 200);
+  for (const row of [readDuring1, readDuring2, readDuring3]) {
+    const tuple = [row.status_emoji, row.status_text, row.status_expires_at];
+    assert.ok(
+      (tuple[0] === null && tuple[1] === null && tuple[2] === null)
+      || (tuple[0] === '🌙' && tuple[1] === 'Do Not Disturb' && tuple[2] === laterIso),
+      `overlapping GET /members saw unexpected state: ${JSON.stringify(tuple)}`,
+    );
+  }
   assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', laterIso]);
   assert.deepEqual(JSON.parse(JSON.stringify(heard.at(-1))), {
     event: 'user:status_changed',
@@ -189,5 +200,21 @@ test('timed Do Not Disturb round-trips its expiry and GET /members never writes 
   assert.deepEqual(
     [replacedMember.status_emoji, replacedMember.status_text, replacedMember.status_expires_at],
     ['🌙', 'Do Not Disturb', laterIso],
+  );
+  assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', laterIso]);
+
+  // 5. Replacing active timed DND with a later expiry updates DB + GET /members cleanly.
+  const evenLaterIso = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
+  const extendResponse = await app.request('/users/status', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'x-test-user': person },
+    body: JSON.stringify({ emoji: '🌙', text: 'Do Not Disturb', expires_at: evenLaterIso }),
+  });
+  assert.equal(extendResponse.status, 200);
+  assert.deepEqual(await storedStatus(person), ['🌙', 'Do Not Disturb', evenLaterIso]);
+  const extendedMember = await memberRowAs(colleague, person);
+  assert.deepEqual(
+    [extendedMember.status_emoji, extendedMember.status_text, extendedMember.status_expires_at],
+    ['🌙', 'Do Not Disturb', evenLaterIso],
   );
 });

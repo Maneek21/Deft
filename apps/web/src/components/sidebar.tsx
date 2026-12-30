@@ -36,6 +36,7 @@ import { getSocket } from '@/lib/socket';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, formatRelative, getUserTimezone, setUserTimezone } from '@/lib/time';
+import { startZone } from '@/lib/time-zones';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import Link from 'next/link';
@@ -1385,15 +1386,27 @@ const DND_DURATIONS: readonly ReminderChoice[] = [
   { label: 'Until tomorrow at 9 AM', minutes: null },
 ];
 
-/** Runs `run` using the person's saved profile timezone when set, restoring the previous zone afterwards. */
+/** Runs `run` using a valid profile timezone (falling back safely via `startZone` / `UTC`), restoring the previous zone afterwards. */
 function inProfileZone<T>(timezone: string | null | undefined, run: () => T): T {
   const previous = getUserTimezone();
-  if (!timezone || timezone === 'UTC' || timezone === previous) return run();
+  const target = startZone(timezone);
+  if (target === previous) {
+    try {
+      return run();
+    } catch {
+      try {
+        setUserTimezone('UTC');
+        return run();
+      } finally {
+        setUserTimezone(previous);
+      }
+    }
+  }
   try {
-    setUserTimezone(timezone);
+    setUserTimezone(target);
     return run();
   } catch {
-    setUserTimezone(previous);
+    setUserTimezone('UTC');
     return run();
   } finally {
     setUserTimezone(previous);
@@ -1408,18 +1421,22 @@ function formatUntilTime(iso: string, timezone: string | null | undefined, now: 
     : trimmed;
   const end = new Date(normalized);
   if (!Number.isFinite(end.getTime()) || end.getTime() <= now.getTime()) return null;
-  return inProfileZone(timezone, () => {
-    const endIso = end.toISOString();
-    const endKey = dateKeyInUserTimezone(end);
-    const todayKey = dateKeyInUserTimezone(now);
-    const tomorrow = new Date(todayKey);
-    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-    const tomorrowKey = tomorrow.toISOString().slice(0, 10);
-    const clean = (formatted: string) => formatted.replace(/:00(?=\s)/, '').replace(/\s+/g, ' ');
-    if (endKey === todayKey) return `Until ${clean(formatMessageTime(endIso))}`;
-    if (endKey === tomorrowKey) return `Until tomorrow at ${clean(formatMessageTime(endIso))}`;
-    return `Until ${clean(formatDateTime(endIso))}`;
-  });
+  try {
+    return inProfileZone(timezone, () => {
+      const endIso = end.toISOString();
+      const endKey = dateKeyInUserTimezone(end);
+      const todayKey = dateKeyInUserTimezone(now);
+      const tomorrow = new Date(todayKey);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      const tomorrowKey = tomorrow.toISOString().slice(0, 10);
+      const clean = (formatted: string) => formatted.replace(/:00(?=\s)/, '').replace(/\s+/g, ' ');
+      if (endKey === todayKey) return `Until ${clean(formatMessageTime(endIso))}`;
+      if (endKey === tomorrowKey) return `Until tomorrow at ${clean(formatMessageTime(endIso))}`;
+      return `Until ${clean(formatDateTime(endIso))}`;
+    });
+  } catch {
+    return null;
+  }
 }
 
 function PauseDndModal({ onClose }: { onClose: () => void }) {
@@ -1442,9 +1459,9 @@ function PauseDndModal({ onClose }: { onClose: () => void }) {
     setSelected(choice);
     setWorking(choice.label);
     setError(null);
-    const iso = inProfileZone(user?.timezone, () => reminderTime(choice).toISOString());
     let refusal: string | null = null;
     try {
+      const iso = inProfileZone(user?.timezone, () => reminderTime(choice).toISOString());
       await saveStatus(() => accepted(
         { ...DO_NOT_DISTURB, status_expires_at: iso },
         api.patch('/api/users/status', {
@@ -1494,7 +1511,7 @@ function PauseDndModal({ onClose }: { onClose: () => void }) {
               aria-disabled={working !== null}
               aria-busy={busy}
               data-selected={chosen ? 'true' : undefined}
-              className={`deft-menu-item flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-[13px] ${chosen ? 'deft-option-chosen' : ''}`}
+              className={`deft-menu-item flex min-h-11! w-full items-center gap-2 px-3 py-2 text-left text-[13px] ${chosen ? 'deft-option-chosen' : ''}`}
             >
               <span className="min-w-0 flex-1">{choice.label}</span>
             </button>
