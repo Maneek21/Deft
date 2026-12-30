@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PAUSED_WRITE_MESSAGE } from './paused-notice';
 import { sendTaskChange, taskRefusalText } from './task-change';
 
 const answer = (status: number, body: unknown) => sendTaskChange(async () => new Response(JSON.stringify(body), { status }));
@@ -26,4 +27,12 @@ test('a change without a connection is not saved, and one the server holds alrea
   const same = await answer(400, { error: 'No fields to update', code: 'NO_CHANGE' });
   assert.equal(same.ok === false && same.unchanged, true);
   assert.deepEqual(await answer(200, { id: 't1' }), { ok: true, data: { id: 't1' } });
+});
+
+test('a 503 PAUSED task refusal keeps the calm paused reason instead of a generic server error', async () => {
+  assert.equal(taskRefusalText(503, { code: 'PAUSED', error: PAUSED_WRITE_MESSAGE }), PAUSED_WRITE_MESSAGE);
+  const refused = await answer(503, { code: 'PAUSED', error: PAUSED_WRITE_MESSAGE });
+  assert.deepEqual(refused, {
+    ok: false, status: 503, code: 'PAUSED', reason: PAUSED_WRITE_MESSAGE, error: PAUSED_WRITE_MESSAGE,
+  });
 });

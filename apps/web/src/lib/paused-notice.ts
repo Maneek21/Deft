@@ -59,6 +59,20 @@ export async function isPausedRefusal(response: Response): Promise<boolean> {
   return Boolean(body) && typeof body === 'object' && (body as { code?: unknown }).code === 'PAUSED';
 }
 
+/** The calmed paused-workspace message from a parsed refusal body, or null for any other answer. */
+export function pausedRefusalMessage(body: unknown, status?: number): string | null {
+  if (status !== undefined && status !== 503) return null;
+  if (!body || typeof body !== 'object' || (body as { code?: unknown }).code !== 'PAUSED') return null;
+  const error = (body as { error?: unknown }).error;
+  return typeof error === 'string' && error.trim() ? error : PAUSED_WRITE_MESSAGE;
+}
+
+/** The calmed paused-workspace message from a Response, or null for any other answer. The response can still be read. */
+export async function pausedResponseMessage(response: Response | null | undefined): Promise<string | null> {
+  if (!response || response.status !== 503) return null;
+  return pausedRefusalMessage(await response.clone().json().catch(() => null), response.status);
+}
+
 /**
  * When the API refused a request because the workspace is paused, report it
  * (the session is rechecked if needed) and hand callers a calm message in place of the

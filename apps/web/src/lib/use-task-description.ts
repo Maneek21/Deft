@@ -168,8 +168,11 @@ export function useTaskDescription(options: Options) {
         }
         return;
       }
-      if (!writing.view) toast({ message: descriptionWaits(writing.key), tone: 'error' });
-      else if (writing.revision === revision) writing.view.setSaveNotice('Description not saved. Try again before leaving.');
+      const pausedMessage = (error as { code?: unknown; message?: unknown } | null)?.code === 'PAUSED'
+        && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message : null;
+      if (!writing.view) toast({ message: pausedMessage ? `The description for ${writing.key} (${writing.title}) was not saved. ${pausedMessage}` : descriptionWaits(writing.key), tone: 'error' });
+      else if (writing.revision === revision) writing.view.setSaveNotice(pausedMessage ?? 'Description not saved. Try again before leaving.');
       throw error;
     }).finally(() => {
       own.failed();

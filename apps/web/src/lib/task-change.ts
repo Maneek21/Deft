@@ -1,3 +1,4 @@
+import { pausedRefusalMessage } from './paused-notice';
 import { statusLabel } from './task-status-labels';
 
 export type TaskChangeAnswer =
@@ -26,6 +27,8 @@ export function taskRefusalText(status: number, body: unknown): string {
   }
   if (code === 'TASK_STALE') return 'Someone else changed this task meanwhile.';
   if (status === 404 && (code === 'NOT_FOUND' || code === 'TASK_NOT_FOUND')) return 'It may have been deleted, or you may no longer have access to it.';
+  const paused = pausedRefusalMessage(body, status);
+  if (paused) return paused;
   if (status >= 500 || typeof error !== 'string' || !error || error === 'Invalid input') return TRY_AGAIN;
   return /[.!?]$/.test(error) ? error : `${error}.`;
 }

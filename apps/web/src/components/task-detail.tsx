@@ -27,6 +27,7 @@ import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
 import { changedMeanwhileText, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { PAUSED_WRITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
 import { dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft } from '@/lib/task-comment-draft';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -2029,7 +2030,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         if (line && isSignedInStill(session)) toastRef.current({ message: line, tone: 'error' });
       } else {
         // The server says what is wrong with it; sending the same words again would not help.
-        if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {
+        const paused = pausedRefusalMessage(body, res.status);
+        if (paused) {
+          problem = { text: paused, retry: false };
+        } else if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {
           gone = res;
           problem = { text: `Your comment was not saved. ${COMMENT_TASK_GONE} What you wrote is still here to copy.`, retry: false };
         } else if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
@@ -2715,7 +2719,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice))
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.', PAUSED_WRITE_MESSAGE].includes(saveNotice))
               && (writing.preview === null || canRetryProtectedDescription()) && (
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
             )}

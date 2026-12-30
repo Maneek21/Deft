@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { setActiveSessionCacheScope } from './session-cache';
 import { hasSaved, startTaskChange, taskChangeSent, tasksRead } from './task-saves';
+import { PAUSED_WRITE_MESSAGE } from './paused-notice';
 import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 // Somebody is signed in: without that no change of a task is sent.
@@ -290,4 +291,14 @@ test('a description save that settles without a mounted panel clears only its ow
     assert.equal(fx.state.notice, 'Another task');
     assert.equal(fx.state.updates.length, 0);
   }
+});
+
+test('a 503 PAUSED description save shows the paused reason and keeps the draft dirty', async () => {
+  const paused = new Response(JSON.stringify({ code: 'PAUSED', error: PAUSED_WRITE_MESSAGE }), { status: 503 });
+  const fx = fixture({ patch: async () => paused.clone() });
+  const save = fx.actual('saveDescription');
+  await assert.rejects(save('Edited'), (err: { message?: string; code?: string }) =>
+    err.code === 'PAUSED' && err.message === PAUSED_WRITE_MESSAGE);
+  assert.equal(fx.context.writing.dirty, true);
+  assert.equal(fx.state.notice, PAUSED_WRITE_MESSAGE);
 });

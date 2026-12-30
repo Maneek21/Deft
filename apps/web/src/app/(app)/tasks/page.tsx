@@ -1272,7 +1272,7 @@ export default function TasksPage() {
       if (tryAgain) setTimeout(say); else say();
     } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' || code === 'PAUSED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error',
         // The same change made again and saved takes it away.
         once: noticeOfRefusal(taskId, things[0] ?? '', code) });
