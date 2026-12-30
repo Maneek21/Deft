@@ -21,8 +21,8 @@
  *   `{ code: 'PAUSED' }`, except login (with its two-step code and, for an
  *   owner or admin who must still set it up or anyone who signed in with a
  *   recovery code, the enrol-only calls), token
- *   refresh and logout; the agent
- *   channel (except its static contract), the public calendar feed and the
+ *   refresh and logout, and the two read-only POSTs for app lists and totals.
+ *   The agent channel (except its static contract), the public calendar feed and the
  *   feed-address route are refused for every method;
  * - reachable outbound calls are refused before transport (LLM
  *   and embedding providers, transcription, outside tool servers, the App
@@ -139,6 +139,12 @@ export const PAUSED_ALLOWED_WRITES: ReadonlyArray<{ method: string; path: string
   { method: 'POST', path: '/api/auth/logout' },
 ];
 
+// These POSTs take the list filters in the body. Match the path before decoding or trimming.
+const PAUSED_ALLOWED_READS = [
+  /^\/api\/modules\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/records\/query$/,
+  /^\/api\/modules\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/records\/summary$/,
+];
+
 /**
  * Routes refused for every method, reads included:
  * - the agent channel: `GET /events` hands out work (marks events delivered,
@@ -174,9 +180,10 @@ function normalizedPath(path: string): string {
 }
 
 /** True when the paused start must refuse this request. */
-export function isRefusedWhilePaused(method: string, path: string): boolean {
+export function isRefusedWhilePaused(method: string, path: string, rawPath = path): boolean {
   if (!setting.paused) return false;
   const verb = method.toUpperCase();
+  if (verb === 'POST' && PAUSED_ALLOWED_READS.some(read => read.test(rawPath))) return false;
   const routed = normalizedPath(path);
   // A CORS preflight runs nothing; it is never refused.
   if (refusedForEveryMethod(routed)) return verb !== 'OPTIONS';

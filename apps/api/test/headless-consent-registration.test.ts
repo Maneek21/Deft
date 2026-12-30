@@ -54,7 +54,10 @@ test('an existing empty registration still starts read-only and can approve a na
     client_id: 'example', client_name: 'Example', redirect_uris: [redirect], metadata: { scope: '' },
   };
   const saved: boolean[] = [];
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query: pg.Pool.prototype.query, release() {} }));
   t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }, params: unknown[]) => {
+    if (text.includes('from "org_members"')) return { rows: [['member']] };
+    if (text.includes('from "oauth_grants"')) return { rows: [['grant']] };
     if (text.includes('from "oauth_clients"')) {
       return { rows: [Object.keys(getTableColumns(oauthClients)).map(key => client[key] ?? null)] };
     }

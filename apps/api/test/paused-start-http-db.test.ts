@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
+import { MODULE_LIMITS } from '@deft/shared/modules';
 import { PAUSED_REASONS, _setPausedStartForTest, isRefusedWhilePaused } from '../src/lib/paused-start.js';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
@@ -100,6 +101,128 @@ test('the refusal rule: writes refused everywhere except login, refresh, logout 
   ] as const) assert.equal(isRefusedWhilePaused(method, path), false, `${method} ${path}`);
   _setPausedStartForTest(false);
   assert.equal(isRefusedWhilePaused('POST', '/api/tasks'), false);
+});
+
+test('paused app lists and totals have the same contents and access and leave the workspace unchanged', async () => {
+  const { getBundledModule } = await import('../src/lib/bundled-modules.js');
+  const { humanModuleActor, installModuleFromManifest } = await import('../src/lib/module-service.js');
+  const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+  const { accessToken } = await login();
+  const base = '/api/modules/contacts';
+  const read = async (token?: string, more: object = {}) => {
+    const answers = [];
+    for (const [path, body] of [
+      ['query', { collection_key: 'deals', search: 'Gate' }],
+      ['summary', { collection_key: 'deals', group_field: 'stage', value_field: 'value' }],
+    ] as const) {
+      const response = await app.request(`${base}/records/${path}`, json({ ...body, ...more }, token));
+      answers.push({ status: response.status, body: await response.json() });
+    }
+    return answers;
+  };
+  await withClient(async c => {
+    try {
+      const actor = humanModuleActor({ orgId: ORG_ID, userId: USER_ID, role: 'owner', source: 'rest' });
+      const installed = await installModuleFromManifest(actor, getBundledModule('contacts')!, { source: 'bundled' });
+      const created = await app.request(base + '/records', json({
+        collection_key: 'deals', data: { name: 'Gate', stage: 'lead', value: 7 },
+        expected_manifest_digest: installed.manifest_digest, idempotency_key: crypto.randomUUID(),
+      }, accessToken));
+      assert.equal(created.status, 201);
+      const agent = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, bcryptRounds: 4 });
+      const live = await read(accessToken);
+      assert.deepEqual(live.map(answer => answer.status), [200, 200]);
+      assert.equal(live[0]!.body.records[0].data.name, 'Gate');
+      assert.equal(live[1]!.body.groups[0].total, '7');
+      // The longest filters a list can ask for: 16, as large together as a whole app
+      // file may be. Those in the address of the page hold 8192 characters at most.
+      const longest = { search: '\u6f22'.repeat(500), filters: Array.from({ length: 16 }, () => ({
+        field: 'name', operator: 'contains', value: '\u6f22'.repeat(Math.ceil(MODULE_LIMITS.manifest_bytes / 16 / 3)) })) };
+      assert.ok(Buffer.byteLength(JSON.stringify(longest)) > MODULE_LIMITS.manifest_bytes);
+      const liveLongest = await read(accessToken, longest);
+      assert.deepEqual(liveLongest.map(answer => answer.status), [200, 200]);
+
+      // Every insert or update makes a new tuple, even if the values are the same.
+      // Compare live row versions directly, without waiting for statistics to flush.
+      const tables = await c.query(`SELECT format(
+        'SELECT %L AS name, array_agg((xmin::text, ctid)::text ORDER BY ctid) AS versions FROM public.%I WHERE %I::text = $1',
+        t.tablename, t.tablename, CASE WHEN t.tablename = 'orgs' THEN 'id' ELSE 'org_id' END) AS statement
+        FROM pg_tables t WHERE t.schemaname='public' AND (t.tablename='orgs' OR EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=t.tablename AND column_name='org_id'))`);
+      const snapshot = async () => (await c.query(tables.rows.map(row => row.statement).join(' UNION ALL ') +
+        " UNION ALL SELECT 'users', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM users WHERE id IN ($2,$3) ORDER BY name",
+      [ORG_ID, USER_ID, AGENT_USER_ID])).rows;
+      _setPausedStartForTest(true);
+      const before = await snapshot();
+      assert.deepEqual(await read(accessToken), live);
+      assert.deepEqual(await read(accessToken, longest), liveLongest);
+      assert.deepEqual(await snapshot(), before);
+      for (const path of ['records', 'records/export', 'records/query/x', 'records/query/', 'records/summary/',
+        'records/%71uery', 'import/preview', 'import/commit', 'merge/preview', 'merge/commit', 'saved-views',
+        'date-reminders', 'date-reminders/x', 'records/x/restore']) {
+        const res = await app.request(base + '/' + path, json({}, accessToken));
+        assert.equal(res.status, 503, path);
+        assert.equal((await res.json()).code, 'PAUSED', path);
+      }
+      const checkAccess = async (token: string | undefined, status: number) => {
+        _setPausedStartForTest(false);
+        const refused = await read(token);
+        assert.deepEqual(refused.map(answer => answer.status), [status, status]);
+        _setPausedStartForTest(true);
+        assert.deepEqual(await read(token), refused);
+      };
+      await checkAccess(undefined, 401);
+      await checkAccess(agent.raw, 401);
+      await c.query("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 404);
+      await c.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 403);
+    } finally {
+      await c.query("UPDATE org_members SET role='owner', is_active=true WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      for (const table of ['mcp_tokens', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'audit_log']) {
+        await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [ORG_ID]);
+      }
+    }
+  });
+});
+
+test('a request for an app list or its totals holds at most 1 MB, paused or not', async () => {
+  const { accessToken } = await login();
+  const limit = 1024 * 1024;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  for (const paused of [false, true]) {
+    _setPausedStartForTest(paused);
+    for (const path of ['query', 'summary']) {
+      const send = (body: BodyInit, headers: Record<string, string> = {}, token: string | null = accessToken) =>
+        app.request(`/api/modules/contacts/records/${path}`, {
+          method: 'POST', body, duplex: 'half',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+        } as RequestInit);
+      const label = `${path}, ${paused ? 'paused' : 'running'}`;
+      const fits = '{}'.padEnd(limit);
+      const over = '{}'.padEnd(limit + 1);
+      for (const headers of [(text: string) => ({ 'Content-Length': String(text.length) }), () => ({})]) {
+        assert.equal((await send(fits, headers(fits))).status, 400, `${label}: at the limit the content is read`);
+        const refused = await send(over, headers(over));
+        assert.equal(refused.status, 413, `${label}: over the limit`);
+        assert.deepEqual(await refused.json(), { error: 'This request is too large.', code: 'PAYLOAD_TOO_LARGE' });
+      }
+      // Sent piece by piece without a length: reading stops at the limit.
+      let sent = 0;
+      const endless = () => new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.length;
+          if (sent > 8 * limit) controller.close(); else controller.enqueue(chunk);
+        },
+      });
+      assert.equal((await send(endless())).status, 413, `${label}: without a length`);
+      assert.ok(sent < 2 * limit, `${label}: ${sent} bytes were taken`);
+      // Nobody signed in: refused before the content is read.
+      sent = 0;
+      assert.equal((await send(endless(), {}, null)).status, 401, `${label}: signed out`);
+      assert.ok(sent < limit, `${label}: ${sent} bytes were taken for a signed-out request`);
+    }
+  }
 });
 
 test('the paused reason reaches only signed-in people, through GET /api/auth/me', async () => {
