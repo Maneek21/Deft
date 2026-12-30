@@ -224,6 +224,10 @@ test('the line names a task or a room only when everybody in the room can open i
     { action: 'post_message', params: { content: 'Hello', space_name: `cellar-${word}`, resolved_space_id: fx.spaces.team } },
     { action: 'create_reminder', params: { title: `Remind ${word}`, message: 'Hello', remind_at: '2099-01-01T09:00:00Z' } },
   ];
+  // Two members, no guest: all that every member can open, and no app, reminder or card without its project.
+  const team = (await propose([], 'private', { people: [member, owner, deftyId] })).room;
+  const asked = proposals.map((proposal, i) => ({ id: String(i), ...proposal, approval_status: 'rejected', result: null }));
+  assert.deepEqual([...await actionsNamedToAll(db, await deftyConversationAudience(fx.orgId, team, member), asked)], ['0', '1', '2', '4']);
   for (const withGuest of [true, false]) for (const decision of ['approve', 'reject']) {
     emitted.length = 0;
     const { room, source, ids } = await propose(proposals);
@@ -265,6 +269,23 @@ test('the line names a task or a room only when everybody in the room can open i
       assert.deepEqual([...await actionsNamedToAll(db, audience, [posted(`#${teamName}`), posted('lamp-room')])], [`#${teamName}`]);
     }
   }
+});
+
+test('a declined or failed change of a task is said with the task when everybody can open it', { skip }, async () => {
+  const { member, owner } = fx.people;
+  const changes = ['set_priority', 'add_label'].flatMap((action) => ['QRY', 'VLT'].map((prefix) => ({ action, prefix })));
+  const made: Record<string, { project: string; task: string }> = {};
+  for (const prefix of ['QRY', 'VLT']) {
+    made[prefix] = { project: randomUUID(), task: randomUUID() };
+    await q('INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, $3, $3, $4, 1)', [made[prefix]!.project, fx.orgId, prefix, owner]);
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status) VALUES ($1, $2, $3, 1, 'Known', $4, 'todo')`, [made[prefix]!.task, fx.orgId, made[prefix]!.project, owner]);
+  }
+  const { room, source, ids } = await propose(changes.map(({ action, prefix }) => ({ action, params: { task_identifier: `${prefix}-1`, resolved_task_id: made[prefix]!.task, priority: 'p1', label_name: 'Later' } })));
+  await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), made.QRY!.project, room]);
+  for (const id of ids) assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${id}/reject`, {})).status, 200);
+  assert.deepEqual((await lineOf(source)).split('\n').slice(1), ['- set priority "QRY-1".', '- set priority.', '- add label "QRY-1".', '- add label.']);
+  const failed = changes.map(({ action, prefix }, at) => ({ id: ids[at]!, action, approval_status: 'approved', params: { task_identifier: `${prefix}-1` }, result: null, error: 'It did not work' }));
+  assert.deepEqual([...await actionsNamedToAll(db, await deftyConversationAudience(fx.orgId, room, member), failed)], [ids[0], ids[2]]);
 });
 
 test('a task that was not made is named only when everybody can open the tasks of its project', { skip }, async () => {
@@ -320,13 +341,31 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     }
     const chat = async (...people: string[]) => (await propose([], 'dm', { people, by: member })).room;
     const { rows: [{ id: first }] } = await q('SELECT id FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
-    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, room, by.map((agent_employee_id) => ({ agent_employee_id })));
+    const row = (room: string, message: string, over: { user_id: string; source: string; agent_employee_id?: string; params?: unknown }) => ({ id: randomUUID(), org_id: fx.orgId, action: 'create_task',
+      params: {}, message_id: message, agent_employee_id: null, conversation_id: room, channel_event_id: null, created_at: new Date(), ...over });
+    // The member asked for all of it: an agent with a message that Deft handed to it, or Defty.
+    const own = async (room: string, ...by: Array<string | null>) => {
+      const message = randomUUID(), before = new Date(Date.now() - 60_000);
+      await q('INSERT INTO messages (id, org_id, space_id, user_id, content, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [message, fx.orgId, room, member, 'Please do', before]);
+      for (const employee of new Set(by)) if (employee) await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, actor_user_id, kind, source_kind, source_id, space_id, idempotency_key, status, payload, created_at)
+        VALUES ($1, $2, $3, $4, 'message.created', 'message', $5, $6, $7, 'completed', $8, $9)`,
+      [randomUUID(), fx.orgId, employee, member, message, room, `message:${message}:employee:${employee}`, JSON.stringify({ author_role: 'member' }), before]);
+      return isOwnChat(db, fx.orgId, room, by.map((employee) => row(room, message, employee
+        ? { user_id: agentUser, source: 'mcp', agent_employee_id: employee } : { user_id: member, source: 'chat' })));
+    };
+    const unasked = (room: string) => isOwnChat(db, fx.orgId, room, [row(room, randomUUID(), { user_id: deftyId, source: 'defty_capture', params: { source_user_id: member } })]);
     const withAgent = await chat(member, agentUser);
     assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
     assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
     assert.equal(await own(await chat(member, guest), first), false, 'two people');
     assert.equal(await own(await chat(member, guest, deftyId), null), false, 'two people and Defty');
     assert.equal(await own(await chat(member), null), true, 'nobody else is in it');
+    assert.equal(await own(await chat(guest, deftyId), null), false, 'the one who asked has left');
+    assert.equal(await own(await chat(guest, agentUser), first), false, 'the one who asked the agent has left');
+    assert.equal(await own(await chat(guest), first), false, 'the agent that proposed it was never in it');
+    assert.equal(await unasked(await chat(member, deftyId)), true, 'Defty proposed it of what the member wrote');
+    assert.equal(await unasked(await chat(member)), true, 'and nobody else is in it');
+    assert.equal(await unasked(await chat(guest, deftyId)), false, 'the one who wrote it has left');
     // Two agents can share one account: the other one reads it too, while it works.
     await q(`INSERT INTO agent_employees(id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
       VALUES($1, $2, $3, 'Second', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`, [second, fx.orgId, agentUser, `second-${run}`, owner]);

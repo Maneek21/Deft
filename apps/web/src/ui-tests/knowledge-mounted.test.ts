@@ -1816,6 +1816,13 @@ for (const [way, go, there] of PAST_FORM) test(`the form for a new page is left 
   assert.deepEqual(errors, []);
 });
 
+test('the form for a new page opens with the cursor in its title', async (t) => {
+  const { page } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: two });
+  await newPage(page);
+  await page.keyboard.type('Desk hours');
+  assert.equal(await page.getByRole('dialog').getByRole('textbox', { name: 'Title' }).inputValue(), 'Desk hours');
+});
+
 test('the form for a new page asks nothing while it is untouched, or once the page was made', async (t) => {
   for (const made of [false, true]) for (const [, go, there] of PAST_FORM) {
     const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: (method, url) => (method === 'POST' && url.pathname === '/api/wiki' ? { status: 201, body: { id: 'n', slug: 'n' } } : two(method, url)) });
