@@ -188,7 +188,7 @@ import {
   MAX_FRAME_BYTES, MIN_RESERVED_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN, TIME_ZONE_WAIT_MS,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, encodeStateWithSizeWarning, hasSizeWarning, lockDocumentState, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN, TIME_ZONE_WAIT_MS,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -902,8 +902,7 @@ function createCollabServer(): CollabServer {
     } catch {
       derived = false;
     }
-    markSizeWarning(scratch, encodedStateBytes(scratch));
-    const bytes = encodedStateBytes(scratch);
+    const bytes = encodeStateWithSizeWarning(scratch).byteLength;
     const exact = derived && heldBackNothing(scratch);
     return { bytes, exact, bound: exact ? bytes : boundFor(scratch, bytes) };
   }
@@ -1043,8 +1042,7 @@ function createCollabServer(): CollabServer {
         const { populatedCells: afterCells } = validateSheetYDoc(withUpdate, { allowOverCellCap: true });
         if (!withinSheetCellCap(beforeCells, afterCells)) return dropFrame(entry, connection, 'tooLarge');
         sheet = holdsOrdinaryStructs(document) && holdsOrdinaryStructs(withUpdate) ? { cells: afterCells, decoded } : null;
-        markSizeWarning(withUpdate, encodedStateBytes(withUpdate));
-        const bytes = encodedStateBytes(withUpdate);
+        const bytes = encodeStateWithSizeWarning(withUpdate).byteLength;
         const exact = heldBackNothing(withUpdate);
         after = { bytes, exact, bound: exact ? bytes : boundFor(withUpdate, bytes) };
       } else {
@@ -1242,8 +1240,7 @@ function createCollabServer(): CollabServer {
       }
     }
     // Before a prepared change the live state stays what the change was made from: the change brings the warning itself.
-    if (mode !== 'state') markSizeWarning(document, encodedStateBytes(document));
-    const state = Y.encodeStateAsUpdate(document);
+    const state = mode === 'state' ? Y.encodeStateAsUpdate(document) : encodeStateWithSizeWarning(document);
     // A measurement of the admissions applied so far. A derived store wrote
     // every block id back, so, unless Yjs holds something back, it encodes
     // the normalized state: exact. Any other store (the state alone, a derive
@@ -1568,8 +1565,7 @@ function createCollabServer(): CollabServer {
         // A file image's `src` or stray content in stored state (stripFileImageSourcesAfter): corrected before anyone
         // syncs, and the derive below stores the cleaned state.
         const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : correctStrayContent(document, SYSTEM_ORIGIN) + removeFileImageSources(document, SYSTEM_ORIGIN);
-        markSizeWarning(document, encodedStateBytes(document));
-        const bytes = encodedStateBytes(document);
+        const bytes = encodeStateWithSizeWarning(document).byteLength;
         // Stored by a store of ydoc_state alone: derived straight away.
         const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
@@ -1853,8 +1849,7 @@ function createCollabServer(): CollabServer {
     }
     // Resolved after the derive wrote block ids back, so a block the write made has its id.
     const writeBlockIds = row.kind === 'spreadsheet' ? [] : Object.keys(resolveBlockCredits(writerBlocks, fragment));
-    markSizeWarning(doc, encodedStateBytes(doc));
-    const state = Y.encodeStateAsUpdate(doc);
+    const state = encodeStateWithSizeWarning(doc);
     if (!withinSizeCap(beforeBytes, state.byteLength)) throw new DocumentWriteRefused('TOO_LARGE');
     const delta = Y.encodeStateAsUpdate(doc, vector);
     const bound = heldBackNothing(doc) ? state.byteLength : boundFor(doc, state.byteLength);
