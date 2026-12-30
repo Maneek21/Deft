@@ -93,7 +93,10 @@ export function visibleAgentActionSourceSql(options?: {
     else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.bound, options?.noChannelEvents, options?.purpose)} end`;
 }
 
-/** A plan's rooms apply to every step. The person deciding a waiting step can read it without opening the plan's task. */
+/**
+ * A plan's rooms apply to every step, also for the owner or admin a step is assigned to. The person deciding a waiting step
+ * can read it without opening the plan's task.
+ */
 export function actionContentVisibleSql(
   role: string | undefined,
   options?: { userId?: string | SQL; orgId?: string | SQL },
@@ -109,7 +112,15 @@ export function actionContentVisibleSql(
   const readsPlanTasks = sql`NOT EXISTS (SELECT 1 FROM tasks t
     WHERE t.org_id = ${agentActions.org_id} AND NOT ${visibleTaskSql(userId, taskAliasColumns('t'))}
       AND EXISTS (SELECT 1 FROM agent_plans p WHERE p.id = ${agentActions.plan_id} AND p.org_id = t.org_id
-        AND (t.id = p.context->>'task_id' OR t.id = p.context->>'origin_task_id')))`;
+        AND (t.id = p.context->>'task_id' OR t.id = p.context->>'origin_task_id')))
+    AND NOT EXISTS (SELECT 1 FROM agent_plans odd, jsonb_each(CASE jsonb_typeof(odd.context) WHEN 'object' THEN odd.context ELSE '{}'::jsonb END) held
+      WHERE odd.id = ${agentActions.plan_id} AND odd.org_id = ${agentActions.org_id}
+        AND held.key IN ('task_id', 'origin_task_id') AND jsonb_typeof(held.value) <> 'string')`;
+  const inRooms = sql`(CASE
+    WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
+    WHEN ${isDefty} THEN ${sourceMessageRoomSql(userId, 'history')}
+    ELSE ${actionPlanRoomsReadableSql(sql`${userId}`)}
+  END)`;
   // What an agent asks to do, and has not done, or did without saying what it touched: members and guests read that there is one.
   const isRequestOfAgent = role === 'owner' || role === 'admin' ? sql`false` : sql`(CASE
     WHEN ${isCapture} OR ${isDefty} OR ${agentActions.user_id} = ${userId} THEN false
@@ -124,13 +135,9 @@ export function actionContentVisibleSql(
       UNION ALL SELECT 1 FROM wiki_pages page WHERE ${agentActions.action} IN ('wiki_create', 'wiki_update', 'memory_update') AND page.org_id = ${agentActions.org_id}
         AND (page.id = ${agentActions.result}->>'page_id' OR page.slug = ${agentActions.result}->>'slug')) END)`;
   return sql<boolean>`COALESCE((
-    ${requesterOrReviewerSql(options)}
+    (${requesterOrReviewerSql(options)} AND (${actionRequesterIdSql()} = ${userId} OR ${inRooms}))
     OR (${specialApproval} AND ${personalAgentActionSql(options)})
-    OR ((CASE
-        WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
-        WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
-        ELSE ${actionPlanRoomsReadableSql(sql`${userId}`)}
-      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)}
+    OR (${inRooms} AND (${isCapture} OR NOT ${isDefty} OR ${namesRoom}) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)}
       AND ((${readsPlanTasks} AND ${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} AND NOT ${isRequestOfAgent})
         OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
   ), false)`;

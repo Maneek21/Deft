@@ -210,9 +210,10 @@ export function visibleAgentActionSourceSql(options?: {
  * an action came from, never what it touches, and a guest reads rooms whose
  * agent writes pages and tasks the guest cannot open. True without a reader
  * (an agent's own reads). For a person it is true when:
- *  - they are the requester, or hold an approver assignment and review the
- *    action (`requesterOrReviewerSql`): the approver rule comes first, so an
- *    assigned admin keeps what it needs to decide;
+ *  - they are the requester;
+ *  - they hold an approver assignment and review the action
+ *    (`assignedReviewerSql`), and read the rooms it came from, as the approve
+ *    and reject routes ask: an assigned admin keeps what it needs to decide;
  *  - the action is an App Run release or record-mirror nomination, which
  *    owners/admins approve by their own path;
  *  - otherwise, they read the action's rooms (including the plan's rooms
@@ -237,11 +238,11 @@ export function actionContentVisibleSql(
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
   const { userId, orgId } = options;
-  const { outOfScope, askers, reviewer, readable, told } = actionContentParts(role, userId, orgId, scope);
+  const { outOfScope, askers, asked, assigned, rooms, readable, told } = actionContentParts(role, userId, orgId, scope);
   // Who asked is read once, for both checks of the reviewer: each costs a backend memory to plan.
-  return sql<boolean>`COALESCE(NOT ${outOfScope} AND ${withActionRequesterSql((requester) => sql`(${reviewer(requester)}
-    OR (${readable} AND (${told}
-      OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId, scope?.gate, requester)}))))`, askers)}, false)`;
+  return sql<boolean>`COALESCE(NOT ${outOfScope} AND ${withActionRequesterSql((requester) => sql`(${asked(requester)}
+    OR (${rooms} AND (${assigned(requester)} OR (${readable} AND (${told}
+      OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId, scope?.gate, requester)}))))))`, askers)}, false)`;
 }
 
 /**
@@ -253,10 +254,11 @@ export function actionContentVisibleSql(
 export function actionContentStateSql(
   role: string | undefined, userId: string | SQL, orgId: string, scope?: ActionRuleScope,
 ): SQL<'told' | 'decides' | null> {
-  const { outOfScope, askers, reviewer, readable, told } = actionContentParts(role, userId, orgId, scope);
+  const { outOfScope, askers, asked, assigned, rooms, readable, told } = actionContentParts(role, userId, orgId, scope);
   return sql<'told' | 'decides' | null>`(CASE WHEN NOT ${outOfScope} THEN ${withActionRequesterSql((requester) => sql`(CASE
-    WHEN ${reviewer(requester)} THEN 'told'
-    WHEN ${readable} THEN CASE WHEN ${told} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
+    WHEN ${asked(requester)} THEN 'told'
+    WHEN ${rooms} THEN CASE WHEN ${assigned(requester)} THEN 'told'
+      WHEN ${readable} THEN CASE WHEN ${told} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END END
   END)`, askers)} END)`;
 }
 
@@ -298,17 +300,22 @@ function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isA
       ELSE false END), false))`;
 }
 
-/** A step follows both the task of its plan and the task passed down from a parent plan. Only tasks in this workspace count. */
+/**
+ * A step follows both the task of its plan and the task passed down from a parent plan. Only tasks in this workspace
+ * count. A reference that is no text fails closed, as the plan's source message does (`plan-room-access.ts`).
+ */
 function planTasksReadableSql(userId: string | SQL): SQL {
+  const noText = (key: string) => sql`COALESCE(jsonb_typeof(origin.context->${sql.raw(`'${key}'`)}), 'string') <> 'string'`;
   return sql`(CASE WHEN ${agentActions.plan_id} IS NULL THEN true ELSE NOT EXISTS (
-    SELECT 1 FROM agent_plans origin JOIN tasks plan_task ON plan_task.org_id = origin.org_id
+    SELECT 1 FROM agent_plans origin LEFT JOIN tasks plan_task ON plan_task.org_id = origin.org_id
       AND plan_task.id IN (origin.context->>'task_id', origin.context->>'origin_task_id')
     WHERE origin.id = ${agentActions.plan_id} AND origin.org_id = ${agentActions.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('plan_task'))}
+      AND (${noText('task_id')} OR ${noText('origin_task_id')}
+        OR (plan_task.id IS NOT NULL AND NOT ${visibleTaskSql(userId, taskAliasColumns('plan_task'))}))
   ) END)`;
 }
 
-/** Readers and decision makers need the plan's rooms. Only ordinary readers also need its tasks. */
+/** Everyone but who asked needs the action's rooms, a plan's included. Only ordinary readers also need the plan's tasks. */
 function actionContentParts(role: string | undefined, userId: string | SQL, orgId: string | SQL | undefined, scope?: ActionRuleScope) {
   const specialApproval = role === 'owner' || role === 'admin'
     ? inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]) : sql`false`;
@@ -326,12 +333,15 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   return {
     outOfScope: noEmployees ? employeeActionSql() : sql`false`,
     askers: (noEmployees ? 'defty' : 'any') as RequesterRows,
-    reviewer: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR (${specialApproval} AND ${personal})))`,
-    readable: sql`((CASE
+    asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR (${specialApproval} AND ${personal})))`,
+    // A guest never reviews.
+    assigned: (requester: BoundRequester) => isGuestRole(role) ? sql`false` : assignedReviewerSql(userId, orgId, requester.id),
+    rooms: sql`(CASE
         WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
-        WHEN ${isDefty} AND ${scope && !scope.defty ? sql`true` : sql`NOT ${namesRoom}`} THEN false
         ELSE ${sourceMessageRoomSql(userId, 'history', scope)}
-      END) AND ${personal} AND ${actionTargetsReadableSql(userId, scope?.targets)})`,
+      END)`,
+    readable: sql`((${isCapture} OR NOT ${isDefty} OR ${scope && !scope.defty ? sql`false` : namesRoom})
+      AND ${personal} AND ${actionTargetsReadableSql(userId, scope?.targets)})`,
     told: sql`(${done} AND ${sinceReaders} AND ${planTasks})`,
   };
 }
@@ -754,6 +764,17 @@ function requesterSql(options?: ModuleAudienceOptions): SQL {
     : sql`false`;
 }
 
+/** A user whose approver assignment names a reviewer of the action. It asks nothing about the action's rooms. */
+function assignedReviewerSql(userId: string | SQL, orgId: string | SQL | undefined, asker: SQL): SQL {
+  return sql`(EXISTS (
+    SELECT 1 FROM ${agentActionApprovers}
+    WHERE ${agentActionApprovers.action_id} = ${agentActions.id}
+      AND ${agentActionApprovers.org_id} = ${agentActions.org_id}
+      ${orgId ? sql`AND ${agentActionApprovers.org_id} = ${orgId}` : sql``}
+      AND ${agentActionApprovers.user_id} = ${userId}
+  ) AND ${actionReviewerSql(sql`${userId}`, undefined, asker)})`;
+}
+
 /** The requester, or a user whose approver assignment names a reviewer of the action. */
 function requesterOrReviewerSql(
   options?: ModuleAudienceOptions,
@@ -764,19 +785,7 @@ function requesterOrReviewerSql(
   return options?.userId
     ? sql`(
         SELECT ${asker} = ${options.userId}
-        OR (
-          EXISTS (
-            SELECT 1
-            FROM ${agentActionApprovers}
-            WHERE ${agentActionApprovers.action_id} = ${agentActions.id}
-              AND ${agentActionApprovers.org_id} = ${agentActions.org_id}
-              ${options.orgId
-                ? sql`AND ${agentActionApprovers.org_id} = ${options.orgId}`
-                : sql``}
-              AND ${agentActionApprovers.user_id} = ${options.userId}
-          )
-          AND ${actionReviewerSql(sql`${options.userId}`, undefined, asker)}
-        )
+        OR ${assignedReviewerSql(options.userId, options.orgId, asker)}
         ${options.requester ? sql`` : sql`FROM (SELECT ${actionRequesterIdSql(undefined, rows)} AS id OFFSET 0) action_asker`}
       )`
     : options?.agentEmployeeId

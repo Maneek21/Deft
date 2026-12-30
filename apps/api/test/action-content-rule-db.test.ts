@@ -96,7 +96,7 @@ before(async () => {
 after(async () => {
   if (seeded) {
     await q('DELETE FROM space_members WHERE space_id=ANY($1::text[])', [Object.values(rooms)]);
-    for (const table of ['attention_items', 'agent_action_approvers', 'wiki_ops_log', 'agent_actions', 'wiki_pages', 'notifications', 'messages', 'spaces', 'org_members', 'agent_employees']) {
+    for (const table of ['attention_items', 'agent_action_approvers', 'wiki_ops_log', 'agent_actions', 'agent_plans', 'wiki_pages', 'notifications', 'messages', 'spaces', 'org_members', 'agent_employees']) {
       await q(`DELETE FROM ${table} WHERE org_id=ANY($1::text[])`, [[orgId, otherOrg]]);
     }
     await q('DELETE FROM orgs WHERE id=ANY($1::text[])', [[orgId, otherOrg]]);
@@ -177,6 +177,12 @@ async function largestPlan(path: string): Promise<number> {
 
 test('what a connection keeps after it planned the action lists', { skip }, async (t) => {
   if (await planningGrowth({ sql: 'SELECT 1', params: [] }) === null) return t.skip('this test database does not let a session read /proc/self/status');
+  // Steps of a plan: without one the lists leave out what they ask about plans.
+  const plan = randomUUID();
+  await q(`INSERT INTO agent_plans(id,org_id,user_id,conversation_id,title,steps,status,current_step,context) VALUES($1,$2,$3,$4,'A plan','[]','paused',0,'{"created_via":"api"}')`,
+    [plan, orgId, people.lea.id, rooms.hall]);
+  for (const status of ['pending', 'approved']) await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,source,plan_id,plan_step_id,action,params,approval_tier,approval_status)
+    VALUES($1,$2,$3,$4,'plan',$5,$6,'create_task','{"title":"Words"}','quick',$7)`, [randomUUID(), orgId, people.lea.id, rooms.hall, plan, status, status]);
   for (const [path, limit] of [['/actions', 45], ['/actions/pending', 33]] as const) {
     const size = await largestPlan(path);
     t.diagnostic(`${path}: ${size.toFixed(1)} MB`);
