@@ -83,17 +83,17 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
           await filled(true);
           if (width >= 768) {
             // Desktop live rail exposes Code block right after Inline code while the legacy strip stays hidden.
-            const liveTitles = await send.evaluate(button => {
+            const codeBlockToolbarTitles = await send.evaluate(button => {
               const toolbar = button.parentElement.parentElement;
               return [...toolbar.querySelectorAll('button')]
                 .filter(control => control.getClientRects().length > 0)
                 .map(control => control.title || control.getAttribute('aria-label'));
             });
-            const inlineIdx = liveTitles.findIndex(label => /^Inline code/.test(label ?? ''));
-            const codeBlockIdx = liveTitles.indexOf('Code block');
-            const bulletIdx = liveTitles.indexOf('Bullet list');
+            const inlineIdx = codeBlockToolbarTitles.findIndex(label => /^Inline code/.test(label ?? ''));
+            const codeBlockIdx = codeBlockToolbarTitles.indexOf('Code block');
+            const bulletIdx = codeBlockToolbarTitles.indexOf('Bullet list');
             assert.ok(inlineIdx >= 0 && codeBlockIdx === inlineIdx + 1 && bulletIdx === codeBlockIdx + 1,
-              `expected Code block between Inline code and Bullet list, got ${JSON.stringify(liveTitles)}`);
+              `expected Code block between Inline code and Bullet list, got ${JSON.stringify(codeBlockToolbarTitles)}`);
             assert.equal(await page.locator('button[title="Code block"]').filter({ visible: true }).count(), 1, 'legacy strip stays hidden');
             const codeBlockBtn = page.getByRole('button', { name: 'Code block', exact: true });
             assert.equal(await codeBlockBtn.getAttribute('aria-pressed'), 'false');

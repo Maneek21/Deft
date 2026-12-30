@@ -208,6 +208,7 @@ test('unit: slash-menu allowlist filters only chat commands, matches exact chat-
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
+    await tab.addInitScript('globalThis.__name = (value) => value;');
     await tab.route('**/*', (route: any) => {
       const url = new URL(route.request().url());
       if (url.origin !== 'http://127.0.0.1') return route.abort();
@@ -340,6 +341,7 @@ test('mounted: thread slash menu hides room commands, leaves /task literal, and 
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
+    await tab.addInitScript('globalThis.__name = (value) => value;');
     const postedReplies: Array<Record<string, unknown>> = [];
     const createdDocs: unknown[] = [];
     await tab.route('**/*', (route: any) => {
