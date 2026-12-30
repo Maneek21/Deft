@@ -24,7 +24,8 @@ import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
 import { chatFolderTree, linkChatFolder, unlinkChatFolder } from '../lib/chat-folder-links.js';
-import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
+import { ensureWorkspaceDriveOnRead, hasWorkspaceDrive } from '../lib/drives.js';
+import { isPausedStart } from '../lib/paused-start.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -559,13 +560,13 @@ spaceRoutes.get('/:id/documents', async (c) => {
     const read = () => db.transaction(async (tx) => {
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
       // A first page in a workspace whose Workspace drive isn't made yet (nothing has asked for the drive
-      // list): `can_link` must count it, so it is made and the page read again.
-      if (cursor === null && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
+      // list): `can_link` must count it, so it is made and the page read again. While paused, writes nothing.
+      if (cursor === null && !isPausedStart() && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
       return spaceDocuments(tx, user.id, user.org_id, spaceId, cursor);
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
     let listed = await read();
     if (listed === 'no_workspace_drive') {
-      await ensureWorkspaceDrive(user.org_id);
+      await ensureWorkspaceDriveOnRead(user.org_id);
       listed = await read();
     }
     if (!listed || listed === 'no_workspace_drive') return c.json(NOT_A_MEMBER, 403);

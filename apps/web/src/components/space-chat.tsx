@@ -803,24 +803,24 @@ export function SpaceChat({
   };
 
   const markUnread = async (messageId: string) => {
-    const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
     if (done) {
       if (activeSpaceIdRef.current === spaceId) setUnread({ from: messageId });
       say('Marked unread');
     }
-    ended(done, `mark-unread:${spaceId}`, 'Failed to mark unread');
+    ended(done, `mark-unread:${spaceId}`, paused && said ? said : 'Failed to mark unread');
   };
 
   const togglePinForMessage = async (msg: Message) => {
     const pin = !msg.is_pinned;
-    const { done } = pin
+    const { done, said, paused } = pin
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
     if (done) {
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
     }
-    ended(done, `message-pin:${msg.id}`, pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    ended(done, `message-pin:${msg.id}`, paused && said ? said : pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   // The times of "Remind me" are closed again when the menu opens the next time.
@@ -1685,8 +1685,8 @@ export function SpaceChat({
 
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
-    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't add your reaction. Try again.");
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1694,8 +1694,8 @@ export function SpaceChat({
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't remove your reaction. Try again.");
+      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }

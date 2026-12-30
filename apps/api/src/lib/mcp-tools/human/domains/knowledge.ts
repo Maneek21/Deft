@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
-import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
+import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageTypeEnum, wikiPageVersions } from '@deft/db/schema';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { emitKnowledgeChange } from '../../../knowledge-events.js';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
@@ -480,7 +480,10 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
   if (scopeError) return scopeError;
   const limit = Math.min(Math.max(1, args.limit ?? 25), 100);
   const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id)];
-  if (args.type) conditions.push(eq(wikiPages.type, args.type as any));
+  if (args.type != null) {
+    if (!validWikiType(args.type)) return errorResult(`type must be one of ${wikiPageTypeEnum.enumValues.join(', ')}`);
+    conditions.push(eq(wikiPages.type, args.type));
+  }
   const rows = await db
     .select({ slug: wikiPages.slug, title: wikiPages.title, summary: wikiPages.summary, type: wikiPages.type, tags: wikiPages.tags, updated_at: wikiPages.updated_at })
     .from(wikiPages)

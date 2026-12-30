@@ -168,12 +168,25 @@ type Collab = { session: Session; status: CollabStatus; everLive: boolean; readO
  * refusal throws the Y.Doc away and opens a fresh one from the server. With a
  * change the server hasn't confirmed, the connection outlives the page (lib/collab-session.ts).
  */
-function useCollab(scope: string | null, documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(scope: string | null, documentId: string | null, paused: boolean, onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
   const onStatusRef = useRef(onStatus);
   useEffect(() => { onStatusRef.current = onStatus; });
+
+  // Refused as paused, and as far as this page knows the workspace is open: connect again, or start afresh when the last
+  // changes were refused. A pause it has yet to hear of refuses again, and is asked about then (reportPausedRefusal).
+  const refused = collab?.status === 'read_only' ? collab.session : null;
+  useEffect(() => {
+    if (paused || !refused) return;
+    const timer = setTimeout(() => {
+      if (refused.reopen()) return;
+      setCollab(null);
+      setGeneration((value) => value + 1);
+    }, READ_ONLY_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [paused, refused]);
 
   useEffect(() => {
     if (!documentId) return;
@@ -461,7 +474,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   blockId?: string | null;
 }) {
   const router = useRouter();
-  const { user, org, sessionCacheScope: scope } = useAuth();
+  const { user, org, paused, sessionCacheScope: scope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
@@ -497,7 +510,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, Boolean(paused), onStatus);
   useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
   // What is said when changes are lost after the page has closed names the document.
   useEffect(() => { if (collab && document) collab.session.title = document.title; }, [collab, document]);

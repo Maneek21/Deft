@@ -4,6 +4,7 @@
  * picks, and a kind is always shown with its word.
  */
 import { Brain, CircleCheck, Cog, Heart, Lightbulb, Link as LinkIcon, RotateCcw, Scale, Users, type LucideIcon } from 'lucide-react';
+import { pausedRefusalMessage } from '@/lib/paused-notice';
 
 export const WIKI_TYPES = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
 export type WikiType = (typeof WIKI_TYPES)[number];
@@ -102,9 +103,11 @@ export function MemoryRouteBadge({ page }: { page: MemoryRoutablePage }) {
   return <span>{memoryRouteLabel(page)}</span>;
 }
 
-/** What to say when a save is refused: the server's own sentence for a text that is too long or missing, else the screen's. */
+/** What to say when a save is refused: the paused reason, the server's own sentence for a text that is too long or missing, else the screen's. */
 export async function refusalWords(res: Response, otherwise: string): Promise<string> {
   const said = await res.json().catch(() => null);
+  const paused = pausedRefusalMessage(said, res.status);
+  if (paused) return paused;
   return ['TEXT_TOO_LONG', 'TEXT_REQUIRED'].includes(said?.code) && typeof said.error === 'string' ? said.error : otherwise;
 }
 

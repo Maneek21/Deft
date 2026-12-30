@@ -1,6 +1,6 @@
 import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gte, inArray, count, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, gte, inArray, isNull, type SQL } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
@@ -258,7 +258,7 @@ dashboardRoutes.get('/', async (c) => {
       },
       activity: async () => {
         // 6. Recent activity (last 15 items relevant to me)
-        const recentActivity = await db.select({
+        return db.select({
           id: taskActivity.id,
           action: taskActivity.action,
           field: taskActivity.field,
@@ -268,12 +268,16 @@ dashboardRoutes.get('/', async (c) => {
           user_name: users.name,
           user_kind: users.kind,
           task_id: taskActivity.task_id,
+          task_number: tasks.number,
+          task_title: tasks.title,
+          task_prefix: projects.prefix,
         })
           .from(taskActivity)
           .leftJoin(users, eq(taskActivity.user_id, users.id))
           .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
           .innerJoin(projects, eq(tasks.project_id, projects.id))
           .where(and(
+            eq(taskActivity.org_id, user.org_id),
             eq(tasks.org_id, user.org_id),
             eq(tasks.is_deleted, false),
             eq(projects.is_deleted, false),
@@ -283,30 +287,6 @@ dashboardRoutes.get('/', async (c) => {
           ))
           .orderBy(desc(taskActivity.created_at))
           .limit(15);
-
-        // Add task info to activity
-        const actTaskIds = [...new Set(recentActivity.map(a => a.task_id))];
-        const actTasks = actTaskIds.length > 0
-          ? await db.select({
-              id: tasks.id, number: tasks.number, title: tasks.title,
-              project_prefix: projects.prefix,
-            })
-              .from(tasks)
-              .innerJoin(projects, eq(tasks.project_id, projects.id))
-              .where(and(
-                inArray(tasks.id, actTaskIds),
-                eq(projects.is_deleted, false),
-                eq(projects.is_archived, false),
-              ))
-          : [];
-        const taskMap = new Map(actTasks.map(t => [t.id, t]));
-
-        return recentActivity.map(a => ({
-          ...a,
-          task_number: taskMap.get(a.task_id)?.number,
-          task_title: taskMap.get(a.task_id)?.title,
-          task_prefix: taskMap.get(a.task_id)?.project_prefix,
-        }));
       },
       projectStats: async () => {
         // 7. My projects with stats. A guest is not shown a project's task
@@ -585,8 +565,8 @@ dashboardRoutes.get('/my-insights', async (c) => {
   try {
     const user = c.get('user');
     const now = new Date();
-    const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const fourWeeksAgo = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000);
+    const weekStart = (weeksAgo: number) => new Date(now.getTime() - weeksAgo * 7 * 24 * 60 * 60 * 1000);
+    const oneWeekAgo = weekStart(1);
 
     // 1. Activity this week: messages sent
     const [msgCountRow] = await db
@@ -600,19 +580,32 @@ dashboardRoutes.get('/my-insights', async (c) => {
       ));
     const messagesSent = Number(msgCountRow?.count ?? 0);
 
-    // 2. Tasks completed this week
-    const [completedRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
+    // 2. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
+    const completed = (start: Date, end?: Date) => sql<number>`count(*) filter (where ${and(
+      gte(taskActivity.created_at, start),
+      end && lt(taskActivity.created_at, end),
+    )})::int`;
+    const [counts] = await db
+      .select({
+        first: completed(weekStart(4), weekStart(3)),
+        second: completed(weekStart(3), weekStart(2)),
+        third: completed(weekStart(2), oneWeekAgo),
+        last: completed(oneWeekAgo),
+      })
       .from(taskActivity)
       .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
       .where(and(
+        eq(taskActivity.org_id, user.org_id),
         eq(tasks.org_id, user.org_id),
         eq(taskActivity.user_id, user.id),
         eq(taskActivity.action, 'status_changed'),
         sql`${taskActivity.new_value} = 'done'`,
-        gte(taskActivity.created_at, oneWeekAgo),
+        gte(taskActivity.created_at, weekStart(4)),
       ));
-    const tasksCompleted = Number(completedRow?.count ?? 0);
+    const pace = [counts?.first, counts?.second, counts?.third, counts?.last].map((count, index) => ({
+      week: weekStart(4 - index).toISOString().split('T')[0]!,
+      completed: Number(count ?? 0),
+    }));
 
     // 3. Spaces active in this week — only unarchived spaces where the viewer is a current member
     const activeSpaces = await db
@@ -690,35 +683,10 @@ dashboardRoutes.get('/my-insights', async (c) => {
         eq(peoplePatterns.user_id, user.id),
       ));
 
-    // 7. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
-    const pace: Array<{ week: string; completed: number }> = [];
-    for (let i = 3; i >= 0; i--) {
-      const weekStart = new Date(now.getTime() - (i + 1) * 7 * 24 * 60 * 60 * 1000);
-      const weekEnd = new Date(now.getTime() - i * 7 * 24 * 60 * 60 * 1000);
-
-      const [weekRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(taskActivity)
-        .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-        .where(and(
-          eq(tasks.org_id, user.org_id),
-          eq(taskActivity.user_id, user.id),
-          eq(taskActivity.action, 'status_changed'),
-          sql`${taskActivity.new_value} = 'done'`,
-          gte(taskActivity.created_at, weekStart),
-          i === 0 ? undefined : lt(taskActivity.created_at, weekEnd),
-        ));
-
-      pace.push({
-        week: weekStart.toISOString().split('T')[0]!,
-        completed: Number(weekRow?.count ?? 0),
-      });
-    }
-
     return c.json({
       activity: {
         messages_sent: messagesSent,
-        tasks_completed: tasksCompleted,
+        tasks_completed: pace[3]!.completed,
         spaces_active: activeSpaces.map((s) => s.space_name),
       },
       expertise: expertise.map((e) => ({ topic: e.topic, score: e.score })),

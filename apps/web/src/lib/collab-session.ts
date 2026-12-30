@@ -33,6 +33,8 @@ export type DocumentSession = {
   readonly unsaved: boolean;
   /** The document's title, once the page knows it, for what is said when the page is gone. */
   title: string | null;
+  /** Reconnects after a workspace pause (`read_only`). Returns false when local unsaved edits require a fresh session. */
+  reopen(): boolean;
   /** The page closes: the connection goes with it, or stays until the server has every change. */
   release(): void;
 };
@@ -220,6 +222,14 @@ export function openDocumentSession(i: {
       get everLive() { return everLive; },
       get readOnlyScope() { return readOnlyScope; },
       get unsaved() { return unconfirmed(); },
+      reopen() {
+        if (closed || status !== 'read_only') return true;
+        if (changed) return false;
+        status = 'connecting';
+        listener?.(status);
+        connection.retry();
+        return true;
+      },
       release() {
         listener = null;
         if (unanswered()) settle();
