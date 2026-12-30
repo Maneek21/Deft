@@ -18,7 +18,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -3005,7 +3005,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         orgId: user.org_id,
         executor: tx,
       });
-      const [copy] = await tx.insert(tasks).values({
+      let [copy] = await tx.insert(tasks).values({
         org_id: user.org_id,
         project_id: original.project_id,
         number: taskNumber,
@@ -3020,6 +3020,14 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         sort_order: newTaskPlaceSql(user.org_id, original.project_id),
         metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
       }).returning();
+
+      // Someone else's personal agent is left out as assignee, so name it as a viewer on a restricted copy.
+      if (restriction && original.assignee_id && !copy!.assignee_id) {
+        [copy] = await tx.update(tasks)
+          .set({ metadata: taskRestrictionMetadata(restriction, [original.assignee_id]) })
+          .where(and(eq(tasks.id, copy!.id), eq(tasks.org_id, user.org_id)))
+          .returning();
+      }
 
       // Copy labels
       if (originalLabels.length > 0) {
