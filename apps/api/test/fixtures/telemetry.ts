@@ -17,6 +17,7 @@ export const FETCH_TOKEN = 'synthetic-seat-fetch-token';
 export const HOSTED_ENV: NodeJS.ProcessEnv = {
   NODE_ENV: 'production',
   DEFT_HOSTED: 'true',
+  DEFT_HOSTED_MAIL: 'on',
   DEFT_CELL_ID: CELL_ID,
   DEFT_SEAT_PUBLIC_KEYS: 'A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg',
   DEFT_SEAT_STATEMENT_URL: `${CONTROL_PLANE}/v1/cells/${CELL_ID}/seat-statement`,

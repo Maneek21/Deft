@@ -78,6 +78,19 @@ test('paused two-step sign-in is admitted exactly; two-step security changes sta
   assert.equal(isRefusedWhilePaused('GET', '/api/auth/two-step'), false, 'the status read stays open');
 });
 
+test('paused app reads accept only the list and summary POST paths', () => {
+  _setPausedStartForTest(true);
+  for (const read of ['query', 'summary']) {
+    const path = `/api/modules/team-2/records/${read}`;
+    assert.equal(isRefusedWhilePaused('POST', path), false, path);
+    for (const method of ['PATCH', 'PUT', 'DELETE']) assert.equal(isRefusedWhilePaused(method, path), true);
+    for (const odd of [path + '/', path + '/x', path.replace('team-2', 'team/2'), path.replace('team-2', 'team%2F2'),
+      path.replace('team-2', '%74eam-2'), path.replace('team-2', ''), '/x' + path]) {
+      assert.equal(isRefusedWhilePaused('POST', odd), true, odd);
+    }
+  }
+});
+
 test('read side effects shared with other people are refused; private onboarding remains available', () => {
   _setPausedStartForTest(true);
   for (const path of ['/api/attention', '/api/agent/conversations', '/api/members', '/api/spaces/example/canvas',

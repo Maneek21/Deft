@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createRequire } from 'node:module';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Socket } from 'socket.io-client';
-import { PausedBanner } from '../components/paused-banner';
+import { PausedBanner, PausedBannerHost } from '../components/paused-banner';
+import { api } from './api';
+import { AuthContext } from './auth-context';
 import {
   calmPausedRefusal,
   PAUSED_BANNER_TEXT,
@@ -38,6 +42,80 @@ test('emergency stop: the banner says outgoing activity is stopped, what still w
 
 test('not paused: no banner at all', () => {
   assert.equal(render({ notice: null }), '');
+});
+
+test('a visible paused page checks quietly and offers a reload to the same person in the same workspace', async t => {
+  const require = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url));
+  const { Window } = require('happy-dom') as { Window: new () => Window & typeof globalThis };
+  const win = new Window();
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  const globals = { window: win, document: win.document, IS_REACT_ACT_ENVIRONMENT: true };
+  Object.assign(globalThis, globals);
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
+  const reload = t.mock.method(win.location, 'reload', () => {});
+  const refreshUser = t.mock.fn(async () => {});
+  let status = 503;
+  const check = t.mock.method(api, 'fetch', async (path: string) => {
+    assert.equal(path, '/api/auth/me');
+    if (!status) throw new Error('Offline');
+    return Response.json({ user: { id: 'a' }, org: { id: 'one' } }, { status });
+  });
+  const show = (paused: boolean, user = 'a', org = 'one') => act(async () => {
+    const value = { paused: paused ? { reason: 'billing' } : null, user: user ? { id: user } : null, org: org ? { id: org } : null, refreshUser };
+    root.render(createElement(AuthContext.Provider, { value: value as never }, createElement(PausedBannerHost)));
+  });
+  const visible = (yes: boolean) => act(async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: yes ? 'visible' : 'hidden' });
+    document.dispatchEvent(new win.Event('visibilitychange'));
+  });
+  const tick = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+  try {
+    await show(true);
+    await tick(50_000);
+    assert.equal(check.mock.callCount(), 0);
+    await tick(20_000);
+    assert.equal(check.mock.callCount(), 1);
+    await visible(false);
+    await tick(150_000);
+    assert.equal(check.mock.callCount(), 1);
+    status = 0;
+    await visible(true);
+    assert.equal(check.mock.callCount(), 2);
+    await visible(false);
+    await visible(true);
+    assert.equal(check.mock.callCount(), 2);
+    assert.equal(refreshUser.mock.callCount(), 0);
+    assert.match(document.body.textContent!, /payment is overdue/);
+    status = 200;
+    await tick(70_000);
+    assert.equal(refreshUser.mock.callCount(), 1);
+    await show(false);
+    await show(false);
+    assert.match(document.querySelector('[role=status]')!.textContent!, /This workspace is open again\. Send or copy what you have typed, then reload the page\./);
+    assert.equal(reload.mock.callCount(), 0);
+    const button = document.querySelector('button')!;
+    assert.equal(button.textContent, 'Reload');
+    button.click();
+    assert.equal(reload.mock.callCount(), 1);
+    await show(true);
+    assert.match(document.body.textContent!, /payment is overdue/);
+    assert.equal(document.querySelector('button'), null);
+    for (const [user, org] of [['b', 'one'], ['a', 'two'], ['', '']] as const) {
+      await show(true);
+      await show(false, user, org);
+      assert.equal(document.body.textContent, '');
+      await show(false);
+      assert.equal(document.body.textContent, '');
+    }
+  } finally {
+    await act(async () => root.unmount());
+    win.close();
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test('absent means not paused; an unknown reason still shows the neutral notice', () => {

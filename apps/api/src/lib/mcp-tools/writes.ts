@@ -739,7 +739,9 @@ export async function executeTaskUpdate(
       const fields = editedSince(opts?.basis, current, patch, opts?.review);
       if (fields.length === 0) return null;
       if (!opts?.review) return errorResult('This task was edited. Review it before approving.');
-      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch, opts.review);
+      // Without access to the task the reviewer reads that it was edited, not what it holds now.
+      const opens = await taskVisibleToUser(current.id, opts.review.reviewerId, ctx.org_id);
+      const refusal = await taskEditedRefusal(ctx.org_id, opens ? fields : [], current, patch, opts.review);
       return { ...errorResult(refusal.message), structuredContent: refusal };
     };
     const editedAlready = await refuseIfEdited(existingTask);

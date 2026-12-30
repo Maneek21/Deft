@@ -161,6 +161,29 @@ test('quiet hours still hold an alert past the 10 seconds', async (t) => {
   } finally { await setBen({}); }
 });
 
+test('an alert can leave for an hour after it is due, including after quiet hours', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  for (const minutes of [0, 59, 61, null]) {
+    const { delivery } = await waitFor({ kind: 'task_assigned' });
+    await q(`UPDATE attention_deliveries SET created_at = now() - interval '8 hours',
+      next_attempt_at = now() - $2::int * interval '1 minute' WHERE id=$1`, [delivery.id, minutes]);
+    const inbox = () => q('SELECT * FROM attention_items WHERE id=$1', [delivery.attention_item_id]);
+    const before = await inbox();
+    const count = sends.length;
+    const result = await sendAttentionDelivery(delivery.id);
+    if (minutes === null || minutes > 60) {
+      assert.deepEqual(result, { skipped: true, reason: 'too_old' });
+      assert.equal(sends.length, count);
+      assert.equal((await q('SELECT status FROM attention_deliveries WHERE id=$1', [delivery.id])).rows[0].status, 'suppressed');
+      assert.deepEqual((await inbox()).rows, before.rows);
+    } else {
+      assert.deepEqual(result, { sent: 1, failed: 0 });
+      assert.equal(sends.length, count + 1);
+    }
+  }
+});
+
 test('a mention read before its alert leaves sends nothing', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { sendAttentionDelivery } = await import('../src/lib/web-push.js');

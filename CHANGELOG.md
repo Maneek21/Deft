@@ -10,6 +10,52 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.177] — 2026-12-30 (prerelease)
+
+A repair version: tables inside tables, words typed without a connection, and a clearer read-only start.
+**If your team approves requests of connected agents, or your Deft can be reached from the internet, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 174, 175 or 176 there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
+- **To go back to 176,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **After an approval, the answer shows the outcome and the fields that came out as they were asked for.** Agents get the full result as before.
+- **If a task was edited after a change to it was proposed, the question names the new values to people who can open the task.** Everybody else reads that it was edited. Approving again works as before.
+- After an agent changes a Knowledge page that it was given by its id, the line on the card no longer has an "Open knowledge" link. Open the page from Knowledge.
+- **App lists and their totals can be read while Deft is started read-only.** Changes stay refused.
+- **When Deft runs normally again, open pages say so:** "This workspace is open again. Send or copy what you have typed, then reload the page." They don't reload by themselves.
+- A push alert that has waited for more than an hour is not sent. The entry in the Inbox stays.
+- The question before you delete an app says that "Export this list" leaves out archived records, when the app has some.
+
+### Fixed
+
+- **With a table inside a cell, the bar under a table works in the table it stands at.** "Delete row", "Delete column" and "Delete table" change only that one.
+- **Words typed without a connection stay on the page while live editing is full.** The page asks you to keep the tab open and saves them once there is room. The same goes for cells in spreadsheets.
+- **The Knowledge check-up answers quickly** also when a workspace is new or its pages were just imported.
+- When an app is erased after its 30 days, the errors in agent plans that used it, and the titles and descriptions of plans made by such a plan, become neutral words too.
+- The line after a declined priority or label names its task, when everybody in the room can open it. The line after an approval goes by everybody who asked for something on the card.
+- The dialogs for a new Knowledge page and for an MCP connection start in their first field. No dialog takes the cursor away while you are already typing in it.
+- A list that could not be loaded shows no count.
+
+### For people who run or connect to Deft
+
+- **Requests have a size limit in more places:** invite routes 64 KB, the agent channel 1 MB, app lists and totals 1 MB, app developer routes the size of an app package. A larger request is refused.
+- **MCP checks the key of a request above 64 KB before it takes the rest.** The limit of 32 MB with a valid key stays. `POST /initialize` takes at most 64 KB.
+- A request whose body is empty or is not JSON gets a 400 with a short reason.
+- Finishing or renewing the connection of an app needs an active membership.
+- The addresses of app resources say so when App runs are switched off on the server.
+- The self-hosting guide says more about going back to 171: what to do first on 174 and 175, how to start read-only, and what people can still read then.
+
+### Known limits
+
+- **A table whose rows are not equally long:** if you choose cells across the gap and press Delete, the first row can lose its words. Use Undo straight away to get them back.
+- The other known limits of 176 and 175 below still apply, except the two that are repaired above: a table inside a cell, and the line after a declined priority or label.
+
 ## [0.3.0-preview.176] — 2026-12-30 (prerelease)
 
 Owners and admins can delete an app, and documents open and close more reliably.

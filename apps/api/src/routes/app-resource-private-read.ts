@@ -5,6 +5,7 @@ import { AppError } from '../lib/app-errors.js';
 import { AppResourcePrivateReadService, AppResourcePrivateReadError } from '../lib/app-resource-private-read.js';
 import { resourceSyncWebAuthority, ResourceSyncWebAuthenticationError } from '../lib/app-resource-sync-web-authority.js';
 import { getAppRunRuntime } from '../lib/app-run-runtime.js';
+import { AppRunError } from '../lib/app-run-errors.js';
 import { isAppResourceSyncChannelEnabled } from '../lib/env.js';
 import { privateSearchDatabase } from '../lib/app-resource-private-search-db.js';
 
@@ -39,6 +40,7 @@ async function reader(c: Context, search = false) {
 }
 
 function failure(c: Context, error: unknown) {
+  if (error instanceof AppRunError && error.code === 'APP_RUNS_DISABLED') return c.json({ error: error.message, code: error.code }, 503);
   if (error instanceof AppResourcePrivateReadError || error instanceof AppError || error instanceof ResourceSyncWebAuthenticationError) {
     return c.json({ error: error.message, code: error.code }, error.status);
   }

@@ -128,16 +128,53 @@ const ID_SHAPE = new RegExp(ID_PATTERN);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Whether a field came out as it was asked for. A date written as text is compared as a time. */
+const cameOutAsAsked = (key: string, asked: unknown, now: unknown) => asked !== undefined
+  && (asked === now || (key === 'due_date' && typeof asked === 'string' && (typeof now === 'string' || now instanceof Date)
+    && new Date(asked).getTime() === new Date(now).getTime()));
+
+/**
+ * The result of a change as a person reads it: its outcome, and the fields
+ * that came out as their stored request asked. The rest is read where the
+ * task or page is opened. A page's slug is made from its title. A task
+ * comment changes no field. Who was not notified of a mention
+ * (`saveAgentMentions`) is said to the agent.
+ */
+export function actionResultForPerson(action: unknown, params: unknown, result: unknown): unknown {
+  if (!isRecord(result)) return result;
+  const fields = action === 'task_update' || action === 'add_task_comment'
+    ? ['title', 'status', 'priority', 'assignee_id', 'due_date', 'allowed_next_statuses']
+    : action === 'wiki_update' ? ['title', 'slug', 'type', 'scope']
+    : action === 'task_create' ? ['project_name'] : [];
+  if (fields.length === 0 && !Object.hasOwn(result, 'skipped_mention_names')) return result;
+  const input = isRecord(params) ? params : {};
+  const requested = action === 'task_create' ? input
+    : { ...(action !== 'add_task_comment' && isRecord(input.patch) ? input.patch : {}), slug: input.slug };
+  const { skipped_mention_names: _notNotified, ...shown } = result;
+  for (const field of fields) {
+    const key = field === 'allowed_next_statuses' ? 'status' : field;
+    if (!cameOutAsAsked(key, requested[key], result[key])) delete shown[field];
+  }
+  return shown;
+}
+
 function withoutKey(value: unknown, key: string): unknown {
   if (!isRecord(value)) return value;
   const { [key]: _left, ...rest } = value;
   return rest;
 }
 
-function withoutAskedPlaces<T extends object>(row: T): T {
+/**
+ * What `before_state` holds for the server alone: every place an agent was
+ * asked in, and what a proposal is compared with when it is approved
+ * (task-proposal-basis.ts, wiki-proposal-target.ts).
+ */
+const SERVER_STATE_KEYS = ['asked_in', 'task_basis', 'wiki_proposal_target'];
+
+function withoutServerState<T extends object>(row: T): T {
   const state = (row as { before_state?: unknown }).before_state;
-  if (!isRecord(state) || !Object.hasOwn(state, 'asked_in')) return row;
-  const { asked_in: _places, ...shown } = state;
+  if (!isRecord(state) || !SERVER_STATE_KEYS.some((key) => Object.hasOwn(state, key))) return row;
+  const shown = Object.fromEntries(Object.entries(state).filter(([key]) => !SERVER_STATE_KEYS.includes(key)));
   return { ...row, before_state: Object.keys(shown).length > 0 ? shown : null };
 }
 
@@ -169,15 +206,20 @@ export function documentTextHiddenFrom(row: { action: string; user_id?: string |
  * it is a document then, named by its id, whose title each viewer reads
  * through their own access to it.
  *
- * Every place an agent was asked in is for the server alone: the stored list
- * (mcp-tools/request-space.ts `askedInValues`) is left out for everybody.
+ * What `before_state` holds for the server alone (SERVER_STATE_KEYS; the places
+ * an agent was asked in: mcp-tools/request-space.ts `askedInValues`) is left
+ * out for everybody.
  *
  * `readBy` 'agent': the proposal of a reminder for an app comes without its
  * sentence, which tells people of one name apart by email address. Agents get
  * none (reminderNames in app-date-reminders.ts); the ids and keys stay.
  */
 export function documentTextParamsForViewer<T extends { action: string; params?: unknown; user_id?: string | null }>(stored: T, viewerId: string, readBy: 'person' | 'agent' = 'person'): T {
-  const row = withoutAskedPlaces(stored);
+  let row = withoutServerState(stored);
+  if (readBy === 'person' && 'result' in stored) {
+    const result = actionResultForPerson(stored.action, stored.params, stored.result);
+    if (result !== stored.result) row = { ...row, result };
+  }
   if (readBy === 'agent' && row.action === APP_REMINDER_ACTION && isRecord(row.params)) {
     const { summary: _sentence, ...params } = row.params;
     return { ...row, params };
@@ -359,7 +401,9 @@ export function draftOutcomeReferences(action: string, value: unknown): unknown 
  * The signature still covers what was stored (`verified` is computed from
  * the stored row before this projection); signing never authorizes showing.
  */
-export function receiptForViewer<T extends { action_name?: unknown; action_params_json?: unknown; result_json?: unknown }>(receipt: T): T {
+export function receiptForViewer<T extends { action_name?: unknown; action_params_json?: unknown; result_json?: unknown }>(stored: T): T {
+  const shown = actionResultForPerson(stored.action_name, stored.action_params_json, stored.result_json);
+  const receipt = shown === stored.result_json ? stored : { ...stored, result_json: shown };
   // M7 consult O-F4: an edit's receipt shows its summary's size, whenever it was signed.
   if (receipt.action_name === EDIT_DOCUMENT_ACTION) return { ...receipt, action_params_json: editParamsWithSummarySize(receipt.action_params_json) };
   // A note_to_wiki receipt signed while its params still held the title kept
