@@ -1,3 +1,5 @@
+import { calmPausedBody } from './paused-notice';
+
 /**
  * Files on their way to a task. Each belongs to the task it was chosen on: its
  * progress, its failure with Retry, the question about a large file and an
@@ -118,7 +120,8 @@ export const sendTaskUpload: SendUpload = (taskId, file, on) => {
       return;
     }
     // The server's reason when it gives one (a full workspace storage, a file too large), else the status.
-    const reason = (body as { error?: unknown } | null)?.error;
+    const calmed = calmPausedBody(request.status, body, 'POST');
+    const reason = (calmed as { error?: unknown } | null)?.error;
     on.failed(typeof reason === 'string' && reason.trim() ? reason : `Upload failed (${request.status})`);
   });
   request.addEventListener('error', () => on.failed('Network error'));

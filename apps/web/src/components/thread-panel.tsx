@@ -849,8 +849,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   useEffect(() => { setReactionError(null); }, [messageId]);
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
-    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    setReactionError(done ? null : "Couldn't add your reaction. Try again.");
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    setReactionError(done ? null : paused && said ? said : "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -858,8 +858,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      setReactionError(done ? null : "Couldn't remove your reaction. Try again.");
+      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      setReactionError(done ? null : paused && said ? said : "Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }

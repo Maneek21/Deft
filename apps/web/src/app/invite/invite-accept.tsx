@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { PAUSED_INVITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
 import { beginSignIn } from '@/lib/browser-push';
 import { endAppSession } from '@/lib/deft-app-bridge';
 import { keepReturnAddress } from '@/lib/return-address';
@@ -34,6 +35,7 @@ type PreviewState =
   | { status: 'loading' }
   | { status: 'expired' }
   | { status: 'rate_limited' }
+  | { status: 'paused' }
   | { status: 'unreachable' }
   | { status: 'invalid' }
   | { status: 'ok'; preview: Preview };
@@ -103,6 +105,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         if (!r.ok) {
           if (r.status === 429 || data?.code === 'RATE_LIMITED') setPreviewState({ status: 'rate_limited' });
           else if (data?.code === 'INVITE_EXPIRED') setPreviewState({ status: 'expired' });
+          else if (pausedRefusalMessage(data, r.status)) setPreviewState({ status: 'paused' });
           else setPreviewState({ status: r.status >= 500 ? 'unreachable' : 'invalid' });
           return;
         }
@@ -142,6 +145,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
     if (data?.code === 'INVITE_ALREADY_ACCEPTED' || data?.code === 'CREDENTIALS_CHANGED') return joinedAlready();
     if (!res?.ok || !data) {
       setError(res?.status === 429 || data?.code === 'RATE_LIMITED' ? 'Too many attempts. Try again in a minute.'
+        : res && pausedRefusalMessage(data, res.status) ? PAUSED_INVITE_MESSAGE
         : !res || res.status >= 500 || !data ? UNREACHABLE
           : data.error === 'expired' ? 'This invite link has expired. Ask your admin for a new one.' : 'This invite link is invalid or was revoked.');
       setSubmitting(false);
@@ -184,11 +188,15 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
           </p>
         )}
 
-        {(previewState.status === 'rate_limited' || previewState.status === 'unreachable') && (
+        {(previewState.status === 'rate_limited' || previewState.status === 'paused' || previewState.status === 'unreachable') && (
           <div className="flex flex-col gap-3">
-            <h1 className="deft-page-title text-[var(--on-surface)]">{previewState.status === 'unreachable' ? 'Your invite could not be checked' : 'Too many attempts'}</h1>
+            <h1 className="deft-page-title text-[var(--on-surface)]">
+              {previewState.status === 'paused' ? 'Deft is read-only for now'
+                : previewState.status === 'unreachable' ? 'Your invite could not be checked' : 'Too many attempts'}
+            </h1>
             <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
-              {previewState.status === 'unreachable' ? UNREACHABLE : 'Try again in a minute.'}
+              {previewState.status === 'paused' ? PAUSED_INVITE_MESSAGE
+                : previewState.status === 'unreachable' ? UNREACHABLE : 'Try again in a minute.'}
             </p>
             <button type="button" onClick={() => setPreviewAttempt(attempt => attempt + 1)}
               className="deft-btn deft-btn-primary mt-2 w-full">

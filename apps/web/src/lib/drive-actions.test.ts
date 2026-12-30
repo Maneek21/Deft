@@ -27,6 +27,12 @@ test('a refused role change or removal reports the server message instead of suc
   assert.deepEqual(refused.calls, ['PATCH /api/drives/d1/members/m1', 'DELETE /api/drives/d1/members/m1']);
 });
 
+test('My drive refused because of a pause is told from every other refusal', async () => {
+  const outcome = (status: number, body: unknown) => ensureMyDrive([], client(async () => reply(status, body)));
+  assert.deepEqual(await outcome(503, { error: 'Paused.', code: 'PAUSED' }), { ok: false, status: 503, message: 'Paused.', paused: true });
+  assert.deepEqual(await outcome(503, { error: 'Busy.', code: 'BUSY' }), { ok: false, status: 503, message: 'Busy.' });
+});
+
 test('a write with no readable error body falls back to a plain message, and a transport failure says so', async () => {
   const noBody = await driveWrite(async () => new Response('oops', { status: 500 }), 'Could not do that');
   assert.deepEqual(noBody, { ok: false, status: 500, message: 'Could not do that' });

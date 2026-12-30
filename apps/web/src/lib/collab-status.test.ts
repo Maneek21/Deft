@@ -198,20 +198,45 @@ test('collabStatusFromClose maps 4401 to connecting after a refresh and 4503 pau
     }
   }
 
-  // 4503 paused: read-only, and no reconnect until the page is reloaded.
+  // 4503 paused: read-only, reports the pause, does not poll, and reconnects once on retry().
   {
     const server = fakeServer();
-    const s = session(server, { current: 'token' }, { readOnlyRetryMs: 20 });
+    const target = new EventTarget();
+    const events: string[] = [];
+    const { PAUSED_REFUSED_EVENT } = await import('./paused-notice');
+    target.addEventListener(PAUSED_REFUSED_EVENT, (event) => events.push(event.type));
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = target;
+    const statuses: CollabStatus[] = [];
+    const created = createDocumentProvider({
+      documentId: 'doc-1',
+      onStatus: (status) => statuses.push(status),
+      seams: {
+        url: 'ws://collab.test/collab',
+        WebSocketPolyfill: server.Socket,
+        getAccessToken: () => 'token',
+        refreshAccessToken: async () => 'token',
+        reconnectDelayMs: 5,
+        readOnlyRetryMs: 20,
+      },
+    });
     try {
       const socket = await server.socket(0);
       socket.open();
       await socket.token();
       socket.serverClose(4503, 'paused');
-      assert.deepEqual(s.statuses, ['read_only']);
+      assert.deepEqual(statuses, ['read_only']);
+      assert.deepEqual(events, [PAUSED_REFUSED_EVENT]);
       await delay(80);
       assert.equal(server.sockets.length, 1, 'a paused workspace is not asked again');
+      created.retry();
+      const reopened = await server.socket(1);
+      reopened.open();
+      await reopened.token();
+      assert.equal(server.sockets.length, 2, 'retry opens one fresh socket after reopen');
     } finally {
-      s.destroy();
+      created.destroy();
+      (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
 });

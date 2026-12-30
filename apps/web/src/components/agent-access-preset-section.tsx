@@ -356,7 +356,8 @@ export type AccessPresetSectionProps = {
   selectedUserIds: ReadonlySet<string>;
   teams: readonly TeamChoice[];
   members: readonly MemberChoice[];
-  audienceLoadError?: string | null;
+  teamsLoadError?: string | null;
+  membersLoadError?: string | null;
   preview: AccessPresetTransitionPreview | null;
   previewing?: boolean;
   saving?: boolean;
@@ -388,7 +389,8 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
     selectedUserIds,
     teams,
     members,
-    audienceLoadError,
+    teamsLoadError,
+    membersLoadError,
     preview,
     previewing = false,
     saving = false,
@@ -519,19 +521,15 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
               data-team-audience-picker={preset === 'team' ? 'true' : undefined}
               data-private-audience-picker={preset === 'private' ? 'true' : undefined}
             >
-              {audienceLoadError && (
-                <div className="mb-3 flex items-start gap-2 rounded-lg p-2.5 text-xs" style={ERROR_BOX}>
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" style={{ color: 'var(--callout-error)' }} aria-hidden />
-                  <span>{audienceLoadError}</span>
-                </div>
-              )}
               <div className={preset === 'team' ? 'grid grid-cols-1 gap-3 md:grid-cols-2' : 'space-y-2'}>
                 {preset === 'team' && (
                   <div className="min-w-0">
                     <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
                       Teams ({selectedTeamIds.size})
                     </div>
-                    {teams.length === 0 ? (
+                    {teamsLoadError ? (
+                      <p role="alert" className="text-xs" style={MUTED}>{teamsLoadError}</p>
+                    ) : teams.length === 0 ? (
                       <p className="text-xs" style={MUTED}>No active teams in this workspace.</p>
                     ) : (
                       <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">
@@ -566,7 +564,9 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                       The owner can always use it. Tick anyone else who should.
                     </p>
                   )}
-                  {humanMembers.length === 0 ? (
+                  {membersLoadError ? (
+                    <p role="alert" className="text-xs" style={MUTED}>{membersLoadError}</p>
+                  ) : humanMembers.length === 0 ? (
                     <p className="text-xs" style={MUTED}>No active workspace people available.</p>
                   ) : (
                     <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">

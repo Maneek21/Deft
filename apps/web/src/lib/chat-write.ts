@@ -1,3 +1,5 @@
+import { pausedRefusalMessage } from './paused-notice';
+
 /**
  * Whether a chat write (an edit, a delete, a reaction, a pin) was done, and
  * what the server said if it was not. A request that never reached the server
@@ -7,11 +9,13 @@
 export async function tryChatWrite(
   write: () => Promise<Response>,
   settled: readonly number[] = [],
-): Promise<{ done: boolean; said: string | null }> {
+): Promise<{ done: boolean; said: string | null; paused?: boolean }> {
   try {
     const response = await write();
     if (response.ok || settled.includes(response.status)) return { done: true, said: null };
-    const body = await response.json().catch(() => null) as { error?: unknown } | null;
+    const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+    const paused = pausedRefusalMessage(body, response.status);
+    if (paused) return { done: false, said: paused, paused: true };
     return { done: false, said: typeof body?.error === 'string' && body.error.trim() ? body.error : null };
   } catch {
     return { done: false, said: null };

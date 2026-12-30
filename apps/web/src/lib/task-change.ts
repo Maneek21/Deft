@@ -1,3 +1,4 @@
+import { pausedRefusalMessage } from './paused-notice';
 import { statusLabel } from './task-status-labels';
 
 export type TaskChangeAnswer =
@@ -26,9 +27,14 @@ export function taskRefusalText(status: number, body: unknown): string {
   }
   if (code === 'TASK_STALE') return 'Someone else changed this task meanwhile.';
   if (status === 404 && (code === 'NOT_FOUND' || code === 'TASK_NOT_FOUND')) return 'It may have been deleted, or you may no longer have access to it.';
+  const paused = pausedRefusalMessage(body, status);
+  if (paused) return paused;
   if (status >= 500 || typeof error !== 'string' || !error || error === 'Invalid input') return TRY_AGAIN;
   return /[.!?]$/.test(error) ? error : `${error}.`;
 }
+
+/** Whether a change that was not confirmed can be saved all the same: no answer came, or the server broke off. A pause refuses before anything is done. */
+export const mayBeSaved = ({ status, code }: { status: number; code?: unknown }) => status === 0 || (status >= 500 && code !== 'PAUSED');
 
 /** What is said when somebody else changed the same field: what it holds now, and that `wanted` was not saved. Null is no value. */
 export const changedMeanwhileText = (name: string, now: string | null, wanted: string | null) =>

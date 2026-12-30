@@ -5,6 +5,13 @@ import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskComm
 test('rejected workflow transition never returns an optimistic completed status', async () => {
   await assert.rejects(saveSubtaskStatus(async () => new Response(JSON.stringify({code:'INVALID_TRANSITION',allowed_next_statuses:['in_progress']}),{status:400})), /not saved/);
 });
+test('a subtask status that a pause refused is surely not saved; without an answer it may be', async () => {
+  const unsure = (request: () => Promise<Response>) => saveSubtaskStatus(request).then(() => null, (error) => error.unsure);
+  assert.equal(await unsure(async () => Response.json({ code: 'PAUSED' }, { status: 503 })), false);
+  assert.equal(await unsure(async () => Response.json({ code: 'INVALID_TRANSITION' }, { status: 400 })), false);
+  assert.equal(await unsure(async () => Response.json({}, { status: 502 })), true);
+  assert.equal(await unsure(async () => { throw new TypeError('Failed to fetch'); }), true);
+});
 test('successful transition uses canonical persisted status', async () => {
   assert.equal(await saveSubtaskStatus(async () => Response.json({status:'in_progress'})), 'in_progress');
 });

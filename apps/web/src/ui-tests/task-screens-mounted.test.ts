@@ -4871,6 +4871,57 @@ test('a comment counts as not sent while it is on its way, and after it failed a
   await untilUnsaved(page, []);
 });
 
+test('a comment on its way shows the box busy after switching tasks and clears it through a reload once answered', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4 });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  const words = panel.getByRole('textbox', { name: 'Add a comment' });
+  await words.click();
+  await page.keyboard.type('Check the fold on sheet 4');
+  await hold(page, 'POST /api/tasks/t4/comments');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await panel.getByRole('button', { name: 'Sending...' }).waitFor();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'POST' && c.path === '/api/tasks/t4/comments'));
+
+  // Switch to another task and come back before the server answers.
+  await openT3(page);
+  await words.waitFor();
+  assert.equal((await words.textContent())!.trim(), '');
+  await goTo(page, AT_T4);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await words.waitFor();
+  assert.equal((await words.textContent())!.trim(), 'Check the fold on sheet 4');
+  assert.equal(await words.getAttribute('contenteditable'), 'false');
+  const busy = panel.getByRole('button', { name: 'Sending...' });
+  await busy.waitFor();
+  assert.equal(await busy.isDisabled(), true);
+  assert.equal(await busy.getAttribute('aria-busy'), 'true');
+
+  // Once the answer arrives, the box empties, unlocks, and comments are read again.
+  const readsBefore = await sent(page, 'GET', '/api/tasks/t4/comments');
+  await letGo(page);
+  await panel.getByRole('button', { name: 'Comment', exact: true }).waitFor();
+  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === '/api/tasks/t4/comments').length > n, readsBefore);
+  assert.equal((await words.textContent())!.trim(), '');
+  assert.equal(await words.getAttribute('contenteditable'), 'true');
+
+  // Reload the page in the same tab so sessionStorage stays: the box stays empty.
+  const data = await page.evaluate(() => (window as any).__deftTestData);
+  await page.goto(`${ORIGIN}${AT_T4}`);
+  await page.evaluate((saved: any) => {
+    (window as any).__deftTestData = saved;
+    (window as any).__deftOffline = saved.offline;
+    (window as any).__deftTestUser = saved.user;
+  }, data);
+  await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
+  await page.addScriptTag({ content: js });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await words.waitFor();
+  assert.equal((await words.textContent())!.trim(), '');
+  assert.deepEqual(errors, []);
+});
+
 test('a choice that was not saved counts as long as its message is there', async (t) => {
   for (const how of ['Try again', 'Dismiss message']) {
     const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
