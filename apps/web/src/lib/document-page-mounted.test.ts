@@ -3466,8 +3466,8 @@ test('the bar of a table inside a table stands at the one its buttons work in, a
       // All of the next cell is chosen: from its words to the end of the table in it.
       await tab.keyboard.press('Tab');
       await tab.waitForFunction(() => {
-        const [at, box] = [document.querySelector('.ProseMirror td table')!, document.querySelector('[role="toolbar"][aria-label="Table"]')!].map((el) => el.getBoundingClientRect());
-        return Math.abs(box!.top - at!.bottom - 6) < 2 && Math.abs(box!.left - at!.left) < 2;
+        const [at, box] = ['.ProseMirror td table', '[role="toolbar"][aria-label="Table"]'].map((name) => document.querySelector(name)?.getBoundingClientRect());
+        return !!at && !!box && Math.abs(box.top - at.bottom - 6) < 2 && Math.abs(box.left - at.left) < 2;
       }, undefined, { timeout: 3_000 });
       await bar.getByRole('button', { name, exact: true }).click();
       await eventually(() => left() === 'Before,A1,B1,A2,B2,After', name, 3_000).catch(() => assert.equal(left(), 'Before,A1,B1,A2,B2,After', name));
