@@ -23,6 +23,9 @@
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { Fragment, Node as PmNode } from '@tiptap/pm/model';
+import { fixTables, TableMap } from '@tiptap/pm/tables';
+import { Mapping } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
@@ -130,6 +133,48 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
   },
 });
 
+/** Each row with too few cells, in nested tables too: its last position, how many it lacks, and its table. */
+function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number, table: PmNode, start: number) => void) {
+  doc.descendants((table, start) => {
+    if (table.type.name !== 'table') return;
+    const map = TableMap.get(table);
+    for (const gap of map.problems ?? []) if (gap.type === 'missing') {
+      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n, table, start);
+    }
+  });
+}
+
+/**
+ * The table library completes a short row on its left at times, so words move to another column. Where it is about to
+ * complete a table, rows that were short before the change get their cells at the end first. The rest is left to it.
+ */
+function completeShortRows(transactions: readonly Transaction[], before: EditorState, state: EditorState): Transaction | null {
+  // A later pass starts after the change, when a row that was full before it can look short.
+  if (transactions[0]?.getMeta('appendedTransaction')) return null;
+  const library = fixTables(state, before);
+  if (!library) return null;
+  const mapping = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
+  const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
+  shortRows(before.doc, (row, end, count) => {
+    const mapped = mapping.mapResult(end, -1);
+    // Where the row ended can lie in another row once its own end is deleted.
+    if (!mapped.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
+    // Deleting a row can move another row by copying its content.
+    if (mapped.deleted) gaps.set(row.content, { row, count });
+  });
+  if (!gaps.size) return null;
+  const tr = state.tr;
+  shortRows(state.doc, (row, end, count, table, start) => {
+    const missing = gaps.get(end) ?? gaps.get(row.content);
+    if (!missing || library.doc.nodeAt(library.mapping.map(start)) === table) return;
+    const cell = (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
+    // A span above can change without the row itself losing any cells.
+    const add = row === missing.row ? count : Math.min(missing.count, count);
+    if (cell) tr.insert(tr.mapping.map(end), Array(add).fill(cell));
+  });
+  return tr.docChanged ? tr : null;
+}
+
 /**
  * Opening a document changes nothing in it. Some extensions complete a document after any transaction: an empty line
  * after a last block that is no paragraph (TrailingNode), a table's missing cells (Table). After the first load, another
@@ -139,7 +184,9 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
 function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
   return (extension as Extension).extend({
     addProseMirrorPlugins() {
-      return (this.parent?.() ?? []).map((plugin) => {
+      const plugins = this.parent?.() ?? [];
+      if (extension.name === 'table') plugins.unshift(new Plugin({ appendTransaction: completeShortRows }));
+      return plugins.map((plugin) => {
         const append = plugin.spec.appendTransaction;
         if (!append) return plugin;
         return new Plugin({

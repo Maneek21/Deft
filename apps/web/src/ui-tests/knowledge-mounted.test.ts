@@ -1201,6 +1201,126 @@ test('a tab is a step in the history; a tab pressed with a page open closes it, 
   assert.deepEqual(errors, []);
 });
 
+test('a page id shows loading, keeps the rest of the address and takes one step in history', async (t) => {
+  const lookup = gate();
+  const { page, calls, errors } = await open(t, '/knowledge?view=pages', {
+    answers: (_, url) => url.pathname === '/api/wiki/by-id/w1' ? { wait: lookup.wait, body: { slug: 'page-1' } } : undefined,
+  });
+  const search = page.getByRole('textbox', { name: 'Search Knowledge' });
+  await search.waitFor();
+  const before = await place(page);
+  await page.evaluate(() => (window as any).__deftRouter.push('/knowledge?view=pages&id=w1&type=entity'));
+  try {
+    await page.getByRole('status', { name: 'Loading page' }).waitFor();
+    assert.equal(await search.count(), 0);
+  } finally {
+    lookup.open();
+  }
+  await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  assert.equal(await at(page), '/knowledge?view=pages&type=entity&slug=page-1');
+  assert.equal((await place(page))[1], before[1] + 1);
+  await page.goBack();
+  await search.waitFor();
+  assert.equal(await at(page), '/knowledge?view=pages');
+  assert.equal(calls.filter((c) => c === 'GET /api/wiki/by-id/w1').length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('an unavailable page id shows the missing page and Back clears the id', async (t) => {
+  const { page, calls, errors } = await open(t, '/knowledge?id=gone', {
+    answers: (_, url) => url.pathname === '/api/wiki/by-id/gone' ? { status: 404 } : undefined,
+  });
+  await page.getByRole('heading', { name: 'Page unavailable' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Try again' }).count(), 0);
+  assert.ok(!calls.includes('GET /api/wiki/graph'));
+  await page.getByRole('status').getByRole('button', { name: 'Back to Knowledge' }).click();
+  await reached(page, (url) => url === '/knowledge');
+  await page.locator('[data-graph-drawing]').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Back from an unavailable page id goes to the list it was opened from', async (t) => {
+  for (const status of [404, 403]) {
+    const { page, errors } = await open(t, '/knowledge?view=pages', {
+      answers: (_, url) => url.pathname === '/api/wiki/by-id/gone' ? { status } : undefined,
+    });
+    const search = page.getByRole('textbox', { name: 'Search Knowledge' });
+    await search.waitFor();
+    const before = await place(page);
+    await page.evaluate(() => (window as any).__deftRouter.push('/knowledge?view=pages&id=gone'));
+    await page.getByRole('heading', { name: 'Page unavailable' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Try again' }).count(), 0);
+    await page.getByRole('status').getByRole('button', { name: 'Back to Knowledge' }).click();
+    await search.waitFor();
+    assert.deepEqual((await place(page)).slice(0, 2), before.slice(0, 2));
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('Back before the address has the slug of a page id shows the list, not the page', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages', {
+    answers: (_, url) => url.pathname === '/api/wiki/by-id/w1' ? { body: { slug: 'page-1' } } : undefined,
+  });
+  const search = page.getByRole('textbox', { name: 'Search Knowledge' });
+  await search.waitFor();
+  // The address is written late, as after a long transition.
+  await page.evaluate(() => {
+    const router = (window as any).__deftRouter;
+    router.replace = (to: string) => { (window as any).__asked = to; };
+    router.push('/knowledge?view=pages&id=w1');
+  });
+  await page.waitForFunction(() => (window as any).__asked === '/knowledge?view=pages&slug=page-1');
+  await page.goBack();
+  await search.waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Beacon architecture' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a failed page id lookup can be tried again and opens beside the map when requested', async (t) => {
+  let attempts = 0;
+  const { page, errors } = await open(t, '/knowledge?view=graph&id=w1', {
+    answers: (_, url) => {
+      if (url.pathname === '/api/wiki/by-id/w1') return ++attempts === 1 ? { status: 500 } : { body: { slug: 'page-1' } };
+    },
+  });
+  await page.getByRole('heading', { name: "Couldn't load this page" }).waitFor();
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { name: 'Beacon architecture' }).waitFor();
+  assert.equal(await at(page), '/knowledge?view=graph&slug=page-1');
+  assert.equal(attempts, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('a slug takes precedence over a page id, including when the page closes', async (t) => {
+  const { page, calls, errors } = await open(t, '/knowledge?slug=page-1&id=w2');
+  await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await reached(page, (url) => url === '/knowledge');
+  assert.ok(!calls.some((c) => c.includes('/by-id/')));
+  assert.deepEqual(errors, []);
+});
+
+test('a link by page id waits for a draft to be discarded', async (t) => {
+  const { page, calls, errors } = await open(t, '/knowledge?slug=page-1', {
+    answers: (method, url) => url.pathname === '/api/wiki/by-id/w2' ? { body: { slug: 'page-2' } } : two(method, url),
+  });
+  await linkBeside(page, '/knowledge?id=w2');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const text = page.getByRole('textbox', { name: 'Content' });
+  await text.fill('Two queues now.');
+  const link = page.getByRole('link', { name: 'general' });
+  const asked = page.getByRole('dialog', DISCARD);
+  await link.click();
+  await asked.getByRole('button', { name: 'Keep writing' }).click();
+  assert.equal(await text.inputValue(), 'Two queues now.');
+  assert.ok(!calls.includes('GET /api/wiki/by-id/w2'));
+  await link.click();
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await page.getByRole('heading', { level: 1, name: 'Launch plan' }).waitFor();
+  assert.equal(await at(page), '/knowledge?slug=page-2');
+  assert.deepEqual(errors, []);
+});
+
 test('links: ?view=graph&slug= opens the page beside the map, ?slug= the whole page, ?type= the list', async (t) => {
   const beside = await open(t, '/knowledge?view=graph&slug=page-1', { width: 1440, height: 900 });
   await beside.page.locator('aside[data-map-panel]').getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
@@ -1727,14 +1847,14 @@ const DISCARD = { name: 'Discard what you wrote?' };
 /** Where the tab stands: its address and its place in the history. */
 const place = (page: any) => page.evaluate(() => [window.location.href, (window as any).navigation.currentEntry.index, (window as any).navigation.entries().length]);
 /** A link beside the page, as the side bar has them: it goes through the app's router. */
-const linkBeside = (page: any) => page.evaluate(() => {
+const linkBeside = (page: any, href = '/chat?space=s1') => page.evaluate((to: string) => {
   const link = document.createElement('a');
-  link.href = '/chat?space=s1';
+  link.href = to;
   link.textContent = 'general';
   link.style.cssText = 'position:fixed;left:0;bottom:0;z-index:60';
-  link.onclick = (event) => { event.preventDefault(); (window as any).__deftRouter.push('/chat?space=s1'); };
+  link.onclick = (event) => { event.preventDefault(); (window as any).__deftRouter.push(to); };
   document.body.append(link);
-});
+}, href);
 const WAYS: Array<[string, (page: any) => Promise<unknown>, (search: string) => boolean]> = [
   ['another page on the map', (page) => page.getByRole('button', { name: 'Launch plan (Concept, 100% confidence)' }).click(), (at) => at.includes('slug=page-2')],
   ['a tab', (page) => page.getByRole('tab', { name: 'Pages' }).click(), (at) => at.includes('view=pages')],

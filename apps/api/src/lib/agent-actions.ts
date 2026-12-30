@@ -59,6 +59,7 @@ import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } fro
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
+import { refusedMoveCopy } from './agent-approval-copy.js';
 import {
   agentToolPolicyError,
   consumeAgentDailyActionBudget,
@@ -2352,7 +2353,8 @@ export async function executeAction(
             && params.new_status === 'todo'
           );
           if (statusShortcut ? !shortcutAllowed : !isValidTransition(locked.status, params.new_status, resolvedConfig)) {
-            invalidTransitionError.value = `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
+            invalidTransitionError.value = options?.approvedByUserId !== undefined ? refusedMoveCopy(params.new_status)
+              : `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
             return;
           }
           const [updated] = await tx

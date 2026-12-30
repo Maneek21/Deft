@@ -70,6 +70,7 @@ import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
+import { refusedMoveCopy } from '../agent-approval-copy.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { threadRootId } from '../thread-root.js';
@@ -747,28 +748,28 @@ export async function executeTaskUpdate(
     const editedAlready = await refuseIfEdited(existingTask);
     if (editedAlready) return editedAlready;
 
+    const refuseMove = (refused: { current_status: string; requested_status: string; allowed_next_statuses: string[] }) => errorResult(opts?.review
+      ? refusedMoveCopy(refused.requested_status)
+      : JSON.stringify({ error: 'task_update: invalid status transition', code: 'INVALID_TRANSITION', ...refused }));
+
     if (patch.status !== undefined && !isTaskStatus(patch.status)) {
       const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-      return errorResult(JSON.stringify({
-        error: 'task_update: invalid status transition',
-        code: 'INVALID_TRANSITION',
+      return refuseMove({
         current_status: existingTask.status,
         requested_status: patch.status,
         allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
-      }));
+      });
     }
     let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (patch.status && isTaskStatus(patch.status)) {
       if (patch.status !== existingTask.status) {
         resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
         if (!isValidTransition(existingTask.status, patch.status, resolvedStatusConfig)) {
-          return errorResult(JSON.stringify({
-            error: 'task_update: invalid status transition',
-            code: 'INVALID_TRANSITION',
+          return refuseMove({
             current_status: existingTask.status,
             requested_status: patch.status,
             allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
-          }));
+          });
         }
         update.status = patch.status;
         activityEntries.push({
@@ -960,13 +961,7 @@ export async function executeTaskUpdate(
       });
       const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
       if (refused) return refused;
-      if (invalidStatusTransition.value) {
-        return errorResult(JSON.stringify({
-          error: 'task_update: invalid status transition',
-          code: 'INVALID_TRANSITION',
-          ...invalidStatusTransition.value,
-        }));
-      }
+      if (invalidStatusTransition.value) return refuseMove(invalidStatusTransition.value);
       row = txResult.row;
       updatedRow = txResult.updated;
       if (nextTask?.nextTaskId && row) {
