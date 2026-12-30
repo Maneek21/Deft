@@ -3022,9 +3022,16 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       }).returning();
 
       // Someone else's personal agent is left out as assignee, so name it as a viewer on a restricted copy.
-      if (restriction && original.assignee_id && !copy!.assignee_id) {
+      // Asked of the original as it is now: not one that has left the workspace, or no longer has the task.
+      const [leftOut] = restriction && original.assignee_id && !copy!.assignee_id
+        ? await tx.select({ user_id: orgMembers.user_id }).from(orgMembers)
+          .innerJoin(tasks, and(eq(tasks.id, original.id), eq(tasks.assignee_id, orgMembers.user_id)))
+          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, original.assignee_id), eq(orgMembers.is_active, true)))
+          .limit(1)
+        : [];
+      if (leftOut) {
         [copy] = await tx.update(tasks)
-          .set({ metadata: taskRestrictionMetadata(restriction, [original.assignee_id]) })
+          .set({ metadata: taskRestrictionMetadata(restriction, [leftOut.user_id]) })
           .where(and(eq(tasks.id, copy!.id), eq(tasks.org_id, user.org_id)))
           .returning();
       }

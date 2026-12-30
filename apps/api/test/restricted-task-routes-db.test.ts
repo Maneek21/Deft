@@ -562,6 +562,62 @@ test('a duplicate of a restricted task keeps a personal agent left out as assign
   });
 });
 
+async function restrictedTaskOf(assigneeId: string, number: number): Promise<string> {
+  const id = randomUUID();
+  await c.query(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, metadata, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'todo')`,
+    [id, org, project, number, `rt9 ${run} (agent ${number})`, owner, assigneeId, JSON.stringify({ visibility: 'restricted', visible_user_ids: [named] })],
+  );
+  return id;
+}
+
+test('a duplicate of a restricted task does not name an agent whose task was given to someone else meanwhile', async () => {
+  await withPersonalAgent(named, async (agent, createdTaskIds) => {
+    const movedTask = await restrictedTaskOf(agent.userId, 1107);
+    createdTaskIds.push(movedTask);
+    // Given to someone else while the copy waits for its number.
+    const holder = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      const { rows: [{ pid }] } = await holder.query(`SELECT pg_backend_pid() AS pid FROM projects WHERE id = $1 FOR UPDATE`, [project]);
+      const copying = call(owner, `/api/tasks/${movedTask}/duplicate`, { method: 'POST' });
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const { rows } = await c.query(`SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, [pid]);
+        waiting = rows.length > 0;
+      }
+      await c.query(`UPDATE tasks SET assignee_id = $2 WHERE id = $1`, [movedTask, named]);
+      await holder.query('COMMIT');
+      const moved = await copying;
+      assert.equal(moved.status, 201);
+      createdTaskIds.push(moved.body.id);
+      assert.equal(waiting, true, 'the copy waited for its number');
+      assert.equal(moved.body.assignee_id, null);
+      assert.deepEqual(sorted(moved.body.metadata?.visible_user_ids), sorted([named, owner]));
+    } finally {
+      await holder.end();
+    }
+  });
+});
+
+test('a duplicate of a restricted task does not name an agent that was removed from the workspace', async () => {
+  await withPersonalAgent(named, async (agent, createdTaskIds) => {
+    const removedTask = await restrictedTaskOf(agent.userId, 1108);
+    createdTaskIds.push(removedTask);
+    // It is still written on the original.
+    await c.query(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [org, agent.userId]);
+    const removed = await call(owner, `/api/tasks/${removedTask}/duplicate`, { method: 'POST' });
+    assert.equal(removed.status, 201);
+    createdTaskIds.push(removed.body.id);
+    assert.equal(removed.body.assignee_id, null);
+    assert.equal(removed.body.metadata?.visibility, 'restricted');
+    assert.deepEqual(sorted(removed.body.metadata?.visible_user_ids), sorted([named, owner]));
+  });
+});
+
 test('the next occurrence of a restricted task keeps a personal agent left out as assignee among its viewers, not a departed member', async () => {
   const departed = randomUUID();
   await c.query(
@@ -648,6 +704,23 @@ test('the next occurrence of a restricted task keeps a personal agent left out a
       assert.equal(departedNext.metadata.visible_user_ids.includes(departed), false, 'a departed assignee is not named as viewer');
       assert.deepEqual(sorted(departedNext.metadata.visible_user_ids), sorted([named, owner]));
       assert.equal(await visibleFor(departedNext.id, departed), false);
+
+      // Finished by an account that acts for another person: the same rule.
+      const actedFor = randomUUID();
+      createdTaskIds.push(actedFor);
+      await c.query(
+        `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, metadata, status, recurrence)
+         VALUES ($1, $2, $3, 1109, $4, $5, $6, $7::jsonb, 'done', 'weekly')`,
+        [actedFor, org, project, `rt9 ${run} (agent repeat acted for)`, owner, agent.userId, restricted],
+      );
+      const acted = await spawnNextRecurringTaskIfNeeded({
+        task: { id: actedFor, created_by: owner, metadata: JSON.parse(restricted), recurrence: 'weekly' },
+        nextStatus: 'done', actorUserId: admin, finishedBy: { assignedBy: owner },
+      });
+      assert.equal(acted.created, true);
+      const { rows: [actedNext] } = await c.query(`SELECT assignee_id, metadata FROM tasks WHERE id = $1`, [acted.nextTaskId]);
+      assert.equal(actedNext.assignee_id, null);
+      assert.deepEqual(sorted(actedNext.metadata?.visible_user_ids), sorted([agent.userId, named, owner]));
     });
   } finally {
     await c.query(`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [org, departed]);
