@@ -1,9 +1,9 @@
+import { createHash } from 'node:crypto';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: Weekly Digest — generates and delivers weekly digests for all managers
 import { db } from '../../lib/db.js';
 import {
   orgMembers,
-  users,
   orgs,
   managerSettings,
   notifications,
@@ -13,6 +13,12 @@ import { generateWeeklyDigest } from '../../services/weekly-digest.js';
 import { syncNotificationToAttention } from '../../lib/attention.js';
 import { emitVisibleNotifications } from '../../lib/notification-delivery.js';
 import type { JobData } from '../types.js';
+
+// Retries can move run_at. The queue id stays the same until the scheduler creates the next week's job.
+function digestId(jobId: string, orgId: string, userId: string): string {
+  const hex = createHash('sha256').update(`weekly-digest\u0000${jobId}\u0000${orgId}\u0000${userId}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 export async function handleWeeklyDigest(job: JobData): Promise<void> {
   console.log('[weekly-digest] Starting weekly digest generation');
@@ -66,6 +72,7 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
           const [notification] = await db
             .insert(notifications)
             .values({
+              id: digestId(job.id, org.id, manager.userId),
               org_id: org.id,
               user_id: manager.userId,
               type: 'system',
@@ -74,13 +81,13 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
               link: '/dashboard',
               metadata: { digest_full: digest },
             })
+            .onConflictDoNothing({ target: notifications.id })
             .returning();
+          if (!notification) continue;
 
           // Live, if they still lead the workspace: writing it takes a while.
-          if (notification) {
-            await syncNotificationToAttention(notification, { deliver: false }).catch(() => console.warn('[weekly-digest] notice attention copy failed'));
-            await emitVisibleNotifications([notification]).catch(() => console.warn('[weekly-digest] live notice failed'));
-          }
+          await syncNotificationToAttention(notification, { deliver: false }).catch(() => console.warn('[weekly-digest] notice attention copy failed'));
+          await emitVisibleNotifications([notification]).catch(() => console.warn('[weekly-digest] live notice failed'));
 
           console.log(`[weekly-digest] Generated digest for manager ${logId(manager.userId)} in org ${logId(org.id)}`
           );
