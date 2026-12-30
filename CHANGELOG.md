@@ -10,6 +10,51 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.179] — 2026-12-31 (prerelease)
+
+A quieter and quicker version: no old alerts after a stop, refusals that say why, and pages that ask the database less.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **Make a backup, then run `pnpm db:upgrade`.** From 174 to 178 there is one database upgrade, `0.3.0-preview.179`. It adds five indexes and changes nothing you have. While it runs, nothing can be saved to a few tables, so stop the old app first. From 173 or older, read **Before you upgrade** of 174 below too.
+- **If somebody works on a restricted task and only watches it,** add them as an additional assignee or name them on the task. After the update watching no longer opens it. Notices they already have, with the task's title, stay in their list.
+- **To go back to 178,** start it again with the same database, and don't run `pnpm db:upgrade` of 178: it refuses a newer database. On 178, watching opens a restricted task again.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **Watching a restricted task no longer opens it.** It is open to its maker, its assignee, additional assignees, the lead of its project and the people named on it. Watching is a subscription to its news. Nobody gets a notice about this, so see **Before you upgrade**.
+- **The content of an agent's request is shown to who asked, to those assigned to approve or reject it, and to people who read the rooms it came from.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
+- **After Deft was stopped for a while, old alerts stay away.** A chat message that is more than an hour old waits unread in the Inbox and sends no push. There is no reminder for an event that has ended. Defty doesn't answer a question that waited more than six hours: it says so and asks for it again if it is still needed.
+- **A half-typed task comment stays in the browser tab,** also after a reload, and only for the person who typed it. It goes when it is sent, when the box is emptied and when you log out.
+- **When two people changed the same task description and only the order differs, the box says so** and offers the two orders. "Keep both" is offered in all other cases as before.
+- **While Deft is started read-only, a refused change says so:** in tasks, descriptions, comments, reactions, pins, Knowledge, uploads, My drive, the invitation page and an agent's access page. An open document connects again by itself once Deft is open again.
+- **Home, My insights and the team overview answer sooner** in a workspace with many people, many agent requests or a long history.
+- **A message to a big room is announced with one write to the database** instead of one for each person. If sending the alerts is interrupted, the next try sends them all.
+- An agent that reads an open spreadsheet, or one with `TODAY()`, has it calculated once instead of twice.
+- Defty gets its rules for @ references once for each question, which saves a little of your AI provider's cost.
+
+### Fixed
+
+- The activity of a task shows additional assignees being added and removed. Where a guest may not see a person, it says "someone else", also for connected apps and in Defty's answers.
+- **"Add column" keeps every word under its heading** in a table whose rows have different numbers of cells.
+- After you chose a version of a task description, text that was still waiting is no longer sent over it.
+- Each manager gets one weekly digest in each workspace, also when Deft restarts while it is being sent.
+- Nothing lands in a room that was archived while the message was on its way. The answer says that the room is archived.
+
+### For people who run or connect to Deft
+
+- **A new installation needs the pinned Postgres image** that `docker-compose.yml` names. The hint for a missing `vector` extension names it too, and the self-hosting guide says what a new database must look like.
+- **A request that is too large hears so** while it is still being sent, instead of losing the connection.
+- `inbox_list`, `list_my_tasks`, `space_list` and `memory_list` name the allowed values when one is wrong.
+- `/health/ready` does less work. Its answers are the same.
+- Looking at the list of drives or a room's documents writes nothing while Deft is started read-only.
+
+### Known limits
+
+- The known limits of 177 below still apply. The one of 178, "Add column" in a table with uneven rows, is repaired.
+
 ## [0.3.0-preview.178] — 2026-12-31 (prerelease)
 
 A small repair version: four things that people ran into.
