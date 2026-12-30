@@ -7,6 +7,7 @@
  * token so live delivery can be revoked independently of MCP tool access.
  */
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -92,6 +93,10 @@ import { atDailyLimit, returnDailyAction } from '../lib/agent-daily-limit.js';
 import { refreshDeliveryLine, refreshDeliveryLines, RUNNING_MS } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
+agentChannelRoutes.use('*', bodyLimit({
+  maxSize: 1024 * 1024,
+  onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413),
+}));
 
 const responseAuthority = new WeakMap<Context, { principal: AgentChannelPrincipal; eventIds: string[]; list?: boolean }>();
 // `/reply` responses whose `result` may hold a posted message (a fresh reply,
