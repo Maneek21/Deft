@@ -1,5 +1,4 @@
 import { splitStepsNote } from './agent-refused-writes.js';
-import { isTaskStatus } from './task-priority.js';
 
 /** Where else a waiting approval is listed. Added to a reply that already points at its card. */
 export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';
@@ -144,12 +143,15 @@ const NEEDS_APPROVAL: Array<[first: RegExp, then: RegExp]> = [
   [CARD, DECIDE],
 ];
 
+const STATUS_WORDS = new Map<unknown, string>([
+  ['backlog', 'backlog'], ['todo', 'to do'], ['in_progress', 'in progress'], ['in_review', 'in review'], ['done', 'done'], ['cancelled', 'cancelled'],
+]);
 /**
  * What a person reads when the change of status they approved is refused for the task as it is. It is kept with the
  * request, for everybody who reads that: the task's own status is read on the task.
  */
-export const refusedMoveCopy = (asked: unknown) => (isTaskStatus(asked)
-  ? `This task can’t go to “${asked === 'todo' ? 'to do' : asked.replace('_', ' ')}” from the status it has now. Nothing was changed. Open the task to see its status.`
+export const refusedMoveCopy = (asked: unknown) => (STATUS_WORDS.has(asked)
+  ? `This task can’t go to “${STATUS_WORDS.get(asked)}” from the status it has now. Nothing was changed. Open the task to see its status.`
   : 'The status that was asked for does not exist. Nothing was changed.');
 
 /** A change of status refused for the task, or for one of several, as it is: running it again gives the same answer. */
