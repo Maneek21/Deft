@@ -136,7 +136,12 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     LIMIT 10
   `);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  const activityEntry = { action: sql`a.action`, field: sql`a.field` };
+  const activityEntry = {
+    action: sql`a.action`,
+    field: sql`a.field`,
+    oldValue: sql`a.old_value`,
+    actingAgentEmployeeId: sql`a.acting_agent_employee_id`,
+  };
   const activity = await db.execute(sql`
     SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field,
       ${toldTaskActivityValueSql(sql`a.old_value`, activityEntry, viewer)} AS old_value,

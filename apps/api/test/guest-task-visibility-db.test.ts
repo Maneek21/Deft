@@ -32,6 +32,7 @@ import { inboxRoutes } from '../src/routes/inbox.js';
 import { executeAction } from '../src/lib/agent-actions.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { handleWorkflowExecute } from '../src/workers/handlers/workflow-execute.js';
+import { handleAgentEmployeeTask, showFailedTaskHandOver } from '../src/workers/handlers/agent-employee-task.js';
 import {
   humanFetch,
   humanInboxList,
@@ -1035,5 +1036,171 @@ test('Defty names in a shared conversation only the people everyone in it sees',
     await c.query('DELETE FROM spaces WHERE id = $1', [sideRoom]);
     await c.query('DELETE FROM org_members WHERE user_id = $1', [second]);
     await c.query('DELETE FROM users WHERE id = $1', [second]);
+  }
+});
+
+test('a failed task hand-over line names the agent only to readers who see it, while self-written failed progress keeps its text', async () => {
+  const employee = randomUUID(), selfLine = randomUUID();
+  const namedText = 'Lou Agent could not be told about this task. Try again.';
+  const unnamedText = 'An agent could not be told about this task. Try again.';
+  const selfText = 'Tests failed on step 2';
+  await c.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, trust_level)
+    VALUES ($1, $2, $3, 'Lou Agent', $4, 'custom', 'test', true, true, $5, 'conservative')`, [employee, org, looseAgent, `lou-fail-${run}`, owner]);
+  await c.query(`UPDATE tasks SET assignee_id = $1 WHERE id = $2`, [looseAgent, taskIds.inOrg]);
+  try {
+    await showFailedTaskHandOver({ taskId: taskIds.inOrg, orgId: org, employeeId: employee, assignedBy: member, assignmentRevisionId: `rev-hist-${run}` });
+    await c.query(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, old_value, new_value, acting_agent_employee_id, created_at)
+      VALUES ($1, $2, $3, NULL, 'agent_progress', 'progress', 'failed', $4, $5, now() + interval '1 second')`,
+    [selfLine, org, taskIds.inOrg, selfText, employee]);
+
+    const readSurfaces = async (viewer: string, label: string, expectedText: string, expectedAgent: [string | null, string | null], selfAgent: [string | null, string | null]) => {
+      const actRes = await get(viewer, `/api/tasks/${taskIds.inOrg}/activity`);
+      assert.equal(actRes.status, 200, `${label} GET activity status`);
+      const handoverRow = actRes.body.find((row: any) => row.action === 'agent_progress' && row.id !== selfLine);
+      const selfRow = actRes.body.find((row: any) => row.id === selfLine);
+      assert.ok(handoverRow, `${label} GET activity has failed hand-over row`);
+      assert.equal(handoverRow.old_value, 'failed', `${label} GET activity old_value`);
+      assert.equal(handoverRow.new_value, expectedText, `${label} GET activity new_value`);
+      assert.deepEqual([handoverRow.acting_agent_employee_id, handoverRow.agent_employee_name], expectedAgent, `${label} GET activity agent fields`);
+      assert.equal(selfRow.old_value, 'failed', `${label} GET activity self old_value`);
+      assert.equal(selfRow.new_value, selfText, `${label} GET activity self new_value`);
+      assert.deepEqual([selfRow.acting_agent_employee_id, selfRow.agent_employee_name], selfAgent, `${label} GET activity self agent fields`);
+
+      const dashRes = await get(viewer, '/api/dashboard');
+      assert.equal(dashRes.status, 200, `${label} GET dashboard status`);
+      const dashRows = (dashRes.body.recent_activity as Array<Record<string, any>>)
+        .filter((row) => row.task_id === taskIds.inOrg && row.action === 'agent_progress');
+      assert.equal(dashRows.find((row) => row.id !== selfLine)?.new_value, expectedText, `${label} GET dashboard new_value`);
+      assert.equal(dashRows.find((row) => row.id === selfLine)?.new_value, selfText, `${label} GET dashboard self new_value`);
+
+      const mcpRes = JSON.parse(text(await humanTaskGet({ task_id: taskIds.inOrg }, mcp(viewer))));
+      const mcpRows = (mcpRes.recent_activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress');
+      assert.equal(mcpRows.find((row) => row.id !== selfLine)?.new_value, expectedText, `${label} MCP task_get new_value`);
+      assert.equal(mcpRows.find((row) => row.id === selfLine)?.new_value, selfText, `${label} MCP task_get self new_value`);
+
+      const detail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, viewer);
+      const detailRows = (detail.result.activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress');
+      assert.deepEqual(detailRows.map((row) => row.new_value), [selfText, expectedText], `${label} Defty get_task_detail`);
+    };
+
+    // Agent in none of the guest's rooms.
+    await readSurfaces(guest, 'guest hidden agent', unnamedText, [null, null], [employee, 'Lou Agent']);
+    await readSurfaces(owner, 'owner', namedText, [employee, 'Lou Agent'], [employee, 'Lou Agent']);
+    await readSurfaces(member, 'member', namedText, [employee, 'Lou Agent'], [employee, 'Lou Agent']);
+
+    // Defty asked by a member in a conversation shared with the guest vs without the guest.
+    const sharedWithGuest = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, member, guestRoom);
+    assert.deepEqual(
+      (sharedWithGuest.result.activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress').map((row) => row.new_value),
+      [selfText, unnamedText],
+      'Defty in room shared with guest',
+    );
+    const sharedWithoutGuest = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, member, memberRoom);
+    assert.deepEqual(
+      (sharedWithoutGuest.result.activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress').map((row) => row.new_value),
+      [selfText, namedText],
+      'Defty in room without guest',
+    );
+
+    // Agent joins a room of the guest: guest and shared Defty now read the stored name.
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [guestRoom, looseAgent]);
+    await readSurfaces(guest, 'guest visible agent', namedText, [employee, 'Lou Agent'], [employee, 'Lou Agent']);
+    const sharedVisible = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, member, guestRoom);
+    assert.deepEqual(
+      (sharedVisible.result.activity as Array<Record<string, any>>).filter((row) => row.action === 'agent_progress').map((row) => row.new_value),
+      [selfText, namedText],
+      'Defty in room with guest after agent joined',
+    );
+
+    // Agent row deleted afterwards: guest gets text without a name, member keeps stored text.
+    await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
+    await readSurfaces(guest, 'guest after agent deleted', unnamedText, [null, null], [employee, null]);
+    await readSurfaces(member, 'member after agent deleted', namedText, [employee, null], [employee, null]);
+  } finally {
+    await c.query('UPDATE tasks SET assignee_id = NULL WHERE id = $1', [taskIds.inOrg]);
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
+    await c.query(`DELETE FROM task_activity WHERE task_id = $1 AND action = 'agent_progress'`, [taskIds.inOrg]);
+    await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
+  }
+});
+
+test('live task hand-over events name the agent only to readers who see it', async () => {
+  const employee = randomUUID();
+  const namedFailed = 'Lou Agent could not be told about this task. Try again.';
+  const unnamedFailed = 'An agent could not be told about this task. Try again.';
+  const namedQueued = 'Task queued for Lou Agent';
+  const unnamedQueued = 'Task queued for an agent';
+  await c.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, trust_level)
+    VALUES ($1, $2, $3, 'Lou Agent', $4, 'custom', 'test', true, true, $5, 'conservative')`, [employee, org, looseAgent, `lou-live-${run}`, owner]);
+  await c.query(`UPDATE tasks SET assignee_id = $1 WHERE id = $2`, [looseAgent, taskIds.inOrg]);
+  const { open, close } = await liveSockets();
+  try {
+    const guestEvents = await open(guest);
+    const memberEvents = await open(member);
+    const waitFor = async (status: string) => {
+      const find = (events: typeof guestEvents) => events.find((e) => e.event === 'task:agent_progress' && e.data?.task_id === taskIds.inOrg && e.data?.status === status);
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && (!find(guestEvents) || !find(memberEvents))) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return { guestEvent: find(guestEvents), memberEvent: find(memberEvents) };
+    };
+
+    // Agent in none of the guest's rooms.
+    await showFailedTaskHandOver({ taskId: taskIds.inOrg, orgId: org, employeeId: employee, assignedBy: member, assignmentRevisionId: `live-1-${run}` });
+    const failedHidden = await waitFor('failed');
+    assert.ok(failedHidden.guestEvent && failedHidden.memberEvent, 'both receive failed hand-over event');
+    assert.equal(failedHidden.memberEvent!.data.step_description, namedFailed);
+    assert.equal(failedHidden.memberEvent!.data.agent_employee_id, employee);
+    assert.equal(failedHidden.guestEvent!.data.step_description, unnamedFailed);
+    assert.equal(failedHidden.guestEvent!.data.agent_employee_id, null);
+
+    guestEvents.length = 0;
+    memberEvents.length = 0;
+    await handleAgentEmployeeTask({
+      id: randomUUID(),
+      name: 'agent-employee-task',
+      data: { taskId: taskIds.inOrg, orgId: org, employeeId: employee, assignedBy: member, assignmentRevisionId: `live-1-${run}` },
+    } as any);
+    const queuedHidden = await waitFor('queued');
+    assert.ok(queuedHidden.guestEvent && queuedHidden.memberEvent, 'both receive queued hand-over event');
+    assert.equal(queuedHidden.memberEvent!.data.step_description, namedQueued);
+    assert.equal(queuedHidden.memberEvent!.data.agent_employee_id, employee);
+    assert.equal(queuedHidden.guestEvent!.data.step_description, unnamedQueued);
+    assert.equal(queuedHidden.guestEvent!.data.agent_employee_id, null);
+
+    // Agent joins a room of the guest: both receive the agent's name and id.
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [guestRoom, looseAgent]);
+    guestEvents.length = 0;
+    memberEvents.length = 0;
+    await showFailedTaskHandOver({ taskId: taskIds.inOrg, orgId: org, employeeId: employee, assignedBy: member, assignmentRevisionId: `live-2-${run}` });
+    const failedVisible = await waitFor('failed');
+    assert.ok(failedVisible.guestEvent && failedVisible.memberEvent, 'both receive failed hand-over event when agent is visible');
+    assert.equal(failedVisible.memberEvent!.data.step_description, namedFailed);
+    assert.equal(failedVisible.memberEvent!.data.agent_employee_id, employee);
+    assert.equal(failedVisible.guestEvent!.data.step_description, namedFailed);
+    assert.equal(failedVisible.guestEvent!.data.agent_employee_id, employee);
+
+    guestEvents.length = 0;
+    memberEvents.length = 0;
+    await handleAgentEmployeeTask({
+      id: randomUUID(),
+      name: 'agent-employee-task',
+      data: { taskId: taskIds.inOrg, orgId: org, employeeId: employee, assignedBy: member, assignmentRevisionId: `live-2-${run}` },
+    } as any);
+    const queuedVisible = await waitFor('queued');
+    assert.ok(queuedVisible.guestEvent && queuedVisible.memberEvent, 'both receive queued hand-over event when agent is visible');
+    assert.equal(queuedVisible.memberEvent!.data.step_description, namedQueued);
+    assert.equal(queuedVisible.memberEvent!.data.agent_employee_id, employee);
+    assert.equal(queuedVisible.guestEvent!.data.step_description, namedQueued);
+    assert.equal(queuedVisible.guestEvent!.data.agent_employee_id, employee);
+  } finally {
+    await close();
+    await c.query('UPDATE tasks SET assignee_id = NULL WHERE id = $1', [taskIds.inOrg]);
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
+    await c.query(`DELETE FROM task_activity WHERE task_id = $1 AND action IN ('agent_progress', 'agent_handoff_queued')`, [taskIds.inOrg]);
+    await c.query('DELETE FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2', [org, employee]);
+    await c.query('DELETE FROM agent_channel_events WHERE org_id = $1 AND agent_employee_id = $2', [org, employee]);
+    await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
   }
 });
