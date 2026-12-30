@@ -468,7 +468,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
   if (!text) return null;
 
   // Detect if content is HTML (from TipTap editor)
-  const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+  const isHtml = text.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(text);
   const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(text) : null;
   if (forwarded) {
     return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, true)}>

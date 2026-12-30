@@ -1465,6 +1465,29 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
     await box.waitFor({ state: 'detached' });
     assert.equal((await calls(page, 'PATCH')).length, 3);
     assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /\/\/ click/);
+
+    // Top-level <pre> HTML still sanitizes embedded scripts, and angle-bracket plain text stays non-HTML.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><script>window.__xss=1</script><code>safe</code></pre>',
+      edited_at: '2026-10-22T10:05:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre').getByText('safe', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('script').count(), 0);
+    assert.equal(await page.evaluate(() => (window as any).__xss), undefined);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<hello world>',
+      edited_at: '2026-10-22T10:06:00.000Z',
+    });
+    await reply(page, 'r2').locator('div.message-content').waitFor();
+    assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<https://example.com>',
+      edited_at: '2026-10-22T10:07:00.000Z',
+    });
+    await reply(page, 'r2').locator('div.message-content a[href="https://example.com"]').getByText('https://example.com', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
