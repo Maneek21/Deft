@@ -149,6 +149,19 @@ test('who decides an action is told all of it; outside its private room only who
     outside += closed.filter((row) => row.given === name).length;
   }
   assert.ok(decided > 0 && outside > 0);
+  // Who is assigned is looked up, whatever role the request came with, and reads it with a page only Ben opens. A guest is never assigned.
+  const change = find({ from: 'capture', asker: 'lea', given: 'ada', status: 'pending', page: 'whole', room: 'desk' });
+  await q("UPDATE wiki_pages SET scope = 'user', user_id = $2 WHERE id = $1", [pages.whole, people.ben.id]);
+  await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)', [randomUUID(), orgId, change, people.gus.id]);
+  const told = async (who: Parameters<typeof contentVisibleActionIds>[0]) => (await contentVisibleActionIds(who, [change])).has(change);
+  assert.deepEqual([await told({ ...viewer('ada'), role: undefined }), await told(viewer('olga')), await told(viewer('gus'))], [true, false, false]);
+  await q("UPDATE wiki_pages SET scope = 'org', user_id = NULL WHERE id = $1", [pages.whole]);
+  await q('DELETE FROM agent_action_approvers WHERE action_id = $1 AND user_id = $2', [change, people.gus.id]);
+  // Ana leaves the private room: what she asked for there is still hers to read, waiting or decided.
+  await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [rooms.desk, people.ana.id]);
+  const hers = rows.filter((row) => row.asker === 'ana' && row.room === 'desk').map((row) => row.id);
+  assert.deepEqual([...await contentVisibleActionIds(viewer('ana'), hers)].sort(), [...hers].sort());
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.desk, people.ana.id]);
   await q('DELETE FROM agent_action_approvers WHERE action_id = ANY($1::text[]) AND user_id = ANY($2::text[])', [unassigned, [people.ada.id, people.olga.id, people.otto.id]]);
 });
 

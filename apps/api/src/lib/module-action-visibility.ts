@@ -304,7 +304,8 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
   return {
     asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR ${specialApproval}))`,
-    assigned: (requester: BoundRequester) => sql`(${pageOfGuest} AND ${assignedReviewerSql(userId, orgId, requester.id)})`,
+    // Looks up the person's place in the workspace: a guest is never assigned.
+    assigned: (requester: BoundRequester) => assignedReviewerSql(userId, orgId, requester.id),
     rooms: sql`(CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         ELSE ${sourceMessageRoomSql(userId, 'history')}
