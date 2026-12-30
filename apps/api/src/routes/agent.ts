@@ -221,7 +221,7 @@ async function maybePostApprovalConfirmation(params: {
     ))) return null;
 
     const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
-      && await isOwnChat(tx, params.orgId, approvalMessage, siblingActions);
+      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions);
     // What a connected agent asked for is on its card, for those who may read it: a room reads what kind of thing it
     // was. What Defty did is said by its task, project or room only when everybody in the room can open that.
     const ofAgents = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)

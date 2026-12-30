@@ -341,10 +341,19 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     }
     const chat = async (...people: string[]) => (await propose([], 'dm', { people, by: member })).room;
     const { rows: [{ id: first }] } = await q('SELECT id FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
-    // The member asked: Defty in the chat, or an agent with the message it cites.
-    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, { space_id: room, user_id: by[0] ? member : deftyId },
-      by.map((agent_employee_id) => ({ agent_employee_id, user_id: agent_employee_id ? agentUser : member, source: 'chat', params: {} })));
-    const unasked = (room: string) => isOwnChat(db, fx.orgId, { space_id: room, user_id: member }, [{ agent_employee_id: second, user_id: deftyId, source: 'defty_capture', params: { source_user_id: member } }]);
+    const row = (room: string, message: string, over: { user_id: string; source: string; agent_employee_id?: string; params?: unknown }) => ({ id: randomUUID(), org_id: fx.orgId, action: 'create_task',
+      params: {}, message_id: message, agent_employee_id: null, conversation_id: room, channel_event_id: null, created_at: new Date(), ...over });
+    // The member asked for all of it: an agent with a message that Deft handed to it, or Defty.
+    const own = async (room: string, ...by: Array<string | null>) => {
+      const message = randomUUID(), before = new Date(Date.now() - 60_000);
+      await q('INSERT INTO messages (id, org_id, space_id, user_id, content, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [message, fx.orgId, room, member, 'Please do', before]);
+      for (const employee of new Set(by)) if (employee) await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, actor_user_id, kind, source_kind, source_id, space_id, idempotency_key, status, payload, created_at)
+        VALUES ($1, $2, $3, $4, 'message.created', 'message', $5, $6, $7, 'completed', $8, $9)`,
+      [randomUUID(), fx.orgId, employee, member, message, room, `message:${message}:employee:${employee}`, JSON.stringify({ author_role: 'member' }), before]);
+      return isOwnChat(db, fx.orgId, room, by.map((employee) => row(room, message, employee
+        ? { user_id: agentUser, source: 'mcp', agent_employee_id: employee } : { user_id: member, source: 'chat' })));
+    };
+    const unasked = (room: string) => isOwnChat(db, fx.orgId, room, [row(room, randomUUID(), { user_id: deftyId, source: 'defty_capture', params: { source_user_id: member } })]);
     const withAgent = await chat(member, agentUser);
     assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
     assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
