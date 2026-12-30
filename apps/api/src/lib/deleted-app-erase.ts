@@ -156,7 +156,8 @@ async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ 
       if (!cleared.has(planId)) ids.delete(planId);
       ids.add(planId);
     }
-    if (!usesApp && !useApps(plan.steps) && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
+    // One that an earlier erase ended has lost the step that told of an app.
+    if (!usesApp && plan.error !== PLAN_LOST_ITS_APP_ERROR && !useApps(plan.steps) && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
     if (plan.conversation_id) conversations.add(plan.conversation_id);
     const ended = plan.status === 'completed' || plan.status === 'failed';
     // A plan that ends keeps no literal text of a document either.

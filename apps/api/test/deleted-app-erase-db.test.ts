@@ -587,7 +587,8 @@ test('a plan that was cleared with another app loses its title with the app of i
   // The plan that it makes finds the record of the other app in all apps, so only its result names that app.
   const maker = await plan([step('find', 'module_record_search', { module_id: app.module_id, query: word }), step('makes', 'create_plan',
     { title, steps: [step('all', 'module_record_search', { query: 'Elsewhere' }), step('call', 'create_plan', { title: 'module_cleanup', steps: [step('do', 'create_task', { title: 'module_cleanup', link_record: null })] })] }),
-    step('waits', 'create_plan', { title, steps: [{ ...step('call', 'create_task', { title: 'Call them' }), condition: { field: 'x', operator: 'eq', value: 'x' } }] })]);
+    step('waits', 'create_plan', { title, steps: [step('call', 'create_task', { title })] }),
+    step('ended', 'create_plan', { title, steps: [{ ...step('call', 'create_task', { title }), condition: { field: 'x', operator: 'eq', value: 'x' } }] })]);
   const madeId = (await planRow(maker.id)).steps[1].result.plan_id;
   await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [madeId]);
   await executePlan(madeId, fx.orgId, fx.people.owner);
@@ -601,20 +602,21 @@ test('a plan that was cleared with another app loses its title with the app of i
     [theirs, fx.orgId, fx.people.member, JSON.stringify([step('list', 'module_record_search', { query: 'something' })])]);
   await q(`UPDATE agent_plans SET context = context || jsonb_build_object('gone', jsonb_build_object('result', jsonb_build_object('plan_id', $2::text))) WHERE id = $1`, [maker.id, theirs]);
   const theirsBefore = await planRow(theirs);
-  // This one read the other app in a step that was edited away.
-  const edited = makerBefore.steps[2].result.plan_id;
-  await q('UPDATE agent_plans SET context = $2 WHERE id = $1', [edited, JSON.stringify({ gone: { result: { id: `module_record:${elsewhere}` } } })]);
+  // These read the other app in a step that was edited away; the second had ended before.
+  const edited: string[] = makerBefore.steps.slice(2).map(({ result }: PlanStep) => result.plan_id);
+  for (const id of edited) await q('UPDATE agent_plans SET context = $2 WHERE id = $1', [id, JSON.stringify({ gone: { result: { id: `module_record:${elsewhere}` } } })]);
+  await q(`UPDATE agent_plans SET status = 'completed' WHERE id = $1`, [edited[1]]);
+  const editedRows = async () => (await Promise.all(edited.map(planRow))).map((row) => [row.title, row.status, row.error, row.steps[0].params.title, row.steps[0].condition]);
   await deleteApp(other);
   await run();
   const between = await planRow(madeId);
   assert.deepEqual([between.title, between.status, between.steps[0].description], [`About ${word}`, 'completed', 'Step all']);
   assert.doesNotMatch(JSON.stringify(between.steps[0].result), /Elsewhere/);
   assert.deepEqual((await planRow(maker.id)).steps, makerBefore.steps);
-  const editedBetween = await planRow(edited);
-  assert.deepEqual([editedBetween.title, editedBetween.status, editedBetween.steps[0].condition], [`About ${word}`, 'failed', { operator: 'eq' }]);
+  assert.deepEqual(await editedRows(), [[`About ${word}`, 'failed', ENDED, `About ${word}`, undefined], [`About ${word}`, 'completed', null, `About ${word}`, { operator: 'eq' }]]);
   await deleteApp(app);
   await run();
-  assert.equal((await planRow(edited)).title, 'Plan: 1 step');
+  assert.deepEqual(await editedRows(), [['Plan: 1 step', 'failed', ENDED, undefined, undefined], ['Plan: 1 step', 'completed', null, undefined, { operator: 'eq' }]]);
   const after = await planRow(madeId);
   assert.deepEqual([after.title, after.status, after.steps[0].description, after.updated_at], ['Plan: 2 steps', 'completed', 'Step 1: module_record_search', between.updated_at]);
   assert.deepEqual(await planRow(theirs), theirsBefore);
