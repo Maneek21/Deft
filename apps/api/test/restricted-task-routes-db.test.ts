@@ -434,8 +434,9 @@ test('a duplicate and the next occurrence of a restricted task stay restricted t
   assert.equal((await get(guest, `/api/tasks/${recurring}`)).status, 404, 'guest watcher: the original');
   const done = await call(named, `/api/tasks/${recurring}`, { method: 'PATCH', body: { status: 'done' } });
   assert.equal(done.status, 200);
-  const { rows } = await c.query(`SELECT id, metadata FROM tasks WHERE recurrence_source_id = $1`, [recurring]);
+  const { rows } = await c.query(`SELECT id, metadata, created_by FROM tasks WHERE recurrence_source_id = $1`, [recurring]);
   assert.equal(rows.length, 1, 'the next occurrence was made');
+  assert.equal(rows[0].created_by, named, 'who finished it and can open it is its maker');
   assert.equal(rows[0].metadata?.visibility, 'restricted');
   assert.deepEqual(sorted(rows[0].metadata?.visible_user_ids), sorted([named, owner]));
   assert.equal((await get(admin, '/api/tasks/' + rows[0].id)).status, 404, 'admin watcher on the original');
@@ -448,13 +449,14 @@ test('a duplicate and the next occurrence of a restricted task stay restricted t
 });
 
 test('an account that only signs the change does not become the maker of the next occurrence of a restricted task', async () => {
-  for (const [number, visibility, maker] of [[960, 'restricted', owner], [980, 'org', member]] as const) {
+  // `read`: what the caller read of the task before it was finished. The task itself decides.
+  for (const [number, visibility, maker, read] of [[960, 'restricted', owner, 'restricted'], [980, 'org', member, 'org'], [1000, 'restricted', owner, 'org']] as const) {
     const recurring = randomUUID();
     await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, metadata, status, recurrence)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'done', 'weekly')`,
     [recurring, org, project, number, `rt9 ${run} (${visibility})`, owner, JSON.stringify({ visibility, visible_user_ids: [named] })]);
     const { rows: [task] } = await c.query('SELECT * FROM tasks WHERE id = $1', [recurring]);
-    const next = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: member, finishedBy: { assignedBy: owner } });
+    const next = await spawnNextRecurringTaskIfNeeded({ task: { ...task, metadata: { ...task.metadata, visibility: read } }, nextStatus: 'done', actorUserId: member, finishedBy: { assignedBy: owner } });
     assert.ok(next.nextTaskId, visibility);
     const { rows: [made] } = await c.query('SELECT created_by FROM tasks WHERE id = $1', [next.nextTaskId]);
     assert.equal(made.created_by, maker, visibility);

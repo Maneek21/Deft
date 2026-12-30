@@ -376,10 +376,16 @@ test('tasks: member scope equals the product task check; links and comments foll
     for (const row of rows(exported, 'data/tasks.jsonl')) assert.ok(row.parent_task_id === null || visible.has(row.parent_task_id));
   }
   // A person's own export lists who watches a task as its page does; the export of the workspace keeps every subscription.
-  await client.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), world.a.tasks.open, world.a.other]);
-  const own = rows(await runExport({ scope: { kind: 'member', member: world.a.owner } }), 'data/task_watchers.jsonl').map((row) => `${row.task_id}:${row.user_id}`);
-  assert.deepEqual(own, [`${world.a.tasks.open}:${world.a.other}`]);
-  await client.query('DELETE FROM task_watchers WHERE task_id=$1 AND user_id=$2', [world.a.tasks.open, world.a.other]);
+  const { open } = world.a.tasks;
+  for (const userId of [world.a.other, world.a.agentUser]) await client.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), open, userId]);
+  await client.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), open, world.a.guest]);
+  // The guest shares no room with the agent.
+  for (const [member, watching] of [[world.a.owner, [world.a.other, world.a.agentUser]], [world.a.guest, [world.a.other]]] as const) {
+    const listed = rows(await runExport({ scope: { kind: 'member', member } }), 'data/task_watchers.jsonl').map((row) => `${row.task_id}:${row.user_id}`).sort();
+    assert.deepEqual(listed, watching.map((userId) => `${open}:${userId}`).sort(), `watchers for ${member}`);
+  }
+  await client.query('DELETE FROM task_watchers WHERE task_id=$1', [open]);
+  await client.query('DELETE FROM task_assignees WHERE task_id=$1 AND user_id=$2', [open, world.a.guest]);
   const whole = await runExport({ scope: { kind: 'workspace' } });
   const tasks = new Map(rows(whole, 'data/tasks.jsonl').map((row) => [row.id, row]));
   assert.ok(!tasks.has(world.a.tasks.deleted!));

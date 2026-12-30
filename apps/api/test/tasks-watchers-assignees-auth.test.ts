@@ -14,6 +14,9 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
+import { db } from '../src/lib/db.js';
+import { MESSAGES_AND_TASKS } from '../src/lib/workspace-export/datasets-content.js';
+import type { ExportContext } from '../src/lib/workspace-export/scope.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
@@ -252,6 +255,47 @@ test('adding a co-assignee requires a JSON object with a non-empty user id', asy
     assert.equal(res.status, 400, body);
     assert.equal((await res.json() as { code: string }).code, 'VALIDATION_ERROR', body);
   }
+});
+
+test('the watchers list and a person\'s own export name the same people, also who left and an agent that is paused', async () => {
+  currentMode = 'member';
+  const made = randomUUID();
+  await withClient(async (c) => {
+    await c.query("INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by) VALUES ($1, $2, $3, 970, 'Watched', 'todo', $4)", [made, ORG_ID, projectId, WATCHER_USER_ID]);
+    for (const id of [WATCHER_USER_ID, agent]) await c.query('INSERT INTO task_watchers (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [made, id]);
+  });
+  const page = async () => ((await (await app().request(`/api/tasks/${made}/watchers`)).json()) as { watchers: Array<{ user_id: string }> }).watchers.map((row) => row.user_id).sort();
+  const own = MESSAGES_AND_TASKS.find((set) => set.path === 'data/task_watchers.jsonl')!;
+  const exported = async () => (await db.execute<{ task_id: string; user_id: string }>(own.query({ orgId: ORG_ID, scope: { kind: 'member', user_id: MEMBER_USER_ID, role: 'member' } } as ExportContext)))
+    .rows.filter((row) => row.task_id === made).map((row) => row.user_id).sort();
+  const active = (person: boolean, employed: boolean) => withClient(async (c) => {
+    await c.query('UPDATE org_members SET is_active = $3 WHERE org_id = $1 AND user_id = $2', [ORG_ID, WATCHER_USER_ID, person]);
+    await c.query('UPDATE agent_employees SET is_active = $2 WHERE id = $1', [employee, employed]);
+  });
+  for (const [person, employed] of [[true, true], [false, true], [true, false]] as const) {
+    await active(person, employed);
+    const expected = [WATCHER_USER_ID, agent].sort();
+    assert.deepEqual(await page(), expected, `page, ${person}, ${employed}`);
+    assert.deepEqual(await exported(), expected, `export, ${person}, ${employed}`);
+  }
+  await active(true, true);
+  await withClient(async (c) => { await c.query('DELETE FROM task_watchers WHERE task_id = $1', [made]); await c.query('DELETE FROM tasks WHERE id = $1', [made]); });
+});
+
+test('its owner adding an agent that works only for them is written, also when it is on the task already', async () => {
+  currentMode = 'member';
+  await withClient(async (c) => {
+    await c.query("UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = $1", [employee]);
+    await c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [taskId, agent]);
+  });
+  for (let i = 0; i < 2; i++) assert.equal((await add(JSON.stringify({ user_id: agent }))).status, 200);
+  await withClient(async (c) => {
+    const { rows } = await c.query("SELECT user_id FROM task_activity WHERE task_id = $1 AND new_value = $2 AND action = 'added_an_assignee'", [taskId, agent]);
+    assert.deepEqual(rows, [{ user_id: MEMBER_USER_ID }]);
+    await c.query('DELETE FROM task_activity WHERE task_id = $1 AND new_value = $2', [taskId, agent]);
+    await c.query('DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2', [taskId, agent]);
+    await c.query("UPDATE agent_employees SET runtime_kind = 'custom_mcp' WHERE id = $1", [employee]);
+  });
 });
 
 test('adding an agent of the workspace again writes no second line, whoever does it', async () => {

@@ -69,8 +69,6 @@ export async function spawnNextRecurringTaskIfNeeded(
   }
 
   const taskId = params.task.id;
-  // A restricted task's next occurrence is hidden from the same people.
-  const restriction = await restrictionForCopy(params.task, executor);
 
   const makeNext = async (tx: CoreDatabaseTransaction): Promise<SpawnNextRecurringTaskResult> => {
     // The updated task, locked: closing it twice at once, or closing it,
@@ -87,6 +85,8 @@ export async function spawnNextRecurringTaskIfNeeded(
     if (!recurringTask || recurringTask.is_deleted || !recurringTask.recurrence) {
       return { created: false, nextTaskId: null };
     }
+    // A restricted task's next occurrence is hidden from the same people. Asked of the locked task, not of what the caller read.
+    const restriction = await restrictionForCopy(recurringTask, tx);
 
     const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
     const series = and(

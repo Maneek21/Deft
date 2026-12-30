@@ -5,7 +5,8 @@ import { visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
 import { projectAliasColumns, toldProjectDescriptionSql, visibleProjectSql } from '../project-visibility.js';
 import { col, type Dataset } from './datasets.js';
 import { unmovedLegacySourceSql } from './datasets-documents.js';
-import { exportPeopleViewer, memberId, spaceReadable, userKnown, workspaceAuthor, type ExportContext } from './scope.js';
+import { personVisibleSql } from '../people-visibility-sql.js';
+import { exportPeopleViewer, memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
 
 const PRIVATE_ASSISTANT = 'deft.private_defty_message.v1';
 
@@ -136,7 +137,7 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
     path: 'data/task_watchers.jsonl',
     query: (ctx) => sql`SELECT link.task_id, link.user_id, link.created_at FROM task_watchers link
       WHERE ${exportableTask(ctx, col('link.task_id'))} AND ${workspaceAuthor(ctx, col('link.user_id'))} IS NOT NULL
-        AND ${memberId(ctx) ? sql`${userKnown(ctx, col('link.user_id'))} AND EXISTS (SELECT 1 FROM tasks
+        AND ${memberId(ctx) ? sql`${personVisibleSql(exportPeopleViewer(ctx)!, col('link.user_id'))} AND EXISTS (SELECT 1 FROM tasks
           WHERE tasks.id = link.task_id AND ${visibleTaskSql(col('link.user_id'))})` : sql`true`}
       ORDER BY link.task_id, link.created_at, link.user_id`,
   },

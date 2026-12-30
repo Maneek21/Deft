@@ -1,4 +1,4 @@
-import { isPersonalAgent } from '../lib/personal-agent-rule.js';
+import { personalEmployeeSql } from '../lib/agent-personal-program.js';
 import { ADDED_AN_ASSIGNEE, REMOVED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
@@ -1081,7 +1081,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     const [agent] = await db.select({
       id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
-      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, personal: personalEmployeeSql(),
     }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
@@ -1098,7 +1098,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
-      if (!added.length && !isPersonalAgent(agent?.heartbeat_overrides)) return;
+      if (!added.length && !agent?.personal) return;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
