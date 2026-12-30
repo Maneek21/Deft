@@ -183,6 +183,17 @@ function defaultSnapshotWarningSink(warning: CapabilitySnapshotWarning): void {
   );
 }
 
+const preloadedConnections = new WeakMap<McpCapabilityDiscoveryRequest, McpConnectionRow>();
+
+/** Attaches an already-loaded connection row without adding enumerable keys to the request. */
+export function withPreloadedMcpConnection<T extends McpCapabilityDiscoveryRequest>(
+  request: T,
+  connection: McpConnectionRow,
+): T {
+  preloadedConnections.set(request, connection);
+  return request;
+}
+
 export class McpCapabilityProvider {
   private readonly snapshotCache = new WeakMap<
     MCPToolDiscovery['providerTools'],
@@ -198,7 +209,10 @@ export class McpCapabilityProvider {
   ) {}
 
   async discover(request: McpCapabilityDiscoveryRequest): Promise<McpCapabilityDiscoveryResult> {
-    const connection = await this.connections.findById(request.org_id, request.provider_instance_id);
+    const preloaded = preloadedConnections.get(request);
+    const connection = preloaded && preloaded.org_id === request.org_id && preloaded.id === request.provider_instance_id
+      ? preloaded
+      : await this.connections.findById(request.org_id, request.provider_instance_id);
     if (!connection) throw new Error('MCP connection is unavailable');
 
     // Target validation and credential materialization stay inside the MCP

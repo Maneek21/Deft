@@ -13,9 +13,29 @@ interface CacheEntry {
 export class ToolCache {
   private cache = new Map<string, CacheEntry>();
   private ttlMs: number;
+  private maxEntries: number;
 
-  constructor(ttlMs: number = 5 * 60 * 1000) {
+  constructor(ttlMs: number = 5 * 60 * 1000, maxEntries: number = 500) {
     this.ttlMs = ttlMs;
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [key, entry] of this.cache) {
+      if (now - entry.cachedAt > this.ttlMs) {
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  private enforceBound(now: number): void {
+    if (this.cache.size <= this.maxEntries) return;
+    this.pruneExpired(now);
+    while (this.cache.size > this.maxEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
   }
 
   /**
@@ -30,6 +50,9 @@ export class ToolCache {
       return undefined;
     }
 
+    // Refresh insertion order for LRU eviction.
+    this.cache.delete(connectionId);
+    this.cache.set(connectionId, entry);
     return entry.tools;
   }
 
@@ -47,18 +70,24 @@ export class ToolCache {
    * Cache tools for a connection.
    */
   set(connectionId: string, tools: MCPTool[]): void {
+    const now = Date.now();
+    this.cache.delete(connectionId);
     this.cache.set(connectionId, {
       tools,
-      cachedAt: Date.now(),
+      cachedAt: now,
     });
+    this.enforceBound(now);
   }
 
   setDiscovery(connectionId: string, discovery: MCPToolDiscovery): void {
+    const now = Date.now();
+    this.cache.delete(connectionId);
     this.cache.set(connectionId, {
       tools: discovery.tools,
       providerTools: discovery.providerTools,
-      cachedAt: Date.now(),
+      cachedAt: now,
     });
+    this.enforceBound(now);
   }
 
   /**

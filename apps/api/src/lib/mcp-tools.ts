@@ -22,6 +22,9 @@ import type {
   CapabilityDiscoveryResult,
 } from './capability-service.js';
 import {
+  withPreloadedMcpConnection,
+} from './capability-providers/mcp.js';
+import {
   canonicalMcpToolName,
   isMcpToolEnabled,
 } from './mcp-runtime.js';
@@ -33,6 +36,10 @@ export {
   mcpResultPayload,
   toConnectionConfig,
 } from './mcp-runtime.js';
+
+export type { McpConnectionRow as _McpConnectionRow } from './capability-providers/mcp.js';
+
+const MCP_DISCOVERY_CONCURRENCY = 4;
 import { isPausedStart } from './paused-start.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 
@@ -155,45 +162,62 @@ export async function discoverMcpToolsForConnections(
 ): Promise<(MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[]> {
   const allTools: (MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[] = [];
 
-  for (const conn of activeConnections) {
-    try {
-      const overrides = [...(overridesByConnection.get(conn.id)?.values() ?? [])];
-      const { tools } = await discoverCapability({
-        provider_kind: 'mcp',
-        mode: 'cached',
-        org_id: orgId,
-        provider_instance_id: conn.id,
-        overrides,
-      });
-      const disabledTools = new Set(
-        overrides.filter((override) => override.disabled).map((override) => override.toolName),
-      );
+  const perConnection: Array<(MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[]> =
+    new Array(activeConnections.length).fill(null).map(() => []);
+  let nextIndex = 0;
+  const workerCount = Math.min(MCP_DISCOVERY_CONCURRENCY, activeConnections.length);
 
-      for (const tool of tools) {
-        if (disabledTools.has(tool.originalName)) continue;
-        if (employeeDisabledTools.has(tool.originalName)) continue;
-        if (!isMcpToolEnabled(conn.enabled_tools, conn.slug, tool.originalName)) continue;
-        const tierOverride = overrides.find((override) => (
-          override.toolName === tool.originalName && override.approvalTier
-        ));
-        const effectiveApprovalTier = configuredMcpApprovalTier(
-          conn.default_trust_tier,
-          tierOverride?.approvalTier,
-          tool.approvalTier,
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= activeConnections.length) return;
+      const conn = activeConnections[index]!;
+      try {
+        const overrides = [...(overridesByConnection.get(conn.id)?.values() ?? [])];
+        const request: CapabilityDiscoveryRequest = withPreloadedMcpConnection({
+          provider_kind: 'mcp',
+          mode: 'cached',
+          org_id: orgId,
+          provider_instance_id: conn.id,
+          overrides,
+        }, conn);
+        const { tools } = await discoverCapability(request);
+        const disabledTools = new Set(
+          overrides.filter((override) => override.disabled).map((override) => override.toolName),
         );
-        allTools.push({
-          ...tool,
-          approvalTier: effectiveApprovalTier,
-          description: mcpProviderDescriptionForAgent(conn.slug, tool.description),
-          approvalTierMapped: mapApprovalTier(effectiveApprovalTier),
-        });
-      }
-    } catch (err) {
-      console.warn(`[mcp-tools] Failed to discover tools for connection "<redacted>" (${logId(conn.id)}):`
-      );
-    }
-  }
 
+        const bucket: (MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[] = [];
+        for (const tool of tools) {
+          if (disabledTools.has(tool.originalName)) continue;
+          if (employeeDisabledTools.has(tool.originalName)) continue;
+          if (!isMcpToolEnabled(conn.enabled_tools, conn.slug, tool.originalName)) continue;
+          const tierOverride = overrides.find((override) => (
+            override.toolName === tool.originalName && override.approvalTier
+          ));
+          const effectiveApprovalTier = configuredMcpApprovalTier(
+            conn.default_trust_tier,
+            tierOverride?.approvalTier,
+            tool.approvalTier,
+          );
+          bucket.push({
+            ...tool,
+            approvalTier: effectiveApprovalTier,
+            description: mcpProviderDescriptionForAgent(conn.slug, tool.description),
+            approvalTierMapped: mapApprovalTier(effectiveApprovalTier),
+          });
+        }
+        perConnection[index] = bucket;
+      } catch (err) {
+        console.warn(`[mcp-tools] Failed to discover tools for connection "<redacted>" (${logId(conn.id)}):`
+        );
+      }
+    }
+  }));
+
+  for (const bucket of perConnection) {
+    allTools.push(...bucket);
+  }
   return allTools;
 }
 

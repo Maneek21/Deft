@@ -145,6 +145,7 @@ interface PoolEntry {
   client: Client;
   config: MCPConnectionConfig;
   lastUsed: number;
+  inFlight: number;
 }
 
 interface HealthEntry {
@@ -153,7 +154,8 @@ interface HealthEntry {
   backoffUntil: number;
 }
 
-const MAX_CONNECTIONS_DEFAULT = 3;
+const MAX_CONNECTIONS_DEFAULT = 16;
+const MAX_TRACKED_MAP_ENTRIES = 2000;
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const IDLE_CHECK_INTERVAL_MS = 60 * 1000; // 60 seconds
 const EXECUTE_TIMEOUT_MS = 30 * 1000; // 30 seconds
@@ -238,6 +240,7 @@ export class MCPClientManager {
   private health = new Map<string, HealthEntry>();
   /** How often a connection was closed because its settings changed or it is gone. What began before says nothing about it now. */
   private closings = new Map<string, number>();
+  private inFlightDiscoveries = new Map<string, Promise<MCPToolDiscovery>>();
   private orgConnectionCount = new Map<string, Set<string>>();
   private toolCache = new ToolCache();
   private idleTimer: ReturnType<typeof setInterval> | null = null;
@@ -302,6 +305,7 @@ export class MCPClientManager {
       client,
       config,
       lastUsed: Date.now(),
+      inFlight: 0,
     };
 
     this.pool.set(config.connectionId, entry);
@@ -314,14 +318,17 @@ export class MCPClientManager {
    * Disconnect a connection whose settings changed or that is gone, and remove it from the pool.
    */
   async disconnect(connectionId: string): Promise<void> {
+    this.closings.delete(connectionId);
     this.closings.set(connectionId, this.closingsOf(connectionId) + 1);
-    await this.closeKept(connectionId, true);
+    this.pruneClosings();
+    this.inFlightDiscoveries.delete(connectionId);
+    await this.closeKept(connectionId, true, true);
   }
 
   /** Gives up the kept connection, then closes it. With the same settings it can be made again at any time. */
-  private async closeKept(connectionId: string, clearHealth: boolean): Promise<void> {
+  private async closeKept(connectionId: string, clearHealth: boolean, invalidateCache = true): Promise<void> {
     const entry = this.pool.get(connectionId);
-    this.toolCache.invalidate(connectionId);
+    if (invalidateCache) this.toolCache.invalidate(connectionId);
     if (clearHealth) this.health.delete(connectionId);
     if (!entry) return;
 
@@ -338,6 +345,32 @@ export class MCPClientManager {
     return this.closings.get(connectionId) ?? 0;
   }
 
+  private pruneClosings(): void {
+    if (this.closings.size <= MAX_TRACKED_MAP_ENTRIES) return;
+    for (const key of this.closings.keys()) {
+      if (this.closings.size <= MAX_TRACKED_MAP_ENTRIES) break;
+      if (!this.pool.has(key)) {
+        this.closings.delete(key);
+      }
+    }
+  }
+
+  private pruneHealth(now: number): void {
+    if (this.health.size <= MAX_TRACKED_MAP_ENTRIES) return;
+    for (const [key, entry] of this.health) {
+      const backoffExpired = entry.backoffUntil > 0 && now >= entry.backoffUntil;
+      const windowExpired = entry.backoffUntil === 0 && now - entry.firstFailureAt > HEALTH_FAILURE_WINDOW_MS;
+      if (backoffExpired || windowExpired) {
+        this.health.delete(key);
+      }
+    }
+    while (this.health.size > MAX_TRACKED_MAP_ENTRIES) {
+      const oldest = this.health.keys().next().value;
+      if (oldest === undefined) break;
+      this.health.delete(oldest);
+    }
+  }
+
   /**
    * Whether a failure says nothing about the connection as it is now: another client than the one that failed is kept,
    * or its settings changed since the attempt began.
@@ -351,7 +384,7 @@ export class MCPClientManager {
   private async noteFailure(connectionId: string, failed: Client | undefined, begun: number): Promise<void> {
     if (this.isReplaced(connectionId, failed, begun)) return;
     this.recordFailure(connectionId);
-    await this.closeKept(connectionId, false);
+    await this.closeKept(connectionId, false, true);
   }
 
   /**
@@ -406,15 +439,28 @@ export class MCPClientManager {
   ): Promise<MCPToolDiscovery> {
     let result;
     let client: Client | undefined;
+    let heldEntry: PoolEntry | undefined;
     const begun = this.closingsOf(config.connectionId);
     try {
       const connected = client = await this.connect(config, "look");
+      heldEntry = this.pool.get(config.connectionId);
+      if (heldEntry && heldEntry.client === connected) {
+        heldEntry.inFlight += 1;
+        heldEntry.lastUsed = Date.now();
+      } else {
+        heldEntry = undefined;
+      }
       const { limit, timeout } = this.answerLimit(config, "look");
       result = await answerWithin(limit, (signal) => connected.listTools({}, { cacheMode: "refresh", timeout, signal }));
       this.clearFailures(config.connectionId);
     } catch (error) {
       await this.noteFailure(config.connectionId, client, begun);
       throw error;
+    } finally {
+      if (heldEntry) {
+        heldEntry.inFlight = Math.max(0, heldEntry.inFlight - 1);
+        heldEntry.lastUsed = Date.now();
+      }
     }
 
     const providerTools = result.tools.map((tool) => this.mapProviderTool(tool));
@@ -440,7 +486,7 @@ export class MCPClientManager {
     const cached = this.toolCache.get(config.connectionId);
     if (cached) return cached;
 
-    return this.discoverTools(config, overrides);
+    return (await this.getCachedToolDiscovery(config, overrides)).tools;
   }
 
   /** Get the paired legacy/provider projections from cache, or produce both
@@ -451,7 +497,18 @@ export class MCPClientManager {
   ): Promise<MCPToolDiscovery> {
     const cached = this.toolCache.getDiscovery(config.connectionId);
     if (cached) return cached;
-    return this.discoverToolDiscovery(config, overrides);
+    const pending = this.inFlightDiscoveries.get(config.connectionId);
+    if (pending) return pending;
+
+    const discoveryPromise = this.discoverToolDiscovery(config, overrides);
+    this.inFlightDiscoveries.set(config.connectionId, discoveryPromise);
+    try {
+      return await discoveryPromise;
+    } finally {
+      if (this.inFlightDiscoveries.get(config.connectionId) === discoveryPromise) {
+        this.inFlightDiscoveries.delete(config.connectionId);
+      }
+    }
   }
 
   /**
@@ -466,12 +523,18 @@ export class MCPClientManager {
   ): Promise<MCPResult> {
     const startTime = Date.now();
     let client: Client | undefined;
+    let heldEntry: PoolEntry | undefined;
     const begun = this.closingsOf(config.connectionId);
 
     try {
       client = await this.connect(config);
-      const entry = this.pool.get(config.connectionId);
-      if (entry) entry.lastUsed = Date.now();
+      heldEntry = this.pool.get(config.connectionId);
+      if (heldEntry && heldEntry.client === client) {
+        heldEntry.inFlight += 1;
+        heldEntry.lastUsed = Date.now();
+      } else {
+        heldEntry = undefined;
+      }
 
       const result = await client.callTool(
         { name: toolName, arguments: params },
@@ -497,12 +560,14 @@ export class MCPClientManager {
 
       // Authentication failures are never retried and immediately enter backoff.
       if (isAuthenticationError(message) && !this.isReplaced(config.connectionId, client, begun)) {
+        this.health.delete(config.connectionId);
         this.health.set(config.connectionId, {
           failureCount: 0,
           firstFailureAt: 0,
           backoffUntil: Date.now() + BACKOFF_DURATION_MS,
         });
-        await this.closeKept(config.connectionId, false);
+        this.pruneHealth(Date.now());
+        await this.closeKept(config.connectionId, false, true);
         this.onAuthError?.(
           config.connectionId,
           "Auth token expired — reconnect required"
@@ -523,6 +588,11 @@ export class MCPClientManager {
         error: message,
         durationMs: Date.now() - startTime,
       };
+    } finally {
+      if (heldEntry) {
+        heldEntry.inFlight = Math.max(0, heldEntry.inFlight - 1);
+        heldEntry.lastUsed = Date.now();
+      }
     }
   }
 
@@ -543,6 +613,8 @@ export class MCPClientManager {
     this.toolCache.clear();
     this.orgConnectionCount.clear();
     this.health.clear();
+    this.inFlightDiscoveries.clear();
+    this.closings.clear();
   }
 
   // --- Private helpers ---
@@ -567,7 +639,7 @@ export class MCPClientManager {
     const { limit, timeout } = this.answerLimit(config, to);
     let connecting: Promise<void> | undefined;
     try {
-      await answerWithin(limit, () => connecting = client.connect(transport, { timeout }));
+      await answerWithin(limit, (signal) => (connecting = client.connect(transport, { timeout, signal })));
       return client;
     } catch (error) {
       // Until the SDK has settled how to greet the server, the client does not
@@ -653,20 +725,20 @@ export class MCPClientManager {
     const connections = this.orgConnectionCount.get(orgId);
     if (!connections || connections.size < this.maxConnectionsPerOrg) return;
 
-    // Find LRU connection for this org
+    // Find idle LRU connection for this org (never evict a connection with active calls).
     let lruId: string | null = null;
     let lruTime = Infinity;
 
     for (const connId of connections) {
       const entry = this.pool.get(connId);
-      if (entry && entry.lastUsed < lruTime) {
+      if (entry && entry.inFlight === 0 && entry.lastUsed < lruTime) {
         lruTime = entry.lastUsed;
         lruId = connId;
       }
     }
 
     if (lruId) {
-      await this.closeKept(lruId, true);
+      await this.closeKept(lruId, false, false);
     }
   }
 
@@ -698,7 +770,9 @@ export class MCPClientManager {
       entry.failureCount = 0;
       entry.firstFailureAt = 0;
     }
+    this.health.delete(connectionId);
     this.health.set(connectionId, entry);
+    this.pruneHealth(now);
   }
 
   private clearFailures(connectionId: string): void {
@@ -709,12 +783,14 @@ export class MCPClientManager {
     this.idleTimer = setInterval(() => {
       const now = Date.now();
       for (const [connectionId, entry] of this.pool) {
-        if (now - entry.lastUsed > IDLE_TIMEOUT_MS) {
-          this.closeKept(connectionId, true).catch(() => {
+        if (entry.inFlight === 0 && now - entry.lastUsed > IDLE_TIMEOUT_MS) {
+          this.closeKept(connectionId, false, false).catch(() => {
             // Ignore cleanup errors
           });
         }
       }
+      this.pruneHealth(now);
+      this.pruneClosings();
     }, IDLE_CHECK_INTERVAL_MS);
 
     // Allow the process to exit even if timer is running

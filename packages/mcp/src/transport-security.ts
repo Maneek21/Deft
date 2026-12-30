@@ -223,12 +223,46 @@ export function isStdioCommandAllowed(command: string): boolean {
   return allowed.includes(command.trim());
 }
 
+const DNS_CACHE_TTL_MS = 30_000;
+const MAX_DNS_CACHE_ENTRIES = 500;
+const dnsCache = new Map<string, { addresses: Array<{ address: string; family: 4 | 6 }>; expiresAt: number }>();
+
+export function clearMcpDnsCacheForTest(): void {
+  dnsCache.clear();
+}
+
+async function lookupHostnameCached(hostname: string): Promise<Array<{ address: string; family: 4 | 6 }>> {
+  const now = Date.now();
+  const cached = dnsCache.get(hostname);
+  if (cached && cached.expiresAt > now) {
+    dnsCache.delete(hostname);
+    dnsCache.set(hostname, cached);
+    return cached.addresses;
+  }
+  const resolved = (await lookup(hostname, { all: true, verbatim: true })) as Array<{ address: string; family: 4 | 6 }>;
+  if (resolved.length > 0) {
+    dnsCache.delete(hostname);
+    dnsCache.set(hostname, { addresses: resolved, expiresAt: now + DNS_CACHE_TTL_MS });
+    if (dnsCache.size > MAX_DNS_CACHE_ENTRIES) {
+      for (const [key, entry] of dnsCache) {
+        if (entry.expiresAt <= now) dnsCache.delete(key);
+      }
+      while (dnsCache.size > MAX_DNS_CACHE_ENTRIES) {
+        const oldest = dnsCache.keys().next().value;
+        if (oldest === undefined) break;
+        dnsCache.delete(oldest);
+      }
+    }
+  }
+  return resolved;
+}
+
 async function resolvePinnedAddress(url: URL): Promise<{ address: string; family: 4 | 6 }> {
   const hostname = normalizeHostname(url.hostname);
   const literalFamily = isIP(hostname);
   const addresses = literalFamily
     ? [{ address: hostname, family: literalFamily as 4 | 6 }]
-    : await lookup(hostname, { all: true, verbatim: true });
+    : await lookupHostnameCached(hostname);
   if (addresses.length === 0) throw new Error("MCP server hostname did not resolve");
   if (addresses.some((entry) => isNeverAllowedMetadataAddress(entry.address))) {
     throw new Error("MCP server hostname resolved to a cloud metadata or credential endpoint");

@@ -219,24 +219,39 @@ export async function executeToolCall(
   // Both reads search with the same query: its embedding is asked for once, by the first that needs it.
   let embedding: ContextEmbedding | null = null;
   const embeddingOnce: typeof startContextEmbedding = (search) => (embedding ??= startContextEmbedding(search));
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, embeddingOnce);
+  const checkWithheld = !DOCUMENT_HELD_READS.has(toolName) && AUDIENCE_HELD_READS.has(toolName);
+  const responsePromise = executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, embeddingOnce);
+  // Did the readers' check leave anything out? The asker's own read is run in parallel
+  // only to compare: its result never leaves this function.
+  const askerPromise = checkWithheld
+    ? executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime, embeddingOnce).then(
+      (result) => ({ ok: true as const, result }),
+      () => ({ ok: false as const }),
+    )
+    : null;
+  const response = await responsePromise;
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
   // Review C1: the signal is explicit, so what leaves no withheld reference
   // counts too (read_canvas's room check, a drive name taken out).
   if (DOCUMENT_HELD_READS.has(toolName)) return response.withheld || response.withheldDocuments?.length ? { ...response, withheld: true } : response;
-  if (!AUDIENCE_HELD_READS.has(toolName)) return response;
-  // Did the readers' check leave anything out? The asker's own read is run
-  // only to compare: its result never leaves this function.
-  let withheld = false;
-  try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime, embeddingOnce);
-    withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
-  } catch {
-    withheld = false;
-  }
+  if (!askerPromise) return response;
+  const asker = await askerPromise;
+  const withheld = asker.ok && JSON.stringify(asker.result.result) !== JSON.stringify(response.result);
   return withheld ? { ...response, withheld: true } : response;
+}
+
+let cachedBuiltInToolNames: Set<string> | null = null;
+async function getBuiltInToolNames(): Promise<Set<string>> {
+  if (!cachedBuiltInToolNames) {
+    const { AGENT_TOOLS, CALENDAR_READ_TOOLS } = await import('./agent-tools.js');
+    cachedBuiltInToolNames = new Set([
+      ...AGENT_TOOLS.map((tool) => tool.name),
+      ...CALENDAR_READ_TOOLS.map((tool) => tool.name),
+    ]);
+  }
+  return cachedBuiltInToolNames;
 }
 
 /**
@@ -297,8 +312,7 @@ async function executeToolCallFor(
     };
   };
 
-  const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
-  if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
+  if (!(await getBuiltInToolNames()).has(toolName)) {
     const {installedToolSchemas,executeInstalledTool}=await import('./app-installed-tool-discovery.js');
     const caller={kind:'defty' as const,org_id:orgId,user_id:_userId,conversation_id:conversationId,employee_id:agentEmployeeId};
     const installed=await installedToolSchemas(caller).catch(()=>[]);
@@ -1996,88 +2010,107 @@ async function executeToolCallFor(
       const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const healthCards: any[] = [];
 
-      for (const member of targetMembers) {
-        // Active tasks
-        const [activeRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          ));
-        const activeTasks = Number(activeRow?.count ?? 0);
+      if (targetMembers.length > 0) {
+        const targetIds = targetMembers.map((m) => m.userId);
+        const taskConditions = await taskReadConditions();
+        const [taskRows, messageRows, trendRows] = await Promise.all([
+          db
+            .select({
+              userId: tasks.assignee_id,
+              activeCount: sql<number>`count(*)::int`,
+              overdueCount: sql<number>`count(*) FILTER (WHERE ${overdueSql(today)})::int`,
+            })
+            .from(tasks)
+            .innerJoin(projects, eq(tasks.project_id, projects.id))
+            .where(and(
+              eq(tasks.org_id, orgId),
+              inArray(tasks.assignee_id, targetIds),
+              eq(tasks.is_deleted, false),
+              ...taskConditions,
+              sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+            ))
+            .groupBy(tasks.assignee_id),
+          db
+            .select({
+              userId: messages.user_id,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(messages)
+            .where(and(
+              eq(messages.org_id, orgId),
+              inArray(messages.user_id, targetIds),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
+              eq(messages.is_deleted, false),
+              gte(messages.created_at, oneWeekAgo),
+            ))
+            .groupBy(messages.user_id),
+          !graphAllowed
+            ? Promise.resolve([])
+            : db
+                .select({
+                  userId: peoplePatterns.user_id,
+                  pattern_data: peoplePatterns.pattern_data,
+                })
+                .from(peoplePatterns)
+                .where(and(
+                  eq(peoplePatterns.org_id, orgId),
+                  inArray(peoplePatterns.user_id, targetIds),
+                  eq(peoplePatterns.pattern_type, 'activity_trend'),
+                )),
+        ]);
 
-        // Overdue tasks
-        const [overdueRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-            overdueSql(today),
-          ));
-        const overdueTasks = Number(overdueRow?.count ?? 0);
-
-        // Recent messages, in rooms the asker can read: a private room, DM or
-        // group DM they are not in counts for nothing.
-        const [msgRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(messages)
-          .where(and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
-            readableSpaceSql(_userId, messages.space_id, messages.org_id),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, oneWeekAgo),
-          ));
-        const messageCount = Number(msgRow?.count ?? 0);
-
-        // Activity trend from peoplePatterns, built only from rooms every
-        // member can read (services/people-graph.ts).
-        const [activityTrend] = !graphAllowed ? [] : await db
-          .select({ pattern_data: peoplePatterns.pattern_data })
-          .from(peoplePatterns)
-          .where(and(
-            eq(peoplePatterns.org_id, orgId),
-            eq(peoplePatterns.user_id, member.userId),
-            eq(peoplePatterns.pattern_type, 'activity_trend'),
-          ))
-          .limit(1);
-
-        // Determine health status
-        let status: 'green' | 'yellow' | 'red' = 'green';
-        let insight = 'On track';
-
-        if (overdueTasks >= 3 || (activeTasks > 8 && overdueTasks > 0)) {
-          status = 'red';
-          insight = `${overdueTasks} overdue tasks, ${activeTasks} active — needs support`;
-        } else if (overdueTasks > 0 || activeTasks > 6 || messageCount === 0) {
-          status = 'yellow';
-          if (overdueTasks > 0) insight = `${overdueTasks} overdue task(s)`;
-          else if (activeTasks > 6) insight = `Heavy workload: ${activeTasks} active tasks`;
-          else insight = 'Low engagement this week';
-        } else {
-          insight = `${activeTasks} active tasks, ${messageCount} messages this week`;
+        const tasksByUser = new Map<string, { active: number; overdue: number }>();
+        for (const row of taskRows) {
+          if (row.userId) {
+            tasksByUser.set(row.userId, {
+              active: Number(row.activeCount ?? 0),
+              overdue: Number(row.overdueCount ?? 0),
+            });
+          }
+        }
+        const messagesByUser = new Map<string, number>();
+        for (const row of messageRows) {
+          if (row.userId) messagesByUser.set(row.userId, Number(row.count ?? 0));
+        }
+        const trendByUser = new Map<string, unknown>();
+        for (const row of trendRows) {
+          if (!trendByUser.has(row.userId)) trendByUser.set(row.userId, row.pattern_data);
         }
 
-        healthCards.push({
-          user_id: member.userId,
-          name: member.name,
-          status,
-          insight,
-          active_tasks: activeTasks,
-          overdue_tasks: overdueTasks,
-          messages_7d: messageCount,
-          activity_trend: activityTrend?.pattern_data ?? null,
-        });
+        for (const member of targetMembers) {
+          const taskCounts = tasksByUser.get(member.userId);
+          const activeTasks = taskCounts?.active ?? 0;
+          const overdueTasks = taskCounts?.overdue ?? 0;
+          const messageCount = messagesByUser.get(member.userId) ?? 0;
+          const activityTrend = trendByUser.get(member.userId) ?? null;
+
+          // Determine health status
+          let status: 'green' | 'yellow' | 'red' = 'green';
+          let insight = 'On track';
+
+          if (overdueTasks >= 3 || (activeTasks > 8 && overdueTasks > 0)) {
+            status = 'red';
+            insight = `${overdueTasks} overdue tasks, ${activeTasks} active — needs support`;
+          } else if (overdueTasks > 0 || activeTasks > 6 || messageCount === 0) {
+            status = 'yellow';
+            if (overdueTasks > 0) insight = `${overdueTasks} overdue task(s)`;
+            else if (activeTasks > 6) insight = `Heavy workload: ${activeTasks} active tasks`;
+            else insight = 'Low engagement this week';
+          } else {
+            insight = `${activeTasks} active tasks, ${messageCount} messages this week`;
+          }
+
+          healthCards.push({
+            user_id: member.userId,
+            name: member.name,
+            status,
+            insight,
+            active_tasks: activeTasks,
+            overdue_tasks: overdueTasks,
+            messages_7d: messageCount,
+            activity_trend: activityTrend,
+          });
+        }
       }
 
       if (!userIsManager) {

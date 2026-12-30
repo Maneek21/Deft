@@ -586,6 +586,31 @@ function setOAuthChallenge(c: Context, scope = 'read:workspace', error?: string)
   );
 }
 
+const MCP_LAST_CALL_TOUCH_TTL_MS = 5 * 60_000;
+const MCP_LAST_CALL_TOUCH_MAX_ENTRIES = 5_000;
+const mcpLastCallTouchedAt = new Map<string, number>();
+
+function shouldTouchEmployeeMcpCall(orgId: string, employeeId: string, force: boolean): boolean {
+  const key = `${orgId}:${employeeId}`;
+  const now = Date.now();
+  const prev = mcpLastCallTouchedAt.get(key);
+  if (!force && prev !== undefined && now - prev < MCP_LAST_CALL_TOUCH_TTL_MS) {
+    return false;
+  }
+  return true;
+}
+
+function recordEmployeeMcpCallTouched(orgId: string, employeeId: string): void {
+  const key = `${orgId}:${employeeId}`;
+  const now = Date.now();
+  mcpLastCallTouchedAt.delete(key);
+  mcpLastCallTouchedAt.set(key, now);
+  if (mcpLastCallTouchedAt.size > MCP_LAST_CALL_TOUCH_MAX_ENTRIES) {
+    const oldest = mcpLastCallTouchedAt.keys().next().value;
+    if (oldest !== undefined) mcpLastCallTouchedAt.delete(oldest);
+  }
+}
+
 async function auditMcpCall(params: {
   ctx: ToolContext;
   toolName: string;
@@ -603,6 +628,11 @@ async function auditMcpCall(params: {
       metadata: params.metadata ?? null,
     });
 
+    const isOutcome = params.success && params.toolName === 'record_outcome';
+    if (!shouldTouchEmployeeMcpCall(params.ctx.org_id, params.ctx.employee_id, isOutcome)) {
+      return;
+    }
+
     await db.execute(sql`
       UPDATE agent_employees
       SET
@@ -619,6 +649,7 @@ async function auditMcpCall(params: {
       WHERE id = ${params.ctx.employee_id}
         AND org_id = ${params.ctx.org_id}
     `);
+    recordEmployeeMcpCallTouched(params.ctx.org_id, params.ctx.employee_id);
   } catch (err) {
     console.warn('[mcp-v1] auditMcpCall failed:');
   }
@@ -639,6 +670,10 @@ async function auditMcpDiscovery(params: {
         metadata: params.metadata ?? null,
       });
 
+      if (!shouldTouchEmployeeMcpCall(params.resolved.org_id, employee.employee_id, false)) {
+        continue;
+      }
+
       await db.execute(sql`
         UPDATE agent_employees
         SET
@@ -651,6 +686,7 @@ async function auditMcpDiscovery(params: {
         WHERE id = ${employee.employee_id}
           AND org_id = ${params.resolved.org_id}
       `);
+      recordEmployeeMcpCallTouched(params.resolved.org_id, employee.employee_id);
     }
   } catch (err) {
     console.warn('[mcp-v1] auditMcpDiscovery failed:');
