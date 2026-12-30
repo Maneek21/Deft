@@ -40,7 +40,7 @@ import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
-import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
+import { canAddTasksToProjectSql, visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 
@@ -292,13 +292,26 @@ export function projectVisibleToAudienceSql(
   audience: DeftyAudience | null | undefined,
   project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
 ): SQL {
+  // A guest reader sees only the projects connected to what they can see
+  // (project-visibility.ts); every owner, admin and member sees every project.
+  return projectHeldToAudienceSql(audience, project, visibleProjectSql(READER, project));
+}
+
+/** True for a project whose updates every reader may read (project-visibility.ts canAddTasksToProjectSql). */
+export function projectUpdatesVisibleToAudienceSql(
+  audience: DeftyAudience | null | undefined,
+  project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
+): SQL {
+  return projectHeldToAudienceSql(audience, project, canAddTasksToProjectSql(READER, project));
+}
+
+/** `allowed`: a check on audience_reader.user_id that every owner, admin and member passes. */
+function projectHeldToAudienceSql(audience: DeftyAudience | null | undefined, project: ProjectVisibilityColumns, allowed: SQL): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
   const scopes = held.agentProjectScopes.map((ids) => sql` AND ${project.id} = ANY(${textArray(ids)})`);
-  // A guest reader sees only the projects connected to what they can see
-  // (project-visibility.ts); every owner, admin and member sees every project.
-  return sql`(${everyReader(held.narrowReaderIds, visibleProjectSql(READER, project))}${sql.join(scopes, sql``)})`;
+  return sql`(${everyReader(held.narrowReaderIds, allowed)}${sql.join(scopes, sql``)})`;
 }
 
 /**
