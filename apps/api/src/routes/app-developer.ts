@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import {
   APP_LIMITS,
@@ -32,7 +33,10 @@ appDeveloperRoutes.get('/status', (c) => c.json({
   compatibility: DEFT_APP_DEVELOPER_COMPATIBILITY,
 }));
 
-appDeveloperRoutes.post('/pair/exchange', async (c) => {
+appDeveloperRoutes.post('/pair/exchange', bodyLimit({
+  maxSize: APP_LIMITS.package_bytes,
+  onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413),
+}), async (c) => {
   try {
     return c.json(await exchangeAppDeveloperPairing(exchangeSchema.parse(await c.req.json()).code));
   } catch (error) {
@@ -40,16 +44,14 @@ appDeveloperRoutes.post('/pair/exchange', async (c) => {
   }
 });
 
-appDeveloperRoutes.post('/install', async (c) => {
+appDeveloperRoutes.post('/install', bodyLimit({
+  maxSize: APP_LIMITS.package_bytes,
+  onError: (c) => c.json({ error: 'App package is too large', code: 'APP_INVALID_PACKAGE' }, 413),
+}), async (c) => {
   try {
     const authorization = c.req.header('authorization') ?? '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-    const declared = Number(c.req.header('content-length') ?? 0);
-    if (declared > APP_LIMITS.package_bytes) return c.json({ error: 'App package is too large', code: 'APP_INVALID_PACKAGE' }, 413);
     const packageJson = await c.req.text();
-    if (new TextEncoder().encode(packageJson).byteLength > APP_LIMITS.package_bytes) {
-      return c.json({ error: 'App package is too large', code: 'APP_INVALID_PACKAGE' }, 413);
-    }
     const inspected = await inspectAppPackageJson(packageJson);
     const installFlow = resolveDeftAppDeveloperProtocolFlow(
       DEFT_APP_DEVELOPER_COMPATIBILITY,
