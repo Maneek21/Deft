@@ -10,6 +10,23 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.16] — 2026-12-30 (prerelease)
+
+A small update for installations that stay on 171.15 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your Deft can be reached from the internet, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.15 runs on the same database.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **Requests to invite links, to the agent channel and to the app developer routes have a size limit:** 64 KB, 1 MB and the size of an app package. A larger one is answered with 413.
+- **The MCP address checks the key before it takes a request above 64 KB.** The limit for a request with a valid key stays at 32 MB, and a refusal reads the same as for a small request.
+
 ## [0.3.0-preview.171.15] — 2026-12-30 (prerelease)
 
 A small update for installations that stay on 171.14 for now. **If you already run preview.172 or later, do not install this version:** it is older.
