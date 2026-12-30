@@ -1479,7 +1479,7 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
       id: 'r2', space_id: 's1', parent_id: 'm1', content: '<hello world>',
       edited_at: '2026-10-22T10:06:00.000Z',
     });
-    await reply(page, 'r2').locator('div.message-content').waitFor();
+    await reply(page, 'r2').locator('div.message-content').waitFor({ state: 'attached' });
     assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
 
     await deliver(page, 'message:edited', {
@@ -1488,6 +1488,22 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
     });
     await reply(page, 'r2').locator('div.message-content a[href="https://example.com"]').getByText('https://example.com', { exact: true }).waitFor();
     assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
+
+    // Legacy mention markers stay literal inside <pre>/<code> while still rendering outside code.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><code>&lt;@u1|Sam&gt;</code></pre>',
+      edited_at: '2026-10-22T10:08:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre code').getByText('<@u1|Sam>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('pre span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<p>Ping &lt;@u2|Lee&gt; <code>&lt;@u1|Sam&gt;</code></p>',
+      edited_at: '2026-10-22T10:09:00.000Z',
+    });
+    await reply(page, 'r2').locator('span.message-content').getByText('@Lee', { exact: true }).waitFor();
+    await reply(page, 'r2').locator('span.message-content code').getByText('<@u1|Sam>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('code span').count(), 0);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

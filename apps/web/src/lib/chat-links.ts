@@ -28,16 +28,32 @@ export function linkifyChatTaskReferences(html: string): string {
     .map((part) => part.startsWith('<') ? part : part.replace(/\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g, '<a href="/tasks?task=$1" style="color:var(--primary);font-family:var(--font-mono)">$1</a>')).join('');
 }
 
+const HTML_OR_CODE_TAG = /<(\/?)(pre|code)(?=[\s>/])[^>]*>|<\/?[a-z][^>]*>/gi;
+
+/** Rewrite text segments outside `<pre>`/`<code>` blocks and HTML tags without decoding entities first. */
+function replaceOutsideCode(html: string, replace: (segment: string) => string): string {
+  let out = '';
+  let last = 0;
+  let depth = 0;
+  for (const match of html.matchAll(HTML_OR_CODE_TAG)) {
+    const start = match.index!;
+    if (start > last) {
+      const chunk = html.slice(last, start);
+      out += depth === 0 ? replace(chunk) : chunk;
+    }
+    out += match[0];
+    if (match[2]) depth = match[1] ? Math.max(0, depth - 1) : match[0].endsWith('/>') ? depth : depth + 1;
+    last = start + match[0].length;
+  }
+  const tail = html.slice(last);
+  return tail ? out + (depth === 0 ? replace(tail) : tail) : out;
+}
+
 export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typeof document === 'undefined' ? undefined : document): string {
   if (!doc) return '';
-  // Process mentions within HTML: replace <@id|name> with styled spans
-  const processed = text.replace(
-    /&lt;@([^|]+)\|([^&]+)&gt;/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
-  ).replace(
-    /<@([^|]+)\|([^>]+)>/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
-  );
+  // Process mentions within HTML outside <pre>/<code>: replace <@id|name> with styled spans.
+  const chip = '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>';
+  const processed = replaceOutsideCode(text, (segment) => segment.replace(/&lt;@([^|]+)\|([^&]+)&gt;/g, chip).replace(/<@([^|]+)\|([^>]+)>/g, chip));
   // A project's prefix is two to six capitals and digits; digits alone are a number or a date.
   const tokens = broadcasts ? /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)|@(here|all|channel)\b/g : /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)/g;
   if (processed.search(tokens) === -1) return processed;
