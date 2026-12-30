@@ -559,7 +559,7 @@ export async function decideSheetEdit(i: {
   const current = await readCurrentSheet(i.orgId, call.documentId);
   if (!current) return { kind: 'refuse', reply: { error: 'This spreadsheet can\'t be edited right now', code: 'INVALID_CONTENT' } };
   try {
-    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview', current.timeZone);
+    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview', current.timeZone, { computeDisplay: false });
   } catch (error) {
     if (error instanceof SheetEditRefused) {
       return { kind: 'refuse', reply: { error: error.message, code: error.code } };

@@ -72,26 +72,43 @@ export async function writeNoticeOnce(
   });
 }
 
+const NOTICE_CONCURRENCY = 4;
+
+async function runBounded<T>(items: readonly T[], concurrency: number, worker: (item: T, index: number) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const count = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: count }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      await worker(items[index]!, index);
+    }
+  }));
+}
+
 /**
  * Delivers each of `items` with `deliver` (a writeNoticeOnce), going on past
  * a failure so one recipient never stops the rest; then finishes what was
  * written, and throws the first failure, so the queue runs the job again.
  */
 export async function deliverNotices<T>(items: readonly T[], deliver: (item: T) => Promise<WrittenNotice | null>): Promise<void> {
-  const written: WrittenNotice[] = [];
-  let failed = false;
-  let failure: unknown;
-  for (const item of items) {
+  const results: Array<WrittenNotice | null> = new Array(items.length).fill(null);
+  const failures: Array<{ index: number; error: unknown }> = [];
+  await runBounded(items, NOTICE_CONCURRENCY, async (item, index) => {
     try {
-      const notice = await deliver(item);
-      if (notice) written.push(notice);
+      results[index] = await deliver(item);
     } catch (error) {
-      if (!failed) failure = error;
-      failed = true;
+      failures.push({ index, error });
     }
-  }
+  });
+  const written = results.filter((notice): notice is WrittenNotice => notice !== null);
   await finishNotices(written);
-  if (failed) throw failure;
+  if (failures.length > 0) {
+    failures.sort((a, b) => a.index - b.index);
+    throw failures[0]!.error;
+  }
 }
 
 /**
@@ -102,7 +119,10 @@ export async function deliverNotices<T>(items: readonly T[], deliver: (item: T) 
  * and it would be raised as new. Throws on a failure, so the queue runs the job again.
  */
 export async function finishNotices(written: ReadonlyArray<WrittenNotice>): Promise<void> {
-  for (const notice of written) if (notice.fresh || !notice.row.is_read) await syncNotificationToAttention(notice.row);
+  const toSync = written.filter((notice) => notice.fresh || !notice.row.is_read);
+  await runBounded(toSync, NOTICE_CONCURRENCY, async (notice) => {
+    await syncNotificationToAttention(notice.row);
+  });
   const fresh = written.filter((notice) => notice.fresh).map((notice) => notice.row);
   if (fresh.length > 0) await emitVisibleNotifications(fresh.map((row) => ({ id: row.id, org_id: row.org_id, user_id: row.user_id })));
 }

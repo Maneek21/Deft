@@ -651,26 +651,34 @@ async function tellShared(actor: DriveActor, document: { id: string; title: stri
     const title = `Document shared with you: ${document.title.trim() || 'Untitled'}`;
     const body = principalType === 'user' ? 'You can now open this document.' : 'This document was shared with a chat you are in.';
     const created: Array<{ id: string; org_id: string; user_id: string }> = [];
-    for (const recipient of told) {
-      try {
-        const notification = await createNotificationIfAllowed({
-          org_id: actor.org_id,
-          user_id: recipient,
-          type: asStoredNotificationType('document_shared'),
-          title,
-          body,
-          link: `/d/${document.id}`,
-          metadata: {
-            subtype: 'document_share', document_id: document.id, document_title: document.title, shared_by: actor.id, role,
-            shared_via: principalType,
-            ...(principalType === 'space' ? { shared_via_space_id: principalId } : {}),
-          },
-        });
-        if (notification) created.push(notification);
-      } catch {
-        console.error('[document-shares] a share notification could not be created');
+    let next = 0;
+    const workers = Math.min(4, told.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      for (;;) {
+        const index = next;
+        next += 1;
+        if (index >= told.length) return;
+        const recipient = told[index]!;
+        try {
+          const notification = await createNotificationIfAllowed({
+            org_id: actor.org_id,
+            user_id: recipient,
+            type: asStoredNotificationType('document_shared'),
+            title,
+            body,
+            link: `/d/${document.id}`,
+            metadata: {
+              subtype: 'document_share', document_id: document.id, document_title: document.title, shared_by: actor.id, role,
+              shared_via: principalType,
+              ...(principalType === 'space' ? { shared_via_space_id: principalId } : {}),
+            },
+          });
+          if (notification) created.push(notification);
+        } catch {
+          console.error('[document-shares] a share notification could not be created');
+        }
       }
-    }
+    }));
     try {
       await emitVisibleNotifications(created);
     } catch {

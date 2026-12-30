@@ -27,6 +27,7 @@ import { documents, noteDocumentMap } from '@deft/db/documents';
 import { db } from '../lib/db.js';
 import { notes, noteFolders } from '@deft/db/schema';
 import { documentRoleFor, visibleDocumentCondition } from '../lib/document-access.js';
+import { inOneWindow } from '@deft/doc-schema';
 import { documentHtml, documentJsonNow, mappedTargetId, NOTES_MOVED, type JSONContent } from '../lib/legacy-notes.js';
 
 export const dailyNoteRoutes = new Hono();
@@ -124,8 +125,9 @@ dailyNoteRoutes.get('/templates', async (c) => {
     .innerJoin(noteDocumentMap, mappedNoteJoin)
     .innerJoin(documents, mappedDocumentJoin)
     .where(visibleMovedNotes(user, eq(documents.is_template, true)))
-    .orderBy(documents.title);
-  return c.json({ templates: rows.map((row) => asNote(row)) });
+    .orderBy(documents.title)
+    .limit(100);
+  return c.json({ templates: inOneWindow(() => rows.map((row) => asNote(row))) });
 });
 
 // ── Notes ──
@@ -148,7 +150,7 @@ dailyNoteRoutes.get('/', async (c) => {
     .orderBy(desc(notes.is_pinned), desc(documents.updated_at))
     .limit(100);
 
-  return c.json(rows.map((row) => asNote(row)));
+  return c.json(inOneWindow(() => rows.map((row) => asNote(row))));
 });
 
 dailyNoteRoutes.post('/', (c) => c.json(NOTES_MOVED, 410));

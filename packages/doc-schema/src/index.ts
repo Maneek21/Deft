@@ -20,7 +20,7 @@ export {
   yDocToJson,
 } from './convert';
 export { isTextItem, plainWords } from './live-text';
-export { htmlToJson, htmlToJsonForImport, jsonToHtml, openLockedHtmlWindow } from './html';
+export { htmlToJson, htmlToJsonForImport, inOneWindow, jsonToHtml, openLockedHtmlWindow } from './html';
 export { jsonToMarkdown, markdownToJson, markdownToJsonForImport } from './markdown';
 export { BLOCK_ID_COMMENT, blockHash, ensureBlockIds, topLevelBlocks } from './blocks';
 export { BUILT_IN_TEMPLATES, templateJson, withFreshBlockIds, type BuiltInTemplateKey } from './templates';
