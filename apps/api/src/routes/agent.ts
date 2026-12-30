@@ -3,9 +3,9 @@ import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionRequesterIdSql, actionReviewerSql, loadActionRequesterIds } from '../lib/agent-action-requester.js';
-import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
-import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
-import { readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
+import { canUndoAgentAction } from '../lib/agent-action-visibility.js';
+import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText, sameAnswerAgain } from '../lib/agent-approval-copy.js';
@@ -101,7 +101,6 @@ import {
   moduleActionCandidateSql,
   redactActionContent,
   redactReceiptContent,
-  visibleModuleActionSql,
   visibleReceiptActionSql,
 } from '../lib/module-action-visibility.js';
 import { canReadSpace } from '../lib/space-membership.js';
@@ -394,13 +393,6 @@ async function resolutionActor(
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, user.org_id)))
     .limit(1);
   return row?.approved_by_user_id ? { actorUserId: row.approved_by_user_id } : {};
-}
-
-function visibleActionSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
-  return and(
-    scope && !scope.gate.captures ? sql`NOT ${captureActionSql()}` : visibleCaptureActionSql(user),
-    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }, scope),
-  );
 }
 
 function actionParamString(params: unknown, key: string): string | null {
@@ -1043,7 +1035,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
   // is never listed here, so its check is true).
   const rows = await db.transaction(async (tx) => {
     const scope = await readReviewGateScope(tx, pendingInRoom, 'a');
-    return tx.execute(sql`
+    return scope.empty ? [] : (await tx.execute(sql`
       SELECT
         a.*,
         msg.id AS placement_message_id,
@@ -1057,10 +1049,10 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
         AND COALESCE((SELECT ${reviewsActionSql(user.id, scope)} FROM agent_actions WHERE agent_actions.id = a.id), false)
       ORDER BY a.created_at DESC
       LIMIT 100
-    `);
+    `)).rows;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-  const normalizedRows = rows.rows.map((raw: any) => {
+  const normalizedRows = rows.map((raw: any) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
     const { placement_message_id, ...action } = raw;
     const row = documentTextParamsForViewer(action, user.id);

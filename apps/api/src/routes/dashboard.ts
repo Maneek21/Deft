@@ -1,4 +1,3 @@
-import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, isNull, type SQL } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
@@ -9,7 +8,8 @@ import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
-import { moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
+import { moduleActionCandidateSql, redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
@@ -340,32 +340,29 @@ dashboardRoutes.get('/', async (c) => {
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
       recentAgentActivity: async () => {
-        const { rows, answers } = await listWithContent(user, async (tx) => tx.select({
-          id: agentActions.id,
-          action: agentActions.action,
-          source: agentActions.source,
-          approval_tier: agentActions.approval_tier,
-          approval_status: agentActions.approval_status,
-          created_at: agentActions.created_at,
-          executed_at: agentActions.executed_at,
-          error: agentActions.error,
-          // Where a capture came from, for its link below. Of any other action these are part of its content.
-          source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
-          source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
-          employee_name: agentEmployees.name,
-          employee_slug: agentEmployees.slug,
-        })
-          .from(agentActions)
-          .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
-          .where(and(
-            eq(agentActions.org_id, user.org_id),
-            // Wider than the rules below, which decide: it only spares hidden rows their lookups.
-            moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
-            visibleCaptureActionSql(user),
-            visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-          ))
-          .orderBy(desc(agentActions.created_at), desc(agentActions.id))
-          .limit(12));
+        const { rows, answers } = await listWithContent(user, (tx) => listNewestVisibleActions(tx, user, {
+          limit: 12,
+          read: (where) => tx.select({
+            id: agentActions.id,
+            action: agentActions.action,
+            source: agentActions.source,
+            approval_tier: agentActions.approval_tier,
+            approval_status: agentActions.approval_status,
+            created_at: agentActions.created_at,
+            executed_at: agentActions.executed_at,
+            error: agentActions.error,
+            // Where a capture came from, for its link below. Of any other action these are part of its content.
+            source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
+            source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
+            employee_name: agentEmployees.name,
+            employee_slug: agentEmployees.slug,
+          })
+            .from(agentActions)
+            .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
+            .where(where)
+            .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+            .limit(12),
+        }));
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
         return shown;
       },
@@ -707,34 +704,29 @@ dashboardRoutes.get('/my-insights', async (c) => {
 dashboardRoutes.get('/agent-activity', async (c) => {
   const user = c.get('user');
 
-  const { rows: activityRows, answers } = await listWithContent(user, async (tx) => tx
-    .select({
-      id: agentActions.id,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      source: agentActions.source,
-      params: agentActions.params,
-      result: agentActions.result,
-      approval_status: agentActions.approval_status,
-      approval_tier: agentActions.approval_tier,
-      executed_at: agentActions.executed_at,
-      created_at: agentActions.created_at,
-      error: agentActions.error,
-      agent_employee_id: agentActions.agent_employee_id,
-    })
-    .from(agentActions)
-    .where(
-      and(
-        eq(agentActions.org_id, user.org_id),
-        inArray(agentActions.approval_status, ['approved', 'pending']),
-        // Wider than the rules below, which decide: it only spares hidden rows their lookups.
-        moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
-        visibleCaptureActionSql(user),
-        visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-      ),
-    )
-    .orderBy(desc(agentActions.created_at))
-    .limit(20));
+  const { rows: activityRows, answers } = await listWithContent(user, (tx) => listNewestVisibleActions(tx, user, {
+    limit: 20,
+    filter: inArray(agentActions.approval_status, ['approved', 'pending']),
+    read: (where) => tx
+      .select({
+        id: agentActions.id,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        source: agentActions.source,
+        params: agentActions.params,
+        result: agentActions.result,
+        approval_status: agentActions.approval_status,
+        approval_tier: agentActions.approval_tier,
+        executed_at: agentActions.executed_at,
+        created_at: agentActions.created_at,
+        error: agentActions.error,
+        agent_employee_id: agentActions.agent_employee_id,
+      })
+      .from(agentActions)
+      .where(where)
+      .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+      .limit(20),
+  }));
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
@@ -744,6 +736,45 @@ dashboardRoutes.get('/agent-activity', async (c) => {
   const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent), answers);
   return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
+
+const NEWEST_ACTION_CANDIDATES = 60;
+
+/**
+ * Lists the newest `limit` visible actions on `tx`'s snapshot (`ONE_SNAPSHOT`).
+ * Reads up to `NEWEST_ACTION_CANDIDATES` candidate ids first, narrows the
+ * visibility rules to their scope, and runs the full statement only when
+ * fewer than `limit` pass and more candidates remain.
+ */
+async function listNewestVisibleActions<T>(
+  tx: Parameters<Parameters<typeof listWithContent>[1]>[0],
+  user: { id: string; org_id: string; role?: string },
+  options: {
+    limit: number;
+    filter?: SQL;
+    read: (where: SQL) => PromiseLike<T[]>;
+  },
+): Promise<T[]> {
+  const cheap = and(
+    eq(agentActions.org_id, user.org_id),
+    options.filter,
+    // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+    moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
+  )!;
+  const candidates = await tx
+    .select({ id: agentActions.id })
+    .from(agentActions)
+    .where(cheap)
+    .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+    .limit(NEWEST_ACTION_CANDIDATES);
+  if (candidates.length === 0) return [];
+  const ids = candidates.map((row) => row.id);
+  const among = sql`${agentActions.org_id} = ${user.org_id} AND ${agentActions.id} = ANY(${sql.param(ids)}::text[])`;
+  const scope = await readActionRuleScope(tx, sql`FROM ${agentActions} WHERE ${among}`);
+  if (!scope) return [];
+  const narrowed = await options.read(and(among, visibleActionSql(user, scope))!);
+  if (narrowed.length >= options.limit || ids.length < NEWEST_ACTION_CANDIDATES) return narrowed;
+  return options.read(and(cheap, visibleActionSql(user))!);
+}
 
 /**
  * Marks each feed row with whether the viewer can review it in the Inbox: a
