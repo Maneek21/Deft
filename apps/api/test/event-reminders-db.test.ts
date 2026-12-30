@@ -172,6 +172,17 @@ test('a late reminder skips an ended occurrence and the series continues', opts,
   assert.equal((await notices()).length, 1);
 });
 
+test('an event without an end is still reminded of when it starts, for an hour', opts, async () => {
+  const { member } = fx.people;
+  for (const [late, count] of [[1_000, 1], [HOUR, 1]] as const) {
+    const event = await create();
+    await q(`UPDATE events SET metadata = metadata - 'end' WHERE id = $1`, [event]);
+    await remind(member, event, 0);
+    await fire(undefined, base.getTime() + late);
+    assert.equal((await notices()).length, count);
+  }
+});
+
 test('an all-day reminder expires at the next midnight where the person is', opts, async () => {
   const { member } = fx.people;
   await zoneOf(member, 'Asia/Tokyo');

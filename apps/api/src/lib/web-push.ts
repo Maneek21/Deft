@@ -369,7 +369,7 @@ function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id
 }
 
 /**
- * When the message was posted and whether the person has read it in chat.
+ * When the message was posted, or last edited since an edit can name another person, and whether the person has read it in chat.
  * For a message in a room (a channel or a direct message), the room's
  * read marker is at or after it; for a thread reply, the thread's read marker
  * is. Reading a channel never counts for a reply in one of its threads, and
@@ -385,7 +385,7 @@ async function chatMessageState(item: Pick<AttentionItem, 'org_id' | 'user_id' |
   else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item, sql`${item.source_id}`);
   else return;
   const [message] = await db.select({
-    posted: messages.created_at,
+    posted: messages.created_at, edited: messages.edited_at,
     // Drizzle drops column qualifiers in a single-table select. Keep the outer message explicit.
     read: sql<boolean>`CASE WHEN messages.parent_id IS NULL
       THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = messages.space_id
@@ -677,7 +677,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   }
   // Count time before queuing and after the push was due, leaving out the scheduled wait.
   const message = await chatMessageState(row.item);
-  if (message && row.delivery.created_at.getTime() - message.posted.getTime() + overdue > PUSH_TTL_SECONDS * 1000) {
+  if (message && row.delivery.created_at.getTime() - (message.edited ?? message.posted).getTime() + overdue > PUSH_TTL_SECONDS * 1000) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'too_old' };
   }

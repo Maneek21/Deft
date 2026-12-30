@@ -102,12 +102,13 @@ async function nextDate(tx: Tx, reminder: EventReminderRow, after: Date, since =
   return first([found(event)]);
 }
 
-/** The end belongs to this occurrence. For an all-day event the next midnight can be 23 or 25 hours away. */
+/** The end belongs to this occurrence. For an all-day event the next midnight can be 23 or 25 hours away.
+ * An event without an end counts as an hour, or a reminder for the moment it starts would never come. */
 function reminderEnd(date: ReminderDate): number {
   const length = lengthOf(date.event) ?? 0;
   return date.allDay
     ? instantOf(date.stored.getTime() + Math.max(DAY, length), date.timezone)
-    : date.start.getTime() + Math.max(0, length);
+    : date.start.getTime() + (length > 0 ? length : 60 * MINUTE);
 }
 
 /** The date a reminder waits for, or null when the event no longer has it. */

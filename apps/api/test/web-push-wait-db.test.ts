@@ -202,6 +202,15 @@ test('an old message keeps its unread entry but only a push queued on time can l
   assert.deepEqual(await sendAttentionDelivery(held.id), { sent: 1, failed: 0 });
 });
 
+test('a name added to an old message by an edit still sends its push', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  const id = await message();
+  await q("UPDATE messages SET created_at = now() - interval '26 hours', edited_at = now() WHERE id=$1", [id]);
+  const { delivery } = await waitFor({ kind: 'mention', source_type: 'message', source_id: id });
+  assert.deepEqual(await sendAttentionDelivery(delivery.id), { sent: 1, failed: 0 });
+});
+
 test('a slow alert job and a late push share the same hour', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { sendAttentionDelivery } = await import('../src/lib/web-push.js');

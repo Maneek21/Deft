@@ -65,6 +65,14 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
             continue;
           }
 
+          // An earlier try wrote it: only the Inbox entry can still be missing. It is not written or announced again.
+          const id = digestId(job.id, org.id, manager.userId);
+          const [written] = await db.select().from(notifications).where(eq(notifications.id, id)).limit(1);
+          if (written) {
+            await syncNotificationToAttention(written, { deliver: false }).catch(() => console.warn('[weekly-digest] notice attention copy failed'));
+            continue;
+          }
+
           // Generate digest
           const digest = await generateWeeklyDigest(manager.userId, org.id);
 
@@ -72,7 +80,7 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
           const [notification] = await db
             .insert(notifications)
             .values({
-              id: digestId(job.id, org.id, manager.userId),
+              id,
               org_id: org.id,
               user_id: manager.userId,
               type: 'system',

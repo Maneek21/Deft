@@ -158,6 +158,20 @@ test('overlapping retries deliver once per manager and workspace, including anyo
   });
 });
 
+test('a repeated run writes no digest again and only completes a missing Inbox entry', async () => {
+  await withFixture(async (f) => {
+    const run = randomUUID();
+    await runWorker(f, run);
+    const [written, told] = [calls.length, deliveries.length];
+    assert.ok(written > 0);
+    await f.c.query('DELETE FROM attention_items WHERE org_id=$1 AND user_id=$2', [f.org, f.owner]);
+    await runWorker(f, run, [2]);
+    assert.deepEqual([calls.length, deliveries.length], [written, told]);
+    const entries = await f.c.query('SELECT user_id FROM attention_items WHERE org_id=$1 ORDER BY user_id', [f.org]);
+    assert.deepEqual(entries.rows.map((row) => row.user_id), [f.owner, f.admin].sort());
+  });
+});
+
 async function digest(f: Fixture, recipient: string, expected: string[]) {
   const before = calls.length;
   const output = await generateWeeklyDigest(recipient, f.org);
