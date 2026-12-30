@@ -1,9 +1,12 @@
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
-import { chatDraftKey, readChatDraft, writeChatDraft } from './chat-drafts';
+import { chatDraftKey, draftsCleared, readChatDraft, writeChatDraft } from './chat-drafts';
 import { resetUndo } from './composer-edits';
 import { SentText } from './editor/remove-sent';
+
+/** A comment without an answer for this long counts as not saved: its box can be used again, and Retry sends the same comment. */
+export const COMMENT_POST_TIMEOUT_MS = 60_000;
 
 /** Place prefix for a task comment draft in sessionStorage (lib/chat-drafts.ts). */
 export const TASK_COMMENT_DRAFT = 'task-comment:';
@@ -25,10 +28,16 @@ type InFlightComment = {
   sent: SentText;
   remaining: RemainingDraft | null;
   waiters: Set<SendWaiter>;
+  /** `draftsCleared()` when it was sent. After a sign-out it locks no box and writes no draft. */
+  cleared: number;
 };
 
 // Comments currently on their way, keyed by draft key (in memory only, never in storage).
 const inFlight = new Map<string, InFlightComment>();
+const onItsWay = (key: string | null): InFlightComment | undefined => {
+  const entry = key ? inFlight.get(key) : undefined;
+  return entry?.cleared === draftsCleared() ? entry : undefined;
+};
 
 export type TaskCommentSend = {
   readonly key: string | null;
@@ -65,7 +74,7 @@ export function dropTaskCommentDraft(key: string | null): void {
 
 /** Whether a comment for this draft key is currently on its way. */
 export function isTaskCommentSending(key: string | null): boolean {
-  return Boolean(key && inFlight.has(key));
+  return Boolean(onItsWay(key));
 }
 
 /** Number of in-flight comment sends held in memory. */
@@ -80,7 +89,7 @@ export function pendingTaskCommentCount(): number {
  */
 export function beginTaskCommentSend(key: string | null, state: EditorState): TaskCommentSend {
   const sent = new SentText(state);
-  const entry: InFlightComment = { sent, remaining: null, waiters: new Set() };
+  const entry: InFlightComment = { sent, remaining: null, waiters: new Set(), cleared: draftsCleared() };
   if (key) inFlight.set(key, entry);
   let attached = true;
   let finished = false;
@@ -103,7 +112,7 @@ export function beginTaskCommentSend(key: string | null, state: EditorState): Ta
       finished = true;
       attached = false;
       if (key && inFlight.get(key) === entry) inFlight.delete(key);
-      if (ok) {
+      if (ok && entry.cleared === draftsCleared()) {
         if (entry.remaining) writeTaskCommentDraft(key, entry.remaining.doc, entry.remaining.text);
         else dropTaskCommentDraft(key);
       }
@@ -116,7 +125,7 @@ export function beginTaskCommentSend(key: string | null, state: EditorState): Ta
 
 /** Calls `listener` once the in-flight comment for `key` finishes, after storage has been updated. */
 export function onTaskCommentSent(key: string | null, listener: SendWaiter): () => void {
-  const entry = key ? inFlight.get(key) : undefined;
+  const entry = onItsWay(key);
   if (!entry) return () => {};
   entry.waiters.add(listener);
   return () => { entry.waiters.delete(listener); };

@@ -203,6 +203,8 @@ export function DriveSidebarContent({ role, pathname, onNav, paused = false }: {
     void ensureMyDrive(data.drives, api).then((outcome) => {
       if (!outcome) return;
       if (outcome.ok) void mutate();
+      // The pause began before this page heard of it: asked again when it is over.
+      else if (outcome.paused) asked.current = false;
       else setMineFailed(true);
     });
   }, [data, mutate, paused]);

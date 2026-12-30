@@ -69,6 +69,9 @@ type Employee = {
 /** Somebody who left and a team that was archived are in no list here: they could not be unticked, and nothing would save. */
 const stillThere = (chosen: ReadonlySet<string>, list: { id: string }[]) => new Set(list.map(({ id }) => id).filter((id) => chosen.has(id)));
 
+/** Whether an answer is a list of rows with an id. Anything else, read as an empty list, would take every choice away. */
+const isListOfRows = (body: unknown): body is { id: string }[] => Array.isArray(body) && body.every((row) => typeof row?.id === 'string');
+
 export default function EmployeeAccessPage() {
   const params = useParams();
   const router = useRouter();
@@ -126,14 +129,13 @@ export default function EmployeeAccessPage() {
           api.fetch('/api/teams').then(async (r) => {
             if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load teams.');
             const body = await r.json();
-            // Read as an empty list, it would take every chosen team away.
-            if (!Array.isArray(body)) throw new Error('Could not load teams.');
+            if (!isListOfRows(body)) throw new Error('Could not load teams.');
             return body as TeamChoice[];
           }),
           api.fetch('/api/members').then(async (r) => {
             if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load workspace people.');
             const body = await r.json();
-            if (!Array.isArray(body)) throw new Error('Could not load workspace people.');
+            if (!isListOfRows(body)) throw new Error('Could not load workspace people.');
             return body as MemberChoice[];
           }),
         ]);

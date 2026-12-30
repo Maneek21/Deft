@@ -22,13 +22,13 @@ import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEvent
 import { api } from '@/lib/api';
 import { copyFromMessage, copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
-import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { saveSubtaskStatus, SubtaskNotSaved, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
 import { changedMeanwhileText, mayBeSaved, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { PAUSED_WRITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
-import { beginTaskCommentSend, fillTaskCommentBox, isTaskCommentSending, taskCommentDraftKey, waitForTaskCommentSend, writeTaskCommentDraft, type TaskCommentSend } from '@/lib/task-comment-draft';
+import { beginTaskCommentSend, COMMENT_POST_TIMEOUT_MS, fillTaskCommentBox, isTaskCommentSending, taskCommentDraftKey, waitForTaskCommentSend, writeTaskCommentDraft, type TaskCommentSend } from '@/lib/task-comment-draft';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent, type Editor, type EditorEvents } from '@tiptap/react';
@@ -1762,7 +1762,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       let answer: Response | undefined;
       const status = await own.send(() => saveSubtaskStatus(async () => (answer = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus, expected: own.expected(), order: own.order }, { keepalive: true })), newStatus))
         .catch((error) => {
-          own.failed(!answer || answer.status >= 500);
+          own.failed(error instanceof SubtaskNotSaved ? error.unsure : !answer);
           // Somebody else changed it: the box shows how it is now.
           if (answer?.status === 409) void loadTaskRef.current(true).catch(() => {});
           throw error;
@@ -2049,7 +2049,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const words = { content: html };
       // The same words sent again after an answer that never came are the same comment.
       const key = await commentIntent.keyFor(words);
-      const res = await api.post(`/api/tasks/${taskId}/comments`, words, { headers: { 'Idempotency-Key': key } });
+      const res = await api.post(`/api/tasks/${taskId}/comments`, words, { headers: { 'Idempotency-Key': key }, requestTimeoutMs: COMMENT_POST_TIMEOUT_MS });
       const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
       if (res.ok) {
         problem = null;

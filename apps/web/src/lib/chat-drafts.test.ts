@@ -439,6 +439,23 @@ test('words typed while a task comment is on its way stay kept after leaving on 
   assert.equal(pendingTaskCommentCount(), 0);
 });
 
+test('a comment on its way when its writer signs out locks no box and writes no draft afterwards, also when they sign in again', () => {
+  const key = taskCommentDraftKey(ME, 'task-a')!;
+  const box = createCommentBox();
+  box.open(key);
+  box.type('First');
+  const finish = box.send();
+  box.type(' second');
+  box.close();
+  clearAllChatDrafts();
+  keepOnlyChatDraftsFor(ME);
+  assert.equal(isTaskCommentSending(key), false);
+  writeTaskCommentDraft(key, doc('Written after signing in'), 'Written after signing in');
+  finish(true);
+  assert.deepEqual(readTaskCommentDraft(key), doc('Written after signing in'));
+  assert.equal(pendingTaskCommentCount(), 0);
+});
+
 test('returning to a task while its comment is on its way locks the box until the answer updates storage and refills it', () => {
   const keyA = taskCommentDraftKey(ME, 'task-a')!;
   const keyB = taskCommentDraftKey(ME, 'task-b')!;
