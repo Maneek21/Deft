@@ -142,7 +142,7 @@ const personToldSql = sql<string | null>`(SELECT person.id FROM ${orgMembers} se
     AND person.id IN (${tasks.assignee_id}, ${tasks.created_by}, ${projects.lead_id})
   ORDER BY coalesce(person.id = ${tasks.assignee_id}, false) DESC, person.id = ${tasks.created_by} DESC LIMIT 1)`;
 
-export async function handleNudgeCheck(_job: JobData): Promise<void> {
+export async function handleNudgeCheck(job: JobData): Promise<void> {
   console.log('[nudge-check] Checking for overdue and stalled tasks');
 
   const now = new Date();
@@ -226,15 +226,40 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
     const stalledEmpByOrg = new Map<string, Awaited<ReturnType<typeof findNudgeEmployee>>>();
     const overdueEmpByOrg = new Map<string, Awaited<ReturnType<typeof findNudgeEmployee>>>();
 
+    const candidateTaskIds = Array.from(new Set([
+      ...stalledTasks.map((t) => t.id),
+      ...overdueTasks.map((t) => t.id),
+    ]));
+    const recentNudgeRows = candidateTaskIds.length > 0
+      ? await db.select({
+          task_id: agentNudges.task_id,
+          nudge_type: agentNudges.nudge_type,
+          user_id: agentNudges.user_id,
+        }).from(agentNudges).where(and(
+          inArray(agentNudges.task_id, candidateTaskIds),
+          inArray(agentNudges.nudge_type, ['stalled', 'overdue']),
+          gte(agentNudges.created_at, twentyFourHoursAgo),
+        ))
+      : [];
+    const recentNudgesByTaskType = new Map<string, Set<string>>();
+    for (const row of recentNudgeRows) {
+      if (!row.task_id) continue;
+      const key = `${row.task_id}:${row.nudge_type}`;
+      let set = recentNudgesByTaskType.get(key);
+      if (!set) { set = new Set(); recentNudgesByTaskType.set(key, set); }
+      set.add(row.user_id);
+    }
+
     // Process stalled tasks
     for (const task of stalledTasks) {
+      if (job.signal?.aborted) break;
       if (!stalledEmpByOrg.has(task.org_id)) {
         stalledEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND));
       }
       const subscribed = stalledEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND, task.id);
       if (subscribed) {
         // Once in 24 hours, as for a person.
-        if (await nudgedSince(task.id, 'stalled', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
+        if (recentNudgesByTaskType.get(`${task.id}:stalled`)?.has(subscribed.user_id)) continue;
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,
@@ -289,13 +314,14 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
 
     // Process overdue tasks
     for (const task of overdueTasks) {
+      if (job.signal?.aborted) break;
       if (!overdueEmpByOrg.has(task.org_id)) {
         overdueEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND));
       }
       const subscribed = overdueEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND, task.id);
       if (subscribed) {
         // Once in 24 hours, as for a person.
-        if (await nudgedSince(task.id, 'overdue', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
+        if (recentNudgesByTaskType.get(`${task.id}:overdue`)?.has(subscribed.user_id)) continue;
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,

@@ -34,7 +34,7 @@ export function calendarFeedDueSql(): SQL {
       )`;
 }
 
-export async function handleIcsSync(_job: JobData): Promise<void> {
+export async function handleIcsSync(job: JobData): Promise<void> {
   const due = await db.execute(sql`
     SELECT id, org_id, user_id, ics_url, label, sync_interval_min
     FROM ics_subscriptions
@@ -48,34 +48,40 @@ export async function handleIcsSync(_job: JobData): Promise<void> {
   if (rows.length === 0) return;
   console.log('[ics-sync] Subscriptions due for sync');
 
-  for (const row of rows) {
-    const sub = row as {
-      id: string;
-      org_id: string;
-      user_id: string;
-      ics_url: string;
-      label: string | null;
-      sync_interval_min: number;
-    };
-    let limited = false;
-    await syncOne(sub).catch(async (err) => {
-      const msg = humanizeIcsError(err);
-      if (err instanceof WorkspaceLimitError) {
-        // At the workspace's limit of outside requests: the reason is shown, the feed stays due (its last sync time is kept), and
-        // the rest of this scan waits too (nothing more can be fetched now).
-        limited = true;
-        await db.update(icsSubscriptions).set({ last_error: msg }).where(eq(icsSubscriptions.id, sub.id)).catch(() => {});
-        return;
-      }
-      console.warn('[ics-sync] Subscription sync failed');
-      await db
-        .update(icsSubscriptions)
-        .set({ last_error: msg, last_synced_at: new Date() })
-        .where(eq(icsSubscriptions.id, sub.id))
-        .catch(() => {});
-    });
-    if (limited) break;
-  }
+  const CONCURRENCY = 4;
+  let nextIndex = 0;
+  let limited = false;
+  const runWorker = async () => {
+    while (!limited && !job.signal?.aborted) {
+      const index = nextIndex++;
+      if (index >= rows.length) break;
+      const sub = rows[index] as {
+        id: string;
+        org_id: string;
+        user_id: string;
+        ics_url: string;
+        label: string | null;
+        sync_interval_min: number;
+      };
+      await syncOne(sub).catch(async (err) => {
+        const msg = humanizeIcsError(err);
+        if (err instanceof WorkspaceLimitError) {
+          // At the workspace's limit of outside requests: the reason is shown, the feed stays due (its last sync time is kept), and
+          // the rest of this scan waits too (nothing more can be fetched now).
+          limited = true;
+          await db.update(icsSubscriptions).set({ last_error: msg }).where(eq(icsSubscriptions.id, sub.id)).catch(() => {});
+          return;
+        }
+        console.warn('[ics-sync] Subscription sync failed');
+        await db
+          .update(icsSubscriptions)
+          .set({ last_error: msg, last_synced_at: new Date() })
+          .where(eq(icsSubscriptions.id, sub.id))
+          .catch(() => {});
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, () => runWorker()));
 }
 
 async function readFeed(url: string): Promise<ParsedFeed> {

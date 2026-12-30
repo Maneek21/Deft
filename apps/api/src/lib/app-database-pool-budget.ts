@@ -87,3 +87,32 @@ if (APP_DATABASE_POOL_MAX_CONNECTIONS
   > APP_DATABASE_POOL_BUDGET.minimum_server_connections - APP_DATABASE_POOL_BUDGET.reserved_connections) {
   throw new Error('App database pool budget exceeds the supported PostgreSQL connection floor');
 }
+
+function parseBoundedPoolSize(raw: string | undefined, fallback: number, max: number): number {
+  if (!raw || !/^\d+$/.test(raw.trim())) return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, max);
+}
+
+/**
+ * Runtime sizing for the core ordinary and advisory pools.
+ *
+ * When DEFT_APPS_ENABLED is not 'true', the 12 optional App-host pool slots are
+ * never opened, so reclaim them for ordinary requests (12) and advisory leases
+ * (6) while staying strictly within the 18-connection budget on a 20-connection
+ * Postgres floor. Operators can override either size explicitly via
+ * DEFT_DATABASE_POOL_ORDINARY_MAX / DEFT_DATABASE_POOL_ADVISORY_MAX.
+ */
+export function resolveCorePoolSizing(
+  envObj: Readonly<Record<string, string | undefined>> = process.env,
+): { ordinary: number; advisory: number } {
+  const appsEnabled = envObj.DEFT_APPS_ENABLED === 'true';
+  const defaultOrdinary = appsEnabled ? APP_DATABASE_POOL_BUDGET.ordinary : 12;
+  const defaultAdvisory = appsEnabled ? APP_DATABASE_POOL_BUDGET.advisory : 6;
+  return {
+    ordinary: parseBoundedPoolSize(envObj.DEFT_DATABASE_POOL_ORDINARY_MAX, defaultOrdinary, 64),
+    advisory: parseBoundedPoolSize(envObj.DEFT_DATABASE_POOL_ADVISORY_MAX, defaultAdvisory, 32),
+  };
+}
+

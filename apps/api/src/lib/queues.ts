@@ -496,6 +496,217 @@ export async function failJob(
 }
 
 /**
+ * Atomically claim up to `limit` due jobs in one statement for queues without
+ * inter-row ordering or concurrency guards (e.g. scheduled-jobs, web-sends).
+ * Reports the queue's next wake moment when nothing is due.
+ */
+export async function dequeueJobs(
+  queueName: QueueName,
+  limit: number,
+  opts?: DequeueOptions,
+): Promise<DequeuedJob[]> {
+  const maxRows = Math.max(1, Math.min(100, Math.floor(limit)));
+  if (maxRows === 1 || queueName === QUEUE_NAMES.AGENT_JOBS || queueName === QUEUE_NAMES.TASK_EFFECTS) {
+    const single = await dequeueJob(queueName, opts);
+    return single ? [single] : [];
+  }
+  const lockedBy = opts?.lockedBy?.trim() || DEFAULT_WORKER_ID;
+  const leaseMs = positiveInteger(opts?.leaseMs, DEFAULT_LEASE_MS);
+  const orgId = opts?.orgId;
+  const jobName = opts?.jobName;
+  const exceptJobName = opts?.exceptJobName;
+  const dataKey = opts?.dataMatch?.key;
+  const dataValue = opts?.dataMatch?.value;
+
+  const result = await db.execute(sql`
+    WITH picked AS (
+      SELECT id, gen_random_uuid()::text AS lock_token
+      FROM job_queue
+      WHERE status = 'pending'
+        AND queue = ${queueName}
+        AND run_at <= now()
+        AND (${orgId ?? null}::text IS NULL OR org_id = ${orgId ?? null})
+        AND (${jobName ?? null}::text IS NULL OR name = ${jobName ?? null})
+        AND (${exceptJobName ?? null}::text IS NULL OR name <> ${exceptJobName ?? null})
+        AND (${dataKey ?? null}::text IS NULL OR data->>${dataKey ?? null} = ${dataValue ?? null})
+      ORDER BY
+        CASE
+          WHEN queue = ${QUEUE_NAMES.SCHEDULED_JOBS} AND name IN (${sql.join(ALERT_JOB_NAMES.map((name) => sql`${name}`), sql`, `)}) THEN 2
+          ELSE 3
+        END,
+        created_at ASC
+      LIMIT ${maxRows}
+      FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+      UPDATE job_queue AS target
+      SET status = 'running',
+          started_at = now(),
+          completed_at = NULL,
+          error = NULL,
+          attempts = target.attempts + 1,
+          locked_by = ${lockedBy},
+          lock_token = picked.lock_token,
+          lock_expires_at = now() + (${leaseMs} * interval '1 millisecond')
+      FROM picked
+      WHERE target.id = picked.id
+      RETURNING target.id, target.org_id, target.name, target.data, target.attempts,
+        target.cron_key, target.locked_by, target.lock_token, target.lock_expires_at
+    )
+    SELECT id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at
+    FROM claimed
+  `);
+  const rows = resultRows(result);
+  if (rows.length === 0) {
+    await queuesWithDueJobs([queueName]);
+    return [];
+  }
+  return rows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    data: typeof row.data === 'string' ? JSON.parse(row.data) : row.data,
+    attempts: Number(row.attempts),
+    orgId: typeof row.org_id === 'string' ? row.org_id : null,
+    cronKey: typeof row.cron_key === 'string' ? row.cron_key : null,
+    lockedBy: String(row.locked_by),
+    lockToken: String(row.lock_token),
+    lockExpiresAt: row.lock_expires_at instanceof Date
+      ? row.lock_expires_at
+      : new Date(String(row.lock_expires_at)),
+  }));
+}
+
+/** Extend live leases for a batch of claimed jobs in one SQL round-trip. */
+export async function renewJobLeases(
+  jobs: ReadonlyArray<{ id: string; lockToken: string }>,
+  leaseMs = DEFAULT_LEASE_MS,
+): Promise<boolean[]> {
+  if (jobs.length === 0) return [];
+  if (jobs.length === 1) return [await renewJobLease(jobs[0]!.id, jobs[0]!.lockToken, leaseMs)];
+  const normalizedLeaseMs = positiveInteger(leaseMs, DEFAULT_LEASE_MS);
+  const ids = jobs.map((job) => job.id);
+  const tokens = jobs.map((job) => job.lockToken);
+  const result = await db.execute(sql`
+    UPDATE job_queue AS target
+    SET lock_expires_at = now() + (${normalizedLeaseMs} * interval '1 millisecond')
+    FROM (
+      SELECT unnest(ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::text[]) AS id,
+             unnest(ARRAY[${sql.join(tokens.map((tok) => sql`${tok}`), sql`, `)}]::text[]) AS lock_token
+    ) AS batch
+    WHERE target.id = batch.id
+      AND target.status = 'running'
+      AND target.lock_token = batch.lock_token
+      AND target.lock_expires_at > now()
+    RETURNING target.id
+  `);
+  const renewed = new Set(resultRows(result).map((row) => String(row.id)));
+  return jobs.map((job) => renewed.has(job.id));
+}
+
+/** Complete a batch of claimed jobs in one SQL round-trip. */
+export async function completeJobs(
+  jobs: ReadonlyArray<{ id: string; lockToken: string }>,
+  opts?: { executor?: QueueExecutor },
+): Promise<number> {
+  if (jobs.length === 0) return 0;
+  if (jobs.length === 1) return (await completeJob(jobs[0]!.id, jobs[0]!.lockToken, opts)) ? 1 : 0;
+  const executor = opts?.executor ?? db;
+  const ids = jobs.map((job) => job.id);
+  const tokens = jobs.map((job) => job.lockToken);
+  const result = await executor.execute(sql`
+    WITH settled AS (
+      UPDATE job_queue AS target
+      SET status = 'completed',
+          completed_at = now(),
+          error = NULL,
+          locked_by = NULL,
+          lock_token = NULL,
+          lock_expires_at = NULL
+      FROM (
+        SELECT unnest(ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::text[]) AS id,
+               unnest(ARRAY[${sql.join(tokens.map((tok) => sql`${tok}`), sql`, `)}]::text[]) AS lock_token
+      ) AS batch
+      WHERE target.id = batch.id
+        AND target.status = 'running'
+        AND target.lock_token = batch.lock_token
+        AND target.lock_expires_at > now()
+      RETURNING target.id, target.queue, target.name, target.org_id, target.data
+    )
+    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released,
+      ${queueWakeNextTaskChange(sql`settled`)} AS next_change
+    FROM settled
+  `);
+  return resultRows(result).length;
+}
+
+/** Fail a batch of claimed jobs in one SQL round-trip, preserving retries and failure notices. */
+export async function failJobs(
+  jobs: ReadonlyArray<{ id: string; lockToken: string }>,
+  error: string,
+  opts?: FailJobOptions,
+): Promise<number> {
+  if (jobs.length === 0) return 0;
+  if (jobs.length === 1) return (await failJob(jobs[0]!.id, jobs[0]!.lockToken, error, opts)) ? 1 : 0;
+  const terminal = opts?.terminal === true;
+  const ids = jobs.map((job) => job.id);
+  const tokens = jobs.map((job) => job.lockToken);
+  const result = await db.execute(sql`
+    WITH settled AS (
+      UPDATE job_queue AS target
+      SET status = CASE
+            WHEN ${terminal} OR target.attempts >= target.max_attempts THEN 'failed'
+            ELSE 'pending'
+          END,
+          run_at = CASE
+            WHEN ${terminal} OR target.attempts >= target.max_attempts THEN target.run_at
+            ELSE now() + (
+              LEAST(1000 * power(2, GREATEST(target.attempts - 1, 0)), 60000)
+              * interval '1 millisecond'
+            )
+          END,
+          started_at = CASE
+            WHEN ${terminal} OR target.attempts >= target.max_attempts THEN target.started_at
+            ELSE NULL
+          END,
+          completed_at = CASE
+            WHEN ${terminal} OR target.attempts >= target.max_attempts THEN now()
+            ELSE NULL
+          END,
+          error = ${error},
+          locked_by = NULL,
+          lock_token = NULL,
+          lock_expires_at = NULL
+      FROM (
+        SELECT unnest(ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::text[]) AS id,
+               unnest(ARRAY[${sql.join(tokens.map((tok) => sql`${tok}`), sql`, `)}]::text[]) AS lock_token
+      ) AS batch
+      WHERE target.id = batch.id
+        AND target.status = 'running'
+        AND target.lock_token = batch.lock_token
+        AND target.lock_expires_at > now()
+      RETURNING target.id, target.name, target.data, target.status, target.queue, target.run_at, target.org_id
+    )
+    SELECT settled.name, settled.data, settled.status, settled.org_id,
+      CASE WHEN settled.status = 'pending'
+        THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
+      ${queueWakeReplyRelease(sql`settled`)} AS released,
+      CASE WHEN settled.status = 'failed' THEN ${queueWakeNextTaskChange(sql`settled`)} END AS next_change
+    FROM settled
+  `);
+  const rows = resultRows(result);
+  for (const row of rows) {
+    if (row.name === OBSERVE_CHAT_MESSAGE_JOB) {
+      await markObservationFailedFromJobData({
+        data: typeof row.data === 'string' ? JSON.parse(row.data) : row.data,
+        retrying: row.status === 'pending',
+        error,
+      });
+    }
+    if (row.status === 'failed') await noticeFailedWork(row);
+  }
+  return rows.length;
+}
+
+/**
  * Work that failed for good is not lost in silence: a reply job tells its
  * requester once (defty-wake.ts), and a task that never reached its agent
  * says so in its own activity (workers/handlers/agent-employee-task.ts). The
@@ -638,18 +849,30 @@ export async function cleanupStaleJobs(): Promise<number> {
   return rows.length;
 }
 
-/** Remove terminal queue history after the configured retention period. */
+const PRUNE_BATCH_SIZE = 5_000;
+const PRUNE_MAX_BATCHES = 10;
+
+/** Remove terminal queue history in bounded batches after the configured retention period. */
 export async function pruneFinishedJobs(retentionMs = DEFAULT_RETENTION_MS): Promise<number> {
   const normalizedRetentionMs = positiveInteger(retentionMs, DEFAULT_RETENTION_MS);
   const cutoff = new Date(Date.now() - normalizedRetentionMs);
-  const result = await db.execute(sql`
-    DELETE FROM job_queue
-    WHERE status IN ('completed', 'failed')
-      AND completed_at IS NOT NULL
-      AND completed_at < ${cutoff}
-    RETURNING id
-  `);
-  return resultRows(result).length;
+  let total = 0;
+  for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM job_queue
+      WHERE id IN (
+        SELECT id FROM job_queue
+        WHERE status IN ('completed', 'failed')
+          AND completed_at IS NOT NULL
+          AND completed_at < ${cutoff}
+        LIMIT ${PRUNE_BATCH_SIZE}
+      )
+    `);
+    const deleted = Number((result as unknown as { rowCount?: number | null }).rowCount ?? 0);
+    total += deleted;
+    if (deleted < PRUNE_BATCH_SIZE) break;
+  }
+  return total;
 }
 
 export { QUEUE_NAMES as default };

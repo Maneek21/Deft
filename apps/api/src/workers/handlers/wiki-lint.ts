@@ -27,6 +27,7 @@ export async function handleWikiLint(job: JobData): Promise<void> {
   let totalContradictions = 0;
 
   for (const org_id of new Set([...withDeletedPages, ...withPages])) {
+    if (job.signal?.aborted) break;
     try {
       // The notes about an org have the time its own check started, so the pages that come back stand above them in
       // Activity, and an org whose turn is late has no notes older than its check.
@@ -44,7 +45,7 @@ export async function handleWikiLint(job: JobData): Promise<void> {
       }
       if (restored === 0 && !withPages.has(org_id)) continue;
 
-      const results = await lintOrg(org_id, startedAt);
+      const results = await lintOrg(org_id, startedAt, job.signal);
       totalOrphaned += results.orphaned;
       totalStale += results.stale;
       totalLowConfidence += results.lowConfidence;
@@ -122,7 +123,7 @@ async function restoreRemovedPages(orgId: string): Promise<number> {
   });
 }
 
-async function lintOrg(orgId: string, startedAt: string): Promise<{
+async function lintOrg(orgId: string, startedAt: string, signal?: AbortSignal): Promise<{
   orphaned: number;
   stale: number;
   lowConfidence: number;
@@ -206,8 +207,9 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
   await writeNotes('low_confidence', lowConfPages, (page) => `Page "${page.title}" has low confidence (${page.confidence}) — consider reviewing`);
 
   // 4. Contradiction detection — compare linked pages for conflicting claims
-  try {
-    // Get pages that are linked to each other
+  if (!signal?.aborted) try {
+    // Skip pairs already checked after both pages' latest edit so nightly runs
+    // don't burn LLM calls on unchanged page pairs.
     const linkedPairs = await db.execute(sql`
       SELECT
         wp1.id as page1_id, wp1.title as page1_title, wp1.slug as page1_slug,
@@ -219,6 +221,15 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
       JOIN wiki_pages wp1 ON wl.source_page_id = wp1.id AND wp1.is_deleted = false
       JOIN wiki_pages wp2 ON wl.target_page_id = wp2.id AND wp2.is_deleted = false
       WHERE wl.org_id = ${orgId}
+        AND NOT EXISTS (
+          SELECT 1 FROM wiki_ops_log log
+          WHERE log.org_id = ${orgId}
+            AND log.operation = 'contradiction'
+            AND log.page_id = wp1.id
+            AND log.details->'page_b'->>'id' = wp2.id
+            AND log.created_at >= GREATEST(wp1.updated_at, wp2.updated_at)
+        )
+      ORDER BY GREATEST(wp1.updated_at, wp2.updated_at) DESC
       LIMIT 20
     `);
 

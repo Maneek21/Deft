@@ -2,14 +2,18 @@ import { logId, logJobName, logNumber, logQueueName } from '../lib/log-metadata.
 // PostgreSQL job workers — poll job_queue and dispatch leased jobs to handlers.
 import {
   dequeueJob,
+  dequeueJobs,
   completeJob,
+  completeJobs,
   deferJob,
   failJob,
+  failJobs,
   ensureCronJob,
   cleanupStaleJobs,
   pruneFinishedJobs,
   queuesWithDueJobs,
   renewJobLease,
+  renewJobLeases,
   RetryLaterJobError,
   QUEUE_NAMES,
   type DequeuedJob,
@@ -229,7 +233,7 @@ async function runClaimedWork<T>(
   const renewal = setInterval(() => {
     if (renewalInFlight || controller.signal.aborted) return;
     renewalInFlight = true;
-    renewalSettled = Promise.all(jobs.map((job) => renewJobLease(job.id, job.lockToken, leaseMs)))
+    renewalSettled = renewJobLeases(jobs, leaseMs)
       .then((renewed) => {
         if (renewed.some((owned) => !owned) && !controller.signal.aborted) {
           controller.abort(new Error(`${label} lost its job lease`));
@@ -740,12 +744,7 @@ async function processAttentionProjectionGroup(
   try {
     const handler = await (overrides?.resolveHandler ?? getHandler)(queueName, merged.name);
     if (!handler) {
-      await Promise.all(jobs.map((job) => failJob(
-        job.id,
-        job.lockToken,
-        `Unknown ${queueName} job: ${merged.name}`,
-        { terminal: true },
-      )));
+      await failJobs(jobs, `Unknown ${queueName} job: ${merged.name}`, { terminal: true });
       return;
     }
 
@@ -759,15 +758,12 @@ async function processAttentionProjectionGroup(
       overrides,
       trackExecution,
     );
-    const settled = await Promise.all(jobs.map((job) => completeJob(job.id, job.lockToken)));
-    const settledCount = settled.filter(Boolean).length;
+    const settledCount = await completeJobs(jobs);
     console.log(`[worker] Job group ${logJobName(merged.name)} settled ${logNumber(settledCount)}/${logNumber(jobs.length)} jobs`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     captureJobError(merged.name, err);
-    await Promise.all(jobs.map((job) => failJob(job.id, job.lockToken, message, {
-      terminal: err instanceof JobTimeoutError,
-    })));
+    await failJobs(jobs, message, { terminal: err instanceof JobTimeoutError });
     console.error(`[worker] Job group ${logJobName(merged.name)} failed:`);
   }
 }
@@ -834,34 +830,55 @@ async function pollQueueBatch(
   if (free <= 0) return true; // Full capacity is not a heartbeat or a dequeue.
   let claimError: unknown;
   let full = true; // until a claim comes back empty
-  for (let i = 0; i < free; i += 1) {
-    if (!workersRunning && !opts?.claimWhenStopped) { full = false; break; }
-    if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
-    reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
-    try {
-      // The slot reserved above is the last free one: not for a preview, unless it is the only slot there is.
-      const lastSlot = batchSize > 1 && (reservedQueueSlots.get(queueName) ?? 0) >= batchSize;
-      const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS || lastSlot;
-      const leaseMs = opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS;
-      let job: DequeuedJob | null = null;
-      if (previewTurn && !previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS) {
-        previewTurn = false;
-        job = await dequeueJob(queueName, { leaseMs, jobName: PICTURE_PREVIEW_JOB });
+  const batchableQueue = queueName === QUEUE_NAMES.SCHEDULED_JOBS || queueName === QUEUE_NAMES.WEB_SENDS;
+  if (batchableQueue && free > 1) {
+    if (workersRunning || opts?.claimWhenStopped) {
+      reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + free);
+      try {
+        const leaseMs = opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS;
+        const claimed = await dequeueJobs(queueName, free, { leaseMs });
+        if (claimed.length < free) {
+          releaseQueueSlots(queueName, free - claimed.length);
+          full = false;
+        }
+        jobs.push(...claimed);
+      } catch (error) {
+        releaseQueueSlots(queueName, free);
+        claimError = error;
       }
-      job ??= await dequeueJob(queueName, {
-        leaseMs,
-        ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
-      });
-      if (!job) {
-        releaseQueueSlots(queueName, 1);
-        full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS;
-        if (full && lastSlot && previewSlots === 0) previewTurn = true;
-        break;
+    } else {
+      full = false;
+    }
+  } else {
+    for (let i = 0; i < free; i += 1) {
+      if (!workersRunning && !opts?.claimWhenStopped) { full = false; break; }
+      if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
+      reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
+      try {
+        // The slot reserved above is the last free one: not for a preview, unless it is the only slot there is.
+        const lastSlot = batchSize > 1 && (reservedQueueSlots.get(queueName) ?? 0) >= batchSize;
+        const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS || lastSlot;
+        const leaseMs = opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS;
+        let job: DequeuedJob | null = null;
+        if (previewTurn && !previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS) {
+          previewTurn = false;
+          job = await dequeueJob(queueName, { leaseMs, jobName: PICTURE_PREVIEW_JOB });
+        }
+        job ??= await dequeueJob(queueName, {
+          leaseMs,
+          ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
+        });
+        if (!job) {
+          releaseQueueSlots(queueName, 1);
+          full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS;
+          if (full && lastSlot && previewSlots === 0) previewTurn = true;
+          break;
+        }
+        if (job.name === PICTURE_PREVIEW_JOB) previewSlots += 1;
+        jobs.push(job);
+      } catch (error) {
+        releaseQueueSlots(queueName, 1); claimError = error; break;
       }
-      if (job.name === PICTURE_PREVIEW_JOB) previewSlots += 1;
-      jobs.push(job);
-    } catch (error) {
-      releaseQueueSlots(queueName, 1); claimError = error; break;
     }
   }
   if (jobs.length === 0) {
@@ -1025,25 +1042,34 @@ export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<v
 async function runStaleMaintenance(): Promise<void> {
   const due = await checkUpkeep(await recurringKeys()).catch(() => null);
   if (!workersRunning) return;
-  if (!due) console.warn('[workers] upkeep check failed; running every upkeep pass');
-  await Promise.all([
-    (async () => {
+  if (!due) console.warn('[workers] upkeep check failed; running upkeep passes sequentially');
+  const tasks: Array<() => Promise<unknown>> = [
+    async () => {
       const count = !due || due.staleJobs ? await cleanupStaleJobs() : 0;
       if (count > 0) console.log(`[workers] Recovered ${logNumber(count)} expired job lease(s)`);
       // Repair a recurring occurrence after its durable queue settlement: a
       // recovery may have just ended one for good.
       if (!due || due.recurringJobs || count > 0) await reconcileRecurringJobs();
       await queueDueScans(due);
-    })(),
-    !due || due.privateState ? import('../lib/app-private-state-retention.js').then(mod => mod.purgeExpiredPrivateAppState()) : Promise.resolve(),
-    APP_RUNS_ENABLED && (!due || due.appRuns) ? import('../lib/app-run-maintenance.js').then(mod => mod.runAppRunMaintenance('recovery')) : Promise.resolve(),
-    !due || due.approvals
-      ? import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, (err) => console.warn('[workers] interrupted approval recovery failed:'))
+    },
+    () => !due || due.privateState ? import('../lib/app-private-state-retention.js').then(mod => mod.purgeExpiredPrivateAppState()) : Promise.resolve(),
+    () => APP_RUNS_ENABLED && (!due || due.appRuns) ? import('../lib/app-run-maintenance.js').then(mod => mod.runAppRunMaintenance('recovery')) : Promise.resolve(),
+    () => !due || due.approvals
+      ? import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, () => console.warn('[workers] interrupted approval recovery failed:'))
       : Promise.resolve(),
     // Whether the files came near the storage limit (hosted installs only; reads the disk, not the database).
-    Promise.all([import('../lib/workspace-limits.js'), import('../lib/uploads-root.js')])
+    () => Promise.all([import('../lib/workspace-limits.js'), import('../lib/uploads-root.js')])
       .then(([limits, root]) => limits.checkStorageUse(root.uploadsRoot())),
-  ]);
+  ];
+  if (!due) {
+    // Avoid amplifying pool pressure by firing every upkeep pass simultaneously.
+    for (const task of tasks) {
+      if (!workersRunning) return;
+      await task().catch(() => undefined);
+    }
+    return;
+  }
+  await Promise.all(tasks.map((task) => task()));
 }
 
 let upkeepRunning = false;

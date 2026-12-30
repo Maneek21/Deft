@@ -188,8 +188,8 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
 
 /** How long one sync may hold its connection before another sync may start. */
 const SYNC_LEASE_MS = 5 * 60_000;
-/** Every sync stops calling GitHub after this long, well inside its lease. */
-const SYNC_DEADLINE_MS = 4 * 60_000;
+/** Every sync stops calling GitHub after this long, well inside the 120s worker job timeout. */
+const SYNC_DEADLINE_MS = 90_000;
 /** Consecutive failures double the wait, up to 2^4 = 16 intervals. */
 const MAX_BACKOFF_EXPONENT = 4;
 export const SYNC_ALREADY_RUNNING_ERROR = 'A sync of this connection is already running';
@@ -369,6 +369,26 @@ async function runGitHubSync(
       }
       const prs = await prRes.json() as any[];
 
+      // Prefetch all existing event rows for this repo's PR batch in one query
+      // instead of executing one SELECT per PR.
+      const candidateExternalIds = prs.flatMap((pr) => [
+        `gh-pr:${account.org_id}:${repoFullName}#${pr.number}`,
+        `pr-${repoFullName}-${pr.number}`,
+      ]);
+      const existingByExternalId = new Map<string, { id: string; event_type: string; external_id: string }>();
+      if (candidateExternalIds.length > 0) {
+        const prefetched = await db.select({ id: events.id, event_type: events.event_type, external_id: events.external_id })
+          .from(events)
+          .where(and(
+            eq(events.org_id, account.org_id),
+            eq(events.source, 'github'),
+            inArray(events.external_id, candidateExternalIds),
+          ));
+        for (const row of prefetched) {
+          if (row.external_id) existingByExternalId.set(row.external_id, { ...row, external_id: row.external_id });
+        }
+      }
+
       for (const pr of prs) {
         signal.throwIfAborted();
         // `events.external_id` is unique per source across all workspaces, so
@@ -417,15 +437,9 @@ async function runGitHubSync(
         // The updates below are pinned to this workspace by their WHERE.
         const { org_id: _eventOrg, ...eventChanges } = eventData;
 
-        // Upsert within this workspace by source + external_id
-        const existing = await db.select({ id: events.id, event_type: events.event_type, external_id: events.external_id })
-          .from(events)
-          .where(and(
-            eq(events.org_id, account.org_id),
-            eq(events.source, 'github'),
-            inArray(events.external_id, [externalId, legacyExternalId]),
-          ))
-          .limit(1);
+        // Look up existing row from the batched per-repo map.
+        const foundExisting = existingByExternalId.get(externalId) ?? existingByExternalId.get(legacyExternalId);
+        const existing = foundExisting ? [foundExisting] : [];
 
         // A merged event is final: it is never rewritten, so a stale poll
         // cannot move it back and the merge transition is claimed by exactly

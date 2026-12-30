@@ -9,15 +9,17 @@ import { closeExperienceExposureDatabase } from './app-experience-exposure-db.js
 import { closePrivateSearchDatabase } from './app-resource-private-search-db.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
-import { APP_DATABASE_POOL_BUDGET, queueWakeListenerFits } from './app-database-pool-budget.js';
+import { APP_DATABASE_POOL_BUDGET, queueWakeListenerFits, resolveCorePoolSizing } from './app-database-pool-budget.js';
 import { DATABASE_POOL_RECYCLING } from './database-pool-recycling.js';
 import { QueueWakeUnavailableError, type QueueWakeListenClient, type QueueWakeSelfPing } from './queue-wake.js';
 
 const { Pool } = pg;
 
+const corePoolSizing = resolveCorePoolSizing();
+
 const pool = new Pool({
   connectionString: env.DATABASE_URL,
-  max: APP_DATABASE_POOL_BUDGET.ordinary,
+  max: corePoolSizing.ordinary,
   ...DATABASE_POOL_RECYCLING,
   connectionTimeoutMillis: 5_000,
   statement_timeout: 30_000,
@@ -43,11 +45,17 @@ pool.on('connect', (client) => {
 const advisoryPool = new Pool({
   connectionString: env.DATABASE_URL,
   application_name: 'deft-advisory',
-  max: APP_DATABASE_POOL_BUDGET.advisory,
+  max: corePoolSizing.advisory,
   // A lease keeps its connection checked out, so recycling never ends one while it holds a lock.
   ...DATABASE_POOL_RECYCLING,
+  connectionTimeoutMillis: 5_000,
+  statement_timeout: 30_000,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10_000,
+});
+
+advisoryPool.on('connect', (client) => {
+  client.query('SET jit = off').catch(() => undefined);
 });
 
 handleDatabaseConnectionErrors(pool);

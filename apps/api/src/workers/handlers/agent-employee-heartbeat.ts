@@ -106,6 +106,7 @@ const LOOP_WRITES = [...LOOP_TASK_WRITES, ...LOOP_MESSAGE_WRITES];
  * admin clears the breaker, the loop that tripped it does not trip it again.
  */
 async function detectActionLoop(
+  orgId: string,
   employeeId: string,
 ): Promise<{ loop: true; reason: string } | { loop: false }> {
   try {
@@ -113,6 +114,7 @@ async function detectActionLoop(
       .select({ at: agentHeartbeatTurns.fired_at })
       .from(agentHeartbeatTurns)
       .where(and(
+        eq(agentHeartbeatTurns.org_id, orgId),
         eq(agentHeartbeatTurns.agent_employee_id, employeeId),
         eq(agentHeartbeatTurns.outcome, 'skipped_unhealthy'),
       ))
@@ -125,6 +127,7 @@ async function detectActionLoop(
       })
       .from(agentActions)
       .where(and(
+        eq(agentActions.org_id, orgId),
         eq(agentActions.agent_employee_id, employeeId),
         inArray(agentActions.action, LOOP_WRITES),
         lastBreak?.at ? gt(agentActions.created_at, lastBreak.at) : undefined,
@@ -307,7 +310,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       // Before the tick is queued: when the employee's last five writes
       // repeat one task title or message text, trip the breaker so a
       // human can unwedge the agent, and queue no new work for it.
-      const loop = await detectActionLoop(employee.id);
+      const loop = await detectActionLoop(employee.org_id, employee.id);
       if (loop.loop) {
         await db
           .update(agentEmployees)
