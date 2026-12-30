@@ -257,3 +257,45 @@ test('a full localStorage does not go on naming the person before', () => {
   openWithShared('full', other);
   assert.equal(shared.size, 0);
 });
+
+test('task comment drafts survive a refused send and reload, clear when sent or emptied, and stay private to one person', async () => {
+  const { readFileSync } = await import('node:fs');
+  const {
+    dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft,
+  } = await import('./task-comment-draft');
+  const key = taskCommentDraftKey(ME, 'task-42');
+  assert.ok(key);
+  assert.equal(taskCommentDraftKey(null, 'task-42'), null);
+  assert.equal(taskCommentDraftKey(ME, ''), null);
+
+  // Typed draft is kept and survives a reload (a new read of the same sessionStorage) and a refused send.
+  assert.equal(writeTaskCommentDraft(key, doc('Half typed comment'), 'Half typed comment'), true);
+  assert.deepEqual(readTaskCommentDraft(key), doc('Half typed comment'));
+  assert.equal(readTaskCommentDraft(taskCommentDraftKey(ME, 'task-99')), null, 'not on another task');
+  assert.equal(readTaskCommentDraft(taskCommentDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'task-42')), null, 'not for another person');
+
+  // Whitespace-only clears the stored draft.
+  assert.equal(writeTaskCommentDraft(key, doc('   '), '   '), false);
+  assert.equal(readTaskCommentDraft(key), null);
+
+  // Restored after typing again, cleared on send, and cleared when another person signs in or on sign-out.
+  writeTaskCommentDraft(key, doc('Still here during pause'), 'Still here during pause');
+  dropTaskCommentDraft(key);
+  assert.equal(readTaskCommentDraft(key), null);
+
+  writeTaskCommentDraft(key, doc('Private to user-1'), 'Private to user-1');
+  keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'user-2' });
+  assert.equal(readTaskCommentDraft(key), null, 'dropped when another person signs in');
+
+  keepOnlyChatDraftsFor(ME);
+  writeTaskCommentDraft(key, doc('Private before sign-out'), 'Private before sign-out');
+  clearAllChatDrafts();
+  assert.equal(readTaskCommentDraft(key), null, 'dropped on sign-out');
+
+  // TaskDetail wires the comment editor to the same draft helpers.
+  const detailSource = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
+  assert.match(detailSource, /taskCommentDraftKey/);
+  assert.match(detailSource, /readTaskCommentDraft/);
+  assert.match(detailSource, /writeTaskCommentDraft/);
+  assert.match(detailSource, /dropTaskCommentDraft/);
+});

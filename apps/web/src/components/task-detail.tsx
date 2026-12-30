@@ -27,6 +27,7 @@ import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
 import { changedMeanwhileText, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft } from '@/lib/task-comment-draft';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent, type Editor, type EditorEvents } from '@tiptap/react';
@@ -1067,9 +1068,16 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   /** Why the last comment was not saved. Its words stay in the box. */
   const commentIntent = useMemo(() => createNativeCreateIntent(`task-comment:${taskId}`), [taskId]);
   const [commentProblem, setCommentProblem] = useState<{ text: string; retry: boolean } | null>(null);
+  const commentDraftKey = taskCommentDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, taskId);
+  const commentDraftKeyRef = useRef(commentDraftKey);
+  commentDraftKeyRef.current = commentDraftKey;
   const commentEditor = useEditor({
     immediatelyRender: false,
-    onUpdate: ({ editor }) => setNewComment(editor.getText()),
+    onUpdate: ({ editor }) => {
+      const text = editor.getText();
+      setNewComment(text);
+      writeTaskCommentDraft(commentDraftKeyRef.current, editor.getJSON(), text);
+    },
     extensions: [
       ...createBaseExtensions({
         surface: 'task-comment',
@@ -1647,15 +1655,35 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (taskCommentsNeedRefresh(previous?.identity ?? null, previous?.tab ?? null, commentIdentity, activeTab)) loadComments();
   }, [activeTab, commentIdentity, loadComments]);
 
-  const commentDraftIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const commentHydratedRef = useRef<{ identity: TaskCommentIdentity | null; key: string | null; editor: typeof commentEditor }>({
+    identity: null, key: null, editor: null,
+  });
   useEffect(() => {
-    if (commentDraftIdentityRef.current === commentIdentity) return;
-    commentDraftIdentityRef.current = commentIdentity;
-    setNewComment('');
-    setSubmittingComment(false);
-    setCommentProblem(null);
-    commentEditor?.commands.clearContent();
-  }, [commentIdentity, commentEditor]);
+    const prev = commentHydratedRef.current;
+    const identityChanged = prev.identity !== commentIdentity;
+    const keyChanged = prev.key !== commentDraftKey;
+    const editorReady = Boolean(commentEditor) && prev.editor !== commentEditor;
+    if (!identityChanged && !keyChanged && !editorReady) return;
+    commentHydratedRef.current = { identity: commentIdentity, key: commentDraftKey, editor: commentEditor };
+    if (identityChanged) {
+      setSubmittingComment(false);
+      setCommentProblem(null);
+    }
+    if (!commentEditor) {
+      if (identityChanged) setNewComment('');
+      return;
+    }
+    const kept = readTaskCommentDraft(commentDraftKey);
+    if (kept) {
+      commentEditor.commands.setContent(kept, { emitUpdate: false });
+      setNewComment(commentEditor.getText());
+    } else if (identityChanged) {
+      commentEditor.commands.clearContent(false);
+      setNewComment('');
+    } else if (keyChanged && commentDraftKey && commentEditor.getText().trim()) {
+      writeTaskCommentDraft(commentDraftKey, commentEditor.getJSON(), commentEditor.getText());
+    }
+  }, [commentIdentity, commentDraftKey, commentEditor]);
 
   const commentWaits = commentProblem !== null && newComment.trim() !== '';
   useEffect(() => (commentWaits ? onUnsavedAsked(() => [{ kind: 'comment' }]) : undefined), [commentWaits]);
@@ -1979,6 +2007,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
     commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;
+    const submittedDraftKey = commentDraftKeyRef.current;
     const session = api.getAccessToken();
     // Also when the panel closes before the answer.
     const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'comment' }] : []));
@@ -2012,6 +2041,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       commentEditor.off('transaction', follow);
     }
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
+      if (!problem) dropTaskCommentDraft(submittedDraftKey);
       if (problem && isSignedInStill(session)) {
         toastRef.current({
           message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${gone ? ` ${COMMENT_TASK_GONE}` : problem.retry ? '' : ` ${problem.text}`}`, tone: 'error',
@@ -2024,6 +2054,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (!problem) {
       // What was typed while it was on its way stays.
       commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
+      writeTaskCommentDraft(submittedDraftKey, commentEditor.getJSON(), commentEditor.getText());
       void loadComments();
     }
     if (gone) leaveIfGone.current(gone);
