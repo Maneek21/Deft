@@ -288,3 +288,35 @@ test('other metadata, and a value sent unchanged, are still anyone\'s to edit', 
   const status = await patch(member, open, { status: 'in_progress', metadata: { berth: 'B2' } });
   assert.equal(status.status, 200, JSON.stringify(status.body));
 });
+
+test('watching follows the task through restriction and reopening', async () => {
+  const id = await task(false);
+  const path = '/api/tasks/' + id;
+  const readers = [creator, lead, assignee, named, owner];
+  for (const viewer of [...readers, member]) assert.equal((await app(viewer).request(path + '/watch', { method: 'POST' })).status, 200);
+  await c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, owner]);
+  const watchers = async () => {
+    const res = await app(creator).request(path + '/watchers');
+    assert.equal(res.status, 200);
+    return (await res.json() as { watchers: { user_id: string; id: string }[] }).watchers.sort((a, b) => a.user_id.localeCompare(b.user_id));
+  };
+  const original = await watchers();
+  assert.equal(original.length, readers.length + 1);
+  const check = async (open: boolean) => {
+    for (const suffix of ['', '/activity', '/comments', '/attachments', '/watchers']) {
+      assert.equal((await app(member).request(path + suffix)).status, open ? 200 : 404, suffix);
+    }
+    for (const list of ['/api/tasks/project/' + project, '/api/tasks/search?q=Harbor']) {
+      const res = await app(member).request(list);
+      assert.equal(res.status, 200);
+      assert.equal((await res.text()).includes(id), open, list);
+    }
+    for (const reader of readers) assert.equal((await app(reader).request(path)).status, 200, roleOf(reader));
+    assert.deepEqual(await watchers(), original.filter(row => open || row.user_id !== member));
+  };
+  await check(true);
+  assert.equal((await patch(creator, id, { metadata: { visibility: 'restricted', visible_user_ids: [named] } })).status, 200);
+  await check(false);
+  assert.equal((await patch(creator, id, { metadata: { visibility: 'org' } })).status, 200);
+  await check(true);
+});

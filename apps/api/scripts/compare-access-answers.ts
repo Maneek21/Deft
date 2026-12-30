@@ -181,7 +181,7 @@ function world() {
   const ownPrefix = add('projects', { org_id: otherOrg, name: 'own prefix', prefix: 'OTH', lead_id: guests[0] });
   const projectIds = [...projects.map(({ id }) => id), otherProject, ownPrefix, newId()];
 
-  // Tasks: open and restricted; naming somebody as creator, assignee, second assignee, named viewer, watcher or not at all; some deleted.
+  // Tasks: open and restricted; naming somebody as creator, assignee, second assignee, named viewer or not at all; some deleted.
   const tasks = times(420, (at) => {
     const project = projects[at % 12]!;
     const quiet = project === projects[11];
@@ -191,7 +191,7 @@ function world() {
       assignee_id: chance(0.35) && !quiet ? pick(everyone) : null, metadata: chance(0.1) && !restricted ? null : metadata, is_deleted: chance(0.12), status: pick(['todo', 'in_progress', 'done']) });
     if (!quiet) {
       for (const user of some(everyone, 0.02)) add('task_assignees', { task_id: id, user_id: user });
-      // Guests watch more: watching opens a restricted task to a member and not to a guest.
+      // Include subscriptions independently of who the task names.
       for (const user of everyone.filter((one) => chance(guests.includes(one) ? 0.25 : 0.03))) add('task_watchers', { task_id: id, user_id: user });
     }
     return { id, key: `${project.prefix}-${at + 1}`, title: `task ${at}`, project: project.id };

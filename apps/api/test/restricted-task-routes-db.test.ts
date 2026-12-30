@@ -405,16 +405,24 @@ test('a 1:1 prep names a restricted task only to a manager it names', async () =
 });
 
 test('a duplicate and the next occurrence of a restricted task stay restricted to the same people', async () => {
+  await c.query('INSERT INTO task_watchers (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), ids.hidden, admin]);
+  await c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), ids.hidden, guest]);
+  await c.query('INSERT INTO task_watchers (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), ids.hidden, guest]);
   const dup = await call(owner, `/api/tasks/${ids.hidden}/duplicate`, { method: 'POST' });
   assert.equal(dup.status, 201);
   assert.equal(dup.body.metadata?.visibility, 'restricted');
+  assert.equal((await get(admin, '/api/tasks/' + dup.body.id)).status, 404, 'admin watcher on the original');
+  assert.ok(!dup.body.metadata.visible_user_ids.includes(admin));
+  assert.ok(dup.body.metadata.visible_user_ids.includes(guest), 'the guest co-assignee is named');
+  assert.equal((await get(guest, '/api/tasks/' + dup.body.id)).status, 200);
+  await c.query('DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2', [ids.hidden, guest]);
+  await c.query('DELETE FROM task_watchers WHERE task_id = $1 AND user_id IN ($2, $3)', [ids.hidden, guest, admin]);
   assert.equal((await get(member, `/api/tasks/${dup.body.id}`)).status, 404, 'member: the copy');
   assert.equal((await get(named, `/api/tasks/${dup.body.id}`)).status, 200, 'named: the copy');
   assert.ok(dup.body.metadata.visible_user_ids.includes(owner), 'the original creator is named on the copy');
   await c.query(`UPDATE tasks SET is_deleted = true WHERE id = $1`, [dup.body.id]);
 
-  // The owner creates it, the admin watches it, the named person completes it:
-  // the next occurrence still reaches all three, and not the member.
+  // The creator and named viewers carry over to the next occurrence.
   const recurring = randomUUID();
   await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, metadata, status, recurrence)
     VALUES ($1, $2, $3, 90, $4, $5, $6, 'in_progress', 'weekly')`,
@@ -428,8 +436,9 @@ test('a duplicate and the next occurrence of a restricted task stay restricted t
   const { rows } = await c.query(`SELECT id, metadata FROM tasks WHERE recurrence_source_id = $1`, [recurring]);
   assert.equal(rows.length, 1, 'the next occurrence was made');
   assert.equal(rows[0].metadata?.visibility, 'restricted');
-  assert.deepEqual(sorted(rows[0].metadata?.visible_user_ids), sorted([named, owner, admin]));
-  for (const viewer of [owner, admin, named, lead]) {
+  assert.deepEqual(sorted(rows[0].metadata?.visible_user_ids), sorted([named, owner]));
+  assert.equal((await get(admin, '/api/tasks/' + rows[0].id)).status, 404, 'admin watcher on the original');
+  for (const viewer of [owner, named, lead]) {
     assert.equal((await get(viewer, `/api/tasks/${rows[0].id}`)).status, 200, `${who(viewer)}: the next occurrence`);
   }
   assert.equal((await get(member, `/api/tasks/${rows[0].id}`)).status, 404, 'member: the next occurrence');

@@ -33,6 +33,8 @@ const WATCHER_EMAIL = `watchers-auth-watcher-${RUN}@test.local`;
 const ASSIGNEE_USER_ID = `test-watchers-auth-assignee-${RUN}`;
 const ASSIGNEE_EMAIL = `watchers-auth-assignee-${RUN}@test.local`;
 
+const agent = randomUUID();
+const employee = randomUUID();
 let testApp: Hono | null = null;
 let projectId: string | null = null;
 let taskId: string | null = null;
@@ -93,6 +95,14 @@ async function seedFixtures() {
       [PROJECT_ID, ORG_ID, MEMBER_USER_ID],
     );
     projectId = PROJECT_ID;
+    await c.query("INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'Alex Agent', 'agent', true)", [agent, agent + '@test.local']);
+    await c.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
+      VALUES ($1, $2, $3, 'Alex Agent', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`,
+    [employee, ORG_ID, agent, 'alex-' + RUN, MEMBER_USER_ID]);
+    await c.query('UPDATE users SET agent_employee_id = $1 WHERE id = $2', [employee, agent]);
+    for (const id of [WATCHER_USER_ID, agent]) {
+      await c.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)", [ORG_ID, id]);
+    }
 
     const t = await c.query(
       `INSERT INTO tasks
@@ -122,6 +132,12 @@ async function seedFixtures() {
 
 async function teardownFixtures() {
   await withClient(async (c) => {
+    await c.query('DELETE FROM task_activity WHERE org_id = $1', [ORG_ID]);
+    await c.query('DELETE FROM job_queue WHERE org_id = $1', [ORG_ID]);
+    await c.query('UPDATE users SET agent_employee_id = NULL WHERE id = $1', [agent]);
+    await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
+    await c.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG_ID, agent]);
+    await c.query('DELETE FROM users WHERE id = $1', [agent]);
     if (taskId) {
       await c.query(`DELETE FROM task_watchers WHERE task_id = $1`, [taskId]);
       await c.query(`DELETE FROM task_assignees WHERE task_id = $1`, [taskId]);
@@ -223,4 +239,36 @@ test('GET /api/tasks/:id/assignees from legit same-org user returns 200 with dat
   assert.ok(Array.isArray(body.assignees), 'expected { assignees: [...] }');
   const match = body.assignees.find((a: any) => a.user_id === ASSIGNEE_USER_ID);
   assert.ok(match, 'seeded assignee should be returned');
+});
+
+function add(body: string) {
+  return app().request(`/api/tasks/${taskId}/assignees`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+}
+
+test('adding a co-assignee requires a JSON object with a non-empty user id', async () => {
+  currentMode = 'member';
+  for (const body of ['', '{', 'null', '[]', '"text"', '{}', '{"user_id":false}', '{"user_id":7}', '{"user_id":[]}', '{"user_id":{}}', '{"user_id":""}', '{"user_id":" "}']) {
+    const res = await add(body);
+    assert.equal(res.status, 400, body);
+    assert.equal((await res.json() as { code: string }).code, 'VALIDATION_ERROR', body);
+  }
+});
+
+test('history records one addition and one removal per co-assignee, including agents', async () => {
+  currentMode = 'member';
+  for (const id of [WATCHER_USER_ID, agent]) {
+    const body = JSON.stringify({ user_id: id });
+    for (let i = 0; i < 2; i++) assert.equal((await add(body)).status, 200);
+    const remove = () => app().request(`/api/tasks/${taskId}/assignees/${id}`, { method: 'DELETE' });
+    assert.equal((await remove()).status, 200);
+    assert.equal((await remove()).status, 404);
+    const history = await app().request(`/api/tasks/${taskId}/activity`);
+    assert.equal(history.status, 200);
+    const rows = await history.json() as Array<{ action: string; user_id: string; old_value: string | null; new_value: string | null }>;
+    assert.deepEqual(rows.filter(row => row.old_value === id || row.new_value === id)
+      .map(row => [row.action, row.user_id, row.old_value, row.new_value]).sort(), [
+      ['added_an_assignee', MEMBER_USER_ID, null, id],
+      ['removed_an_assignee', MEMBER_USER_ID, id, null],
+    ]);
+  }
 });

@@ -246,6 +246,14 @@ test('a task is seen by the same people through either form of the rule', (t) =>
   return sameAnswers(name, sql`tasks t WHERE t.org_id = ${org}`, sql`t.id`, visibleTaskOnceSql(person, task), visibleTaskSql(person, task));
 }));
 
+test('both forms show a member watching only the open tasks among their subscriptions', async t => {
+  if (unavailable) return t.skip(unavailable);
+  const task = taskAliasColumns('t');
+  const from = sql`tasks t JOIN task_watchers w ON w.task_id = t.id WHERE t.org_id = ${org} AND w.user_id = ${people.member}`;
+  const count = await sameAnswers('member watches', from, sql`t.id`, visibleTaskOnceSql(people.member, task), visibleTaskSql(people.member, task));
+  assert.equal(count, Object.keys(projects).length);
+});
+
 test('a document is opened by the same people, at every role, through either form of the rule', async (t) => {
   for (const min of ['view', 'comment', 'edit', 'full'] as const) {
     await forEveryPerson(t, () => documents.length, (name, person) => sameAnswers(`${name}, ${min}`, sql`documents d WHERE d.org_id = ${org}`, sql`d.id`,

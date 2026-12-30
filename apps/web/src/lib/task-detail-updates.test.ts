@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh } from './task-detail-updates';
+import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, additionalAssigneeSummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh } from './task-detail-updates';
 
 test('rejected workflow transition never returns an optimistic completed status', async () => {
   await assert.rejects(saveSubtaskStatus(async () => new Response(JSON.stringify({code:'INVALID_TRANSITION',allowed_next_statuses:['in_progress']}),{status:400})), /not saved/);
@@ -67,4 +67,12 @@ test('one initial fetch plus fresh Comments tab entry without duplicate identity
   assert.equal(taskCommentsNeedRefresh(identity, 'overview', identity, 'comments'), true);
   assert.equal(taskCommentsNeedRefresh(identity, 'comments', identity, 'overview'), false);
   assert.equal(taskCommentsNeedRefresh(identity, 'comments', taskCommentIdentity(identity, 'b', 's1'), 'comments'), true);
+});
+
+test('history names the additional assignee, with a plain fallback for an unknown person', () => {
+  const people = [{ id: 'p1', name: 'Priya' }];
+  assert.equal(additionalAssigneeSummary('added_an_assignee', null, 'p1', people), 'added Priya as an additional assignee');
+  assert.equal(additionalAssigneeSummary('removed_an_assignee', 'p1', null, people), 'removed Priya as an additional assignee');
+  assert.equal(additionalAssigneeSummary('removed_an_assignee', 'p2', null, people), 'removed someone else as an additional assignee');
+  assert.equal(additionalAssigneeSummary('assigned', null, 'p1', people), null);
 });

@@ -1,10 +1,8 @@
 // A guest sees only the tasks of the projects they belong to (a project
 // linked to a space they are a member of, archived or not, or one they lead)
 // and the tasks that name them (assignee, co-assignee, creator, named
-// viewer). Watching does not count: a watch made while every task was open to
-// guests keeps nothing visible. Restricted tasks keep their own rule. Owners, admins and
-// members are unchanged: the equivalence tests compare the rule before this
-// change with the rule now over every task shape, for every non-guest.
+// viewer). Watching is a subscription for every role. The matrix checks
+// each way a restricted task names someone, and the project lead.
 //
 // The guest's session and MCP token both claim role 'member': only the
 // org_members row makes them a guest.
@@ -205,20 +203,8 @@ const sorted = (list: Iterable<string>) => [...list].sort();
 const idsOf = (keys: TaskKey[]) => sorted(keys.map((key) => taskIds[key]));
 const ALL_NAMED = Object.keys(shapes) as TaskKey[];
 
-/** The restricted-task rule exactly as it was before the guest rule (task-visibility.ts on master). */
-async function visibleBefore(userId: string): Promise<string[]> {
-  const { rows } = await c.query(`SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.org_id = $1 AND t.is_deleted = false AND (
-      coalesce(t.metadata->>'visibility', 'org') != 'restricted'
-      OR t.assignee_id = $2 OR t.created_by = $2 OR p.lead_id = $2
-      OR coalesce(t.metadata->'visible_user_ids', '[]'::jsonb) ? $2
-      OR EXISTS (SELECT 1 FROM task_watchers w WHERE w.task_id = t.id AND w.user_id = $2)
-      OR EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.user_id = $2))`, [org, userId]);
-  return sorted(rows.map((row) => row.id as string));
-}
-
-/** nativeTaskAccessSql as it was before (mentions: watchers do not count). */
-async function mentionAccessBefore(userId: string): Promise<string[]> {
+/** The restricted rule for tasks and mentions, independent of the application SQL. */
+async function restrictedRule(userId: string): Promise<string[]> {
   const { rows } = await c.query(`SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id
     WHERE t.org_id = $1 AND t.is_deleted = false AND (
       coalesce(t.metadata->>'visibility', 'org') <> 'restricted'
@@ -246,20 +232,20 @@ async function mentionAccessNow(userId: string): Promise<string[]> {
   return sorted(((result as any).rows as Array<{ id: string }>).map((row) => row.id));
 }
 
-test('equivalence: for owners, admins, members and agents without a membership, the rule is exactly the old one', async () => {
+test('owners, admins, members and agents without membership see restricted tasks naming them or in projects they lead', async () => {
   for (const viewer of NON_GUESTS) {
-    const before = await visibleBefore(viewer);
-    assert.ok(before.length > matrixIds.length / 2, 'the matrix exercises many tasks');
-    assert.deepEqual(await visibleNow(viewer), before, `visibleTaskCondition, ${viewer}`);
-    assert.deepEqual(await visibleNowAliased(viewer), before, `visibleTaskSql, ${viewer}`);
-    assert.deepEqual(await mentionAccessNow(viewer), await mentionAccessBefore(viewer), `nativeTaskAccessSql, ${viewer}`);
+    const expected = await restrictedRule(viewer);
+    assert.ok(expected.length > matrixIds.length / 2, 'the matrix exercises many tasks');
+    assert.deepEqual(await visibleNow(viewer), expected, `visibleTaskCondition, ${viewer}`);
+    assert.deepEqual(await visibleNowAliased(viewer), expected, `visibleTaskSql, ${viewer}`);
+    assert.deepEqual(await mentionAccessNow(viewer), expected, `nativeTaskAccessSql, ${viewer}`);
   }
 });
 
-test('the guest rule only narrows: a guest sees a subset of the old rule, and every task of their projects or naming them', async () => {
-  const before = new Set(await visibleBefore(guest));
+test('a guest sees tasks of their projects or naming them within the restricted rule', async () => {
+  const allowedByRestriction = new Set(await restrictedRule(guest));
   const now = await visibleNow(guest);
-  for (const id of now) assert.ok(before.has(id), 'nothing new becomes visible');
+  for (const id of now) assert.ok(allowedByRestriction.has(id), 'nothing new becomes visible');
   assert.deepEqual(await visibleNowAliased(guest), now, 'both forms agree');
   const named = new Set(now);
   for (const key of GUEST_SEES) assert.ok(named.has(taskIds[key]), `guest sees ${key}`);
@@ -273,7 +259,7 @@ test('the guest rule only narrows: a guest sees a subset of the old rule, and ev
   [matrixIds, pIn, pArchived, pLed, guest]);
   const allowed = new Set(rows.map((row) => row.id as string));
   const matrixSeen = now.filter((id) => matrixIds.includes(id));
-  assert.deepEqual(sorted(matrixSeen), sorted([...allowed].filter((id) => before.has(id))));
+  assert.deepEqual(sorted(matrixSeen), sorted([...allowed].filter((id) => allowedByRestriction.has(id))));
   // A guest of the mention surfaces also loses org tasks outside their projects.
   const mention = new Set(await mentionAccessNow(guest));
   assert.equal(mention.has(taskIds.outOrg), false);
@@ -328,12 +314,12 @@ test('GET /api/tasks/:id: a guest reads the tasks of their projects and those na
   }
 });
 
-test('GET /api/tasks/:id: owners, admins and members read exactly what they read before', async () => {
+test('GET /api/tasks/:id applies the restricted rule to owners, admins and members', async () => {
   for (const viewer of [owner, admin, member]) {
-    const before = new Set(await visibleBefore(viewer));
+    const allowedByRestriction = new Set(await restrictedRule(viewer));
     for (const key of ALL_NAMED) {
       const res = await get(viewer, `/api/tasks/${taskIds[key]}`);
-      assert.equal(res.status, before.has(taskIds[key]) ? 200 : 404, `${viewer} ${key}`);
+      assert.equal(res.status, allowedByRestriction.has(taskIds[key]) ? 200 : 404, `${viewer} ${key}`);
     }
   }
 });
@@ -423,9 +409,9 @@ test('task lists, search, table, boards and project counts leave out hidden task
   const projectsForGuest = await get(guest, '/api/projects');
   const outCount = projectsForGuest.body.find((row: any) => row.id === pOut);
   const ownerCount = (await get(owner, '/api/projects')).body.find((row: any) => row.id === pOut);
-  const before = new Set(await visibleBefore(owner));
+  const allowedByRestriction = new Set(await restrictedRule(owner));
   const { rows } = await c.query(`SELECT id FROM tasks WHERE project_id = $1`, [pOut]);
-  assert.equal(ownerCount.total_tasks, rows.filter((row) => before.has(row.id)).length, 'owner count unchanged');
+  assert.equal(ownerCount.total_tasks, rows.filter((row) => allowedByRestriction.has(row.id)).length, 'owner count matches visible tasks');
   const guestNow = new Set(await visibleNow(guest));
   assert.equal(outCount.total_tasks, rows.filter((row) => guestNow.has(row.id)).length, 'guest count only of tasks they see');
   assert.ok(outCount.total_tasks < ownerCount.total_tasks);
@@ -818,5 +804,53 @@ test('a finished task tells a guest who waited for it only when they see it; a m
   } finally {
     await c.query(`DELETE FROM workflow_runs WHERE rule_id = $1`, [rule]);
     await c.query(`DELETE FROM task_relationships WHERE source_task_id = $1`, [blocker]);
+  }
+});
+
+test('a guest sees their own subscription and those of people they share a space with who see the task', async () => {
+  const path = '/api/tasks/' + taskIds.inOrg;
+  try {
+    for (const viewer of [guest, member, admin]) assert.equal((await call(viewer, path + '/watch', { method: 'POST' })).status, 200);
+    const watchers = async (viewer: string) => {
+      const res = await get(viewer, path + '/watchers');
+      assert.equal(res.status, 200);
+      return sorted(res.body.watchers.map((row: { user_id: string }) => row.user_id));
+    };
+    assert.deepEqual(await watchers(guest), sorted([guest, member]));
+    assert.deepEqual(await watchers(member), sorted([guest, member, admin]));
+    assert.deepEqual((await get(member, '/api/tasks/' + taskIds.outWatched + '/watchers')).body.watchers, []);
+  } finally {
+    await c.query('DELETE FROM task_watchers WHERE task_id = $1', [taskIds.inOrg]);
+  }
+});
+
+test('a subscriber receives the refresh and sees files and live progress while the task is open', async () => {
+  const { open, close } = await liveSockets();
+  const path = '/api/tasks/' + taskIds.outOrg;
+  try {
+    const events = await open(admin);
+    assert.equal((await call(admin, path + '/watch', { method: 'POST' })).status, 200);
+    for (const visibility of ['restricted', 'org']) {
+      events.length = 0;
+      assert.equal((await call(member, path, { method: 'PATCH', body: { metadata: { visibility } } })).status, 200);
+      const readable = visibility === 'org';
+      assert.equal(Boolean(await getVisibleAttachment(fileOut, org, admin)), readable);
+      const read = await humanTaskGet({ task_id: taskIds.outOrg }, mcp(admin));
+      assert.equal(text(read).includes(commentText), readable);
+      assert.equal(text(read).includes('status_changed'), readable);
+      const detail = 'Live step ' + visibility;
+      getIO()!.to(`org:${org}`).emit('task:agent_progress', { task_id: taskIds.outOrg, step_description: detail, status: 'started' });
+      const deadline = Date.now() + 5000;
+      const progress = () => events.find(e => e.event === 'task:agent_progress' && e.data.task_id === taskIds.outOrg);
+      const refresh = () => events.find(e => e.event === 'task:updated' && e.data.id === taskIds.outOrg);
+      while (Date.now() < deadline && (!progress() || !refresh())) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.ok(refresh());
+      assert.ok(progress());
+      assert.equal(progress()!.data.step_description, readable ? detail : undefined);
+    }
+  } finally {
+    await close();
+    await c.query('UPDATE tasks SET metadata = NULL WHERE id = $1', [taskIds.outOrg]);
+    await c.query('DELETE FROM task_watchers WHERE task_id = $1', [taskIds.outOrg]);
   }
 });

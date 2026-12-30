@@ -1,6 +1,6 @@
 import { mayAssign, type AssigneeOptions } from './resolve-assignee.js';
 import { and, desc, eq, getTableColumns, lt, or, sql } from 'drizzle-orm';
-import { orgMembers, taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
+import { orgMembers, taskAssignees, taskLabels, tasks } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
@@ -8,7 +8,7 @@ import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
-import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
+import { taskRestrictionMetadata } from './task-visibility.js';
 
 export type RecurrenceTerminalStatus = 'done' | 'cancelled';
 
@@ -17,22 +17,13 @@ export function isRecurrenceTerminalStatus(status: unknown): status is Recurrenc
 }
 
 /**
- * Copy a restricted task's audience, keeping its creator, co-assignees and the
- * watchers who may see it (whom the copy does not carry over), so the copy
- * reaches the same people and no one else. Undefined for unrestricted tasks.
+ * Keep the original creator and co-assignees as named viewers on a restricted copy.
  */
 export async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }, executor: Pick<typeof db, 'select'> = db) {
   if (!taskRestrictionMetadata(task.metadata)) return undefined;
-  const [coAssignees, watchers] = await Promise.all([
-    executor.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
-    executor.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
-  ]);
-  const seeingWatchers: string[] = [];
-  for (const { user_id: watcher } of watchers) {
-    const [seen] = await executor.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
-    if (seen) seeingWatchers.push(watcher);
-  }
-  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id), ...seeingWatchers]);
+  const coAssignees = await executor.select({ user_id: taskAssignees.user_id }).from(taskAssignees)
+    .where(eq(taskAssignees.task_id, task.id));
+  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id)]);
 }
 
 export type SpawnNextRecurringTaskParams = {
