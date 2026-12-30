@@ -133,16 +133,19 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
   },
 });
 
-/** Each row with too few cells, in nested tables too: its last position, how many it lacks, and its table. */
-function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number, table: PmNode, start: number) => void) {
+/** Each row with too few cells, in nested tables too: its last position, how many it lacks, and its table's position. */
+function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number, start: number) => void) {
   doc.descendants((table, start) => {
     if (table.type.name !== 'table') return;
     const map = TableMap.get(table);
     for (const gap of map.problems ?? []) if (gap.type === 'missing') {
-      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n, table, start);
+      visit(table.child(gap.row), start + 1 + map.positionAt(gap.row, map.width, table), gap.n, start);
     }
   });
 }
+
+/** Whether this person changed the document, not somebody else. */
+const hasOwnChange = (transactions: readonly Transaction[]) => transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr));
 
 /**
  * The table library completes a short row on its left at times, so words move to another column. Where it is about to
@@ -150,26 +153,36 @@ function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number,
  */
 function completeShortRows(transactions: readonly Transaction[], before: EditorState, state: EditorState): Transaction | null {
   // A later pass starts after the change, when a row that was full before it can look short.
-  if (transactions[0]?.getMeta('appendedTransaction')) return null;
+  if (transactions[0]?.getMeta('appendedTransaction') || !hasOwnChange(transactions)) return null;
   const library = fixTables(state, before);
   if (!library) return null;
   const mapping = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
   const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
   shortRows(before.doc, (row, end, count) => {
     const mapped = mapping.mapResult(end, -1);
-    // Where the row ended can lie in another row once its own end is deleted.
-    if (!mapped.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
-    // Deleting a row can move another row by copying its content.
-    if (mapped.deleted) gaps.set(row.content, { row, count });
+    // A selection across rows can leave the old end attached to a different first cell, or to the cells of the next row.
+    const first = mapping.mapResult(end - row.content.size);
+    if (!mapped.deletedAcross && !first.deletedAcross && (row.content.size || !first.deleted)) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
+    // Deleting a row can move another row by copying its content. All rows without cells have the same content.
+    if (mapped.deleted && row.content.size) gaps.set(row.content, { row, count });
   });
   if (!gaps.size) return null;
+  // Filling only some gaps can make the library switch sides on another row.
+  // Leave a table alone if the library already puts all its missing cells on the right.
+  const prepend = new Set<number>();
+  shortRows(state.doc, (row, end, _count, start) => {
+    const first = end - row.content.size;
+    // Any row can move, also one that was full. One without cells has no words, and its left end is also its right end.
+    if (row.content.size && library.mapping.map(first, -1) !== library.mapping.map(first)) prepend.add(start);
+  });
+  if (!prepend.size) return null;
   const tr = state.tr;
-  shortRows(state.doc, (row, end, count, table, start) => {
+  shortRows(state.doc, (row, end, count, start) => {
     const missing = gaps.get(end) ?? gaps.get(row.content);
-    if (!missing || library.doc.nodeAt(library.mapping.map(start)) === table) return;
+    if (!missing || !prepend.has(start)) return;
     const cell = (row.lastChild?.type ?? state.schema.nodes.tableCell!).createAndFill();
-    // A span above can change without the row itself losing any cells.
-    const add = row === missing.row ? count : Math.min(missing.count, count);
+    // A wider table can leave the same cells inside a row with new markup.
+    const add = row.content === missing.row.content ? count : Math.min(missing.count, count);
     if (cell) tr.insert(tr.mapping.map(end), Array(add).fill(cell));
   });
   return tr.docChanged ? tr : null;
@@ -193,7 +206,7 @@ function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
           ...plugin.spec,
           appendTransaction(transactions, oldState, newState) {
             const added = append.call(this, transactions, oldState, newState);
-            return added?.docChanged && !transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr)) ? null : added;
+            return added?.docChanged && !hasOwnChange(transactions) ? null : added;
           },
         });
       });
