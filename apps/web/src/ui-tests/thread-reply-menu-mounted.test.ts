@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { forwardedMarkdown } from '../lib/forwarded-answer';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { tapFaults } from '../../test/mounted/tap-area';
 
@@ -1518,6 +1519,36 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
     });
     await reply(page, 'r2').locator('span.message-content pre').getByText('<@u1|Slash>', { exact: true }).waitFor();
     assert.equal(await reply(page, 'r2').locator('pre span').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('forwarded code-only answer renders sanitized pre/code without stripping', async () => {
+  const forwardedCode = '<blockquote><pre><code>const ship = 42;</code></pre></blockquote><p><em>Forwarded from #ops</em></p>';
+  assert.equal(forwardedMarkdown(forwardedCode), null);
+  const { page, errors, close } = await open();
+  try {
+    await deliver(page, 'message:new', {
+      id: 'r3',
+      space_id: 's1',
+      parent_id: 'm1',
+      user_id: 'u-lee',
+      user_name: 'Lee Moreau',
+      user_kind: 'human',
+      user_avatar: null,
+      content: forwardedCode,
+      metadata: { forwarded_answer: true },
+      is_deleted: false,
+      edited_at: null,
+      created_at: '2026-10-22T10:12:00.000Z',
+      reactions: [],
+      file_ids: [],
+    });
+    await reply(page, 'r3').locator('span.message-content blockquote pre code').getByText('const ship = 42;', { exact: true }).waitFor();
+    await reply(page, 'r3').locator('span.message-content').getByText('Forwarded from #ops', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r3').locator('div.message-content').count(), 0);
+    const rendered = await reply(page, 'r3').locator('span.message-content').innerText();
+    assert.doesNotMatch(rendered, /<\/?(?:blockquote|pre|code|p|em)\b/i);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

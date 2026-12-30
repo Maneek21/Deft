@@ -320,8 +320,8 @@ for (const [name, input, expected] of cases) {
 // inline, so the test reads it from their source and runs it beside the server's on the same inputs.
 test('the rich-text rule is the web client\'s own', () => {
   const inputs = ['<p>@all</p>', '<b>x</b>', '</p>', '<i class="x">', '<P>x</P>', '<a\thref="x">', '<a\n>', '<pre>x</pre>',
-    '<span>x</span>', '<div>@all</div>', '<!-- x -->', '<@u|x>', 'x <p>y</p>', '<x <b>', '<br/>', '<1>', '< p>', '',
-    '<', '<p', '<code>a</code><b>', '@all <p>', '<\u212A>', '<pre>\n<p>\n</pre>'];
+    '<pre><code>@all</code></pre>', '<span>x</span>', '<div>@all</div>', '<!-- x -->', '<@u|x>', 'x <p>y</p>', '<x <b>',
+    '<br/>', '<1>', '< p>', '', '<', '<p', '<code>a</code><b>', '@all <p>', '<\u212A>', '<pre>\n<p>\n</pre>'];
   for (const file of ['space-chat.tsx', 'thread-panel.tsx']) {
     const source = readFileSync(new URL(`../../web/src/components/${file}`, import.meta.url), 'utf8');
     const found = /const isHtml = (\w+)\.startsWith\('<'\) && \/(.+?)\/([a-z]*)\.test\(\1\);/.exec(source);
@@ -330,6 +330,21 @@ test('the rich-text rule is the web client\'s own', () => {
     const web = (text: string) => text.startsWith('<') && pattern.test(text);
     for (const input of inputs) assert.equal(isRichText(input), web(input), `${file}: ${JSON.stringify(input)}`);
   }
+  for (const file of ['forwarded-answer.ts', 'pinned-content.ts']) {
+    const source = readFileSync(new URL(`../../web/src/lib/${file}`, import.meta.url), 'utf8');
+    const found = /(\w+)\.startsWith\('<'\) && \/(.+?)\/([a-z]*)\.test\(\1\)/.exec(source);
+    assert.ok(found, `${file} still decides rich text in one line the test can read`);
+    const pattern = new RegExp(found[2]!, found[3]);
+    const web = (text: string) => text.startsWith('<') && pattern.test(text);
+    for (const input of inputs) assert.equal(isRichText(input), web(input), `${file}: ${JSON.stringify(input)}`);
+  }
+});
+
+test('top-level pre code blocks keep @all and @here quiet while paragraph broadcasts still notify', () => {
+  assert.deepEqual(parseBroadcast('<pre><code>@all</code></pre>'), { here: false, all: false });
+  assert.deepEqual(parseBroadcast('<pre><code>@here</code></pre>'), { here: false, all: false });
+  assert.deepEqual(parseBroadcast('<p>@all</p>'), { here: false, all: true });
+  assert.deepEqual(parseBroadcast('<p>@here</p>'), { here: true, all: false });
 });
 
 // Every shape from rounds 5 and 6, and the new markdown ones: 1,000,000 characters with bounded growth.

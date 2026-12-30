@@ -404,3 +404,19 @@ test('on a phone a doc takes a finger as the links beside it do', async () => {
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
+
+test('a pinned code-only message shows its code text without raw HTML tags', async () => {
+  const { bar, list, all, errors, close } = await open({ m50: '<pre><code>const deploy = 42;</code></pre>' });
+  try {
+    await bar.getByText('const deploy = 42;').waitFor();
+    const barText = await bar.innerText();
+    assert.ok(barText.includes('const deploy = 42;'), barText);
+    assert.doesNotMatch(barText, /<\/?(?:pre|code)\b/i);
+    await all.click();
+    await list.getByText('const deploy = 42;').waitFor();
+    const listText = await list.innerText();
+    assert.ok(listText.includes('const deploy = 42;'), listText);
+    assert.doesNotMatch(listText, /<\/?(?:pre|code)\b/i);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

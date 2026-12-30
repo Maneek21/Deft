@@ -50,7 +50,7 @@
     "api": "quieter"
   },
   {
-    "input": "</pre>\n@all",
+    "input": "</div>\n@all",
     "mirror": {
       "here": false,
       "all": true

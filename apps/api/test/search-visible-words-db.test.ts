@@ -169,3 +169,10 @@ test('the search tool of connected assistants follows the same rule', async () =
   assert.deepEqual(await names('docs\\web-3.4'), ['path']);
   assert.deepEqual(await names('4.2'), ['hook']);
 });
+
+test('a top-level pre code message matches its visible code and never its markup tags', async () => {
+  assert.deepEqual(await found('bake_bread'), ['code']);
+  for (const hidden of ['<pre>', '</pre>', '<code>', 'pre', 'language-python']) {
+    assert.deepEqual(await found(hidden), [], hidden);
+  }
+});
