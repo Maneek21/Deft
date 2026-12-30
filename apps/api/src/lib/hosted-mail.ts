@@ -1,8 +1,8 @@
 /**
  * Emails of a hosted workspace.
  *
- * Deft sends no email itself. On a hosted workspace the hosting service sends
- * it, over the channel the workspace already uses for its seat statement:
+ * Deft sends no email itself. With DEFT_HOSTED_MAIL=on the hosting service
+ * sends it over the channel the workspace already uses for its seat statement:
  *
  *   POST <hosting service>/v1/cells/mail          ask for an email
  *   POST <hosting service>/v1/cells/mail/status   ask what became of an invitation's
@@ -80,9 +80,12 @@ export const hostedMailDeps = {
   triesMs: [3_000, 2_000],
 };
 
-/** The hosting service that sends this workspace's emails, or null: self-hosted, or a setting missing. */
+export const HOSTED_MAIL_SETTING = 'DEFT_HOSTED_MAIL';
+
+/** Only a hosted workspace with mail switched on can ask for email. */
 export function mailTarget(): ControlPlaneTarget | null {
-  return controlPlaneTarget(hostedMailDeps.env);
+  const { env } = hostedMailDeps;
+  return env[HOSTED_MAIL_SETTING] === 'on' ? controlPlaneTarget(env) : null;
 }
 
 /**

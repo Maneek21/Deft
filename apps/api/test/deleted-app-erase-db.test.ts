@@ -508,6 +508,121 @@ test('a plan that another plan made keeps nothing its maker read in the app; one
   assert.doesNotMatch(JSON.stringify([after, await planRow(maker.id), await messageRow(maker.message)]), /Quillfeather/);
 });
 
+test('a plan keeps no word of a record in an error, a title or a description after the erase', { skip }, async () => {
+  const app = await install('vendors', 'keeper');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: 'Quillfeather' });
+  const word = '$step.find.result.items.0.title';
+  const find = step('find', 'module_record_search', { query: 'Quillfeather' });
+  // The step names a room that does not exist, and its error repeats the word.
+  const failing = await plan([find, step('keep', 'add_knowledge', { space_name: word, title: 'Note', content: 'Words' })]);
+  // The made plan takes its title, its description and its step's description from the record. It has a condition, so it is cleared and ended.
+  const call = { ...step('call', 'create_task', { title: 'Call them' }), description: word, condition: { field: word, operator: 'eq', value: 'x' } };
+  const maker = await plan([find, step('make', 'create_plan', { title: word, description: word, steps: [call] })]);
+  const madeId = (await planRow(maker.id)).steps[1].result.plan_id as string;
+  const [failed, made] = await Promise.all([failing.id, madeId].map(planRow));
+  assert.match(String(failed.steps[1].error), /Quillfeather/, JSON.stringify(failed));
+  assert.deepEqual([made.title, made.description, made.steps[0].description], Array(3).fill('Quillfeather'));
+  await deleteApp(app);
+  await run();
+  const left: string[] = [];
+  for (const [name, id] of [['failed', failing.id], ['made', madeId]] as const) {
+    const row = await planRow(id);
+    for (const [place, value] of [['error', row.error], ['title', row.title], ['description', row.description],
+      ...row.steps.flatMap((one: PlanStep & { error?: string }) => [[`step ${one.id} error`, one.error], [`step ${one.id} description`, one.description]])] as const) {
+      if (String(value ?? '').includes('Quillfeather')) left.push(`${name}: ${place}`);
+    }
+  }
+  assert.deepEqual(left, []);
+});
+
+test('a cleared plan says nothing of a record in its errors, nor in its title and descriptions when another plan made it', { skip }, async () => {
+  const word = 'Marshwhistle', found = '$step.find.result.items.0.title';
+  const app = await install('vendors', 'keeper');
+  await updateModuleInstallation(actorOf(fx.orgId), 'vendors', { agent_access: 'read' });
+  await add(app, fx.orgId, { name: word });
+  const search = { ...step('search', 'module_record_search', { module_id: 'test.keeper', query: found }), description: `Look for ${found}` };
+  const person = step('who', 'get_user_activity', { user_name: found });
+  const maker = await plan([step('find', 'module_record_search', { query: word }), step('makes', 'create_plan',
+    { title: `About ${found}`, description: found, steps: [search, step('later', 'create_plan', { title: found, description: found, steps: [search, person] }), step('odd', 'create_plan', { title: found }), person] }),
+    person, step('expert', 'find_expert', { topic: found })], 'The first');
+  const waiting = await plan([step('find', 'module_record_search', { module_id: app.module_id, query: word })], 'The second', false);
+  const makerRow = await planRow(maker.id), madeId = makerRow.steps[1].result.plan_id;
+  const made = await planRow(madeId);
+  assert.deepEqual([made.title, made.description, made.steps[0].description, made.steps[1].params.title, made.steps[2].params.title, made.steps[3].params.user_name], [`About ${word}`, word, `Look for ${word}`, word, word, word]);
+  assert.equal(makerRow.steps[2].result.error, `User "${word}" not found`);
+  assert.match(makerRow.steps[3].result.message, new RegExp(word));
+  // As a step that did not find a room by this name leaves it.
+  const failed = `Space "${word}" not found`;
+  for (const [id, status] of [[maker.id, 'failed'], [madeId, 'failed'], [waiting.id, 'paused']]) {
+    await q(`UPDATE agent_plans SET status = $2, error = $3, steps = jsonb_set(steps, '{0,error}', to_jsonb($3::text)) WHERE id = $1`, [id, status, failed]);
+  }
+  const before = await planRow(madeId);
+  await deleteApp(app);
+  await run();
+  const [first, child, second] = await Promise.all([maker.id, madeId, waiting.id].map(planRow));
+  assert.deepEqual([first, child, second].map(({ title, description, status, error, steps }) => [title, description, status, error, steps[0].error]), [
+    ['The first', null, 'failed', 'Step failed', 'Step failed'],
+    ['Plan: 4 steps', null, 'failed', 'Step failed', 'Step failed'],
+    ['The second', null, 'failed', ENDED, 'Step failed'],
+  ]);
+  assert.deepEqual(first.steps.map(({ description }: PlanStep) => description), ['Step find', 'Step makes', 'Step who', 'Step expert']);
+  assert.equal(first.steps[2].result.error, 'Step failed');
+  assert.deepEqual(child.steps.map(({ description }: PlanStep) => description), ['Step 1: module_record_search', 'Step 2: create_plan', 'Step 3: create_plan', 'Step 4: get_user_activity']);
+  assert.deepEqual([child.steps[1].params.title, child.steps[1].params.steps[0].description, child.steps[2].params.title], ['Plan: 2 steps', 'Step 1: module_record_search', 'Plan: 0 steps']);
+  assert.deepEqual([child.steps[0].params, child.steps[3].params, child.steps[1].params.steps[1].params], [{ module_id: 'test.keeper' }, {}, {}]);
+  assert.deepEqual(child.updated_at, before.updated_at);
+  for (const table of ['agent_plans', 'agent_actions', 'messages']) {
+    assert.deepEqual(await q(`SELECT id FROM ${table} its WHERE to_jsonb(its)::text LIKE $1`, [`%${word}%`]), [], table);
+  }
+});
+
+test('a plan that was cleared with another app loses its title with the app of its maker; one of another person never follows', { skip }, async () => {
+  const word = 'Marshwhistle';
+  const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
+  for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'read' });
+  await add(app, fx.orgId, { name: word });
+  const elsewhere = await add(other, fx.orgId, { name: 'Elsewhere' });
+  const title = 'About $step.find.result.items.0.title';
+  // The plan that it makes finds the record of the other app in all apps, so only its result names that app.
+  const maker = await plan([step('find', 'module_record_search', { module_id: app.module_id, query: word }), step('makes', 'create_plan',
+    { title, steps: [step('all', 'module_record_search', { query: 'Elsewhere' }), step('call', 'create_plan', { title: 'module_cleanup', steps: [step('do', 'create_task', { title: 'module_cleanup', link_record: null })] })] }),
+    step('waits', 'create_plan', { title, steps: [step('call', 'create_task', { title })] }),
+    step('ended', 'create_plan', { title, steps: [{ ...step('call', 'create_task', { title }), condition: { field: 'x', operator: 'eq', value: 'x' } }] })]);
+  const madeId = (await planRow(maker.id)).steps[1].result.plan_id;
+  await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [madeId]);
+  await executePlan(madeId, fx.orgId, fx.people.owner);
+  const made = await planRow(madeId), makerBefore = await planRow(maker.id);
+  assert.match(JSON.stringify(made.steps[0].result), /Elsewhere/);
+  // This one has nothing of apps in it but a word that looks like a tool, and a link to no record.
+  const tidy = await planRow(made.steps[1].result.plan_id);
+  // A plan of somebody else, named where the result of a step that was edited away would be.
+  const theirs = randomUUID();
+  await q(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, context) VALUES ($1, $2, $3, 'Theirs', $4, '{}')`,
+    [theirs, fx.orgId, fx.people.member, JSON.stringify([step('list', 'module_record_search', { query: 'something' })])]);
+  await q(`UPDATE agent_plans SET context = context || jsonb_build_object('gone', jsonb_build_object('result', jsonb_build_object('plan_id', $2::text))) WHERE id = $1`, [maker.id, theirs]);
+  const theirsBefore = await planRow(theirs);
+  // These read the other app in a step that was edited away; the second had ended before.
+  const edited: string[] = makerBefore.steps.slice(2).map(({ result }: PlanStep) => result.plan_id);
+  for (const id of edited) await q('UPDATE agent_plans SET context = $2 WHERE id = $1', [id, JSON.stringify({ gone: { result: { id: `module_record:${elsewhere}` } } })]);
+  await q(`UPDATE agent_plans SET status = 'completed' WHERE id = $1`, [edited[1]]);
+  const editedRows = async () => (await Promise.all(edited.map(planRow))).map((row) => [row.title, row.status, row.error, row.steps[0].params.title, row.steps[0].condition]);
+  await deleteApp(other);
+  await run();
+  const between = await planRow(madeId);
+  assert.deepEqual([between.title, between.status, between.steps[0].description], [`About ${word}`, 'completed', 'Step all']);
+  assert.doesNotMatch(JSON.stringify(between.steps[0].result), /Elsewhere/);
+  assert.deepEqual((await planRow(maker.id)).steps, makerBefore.steps);
+  assert.deepEqual(await editedRows(), [[`About ${word}`, 'failed', ENDED, `About ${word}`, undefined], [`About ${word}`, 'completed', null, `About ${word}`, { operator: 'eq' }]]);
+  await deleteApp(app);
+  await run();
+  assert.deepEqual(await editedRows(), [['Plan: 1 step', 'failed', ENDED, undefined, undefined], ['Plan: 1 step', 'completed', null, undefined, { operator: 'eq' }]]);
+  const after = await planRow(madeId);
+  assert.deepEqual([after.title, after.status, after.steps[0].description, after.updated_at], ['Plan: 2 steps', 'completed', 'Step 1: module_record_search', between.updated_at]);
+  assert.deepEqual(await planRow(theirs), theirsBefore);
+  assert.deepEqual(await planRow(tidy.id), tidy);
+});
+
 test('a plan keeps no title of a record that it linked a task to, and no result whose step was edited away', { skip }, async () => {
   const [app, other] = [await install('vendors', 'keeper'), await install('keeper', 'vendors')];
   for (const slug of ['vendors', 'keeper']) await updateModuleInstallation(actorOf(fx.orgId), slug, { agent_access: 'write' });
