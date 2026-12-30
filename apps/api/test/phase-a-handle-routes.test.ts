@@ -214,6 +214,11 @@ mock.module(new URL('../src/lib/queues.ts', import.meta.url).href, {
     enqueue: async (queue: string, name: string, data: unknown, opts?: unknown) => {
       state.enqueuedJobs.push({ queue, name, data, opts });
     },
+    enqueueMany: async (queue: string, name: string, jobs: Array<{ data: unknown; delay?: unknown; orgId?: unknown; dedupeKey?: unknown }>, opts?: Record<string, unknown>) => {
+      for (const job of jobs) {
+        state.enqueuedJobs.push({ queue, name, data: job.data, opts: { ...opts, delay: job.delay, orgId: job.orgId, dedupeKey: job.dedupeKey } });
+      }
+    },
     enqueueOrRearmFailed: async (queue: string, name: string, data: unknown, opts?: unknown) => {
       state.enqueuedJobs.push({ queue, name, data, opts });
     },
