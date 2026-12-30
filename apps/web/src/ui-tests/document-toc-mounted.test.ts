@@ -12,7 +12,10 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const ORIGIN = 'http://127.0.0.1';
+const SETUP_MS = 20_000;
 const BOUND_MS = 10_000;
+const CLEANUP_MS = 5_000;
+const UNDO_KEY = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -34,12 +37,35 @@ const nextFrames = (page: any) => evalBounded(
   () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
 );
 
+const waitFor = (locator: any, opts?: any, label = 'locator.waitFor') =>
+  withTimeout(opts ? locator.waitFor(opts) : locator.waitFor(), BOUND_MS, label);
+const allTexts = (locator: any, label = 'locator.allInnerTexts') =>
+  withTimeout<string[]>(locator.allInnerTexts(), BOUND_MS, label);
+const innerText = (locator: any, label = 'locator.innerText') =>
+  withTimeout<string>(locator.innerText(), BOUND_MS, label);
+const click = (locator: any, label = 'locator.click') =>
+  withTimeout(locator.click(), BOUND_MS, label);
+const tap = (locator: any, label = 'locator.tap') =>
+  withTimeout(locator.tap(), BOUND_MS, label);
+const focusEl = (locator: any, label = 'locator.focus') =>
+  withTimeout(locator.focus(), BOUND_MS, label);
+const countOf = (locator: any, label = 'locator.count') =>
+  withTimeout<number>(locator.count(), BOUND_MS, label);
+const attrOf = (locator: any, name: string, label = 'locator.getAttribute') =>
+  withTimeout<string | null>(locator.getAttribute(name), BOUND_MS, label);
+const boxOf = (locator: any, label = 'locator.boundingBox') =>
+  withTimeout<{ x: number; y: number; width: number; height: number } | null>(locator.boundingBox(), BOUND_MS, label);
+const typeText = (page: any, text: string) =>
+  withTimeout(page.keyboard.type(text), BOUND_MS, 'keyboard.type');
+const pressKey = (page: any, key: string) =>
+  withTimeout(page.keyboard.press(key), BOUND_MS, `keyboard.press(${key})`);
+
 let browser: any;
 let css = '';
 const files = new Map<string, string>();
 
 before(async () => {
-  const result = await build({
+  const result = await withTimeout(build({
     stdin: {
       resolveDir: web,
       sourcefile: 'entry.tsx',
@@ -48,7 +74,7 @@ before(async () => {
         import { useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import * as Y from 'yjs';
-        import { prosemirrorJSONToYDoc, updateYFragment, yDocToProsemirrorJSON } from '@tiptap/y-tiptap';
+        import { prosemirrorJSONToYDoc, updateYFragment, yDocToProsemirrorJSON, yUndoPluginKey } from '@tiptap/y-tiptap';
         import { getDocumentSchema } from '@deft/doc-schema/extensions';
         import { DocumentEditor, DocumentReadOnly } from './src/components/documents/document-editor';
 
@@ -208,6 +234,19 @@ before(async () => {
           setStateExternal?.((prev) => ({ ...prev, editable }));
         };
 
+        window.unmountEditor = () => {
+          setStateExternal?.((prev) => ({ ...prev, mode: 'none' }));
+        };
+
+        window.undoStackLength = () => {
+          if (!window.editor || window.editor.isDestroyed) return 0;
+          return yUndoPluginKey.getState(window.editor.state)?.undoManager?.undoStack?.length ?? 0;
+        };
+        window.stopUndoCapture = () => {
+          if (!window.editor || window.editor.isDestroyed) return;
+          yUndoPluginKey.getState(window.editor.state)?.undoManager?.stopCapturing();
+        };
+
         window.readYDocJson = () => yDocToProsemirrorJSON(window.ydoc, 'default');
         window.applyPeerDoc = (nextDoc) => applyPeer(window.ydoc, nextDoc);
         window.applyPeerFirst = (nextDoc) => applyPeer(window.firstYDoc, nextDoc);
@@ -248,20 +287,22 @@ before(async () => {
         }));
       },
     }],
-  });
+  }), SETUP_MS, 'esbuild bundle');
 
-  for (const file of result.outputFiles) {
+  for (const file of (result as any).outputFiles) {
     files.set(path.basename(file.path), file.text);
   }
 
-  css = await appStyles(['src/components/documents', 'src/components/editor', 'src/lib/editor']);
-  browser = await chromium.launch({
+  css = await withTimeout(appStyles(['src/components/documents', 'src/components/editor', 'src/lib/editor']), SETUP_MS, 'build appStyles');
+  browser = await withTimeout(chromium.launch({
     headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}),
-  });
+  }), SETUP_MS, 'launch chromium');
 });
 
-after(async () => { await browser?.close(); });
+after(async () => {
+  if (browser) await withTimeout(browser.close(), CLEANUP_MS, 'close browser');
+});
 
 async function openPage(
   t: any,
@@ -278,11 +319,15 @@ async function openPage(
     hasTouch = false,
     hash = '',
   } = opts;
-  const context = await browser.newContext({ viewport, hasTouch, reducedMotion: 'reduce' });
-  t.after(() => context.close());
+  const context = await withTimeout<any>(browser.newContext({ viewport, hasTouch, reducedMotion: 'reduce' }), SETUP_MS, 'newContext');
+  t.after(() => withTimeout(context.close(), CLEANUP_MS, 'close context').catch(() => {}));
 
-  await context.addInitScript('globalThis.__name = (value) => value; globalThis.process = { env: { NODE_ENV: "test" } };');
-  await context.addInitScript(() => {
+  await withTimeout(
+    context.addInitScript('globalThis.__name = (value) => value; globalThis.process = { env: { NODE_ENV: "test" } };'),
+    SETUP_MS,
+    'init __name script',
+  );
+  await withTimeout(context.addInitScript(() => {
     const w = window as any;
     w.scrollCalls = [];
     const origScrollIntoView = Element.prototype.scrollIntoView;
@@ -298,28 +343,36 @@ async function openPage(
       }
       return origScrollIntoView.call(this, arg);
     };
-  });
+  }), SETUP_MS, 'init scrollIntoView spy');
 
-  const page = await context.newPage();
+  const page = await withTimeout<any>(context.newPage(), SETUP_MS, 'newPage');
+  t.after(() => withTimeout(page.close(), CLEANUP_MS, 'close page').catch(() => {}));
   page.setDefaultTimeout(BOUND_MS);
   const errors: string[] = [];
+  const outgoingRequests: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
 
-  await page.route('**/*', async (route: any) => {
+  await withTimeout(page.route('**/*', async (route: any) => {
     const url = new URL(route.request().url());
-    if (url.origin !== ORIGIN) return route.abort();
+    if (url.origin !== ORIGIN) {
+      outgoingRequests.push(route.request().url());
+      return route.abort();
+    }
     if (url.pathname === '/d/doc-1') {
       const html = appHtml({ theme, css }).replace('</body>', '<script type="module" src="/entry.js"></script></body>');
       return route.fulfill({ contentType: 'text/html', body: html });
     }
     const body = files.get(path.basename(url.pathname));
-    if (!body) return route.fulfill({ status: 404, body: '' });
+    if (!body) {
+      outgoingRequests.push(url.pathname);
+      return route.fulfill({ status: 404, body: '' });
+    }
     return route.fulfill({ contentType: 'text/javascript', body }).catch(() => {});
-  });
+  }), SETUP_MS, 'install route handler');
 
   await withTimeout(page.goto(`${ORIGIN}/d/doc-1${hash}`), BOUND_MS, 'goto harness page');
   await withTimeout(page.waitForFunction(() => typeof (window as any).mountLive === 'function'), BOUND_MS, 'harness ready');
-  return { page, errors };
+  return { page, errors, outgoingRequests };
 }
 
 const HANDBOOK_DOC = {
@@ -347,19 +400,19 @@ const HANDBOOK_DOC = {
   ],
 };
 
-test('handbook marker renders 4 H2 links in live and stored read-only modes with zero Yjs writes and zero URL hash changes', async (t) => {
-  const { page, errors } = await openPage(t, { hash: '#keep-token' });
+test('handbook marker renders 4 H2 links across desktop/728/767 and dark read-only with zero writes, history, network, or hash changes', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t, { hash: '#keep-token' });
   await evalBounded(page, (doc: unknown) => (window as any).mountLive({ lateDoc: doc, editable: true }), HANDBOOK_DOC);
   await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, 'editor mounted');
   await evalBounded(page, () => (window as any).deliverLate());
 
   const nav = page.locator('[data-table-of-contents][data-id="toc-handbook"] [data-toc-nav]');
-  await withTimeout(nav.waitFor(), BOUND_MS, 'handbook TOC nav');
+  await waitFor(nav, undefined, 'handbook TOC nav');
   await nextFrames(page);
 
-  assert.equal(await nav.getAttribute('aria-label'), 'Contents');
+  assert.equal(await attrOf(nav, 'aria-label'), 'Contents');
   const buttons = nav.locator('button');
-  assert.deepEqual(await buttons.allInnerTexts(), ['Purpose', 'How it works', 'Who to ask', 'Related pages']);
+  assert.deepEqual(await allTexts(buttons), ['Purpose', 'How it works', 'Who to ask', 'Related pages']);
 
   const metrics = await evalBounded(page, () => {
     const el = document.querySelector<HTMLElement>('[data-toc-nav]')!;
@@ -373,6 +426,8 @@ test('handbook marker renders 4 H2 links in live and stored read-only modes with
       marginBottom: navStyle.marginBottom,
       paddingTop: navStyle.paddingTop,
       borderTopWidth: navStyle.borderTopWidth,
+      borderTopColor: navStyle.borderTopColor,
+      borderRadius: navStyle.borderRadius,
       olListStyle: olStyle.listStyleType,
       olPaddingLeft: olStyle.paddingLeft,
       btnPaddingLeft: btnStyle.paddingLeft,
@@ -384,29 +439,55 @@ test('handbook marker renders 4 H2 links in live and stored read-only modes with
   assert.equal(metrics.marginBottom, '14px');
   assert.equal(metrics.paddingTop, '12px');
   assert.equal(metrics.borderTopWidth, '1px');
+  assert.equal(metrics.borderTopColor, 'rgb(230, 224, 214)');
+  assert.equal(metrics.borderRadius, '8px');
   assert.equal(metrics.olListStyle, 'none');
   assert.equal(metrics.olPaddingLeft, '0px');
   assert.equal(metrics.btnPaddingLeft, '16px');
   assert.equal(metrics.btnFontSize, '14px');
-  assert.ok(metrics.btnHeight >= 31.5, `desktop TOC row should be >=32px: ${metrics.btnHeight}`);
+  assert.ok(metrics.btnHeight >= 31.5 && metrics.btnHeight <= 36, `desktop TOC row should be ~32px: ${metrics.btnHeight}`);
 
   const beforeJson = await evalBounded(page, () => (window as any).readYDocJson());
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'opening handbook sends zero Yjs writes');
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'opening handbook writes zero undo entries');
 
-  // Clicking a TOC item scrolls without editing the document or mutating location.hash.
-  await buttons.nth(2).click();
+  // Clicking a TOC item scrolls without editing the document, adding history, or mutating location.hash.
+  await click(buttons.nth(2), 'click Who to ask');
   await nextFrames(page);
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'jumping sends zero Yjs writes');
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'jumping writes zero undo entries');
   assert.equal(await evalBounded(page, () => window.location.hash), '#keep-token');
   assert.deepEqual(await evalBounded(page, () => (window as any).readYDocJson()), beforeJson);
+  assert.deepEqual(outgoingRequests, []);
 
-  // Stored read-only copy in dark mode renders the same 4 links and updates on silent fill.
+  // Breakpoint boundary checks at 728px and 767px stay at desktop row height with zero overflow.
+  for (const width of [728, 767]) {
+    const bp = await openPage(t, { viewport: { width, height: 800 } });
+    await evalBounded(bp.page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), HANDBOOK_DOC);
+    await waitFor(bp.page.locator('[data-toc-nav] button').first(), undefined, `${width}px TOC button`);
+    const bpMetrics = await evalBounded(bp.page, () => {
+      const btn = document.querySelector<HTMLElement>('[data-toc-nav] button')!;
+      return {
+        height: btn.getBoundingClientRect().height,
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      };
+    });
+    assert.ok(bpMetrics.height >= 31.5 && bpMetrics.height <= 36, `${width}px row stays desktop height: ${bpMetrics.height}`);
+    assert.equal(bpMetrics.overflow, false, `${width}px has zero horizontal overflow`);
+    assert.deepEqual(bp.errors, []);
+  }
+
+  // Stored read-only copy in dark mode uses dark --ghost-border, renders 4 links, and updates on silent fill.
   const ro = await openPage(t, { theme: 'dark', hash: '#ro-token' });
   await evalBounded(ro.page, (content: unknown) => (window as any).mountReadOnly({ content }), HANDBOOK_DOC);
   const roNav = ro.page.locator('[data-table-of-contents][data-id="toc-handbook"] [data-toc-nav]');
-  await withTimeout(roNav.locator('button').first().waitFor(), BOUND_MS, 'read-only TOC buttons');
-  assert.deepEqual(await roNav.locator('button').allInnerTexts(), ['Purpose', 'How it works', 'Who to ask', 'Related pages']);
-  assert.equal(await ro.page.locator('.ProseMirror > *').count(), HANDBOOK_DOC.content.length, 'no trailing block appended');
+  await waitFor(roNav.locator('button').first(), undefined, 'read-only TOC buttons');
+  assert.deepEqual(await allTexts(roNav.locator('button')), ['Purpose', 'How it works', 'Who to ask', 'Related pages']);
+  assert.equal(await countOf(ro.page.locator('.ProseMirror > *')), HANDBOOK_DOC.content.length, 'no trailing block appended');
+  assert.equal(
+    await evalBounded(ro.page, () => getComputedStyle(document.querySelector('[data-toc-nav]')!).borderTopColor),
+    'rgb(42, 39, 35)',
+  );
 
   await evalBounded(ro.page, () => (window as any).setReadOnlyContent({
     type: 'doc',
@@ -415,14 +496,15 @@ test('handbook marker renders 4 H2 links in live and stored read-only modes with
       { type: 'heading', attrs: { id: 'h-next', level: 1 }, content: [{ type: 'text', text: 'Updated chapter' }] },
     ],
   }));
-  await withTimeout(roNav.locator('button', { hasText: 'Updated chapter' }).waitFor(), BOUND_MS, 'silent refill updates TOC');
-  assert.deepEqual(await roNav.locator('button').allInnerTexts(), ['Updated chapter']);
+  await waitFor(roNav.locator('button', { hasText: 'Updated chapter' }), undefined, 'silent refill updates TOC');
+  assert.deepEqual(await allTexts(roNav.locator('button')), ['Updated chapter']);
   assert.equal(await evalBounded(ro.page, () => window.location.hash), '#ro-token');
+  assert.deepEqual(ro.outgoingRequests, []);
   assert.deepEqual(errors, []);
   assert.deepEqual(ro.errors, []);
 });
 
-test('insert /toc via keyboard and undo once on desktop, and via touch on phone width', async (t) => {
+test('insert /toc via keyboard and undo once, select and delete TOC via Contents title, and touch insert on phone width', async (t) => {
   const { page, errors } = await openPage(t);
   await evalBounded(page, () => (window as any).mountLive({
     initialDoc: {
@@ -438,28 +520,52 @@ test('insert /toc via keyboard and undo once on desktop, and via touch on phone 
   }));
   await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, 'editor mounted');
 
-  await page.locator('.ProseMirror > p').first().click();
-  await page.keyboard.type('/toc');
+  await click(page.locator('.ProseMirror > p').first(), 'focus first paragraph');
+  await typeText(page, '/toc');
   const menuItem = page.locator('.deft-menu-surface').getByRole('button', { name: /Table of contents/ });
-  await withTimeout(menuItem.waitFor(), BOUND_MS, 'slash menu toc option');
-  assert.match(await menuItem.innerText(), /Jump to a heading/);
-  await page.keyboard.press('Enter');
+  await waitFor(menuItem, undefined, 'slash menu toc option');
+  assert.match(await innerText(menuItem), /Jump to a heading/);
+  await pressKey(page, 'Enter');
 
   const nav = page.locator('[data-toc-nav]');
-  await withTimeout(nav.waitFor(), BOUND_MS, 'inserted TOC nav');
-  assert.deepEqual(await nav.locator('button').allInnerTexts(), ['Intro', 'Next steps', 'Deep dive']);
+  await waitFor(nav, undefined, 'inserted TOC nav');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Intro', 'Next steps', 'Deep dive']);
   const indents = await evalBounded(page, () =>
     Array.from(document.querySelectorAll<HTMLElement>('[data-toc-nav] button')).map((el) => getComputedStyle(el).paddingLeft),
   );
   assert.deepEqual(indents, ['0px', '16px', '32px']);
 
   // Single undo removes the inserted table of contents marker.
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-  await withTimeout(nav.waitFor({ state: 'detached' }), BOUND_MS, 'TOC removed on single undo');
+  await pressKey(page, UNDO_KEY);
+  await waitFor(nav, { state: 'detached' }, 'TOC removed on single undo');
   assert.equal(
     await evalBounded(page, () => (window as any).readYDocJson().content.some((n: any) => n.type === 'tableOfContents')),
     false,
   );
+
+  // Re-insert TOC, end capture group so delete is its own undo entry, select via "Contents" title, delete, and undo once.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    ed.commands.focus('start');
+    ed.commands.insertContentAt(0, { type: 'tableOfContents' });
+    (window as any).stopUndoCapture();
+  });
+  await waitFor(nav, undefined, 're-inserted TOC nav');
+  await click(nav.getByText('Contents', { exact: true }), 'click Contents title to select block');
+  assert.equal(
+    await evalBounded(page, () => (window as any).editor.state.selection.node?.type.name ?? null),
+    'tableOfContents',
+    'clicking Contents title selects the TOC atom block',
+  );
+  await pressKey(page, 'Backspace');
+  await waitFor(nav, { state: 'detached' }, 'TOC deleted via Backspace');
+  assert.equal(
+    await evalBounded(page, () => (window as any).readYDocJson().content.some((n: any) => n.type === 'tableOfContents')),
+    false,
+  );
+  await pressKey(page, UNDO_KEY);
+  await waitFor(nav, undefined, 'TOC restored on single undo after delete');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Intro', 'Next steps', 'Deep dive']);
   assert.deepEqual(errors, []);
 
   // Phone 390x844: touch insertion, >=44px rows, clean wrapping under first letter, tap jump centers heading.
@@ -486,17 +592,17 @@ test('insert /toc via keyboard and undo once on desktop, and via touch on phone 
   }));
   await withTimeout(phone.page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, 'phone editor mounted');
 
-  await phone.page.locator('.ProseMirror > p').first().tap();
-  await phone.page.keyboard.type('/toc');
+  await tap(phone.page.locator('.ProseMirror > p').first(), 'tap first paragraph');
+  await typeText(phone.page, '/toc');
   const phoneMenu = phone.page.locator('.deft-menu-surface');
   const phoneItem = phoneMenu.getByRole('button', { name: /Table of contents/ });
-  await withTimeout(phoneItem.waitFor(), BOUND_MS, 'phone slash menu');
-  const popupBox = await phoneMenu.boundingBox();
+  await waitFor(phoneItem, undefined, 'phone slash menu');
+  const popupBox = await boxOf(phoneMenu, 'phone popup box');
   assert.ok(popupBox && popupBox.width >= 279, `popup should be >=280px wide: ${JSON.stringify(popupBox)}`);
-  await phoneItem.tap();
+  await tap(phoneItem, 'tap slash menu toc item');
 
   const phoneNav = phone.page.locator('[data-toc-nav]');
-  await withTimeout(phoneNav.locator('button').first().waitFor(), BOUND_MS, 'phone TOC nav');
+  await waitFor(phoneNav.locator('button').first(), undefined, 'phone TOC nav');
 
   const phoneLayout = await evalBounded(phone.page, () => {
     const btns = Array.from(document.querySelectorAll<HTMLElement>('[data-toc-nav] button'));
@@ -517,7 +623,7 @@ test('insert /toc via keyboard and undo once on desktop, and via touch on phone 
   assert.equal(phoneLayout.pageOverflows, false, 'phone layout has zero horizontal overflow');
 
   await evalBounded(phone.page, () => { (window as any).scrollCalls = []; });
-  await phoneNav.getByRole('button', { name: 'Who to ask' }).tap();
+  await tap(phoneNav.getByRole('button', { name: 'Who to ask' }), 'tap Who to ask');
   await nextFrames(phone.page);
   const lastScroll = await evalBounded(phone.page, () => (window as any).scrollCalls.at(-1));
   assert.equal(lastScroll?.id, 'h-ask');
@@ -525,8 +631,8 @@ test('insert /toc via keyboard and undo once on desktop, and via touch on phone 
   assert.deepEqual(phone.errors, []);
 });
 
-test('remote rename, reorder, and remove refresh the TOC with zero local write-back', async (t) => {
-  const { page, errors } = await openPage(t);
+test('remote rename, reorder, and remove refresh the TOC with zero local write-back, history, or network calls', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
   await evalBounded(page, () => (window as any).mountLive({
     initialDoc: {
       type: 'doc',
@@ -541,7 +647,7 @@ test('remote rename, reorder, and remove refresh the TOC with zero local write-b
   }));
 
   const nav = page.locator('[data-toc-nav]');
-  await withTimeout(nav.locator('button', { hasText: 'Gamma' }).waitFor(), BOUND_MS, 'initial headings');
+  await waitFor(nav.locator('button', { hasText: 'Gamma' }), undefined, 'initial headings');
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
 
   // Remote rename.
@@ -554,8 +660,8 @@ test('remote rename, reorder, and remove refresh the TOC with zero local write-b
       { type: 'heading', attrs: { id: 'h-c', level: 2 }, content: [{ type: 'text', text: 'Gamma' }] },
     ],
   }));
-  await withTimeout(nav.locator('button', { hasText: 'Beta renamed' }).waitFor(), BOUND_MS, 'renamed heading');
-  assert.deepEqual(await nav.locator('button').allInnerTexts(), ['Alpha', 'Beta renamed', 'Gamma']);
+  await waitFor(nav.locator('button', { hasText: 'Beta renamed' }), undefined, 'renamed heading');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Alpha', 'Beta renamed', 'Gamma']);
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
 
   // Remote reorder.
@@ -573,7 +679,7 @@ test('remote rename, reorder, and remove refresh the TOC with zero local write-b
     BOUND_MS,
     'reordered headings',
   );
-  assert.deepEqual(await nav.locator('button').allInnerTexts(), ['Gamma', 'Alpha', 'Beta renamed']);
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Gamma', 'Alpha', 'Beta renamed']);
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
 
   // Remote removal of all headings.
@@ -584,13 +690,15 @@ test('remote rename, reorder, and remove refresh the TOC with zero local write-b
       { type: 'paragraph', attrs: { id: 'p-only' }, content: [{ type: 'text', text: 'No headings left' }] },
     ],
   }));
-  await withTimeout(nav.getByText('Add a heading to start your contents.').waitFor(), BOUND_MS, 'empty TOC after removal');
-  assert.equal(await nav.locator('button').count(), 0);
+  await waitFor(nav.getByText('Add a heading to start your contents.'), undefined, 'empty TOC after removal');
+  assert.equal(await countOf(nav.locator('button')), 0);
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+  assert.deepEqual(outgoingRequests, []);
   assert.deepEqual(errors, []);
 });
 
-test('two markers in one editor stay in sync while remaining isolated from a second editor', async (t) => {
+test('two markers in one editor stay in sync and coordinate keyboard focus while remaining isolated from a second editor', async (t) => {
   const { page, errors } = await openPage(t);
   await evalBounded(page, () => (window as any).mountTwoEditors({
     firstDoc: {
@@ -615,23 +723,35 @@ test('two markers in one editor stay in sync while remaining isolated from a sec
   const tocA = page.locator('[data-editor-slot="first"] [data-id="toc-a"] [data-toc-nav]');
   const tocB = page.locator('[data-editor-slot="first"] [data-id="toc-b"] [data-toc-nav]');
   const tocSecond = page.locator('[data-editor-slot="second"] [data-id="toc-second"] [data-toc-nav]');
-  await withTimeout(tocA.locator('button').first().waitFor(), BOUND_MS, 'first editor toc-a');
-  await withTimeout(tocB.locator('button').first().waitFor(), BOUND_MS, 'first editor toc-b');
-  await withTimeout(tocSecond.locator('button').first().waitFor(), BOUND_MS, 'second editor toc');
+  await waitFor(tocA.locator('button').first(), undefined, 'first editor toc-a');
+  await waitFor(tocB.locator('button').first(), undefined, 'first editor toc-b');
+  await waitFor(tocSecond.locator('button').first(), undefined, 'second editor toc');
 
-  assert.deepEqual(await tocA.locator('button').allInnerTexts(), ['Shared title', 'Only in first']);
-  assert.deepEqual(await tocB.locator('button').allInnerTexts(), ['Shared title', 'Only in first']);
-  assert.deepEqual(await tocSecond.locator('button').allInnerTexts(), ['Shared title', 'Only in second']);
+  assert.deepEqual(await allTexts(tocA.locator('button')), ['Shared title', 'Only in first']);
+  assert.deepEqual(await allTexts(tocB.locator('button')), ['Shared title', 'Only in first']);
+  assert.deepEqual(await allTexts(tocSecond.locator('button')), ['Shared title', 'Only in second']);
 
   // Clicking Shared title in editor 1 targets only editor 1's heading, never editor 2's.
   await evalBounded(page, () => { (window as any).scrollCalls = []; });
-  await tocB.getByRole('button', { name: 'Shared title' }).click();
+  await click(tocB.getByRole('button', { name: 'Shared title' }), 'click toc-b Shared title');
   assert.deepEqual(await evalBounded(page, () => (window as any).scrollCalls.map((c: any) => [c.slot, c.id])), [['first', 'h-shared-1']]);
 
   // Clicking Shared title in editor 2 targets only editor 2's heading.
   await evalBounded(page, () => { (window as any).scrollCalls = []; });
-  await tocSecond.getByRole('button', { name: 'Shared title' }).click();
+  await click(tocSecond.getByRole('button', { name: 'Shared title' }), 'click toc-second Shared title');
   assert.deepEqual(await evalBounded(page, () => (window as any).scrollCalls.map((c: any) => [c.slot, c.id])), [['second', 'h-shared-2']]);
+
+  // Keyboard jumps across toc-a and toc-b clean up prior temporary tabindex cleanly without touching editor 2.
+  await focusEl(tocA.getByRole('button', { name: 'Shared title' }), 'focus toc-a button');
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-shared-1');
+  await focusEl(tocB.getByRole('button', { name: 'Only in first' }), 'focus toc-b button');
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-only-1');
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-shared-1"]')?.getAttribute('tabindex')), null);
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-shared-2"]')?.getAttribute('tabindex')), null);
 
   // Peer update in editor 1 updates both toc-a and toc-b without touching editor 2.
   await evalBounded(page, () => (window as any).applyPeerFirst({
@@ -642,16 +762,16 @@ test('two markers in one editor stay in sync while remaining isolated from a sec
       { type: 'tableOfContents', attrs: { id: 'toc-b' } },
     ],
   }));
-  await withTimeout(tocA.locator('button', { hasText: 'Updated first' }).waitFor(), BOUND_MS, 'toc-a synced');
-  await withTimeout(tocB.locator('button', { hasText: 'Updated first' }).waitFor(), BOUND_MS, 'toc-b synced');
-  assert.deepEqual(await tocSecond.locator('button').allInnerTexts(), ['Shared title', 'Only in second']);
+  await waitFor(tocA.locator('button', { hasText: 'Updated first' }), undefined, 'toc-a synced');
+  await waitFor(tocB.locator('button', { hasText: 'Updated first' }), undefined, 'toc-b synced');
+  assert.deepEqual(await allTexts(tocSecond.locator('button')), ['Shared title', 'Only in second']);
   assert.equal(await evalBounded(page, () => (window as any).firstSentUpdates.length), 0);
   assert.equal(await evalBounded(page, () => (window as any).secondSentUpdates.length), 0);
   assert.deepEqual(errors, []);
 });
 
-test('duplicate headings jump by position, keyboard applies temporary tabIndex=-1 focus, and stale snapshot refreshes without jumping', async (t) => {
-  const { page, errors } = await openPage(t, { hash: '#dup-token' });
+test('duplicate headings jump by position, ProseMirror-safe keyboard focus persists across 2 frames and restores pre-existing tabindex, and stale clicks do not jump', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t, { hash: '#dup-token' });
   await evalBounded(page, () => (window as any).mountLive({
     initialDoc: {
       type: 'doc',
@@ -670,17 +790,18 @@ test('duplicate headings jump by position, keyboard applies temporary tabIndex=-
 
   const nav = page.locator('[data-toc-nav]');
   const buttons = nav.locator('button');
-  await withTimeout(buttons.nth(1).waitFor(), BOUND_MS, 'two duplicate TOC buttons');
-  assert.deepEqual(await buttons.allInnerTexts(), ['Repeated', 'Repeated']);
+  await waitFor(buttons.nth(1), undefined, 'two duplicate TOC buttons');
+  assert.deepEqual(await allTexts(buttons), ['Repeated', 'Repeated']);
 
-  // Mouse click on the second duplicate jumps to h-second by position without adding tabindex.
+  // Mouse click on the second duplicate jumps to h-second by position without adding tabindex or history.
   await evalBounded(page, () => { (window as any).scrollCalls = []; });
-  await buttons.nth(1).click();
+  await click(buttons.nth(1), 'click second Repeated');
   const mouseJump = await evalBounded(page, () => ({
     calls: (window as any).scrollCalls,
     tabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
     hash: window.location.hash,
     sent: (window as any).sentUpdates.length,
+    undoLen: (window as any).undoStackLength(),
   }));
   assert.equal(mouseJump.calls.length, 1);
   assert.equal(mouseJump.calls[0].id, 'h-second');
@@ -688,40 +809,63 @@ test('duplicate headings jump by position, keyboard applies temporary tabIndex=-
   assert.equal(mouseJump.tabIndex, null);
   assert.equal(mouseJump.hash, '#dup-token');
   assert.equal(mouseJump.sent, 0);
+  assert.equal(mouseJump.undoLen, 0);
 
-  // Keyboard activation (Enter) sets temporary tabindex=-1, focuses h-second, and removes tabindex on blur.
-  await buttons.nth(1).focus();
-  await page.keyboard.press('Enter');
-  const afterKey = await evalBounded(page, () => {
-    const second = document.querySelector('[data-id="h-second"]');
-    const first = document.querySelector('[data-id="h-first"]');
-    return {
-      activeId: document.activeElement?.getAttribute('data-id'),
-      secondTabIndex: second?.getAttribute('tabindex'),
-      firstTabIndex: first?.getAttribute('tabindex'),
-      sent: (window as any).sentUpdates.length,
-    };
-  });
+  // Keyboard activation (Enter) in editable editor persists focus + tabindex=-1 across 2 animation frames.
+  await focusEl(buttons.nth(1), 'focus second button');
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  const afterKey = await evalBounded(page, () => ({
+    activeId: document.activeElement?.getAttribute('data-id'),
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+    firstTabIndex: document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex'),
+    sent: (window as any).sentUpdates.length,
+    undoLen: (window as any).undoStackLength(),
+  }));
   assert.equal(afterKey.activeId, 'h-second');
   assert.equal(afterKey.secondTabIndex, '-1');
   assert.equal(afterKey.firstTabIndex, null);
   assert.equal(afterKey.sent, 0);
+  assert.equal(afterKey.undoLen, 0);
 
-  // Blurring removes the temporary tabindex cleanly.
-  await buttons.nth(0).focus();
+  // Repeated keyboard jump to the same heading keeps focus + tabindex=-1 across 2 frames.
+  await focusEl(buttons.nth(1), 'refocus second button');
   assert.equal(
     await evalBounded(page, () => document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex')),
     null,
-    'temporary tabIndex is removed on blur',
+    'temporary tabIndex is removed on blur when absent beforehand',
   );
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-second');
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex')), '-1');
 
-  // Space activation is also suppressed from ProseMirror and focuses h-first without inserting a space.
-  await page.keyboard.press('Space');
+  // Repeated keyboard jump to a different heading (Space) cleans up h-second and focuses h-first across 2 frames.
+  await focusEl(buttons.nth(0), 'focus first button');
+  await pressKey(page, 'Space');
+  await nextFrames(page);
   assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-first');
   assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), '-1');
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex')), null);
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
-  await buttons.nth(0).focus();
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+
+  // Blurring removes temporary tabindex when absent beforehand.
+  await focusEl(buttons.nth(0), 'blur h-first');
   assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), null);
+
+  // Pre-existing tabindex="0" is preserved on blur and on owning TOC unmount.
+  await evalBounded(page, () => { document.querySelector('[data-id="h-first"]')!.setAttribute('tabindex', '0'); });
+  await focusEl(buttons.nth(0), 'focus first button for pre-existing tabindex');
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-first');
+  await focusEl(buttons.nth(1), 'blur h-first with pre-existing tabindex');
+  assert.equal(
+    await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
+    '0',
+    'pre-existing tabindex="0" restored on blur',
+  );
 
   // Stale snapshot click: doc mutates synchronously before React commits; click refreshes list without jumping.
   const staleResult = await evalBounded(page, () => {
@@ -739,14 +883,131 @@ test('duplicate headings jump by position, keyboard applies temporary tabIndex=-
     return { wasConnected };
   });
   assert.equal(staleResult.wasConnected, true, 'stale button click fired before React commit');
-  await withTimeout(nav.locator('button', { hasText: 'Fresh title' }).waitFor(), BOUND_MS, 'stale click refreshes list');
-  assert.deepEqual(await nav.locator('button').allInnerTexts(), ['Fresh title']);
+  await waitFor(nav.locator('button', { hasText: 'Fresh title' }), undefined, 'stale click refreshes list');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Fresh title']);
   assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, 'stale click does not jump');
+
+  // Pre-existing tabindex="0" is also preserved when the owning TOC unmounts while the heading is focused.
+  await evalBounded(page, () => { document.querySelector('[data-id="h-first"]')!.setAttribute('tabindex', '0'); });
+  await focusEl(nav.locator('button').first(), 'focus Fresh title button');
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-first');
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'Fresh title' }] },
+    ],
+  }));
+  await waitFor(nav, { state: 'detached' }, 'owning TOC unmounted');
+  await nextFrames(page);
+  assert.equal(
+    await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
+    '0',
+    'pre-existing tabindex="0" restored on owning TOC unmount',
+  );
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+  assert.deepEqual(outgoingRequests, []);
   assert.deepEqual(errors, []);
 });
 
-test('empty marker shows editor copy while editable and reader copy for read-only and paused readers', async (t) => {
+test('stored read-only and paused readers update TOC on local toggle fold/reopen with zero writes and block stale hidden jumps', async (t) => {
+  const toggleDoc = {
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-toggles' } },
+      { type: 'heading', attrs: { id: 'h-top', level: 2 }, content: [{ type: 'text', text: 'Top' }] },
+      {
+        type: 'details',
+        attrs: { id: 't-open', open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Open summary' }] },
+          {
+            type: 'detailsContent',
+            content: [{ type: 'heading', attrs: { id: 'h-open', level: 2 }, content: [{ type: 'text', text: 'Inside open toggle' }] }],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { id: 't-closed', open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Closed summary' }] },
+          {
+            type: 'detailsContent',
+            content: [{ type: 'heading', attrs: { id: 'h-closed', level: 2 }, content: [{ type: 'text', text: 'Inside closed toggle' }] }],
+          },
+        ],
+      },
+    ],
+  };
+
+  for (const mode of ['read-only', 'paused'] as const) {
+    const { page, errors, outgoingRequests } = await openPage(t);
+    if (mode === 'read-only') {
+      await evalBounded(page, (content: unknown) => (window as any).mountReadOnly({ content }), toggleDoc);
+    } else {
+      await evalBounded(page, (initialDoc: unknown) => (window as any).mountLive({ initialDoc, editable: false }), toggleDoc);
+    }
+
+    const nav = page.locator('[data-toc-nav]');
+    const openBtn = page.locator('.deft-toggle > button').nth(0);
+    const closedBtn = page.locator('.deft-toggle > button').nth(1);
+    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), undefined, `${mode}: initial open toggle heading`);
+    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
+
+    // Fold persisted-open toggle locally -> heading hides from TOC.
+    await click(openBtn, `${mode}: fold persisted-open toggle`);
+    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: open toggle hidden`);
+    assert.deepEqual(await allTexts(nav.locator('button')), ['Top']);
+
+    // Reopen persisted-open toggle locally -> heading reappears in TOC.
+    await click(openBtn, `${mode}: reopen persisted-open toggle`);
+    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), undefined, `${mode}: open toggle restored`);
+    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
+
+    // Open persisted-closed toggle locally -> heading appears in TOC.
+    await click(closedBtn, `${mode}: open persisted-closed toggle`);
+    await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), undefined, `${mode}: closed toggle opened`);
+    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle', 'Inside closed toggle']);
+
+    // Fold persisted-closed toggle back -> heading hides again.
+    await click(closedBtn, `${mode}: re-fold persisted-closed toggle`);
+    await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), { state: 'detached' }, `${mode}: closed toggle re-hidden`);
+    assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle']);
+
+    // Stale click on a newly folded toggle heading refreshes list without scrolling, focusing, or leaking tabindex.
+    const staleHidden = await evalBounded(page, () => {
+      (window as any).scrollCalls = [];
+      const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button'))
+        .find((el) => el.textContent === 'Inside open toggle')!;
+      document.querySelectorAll<HTMLButtonElement>('.deft-toggle > button')[0]!.click();
+      const wasConnected = btn.isConnected;
+      btn.click();
+      const heading = document.querySelector<HTMLElement>('[data-id="h-open"]');
+      return {
+        wasConnected,
+        activeId: document.activeElement?.getAttribute('data-id') ?? null,
+        headingTabIndex: heading?.getAttribute('tabindex') ?? null,
+      };
+    });
+    assert.equal(staleHidden.wasConnected, true);
+    assert.notEqual(staleHidden.activeId, 'h-open');
+    assert.equal(staleHidden.headingTabIndex, null);
+    await waitFor(nav.locator('button', { hasText: 'Inside open toggle' }), { state: 'detached' }, `${mode}: stale hidden refreshed`);
+    assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, `${mode}: stale hidden click did not scroll`);
+    assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-open"]')?.getAttribute('tabindex') ?? null), null);
+    if (mode === 'paused') {
+      assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'paused local toggles send zero Yjs writes');
+      assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'paused local toggles add zero undo entries');
+    }
+    assert.deepEqual(outgoingRequests, []);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('initially-paused live editor, re-enabling editing, restore, and read-only empty marker copy perform zero writes or network requests', async (t) => {
   const emptyDoc = {
     type: 'doc',
     content: [
@@ -755,29 +1016,49 @@ test('empty marker shows editor copy while editable and reader copy for read-onl
     ],
   };
 
-  const { page, errors } = await openPage(t);
-  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), emptyDoc);
+  // Start initially paused (editable: false).
+  const { page, errors, outgoingRequests } = await openPage(t);
+  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: false }), emptyDoc);
   const nav = page.locator('[data-toc-nav]');
-  await withTimeout(nav.getByText('Add a heading to start your contents.').waitFor(), BOUND_MS, 'editable empty copy');
-  assert.equal(await nav.locator('button').count(), 0);
-  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
-
-  // Role downgrade / paused live reader switches to reader copy with zero writes and no slash picker.
-  await evalBounded(page, () => (window as any).setEditable(false));
-  await withTimeout(nav.getByText('No headings yet.').waitFor(), BOUND_MS, 'paused/read-only empty copy');
-  assert.equal(await nav.getByText('Add a heading to start your contents.').count(), 0);
-  assert.equal(await page.locator('.ProseMirror').getAttribute('contenteditable'), 'false');
-  await page.locator('.ProseMirror > p').first().click();
-  await page.keyboard.type('/toc');
+  await waitFor(nav.getByText('No headings yet.'), undefined, 'initially-paused empty copy');
+  assert.equal(await countOf(nav.getByText('Add a heading to start your contents.')), 0);
+  assert.equal(await countOf(nav.locator('button')), 0);
+  assert.equal(await attrOf(page.locator('.ProseMirror'), 'contenteditable'), 'false');
+  await click(page.locator('.ProseMirror > p').first(), 'click paused paragraph');
+  await typeText(page, '/toc');
   await nextFrames(page);
-  assert.equal(await page.locator('.deft-menu-surface').count(), 0, 'paused/read-only reader gets no slash picker');
+  assert.equal(await countOf(page.locator('.deft-menu-surface')), 0, 'initially-paused reader gets no slash picker');
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+
+  // Re-enable editing -> switches to editor empty copy with zero writes or history.
+  await evalBounded(page, () => (window as any).setEditable(true));
+  await waitFor(nav.getByText('Add a heading to start your contents.'), undefined, 're-enabled editable empty copy');
+  assert.equal(await countOf(nav.getByText('No headings yet.')), 0);
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+
+  // Restore document content remotely -> TOC updates to restored headings with zero local writes or history.
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-empty' } },
+      { type: 'heading', attrs: { id: 'h-r1', level: 1 }, content: [{ type: 'text', text: 'Restored one' }] },
+      { type: 'heading', attrs: { id: 'h-r2', level: 2 }, content: [{ type: 'text', text: 'Restored two' }] },
+    ],
+  }));
+  await waitFor(nav.locator('button', { hasText: 'Restored two' }), undefined, 'restored headings rendered');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Restored one', 'Restored two']);
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+  assert.deepEqual(outgoingRequests, []);
 
   // Stored read-only copy shows reader empty state.
   const ro = await openPage(t);
   await evalBounded(ro.page, (content: unknown) => (window as any).mountReadOnly({ content }), emptyDoc);
-  await withTimeout(ro.page.locator('[data-toc-nav]').getByText('No headings yet.').waitFor(), BOUND_MS, 'stored read-only empty copy');
-  assert.equal(await ro.page.locator('[data-toc-nav] button').count(), 0);
+  await waitFor(ro.page.locator('[data-toc-nav]').getByText('No headings yet.'), undefined, 'stored read-only empty copy');
+  assert.equal(await countOf(ro.page.locator('[data-toc-nav] button')), 0);
+  assert.deepEqual(ro.outgoingRequests, []);
   assert.deepEqual(errors, []);
   assert.deepEqual(ro.errors, []);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Editor, type Extensions, type JSONContent } from '@tiptap/core';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
+import { DecorationSet } from '@tiptap/pm/view';
 import { prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
 import { getDocumentSchema } from '@deft/doc-schema/extensions';
 import { extractDocumentHeadings } from '@/components/documents/table-of-contents-node';
@@ -322,11 +323,16 @@ test('toc slash command is registered strictly for the document surface and guar
 });
 
 function inspectMode(label: string, build: () => { editor: Editor; extensions: Extensions }) {
-  test(`${label}: registers TableOfContentsWithView preserving div[data-table-of-contents] serialization and block id`, () => {
+  test(`${label}: registers TableOfContentsWithView preserving div[data-table-of-contents] serialization, tocFocus plugin, and block id`, () => {
     const { editor } = build();
     try {
       const tocExts = editor.extensionManager.extensions.filter((ext) => ext.name === 'tableOfContents');
       assert.equal(tocExts.length, 1);
+
+      const tocFocusPlugins = editor.extensionManager.plugins.filter((plugin) =>
+        String((plugin as { key?: string }).key ?? '').startsWith('tocFocus'),
+      );
+      assert.equal(tocFocusPlugins.length, 1, 'registers exactly one tocFocus ProseMirror plugin');
 
       const tocSpec = editor.schema.nodes.tableOfContents!;
       assert.ok(tocSpec.spec.parseDOM?.some((rule) => rule.tag === 'div[data-table-of-contents]'));
@@ -339,6 +345,31 @@ function inspectMode(label: string, build: () => { editor: Editor; extensions: E
 
       assert.equal(editor.state.doc.firstChild!.type.name, 'tableOfContents');
       assert.equal(editor.state.doc.firstChild!.attrs.id, 'toc-handbook');
+
+      // Exercise tocFocus plugin state mapping on insert before target, deletion, and explicit clear.
+      const plugin = tocFocusPlugins[0]!;
+      const rows = extractDocumentHeadings(editor.state.doc);
+      const target = rows[1]!;
+      const state0 = EditorState.create({ doc: editor.state.doc, plugins: [plugin] });
+      const state1 = state0.apply(state0.tr.setMeta(plugin, { pos: target.pos, node: target.node }).setMeta('addToHistory', false));
+      const decos1 = plugin.props.decorations!.call(plugin, state1);
+      assert.ok(decos1 instanceof DecorationSet && decos1.find(target.pos, target.pos + target.node.nodeSize).length === 1);
+
+      // Insert a paragraph before the heading: position maps forward and decoration follows.
+      const para = editor.schema.nodes.paragraph!.create(null, editor.schema.text('Prepended'));
+      const state2 = state1.apply(state1.tr.insert(0, para));
+      const shiftedPos = target.pos + para.nodeSize;
+      assert.equal(state2.doc.nodeAt(shiftedPos), target.node);
+      const decos2 = plugin.props.decorations!.call(plugin, state2);
+      assert.ok(decos2 instanceof DecorationSet && decos2.find(shiftedPos, shiftedPos + target.node.nodeSize).length === 1);
+
+      // Deleting the focused heading clears tocFocus state cleanly.
+      const state3 = state2.apply(state2.tr.delete(shiftedPos, shiftedPos + target.node.nodeSize));
+      assert.equal(plugin.getState(state3), null);
+
+      // Explicit meta null clears focus state cleanly.
+      const state4 = state1.apply(state1.tr.setMeta(plugin, null).setMeta('addToHistory', false));
+      assert.equal(plugin.getState(state4), null);
     } finally {
       editor.destroy();
     }
