@@ -42,6 +42,7 @@ import {
 } from '@deft/db/schema';
 import { isMcpBulkImportApprovalWebOnly } from '../lib/env.js';
 import { ensureDeftyMembership } from '../lib/ensure-defty-membership.js';
+import { deftyConversationAudience } from '../lib/defty-audience.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from '../lib/defty-identity.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import {
@@ -72,6 +73,7 @@ import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { emitOrgTaskEvent, getIO } from '../socket.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
+import { actionsNamedToAll, isOwnChat } from '../lib/approval-line-names.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
   claimPendingApproval,
@@ -210,13 +212,17 @@ async function maybePostApprovalConfirmation(params: {
       row.executed_at === null && !releasedAppActionIds.has(row.id)
     ))) return null;
 
-    const ownChat = approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation';
-    // What a connected agent asked for is on its card, for those who may read it. A room reads what kind of thing it was.
-    const unnamed = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
+    const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
+      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions);
+    // What a connected agent asked for is on its card, for those who may read it: a room reads what kind of thing it
+    // was. What Defty did is said by its task, project or room only when everybody in the room can open that.
+    const ofAgents = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
       .where(and(inArray(agentActions.id, siblingActions.map((row) => row.id)), isNotNull(agentActions.agent_employee_id), sql`NOT ${canonicalDeftyActionSql()}`)))
       .map((row) => row.id));
-    const said = <T extends (typeof siblingActions)[number]>(row: T) => unnamed.has(row.id)
-      ? { ...row, params: null, result: DOCUMENT_LINE_ACTIONS.has(row.action) ? row.result : null } : row;
+    const named = ownChat ? null : await actionsNamedToAll(
+      tx, await deftyConversationAudience(params.orgId, approvalMessage.space_id, siblingActions[0]!.user_id, tx), siblingActions.filter((row) => !ofAgents.has(row.id)));
+    const said = <T extends (typeof siblingActions)[number]>(row: T) => !named || named.has(row.id)
+      ? row : { ...row, params: null, result: DOCUMENT_LINE_ACTIONS.has(row.action) ? row.result : null };
     const rejectedCountSummary = `${rejectedActions.length} proposed action${rejectedActions.length === 1 ? '' : 's'}`;
     const rejectedDetails = rejectedActions.length === 0
       ? ''

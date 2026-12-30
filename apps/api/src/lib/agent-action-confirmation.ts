@@ -60,16 +60,20 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
         : ' Linked to the App record.';
       return `Created ${identifier}${title ? `: ${title}` : ''}${subtasks ? ` with ${subtasks} subtasks` : ''}.${linkNote}`;
     }
-    case 'update_task_status':
-      return `${params.task_identifier ?? result.task_identifier ?? 'The task'} is now ${humanize(result.new_status ?? params.new_status)}.`;
+    case 'update_task_status': {
+      const task = params.task_identifier ?? result.task_identifier;
+      const status = humanize(result.new_status ?? params.new_status);
+      return status ? `${task ?? 'The task'} is now ${status}.` : `Changed the status of ${task ?? 'the task'}.`;
+    }
     case 'assign_task':
       return `Assigned ${params.task_identifier ?? 'the task'}${params.assignee_name ? ` to ${params.assignee_name}` : ''}.`;
     case 'comment_on_task':
       return `Added a comment to ${params.task_identifier ?? 'the task'}.`;
     case 'set_due_date':
-      return `Set ${params.task_identifier ?? 'the task'} due date to ${params.due_date ?? result.due_date ?? 'the requested date'}.`;
+      return params.task_identifier || params.due_date || result.due_date
+        ? `Set ${params.task_identifier ?? 'the task'} due date to ${params.due_date ?? result.due_date ?? 'the requested date'}.` : 'Set the due date of the task.';
     case 'post_message':
-      return `Posted the message in #${String(result.space ?? params.space_name ?? 'the selected space').replace(/^#/, '')}.`;
+      return `Posted the message${result.space ?? params.space_name ? ` in #${String(result.space ?? params.space_name).replace(/^#/, '')}` : ''}.`;
     case 'post_thread_reply':
       return 'Posted the reply in the selected thread.';
     // A page is said without its title, and without its slug, which is the title.
