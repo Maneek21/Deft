@@ -32,7 +32,7 @@ import {
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
-import { asksForTheWeb, hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
+import { asksForTheWeb, hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, requiresAppRecordEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
 import {
   createModuleNextReadsResolver,
   nativeAgentToolResult,
@@ -466,17 +466,31 @@ export async function runAgentQuery(params: {
   const runStartedAt = Date.now();
   const { content, orgId, userId, orgName, conversationHistory, mode = 'chat_mention', systemPromptOverride, agentEmployeeId } = params;
 
+  const noTools = params.toolPolicy === 'none';
   // BYOK — resolve the org's chosen reasoning provider (anthropic | openai |
-  // openrouter | ollama) with env fallback.
-  const reasonProvider = await resolveReasonProvider(orgId);
+  // openrouter | ollama) with env fallback, alongside independent pre-turn reads.
+  const [
+    reasonProvider,
+    shouldAnswerAsDefty,
+    workspaceTimezone,
+    decidedByOthers,
+    orgTrustRows,
+  ] = await Promise.all([
+    resolveReasonProvider(orgId),
+    params.conversationId ? answersAsDefty(orgId, agentEmployeeId) : Promise.resolve(false),
+    resolveViewerTimezone({ userId, orgId }),
+    mode === 'chat_mention' && !noTools ? isGuestMember(orgId, userId) : Promise.resolve(false),
+    mode === 'background' && !params.trustLevelOverride
+      ? db.select({ trust_level: orgs.trust_level }).from(orgs).where(eq(orgs.id, orgId)).limit(1)
+      : Promise.resolve([]),
+  ]);
   if (!reasonProvider.apiKey.trim() && reasonProvider.provider !== 'ollama') {
     throw new Error(`${reasonProvider.provider} API key not configured (org or env)`);
   }
 
-  const noTools = params.toolPolicy === 'none';
   // Defty answers to everyone who can read the conversation: worked out once
   // for the turn and handed to every read (defty-audience.ts).
-  const audience: DeftyAudience | null = params.conversationId && await answersAsDefty(orgId, agentEmployeeId)
+  const audience: DeftyAudience | null = params.conversationId && shouldAnswerAsDefty
     ? (params.audience && params.audience.conversationId === params.conversationId && params.audience.askerId === userId
       && params.audience.orgId === orgId
       ? params.audience
@@ -484,20 +498,40 @@ export async function runAgentQuery(params: {
     : null;
   const heldAudience = sharedAudience(audience);
   let withheld = false;
+
+  // Build dynamic tool list (read-only tools only — no write actions in chat mentions)
+  let tools: Anthropic.Tool[] = noTools ? [] : [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS];
+  if (!nativeMentionsEnabled()) tools = tools.filter(tool => tool.name !== 'native_mentions_search');
+  const needsAppTools = requiresRuntimeActionEvidence(content) || (!heldAudience && requiresAppRecordEvidence(content));
+
+  const [
+    namedProjects,
+    installedSchemas,
+    employeePolicy,
+    hasApps,
+    hasAdminReviewer,
+  ] = await Promise.all([
+    heldAudience && !noTools ? projectsNamedIn(heldAudience, content) : Promise.resolve([]),
+    noTools
+      ? Promise.resolve([] as Awaited<ReturnType<typeof import('./app-installed-tool-discovery.js').installedToolSchemas>>)
+      : import('./app-installed-tool-discovery.js').then(({ installedToolSchemas }) =>
+        installedToolSchemas(
+          { kind: 'defty', org_id: orgId, user_id: userId, conversation_id: params.conversationId, employee_id: agentEmployeeId },
+          [...tools.map(tool => tool.name), WEB_SEARCH_TOOL.name],
+        ).catch(() => [])),
+    agentEmployeeId ? getActiveAgentToolPolicy(orgId, agentEmployeeId) : Promise.resolve(null),
+    !noTools && !needsAppTools ? workspaceHasApps(orgId) : Promise.resolve(true),
+    decidedByOthers && params.conversationId ? ownerOrAdminReviewsFrom(orgId, params.conversationId) : Promise.resolve(true),
+  ]);
+
   // Asked here about a project not everyone here can see: its tasks are left
   // out of every lookup, so another project's tasks would come back in their
   // place. Defty says so instead (sharedProjectRefusal).
-  const namedProjects = heldAudience && !noTools ? await projectsNamedIn(heldAudience, content) : [];
   const heldProjects = namedProjects.filter((project) => !project.shown);
   const projectRefusal = heldProjects.length > 0 ? sharedProjectRefusal() : null;
   /** The lookups are refused too, unless the question also names a project they can answer about. */
   const refusesProjectLookups = projectRefusal !== null && heldProjects.length === namedProjects.length;
 
-  // Build dynamic tool list (read-only tools only — no write actions in chat mentions)
-  let tools: Anthropic.Tool[] = noTools ? [] : [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS];
-  if (!nativeMentionsEnabled()) tools = tools.filter(tool => tool.name !== 'native_mentions_search');
-  const {installedToolSchemas}=await import('./app-installed-tool-discovery.js');
-  const installedSchemas: Awaited<ReturnType<typeof installedToolSchemas>>=noTools?[]:await installedToolSchemas({kind:'defty',org_id:orgId,user_id:userId,conversation_id:params.conversationId,employee_id:agentEmployeeId},[...tools.map(tool=>tool.name),WEB_SEARCH_TOOL.name]).catch(()=>[]);
   const installedWrites=new Set(installedSchemas.filter(tool=>!tool.annotations.readOnlyHint).map(tool=>tool.name));
   tools=[...tools,...installedSchemas.map(tool=>({name:tool.name,description:tool.description,input_schema:tool.inputSchema as Anthropic.Tool['input_schema']}))];
   const readOnlyRequest = isReadOnlyAgentRequest(content);
@@ -508,7 +542,6 @@ export async function runAgentQuery(params: {
   const destructiveTools = new Set<string>();
 
   if (agentEmployeeId) {
-    const employeePolicy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
     if (!employeePolicy) throw new Error('Agent employee is inactive, deleted, or outside this organization');
     tools = tools.filter((tool) => !isAgentToolDisabled(employeePolicy.disabledTools, tool.name));
     for (const actionName of [...allActionTools]) {
@@ -548,8 +581,7 @@ export async function runAgentQuery(params: {
   // does a request for records in a direct message: only a search that finds
   // nothing can say there are none.
   const hasModuleDiscovery = tools.some((tool) => tool.name === 'module_list');
-  const needsAppTools = requiresRuntimeActionEvidence(content) || (!heldAudience && requiresWorkspaceEvidence(content));
-  if (!noTools && !needsAppTools && !await workspaceHasApps(orgId)) {
+  if (!noTools && !needsAppTools && !hasApps) {
     tools = tools.filter((tool) => !APP_TOOL_NAMES.has(tool.name));
   }
   if (readOnlyRequest) {
@@ -564,27 +596,18 @@ export async function runAgentQuery(params: {
   const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name ? !readSinceWebResult : allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
     || installedSchemas.some((tool) => tool.name === name && !installedWrites.has(name));
 
-  /** A guest's proposals are decided by an owner or admin (agent-action-requester.ts). */
-  const decidedByOthers = mode === 'chat_mention' && !noTools && await isGuestMember(orgId, userId);
   /** None of them reads this conversation, as a guest's own with Defty: nobody could decide (agent-reply.ts keeps no proposal). */
-  const decidedByNobody = decidedByOthers && Boolean(params.conversationId) && !await ownerOrAdminReviewsFrom(orgId, params.conversationId!);
+  const decidedByNobody = decidedByOthers && Boolean(params.conversationId) && !hasAdminReviewer;
 
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
 
   // Load trust level for background mode
-  let trustLevel: TrustLevel = 'conservative';
-  if (mode === 'background') {
-    const [org] = await db
-      .select({ trust_level: orgs.trust_level })
-      .from(orgs)
-      .where(eq(orgs.id, orgId))
-      .limit(1);
-    trustLevel = (params.trustLevelOverride || org?.trust_level || 'conservative') as TrustLevel;
-  }
+  const trustLevel: TrustLevel = mode === 'background'
+    ? ((params.trustLevelOverride || orgTrustRows[0]?.trust_level || 'conservative') as TrustLevel)
+    : 'conservative';
 
   // The same zone and day the tools read dates in (lib/task-dates.ts).
-  const workspaceTimezone = await resolveViewerTimezone({ userId, orgId });
   const now = new Date();
   const nowIso = now.toISOString();
   const today = calendarDayInZone(workspaceTimezone, 0, now);
@@ -634,47 +657,49 @@ export async function runAgentQuery(params: {
           'please', 'about', 'with', 'that', 'this', 'decision',
         ]).has(term))
         .slice(0, 8);
-      const askerExactWikiRows = terms.length > 0
-        ? await db
-            .select({
-              id: wikiPages.id,
-              title: wikiPages.title,
-              slug: wikiPages.slug,
-              type: wikiPages.type,
-              tags: wikiPages.tags,
-              summary: wikiPages.summary,
-              content: wikiPages.content,
-              updated_at: wikiPages.updated_at,
-            })
-            .from(wikiPages)
-            .where(and(
-              eq(wikiPages.org_id, orgId),
-              eq(wikiPages.is_deleted, false),
-              // A03/B01: the exact-match shortcut answers with the asker's
-              // own wiki visibility (private user/space pages included).
-              visibleWikiPageCondition(userId, orgId),
-              emailKnowledgeAudienceCondition(orgId, userId, params.conversationId, agentEmployeeId),
-              or(...terms.map((term) => {
-                const pattern = `%${term}%`;
-                return sql`(
-                  lower(${wikiPages.title}) like ${pattern}
-                  or lower(${wikiPages.summary}) like ${pattern}
-                  or lower(${wikiPages.content}) like ${pattern}
-                )`;
-              })),
-            ))
-            .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
-            .limit(2)
-        : [];
-      const retrievedPages = await retrieveContext({
-        query: searchQuery,
-        org_id: orgId,
-        user_id: userId,
-        conversation_id: params.conversationId,
-        agent_employee_id: agentEmployeeId,
-        types: ['wiki'],
-        limit: 3,
-      });
+      const [askerExactWikiRows, retrievedPages] = terms.length > 0
+        ? await Promise.all([
+            db
+              .select({
+                id: wikiPages.id,
+                title: wikiPages.title,
+                slug: wikiPages.slug,
+                type: wikiPages.type,
+                tags: wikiPages.tags,
+                summary: wikiPages.summary,
+                content: wikiPages.content,
+                updated_at: wikiPages.updated_at,
+              })
+              .from(wikiPages)
+              .where(and(
+                eq(wikiPages.org_id, orgId),
+                eq(wikiPages.is_deleted, false),
+                // A03/B01: the exact-match shortcut answers with the asker's
+                // own wiki visibility (private user/space pages included).
+                visibleWikiPageCondition(userId, orgId),
+                emailKnowledgeAudienceCondition(orgId, userId, params.conversationId, agentEmployeeId),
+                or(...terms.map((term) => {
+                  const pattern = `%${term}%`;
+                  return sql`(
+                    lower(${wikiPages.title}) like ${pattern}
+                    or lower(${wikiPages.summary}) like ${pattern}
+                    or lower(${wikiPages.content}) like ${pattern}
+                  )`;
+                })),
+              ))
+              .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
+              .limit(2),
+            retrieveContext({
+              query: searchQuery,
+              org_id: orgId,
+              user_id: userId,
+              conversation_id: params.conversationId,
+              agent_employee_id: agentEmployeeId,
+              types: ['wiki'],
+              limit: 3,
+            }),
+          ])
+        : [[], []];
       // In a shared conversation, only pages every reader can see; leaving
       // one out ends the reply with the left-out line.
       const pagesEveryoneSees = heldAudience
@@ -885,6 +910,7 @@ export async function runAgentQuery(params: {
           && (!webSearch?.asked || mayRunAfterWebSearch(tool.name)))
         : webSearch?.asked ? tools.filter((tool) => mayRunAfterWebSearch(tool.name)) : tools,
       maxTokens: 4096,
+      ...(params.followed && iterations === 1 && !systemPromptOverride ? { reasoningEffortOverride: 'low' as const } : {}),
       abortSignal: params.abortSignal,
       });
     } catch (err) {
@@ -1017,8 +1043,55 @@ export async function runAgentQuery(params: {
       'completed',
     );
 
-    // Execute tool calls
+    // Execute tool calls. When the whole batch consists of pure native
+    // read-only calls (no web search, MCP, writes, cut-off/unreadable, or
+    // special tools), run the underlying reads concurrently (cap 4) and fold
+    // results and side effects back in the original index order below.
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
+    const pureReadBatch = toolUseBlocks.length > 1 && !webSearch && toolUseBlocks.every((t) => {
+      if (t.id === cutOffCall || response.unreadable_calls?.includes(t.id)) return false;
+      if (t.name === 'create_plan' || t.name === 'write_canvas' || t.name === DOCUMENT_EDIT_ACTION || t.name === WRITE_SHEET_CELLS_ACTION || t.name === ASK_IN_DIRECT_MESSAGE_TOOL.name) return false;
+      if (allActionTools.has(t.name) || incidentalWrites.has(t.name) || t.name.startsWith('mcp__')) return false;
+      const readName = mode === 'chat_mention' && t.name === 'search_blockers' ? 'search_messages' : t.name;
+      if (mode === 'chat_mention' && !isDeftyChatReadAllowed(readName)) return false;
+      if ((readOnlyRequest || requestedSourceGrounding) && !notOfferedHere.has(t.name) && !tools.some((allowed) => allowed.name === t.name)) return false;
+      return true;
+    });
+    type PrefetchedRead = { ok: true; value: Awaited<ReturnType<typeof executeToolCall>> } | { ok: false; error: unknown };
+    const prefetchedReads = new Map<string, PrefetchedRead>();
+    if (pureReadBatch) {
+      let nextIdx = 0;
+      const workerCount = Math.min(4, toolUseBlocks.length);
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIdx < toolUseBlocks.length) {
+          if (params.abortSignal?.aborted) break;
+          const idx = nextIdx++;
+          const t = toolUseBlocks[idx]!;
+          const readName = mode === 'chat_mention' && t.name === 'search_blockers' ? 'search_messages' : t.name;
+          if (refusesProjectLookups && PROJECT_LOOKUPS.has(readName)) continue;
+          const readIn = readName === 'search_messages'
+            ? scopeDeftyMessageSearch(t.name === 'search_blockers'
+              ? { ...(t.input as Record<string, unknown>), query: 'blocked' }
+              : t.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
+            : t.input as any;
+          try {
+            const value = await executeToolCall(
+              readName,
+              readIn,
+              orgId,
+              userId,
+              params.conversationId,
+              agentEmployeeId,
+              undefined,
+              audience,
+            );
+            prefetchedReads.set(t.id, { ok: true, value });
+          } catch (error) {
+            prefetchedReads.set(t.id, { ok: false, error });
+          }
+        }
+      }));
+    }
     for (const tool of toolUseBlocks) {
       if (tool.id === cutOffCall) {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_CUT_OFF',
@@ -1300,9 +1373,13 @@ export async function runAgentQuery(params: {
             : tool.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
           : tool.input as any;
         const refusedProject = refusesProjectLookups && PROJECT_LOOKUPS.has(readToolName) ? projectRefusal : null;
+        const prefetched = refusedProject ? undefined : prefetchedReads.get(tool.id);
+        if (prefetched && !prefetched.ok) throw prefetched.error;
         const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown, sharedConversationRefused }: Awaited<ReturnType<typeof executeToolCall>> = refusedProject
           ? { result: { error: refusedProject, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true }
-          : await executeToolCall(
+          : prefetched
+            ? prefetched.value
+            : await executeToolCall(
             readToolName,
             readInput,
             orgId,

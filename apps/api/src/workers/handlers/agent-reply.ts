@@ -108,6 +108,26 @@ function stripMentionSyntax(content: string): string {
     .trim();
 }
 
+/** Bounds DM/thread history sent to the model (newest entries kept); never alters stored DB rows. */
+export function compactConversationHistory(
+  entries: ReadonlyArray<{ role: string; content: string }>,
+  maxEntryChars = 1500,
+  maxTotalChars = 8000,
+): Array<{ role: string; content: string }> {
+  const kept: Array<{ role: string; content: string }> = [];
+  let total = 0;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    const content = entry.content.length > maxEntryChars
+      ? `${entry.content.slice(0, maxEntryChars - 1)}…`
+      : entry.content;
+    if (kept.length > 0 && total + content.length > maxTotalChars) break;
+    kept.push({ role: entry.role, content });
+    total += content.length;
+  }
+  return kept.reverse();
+}
+
 const DOCUMENT_NOUN = String.raw`(?:documents?|docs?|spreadsheets?|sheets?|paragraphs?|sections?|parts?|chapters?|headings?|cells?|rows?|columns?|tables?)`;
 const NAMES_DOCUMENT = new RegExp(String.raw`\b${DOCUMENT_NOUN}\b`, 'i');
 const INTO_DOCUMENT = new RegExp(String.raw`\b(?:in|into|to|of|from|on)\s+(?:(?:the|this|that|my|our|your)\s+(?:[\w-]+\s+){0,2}?)?${DOCUMENT_NOUN}\b`, 'i');
@@ -1793,11 +1813,46 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // - DM (no explicit thread): last 10 top-level messages in the space.
     // - Channel or explicit thread: last 10 messages in the thread + the
     //   thread root for context.
-    const [callerUser] = await db
-      .select({ name: users.name })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
+    // Strip the @agent/@deft mention from the content for a cleaner prompt
+    const cleanContent = content
+      .replace(/<@[^|]*\|Defty?>/gi, '')
+      .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
+      .trim();
+
+    // Load independent pre-LLM context concurrently (never mutates stored DB messages).
+    const [
+      [callerUser],
+      otherMemberRows,
+      roomContext,
+      pendingClarification,
+      attachmentContextSections,
+    ] = await Promise.all([
+      db
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1),
+      isDmLike
+        ? db.select({ name: users.name })
+          .from(spaceMembers)
+          .innerJoin(users, eq(users.id, spaceMembers.user_id))
+          .where(and(
+            eq(spaceMembers.space_id, spaceId),
+            ne(spaceMembers.user_id, agentUserId),
+          ))
+          .limit(1)
+        : Promise.resolve([]),
+      space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
+        ? buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
+        : Promise.resolve(null),
+      loadPendingDeftyDraft({
+        orgId, spaceId, threadParentId: isDmLike ? (parentId ?? null) : (parentId || messageId),
+        triggerMessageId: messageId, requesterId: userId, agentUserId,
+      }),
+      getMessageAttachmentContext({ messageId, orgId }),
+    ]);
+    const otherMemberName: string | undefined = isDmLike ? otherMemberRows[0]?.name : undefined;
+    const roomContextPack = roomContext?.content ?? null;
     const conversationHistory: { role: string; content: string }[] = [];
     const authorizedResultHistory = new Set<string>();
     const threadContextMessages: DiscussionSourceMessage[] = [];
@@ -1923,38 +1978,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
     }
 
-    // Resolve the other DM member's name (if any) for the system prompt hint.
-    let otherMemberName: string | undefined;
-    if (isDmLike) {
-      const [other] = await db.select({ name: users.name })
-        .from(spaceMembers)
-        .innerJoin(users, eq(users.id, spaceMembers.user_id))
-        .where(and(
-          eq(spaceMembers.space_id, spaceId),
-          ne(spaceMembers.user_id, agentUserId),
-        ))
-        .limit(1);
-      otherMemberName = other?.name;
-    }
-
-    // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content
-      .replace(/<@[^|]*\|Defty?>/gi, '')
-      .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
-      .trim();
-    const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
-      ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
-      : null;
-    const roomContextPack = roomContext?.content ?? null;
     // The room pack replaces conversationHistory for channels, so carry its
     // durable action results through the same server-side authority check.
     for (const source of roomContext?.resultSources ?? []) {
       await approvedResultHistory(source.metadata);
     }
-    const pendingClarification = await loadPendingDeftyDraft({
-      orgId, spaceId, threadParentId: isDmLike ? (parentId ?? null) : (parentId || messageId),
-      triggerMessageId: messageId, requesterId: userId, agentUserId,
-    });
     const originalRoomContext = pendingClarification ? await buildRoomContextPackWithSources({ orgId, spaceId, requesterId: userId, audience,
       triggerMessageId: pendingClarification.pending.request_message_id, threadParentId: pendingClarification.requestParentId }) : null;
     const pendingDraft: (PendingDeftyDraft & { answer: string }) | undefined = pendingClarification ? { ...pendingClarification.pending,
@@ -2048,7 +2076,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // reasoning loop remains the fallback for reads, discussion synthesis, and
     // requests the compiler cannot safely resolve. This avoids paying for two
     // independent reasoning passes for a straightforward governed write.
-    const attachmentContextSections = await getMessageAttachmentContext({ messageId, orgId });
     let fallbackProjectName: string | null = null;
     let compiledActionDraft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null = null;
     let actionCompilerRecoveryAttempted = false;
@@ -2141,6 +2168,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           },
         } as Awaited<ReturnType<typeof runAgentQuery>>;
       } else {
+        const compactedHistory = !roomContextPack && !pendingDraft && conversationHistory.length > 0
+          ? compactConversationHistory(conversationHistory)
+          : undefined;
         const recovered = await runAgentQueryThenRecover(
           () => Promise.race([
             (runner.settled = runQuery({
@@ -2149,7 +2179,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               userId,
               orgName,
               followed,
-              conversationHistory: !roomContextPack && !pendingDraft && conversationHistory.length > 0 ? conversationHistory : undefined,
+              conversationHistory: compactedHistory && compactedHistory.length > 0 ? compactedHistory : undefined,
               untrustedContextSections: [
                 ...attachmentContextSections,
                 ...(!pendingDraft && roomContextPack ? [roomContextPack] : []),
