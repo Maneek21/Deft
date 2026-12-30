@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
-  mcpTokens, notifications, oauthAccessTokens, oauthAuditEvents, oauthAuthorizationCodes, oauthClients, oauthGrants, oauthRefreshTokens,
+  mcpTokens, notifications, oauthAccessTokens, oauthAuditEvents, oauthAuthorizationCodes, oauthClients, oauthGrants, oauthRefreshTokens, orgMembers,
 } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { resolveMcpPrincipal } from '../src/lib/mcp-token.js';
-import { exchangeAuthorizationCode, issueTokensForGrant, pkceS256, refreshOAuthAccessToken } from '../src/lib/oauth-mcp.js';
+import { canonicalizeOAuthMcpResource, createAuthorizationCode, exchangeAuthorizationCode, issueTokensForGrant, pkceS256, refreshOAuthAccessToken } from '../src/lib/oauth-mcp.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { mcpAccessRoutes } from '../src/routes/mcp-access.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
@@ -44,10 +44,9 @@ test('a guest promotion with no connections to retire sends no notice', { skip: 
   assert.deepEqual(await db.select().from(notifications).where(eq(notifications.org_id, ws.orgId)), []);
 });
 
-test('guest consent never grants approval access, including after promotion', { skip: !safeTestDatabaseUrl() }, async t => {
+async function consentWorkspace(t: TestContext) {
   const ws = await createAgentAccessWorkspace('Guest consent');
   const orgId = ws.orgId;
-  const userId = await ws.person('Guest', 'guest');
   const clientId = randomUUID();
   const redirectUri = 'http://127.0.0.1:9999/cb';
   t.after(async () => {
@@ -60,6 +59,45 @@ test('guest consent never grants approval access, including after promotion', { 
     await db.delete(oauthClients).where(eq(oauthClients.client_id, clientId));
     await ws.drop();
   });
+  await db.insert(oauthClients).values({
+    client_id: clientId, client_name: 'Guest consent', redirect_uris: [redirectUri], metadata: {},
+    grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none',
+  });
+  return { ws, orgId, clientId, redirectUri };
+}
+
+for (const role of ['member', 'guest'] as const) {
+  test(`read-only exchange and refresh require active membership for a ${role}`, { skip: !safeTestDatabaseUrl() }, async t => {
+    const { ws, orgId, clientId, redirectUri } = await consentWorkspace(t);
+    const userId = await ws.person('Reader', role);
+    const codeVerifier = 'a'.repeat(48);
+    const authorize = () => createAuthorizationCode({
+      orgId, userId, clientId, redirectUri, scopes: ['read:workspace'], resource: canonicalizeOAuthMcpResource(null)!,
+      codeChallenge: pkceS256(codeVerifier), codeChallengeMethod: 'S256',
+    });
+    const exchange = (code: string) => exchangeAuthorizationCode({ code, clientId, redirectUri, codeVerifier });
+    const refresh = (refreshToken: string) => refreshOAuthAccessToken({ clientId, refreshToken });
+    const tokens = await exchange((await authorize()).code);
+    const rotated = await refresh(tokens.refresh_token);
+    assert.equal(rotated.scope, 'read:workspace');
+    const pending = await authorize();
+    await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId)));
+    await t.test('exchange', async () => {
+      await assert.rejects(exchange(pending.code), { status: 400, code: 'invalid_grant' });
+    });
+    await t.test('refresh', async () => {
+      await assert.rejects(refresh(rotated.refresh_token), { status: 400, code: 'invalid_grant' });
+    });
+    const grants = await db.select().from(oauthGrants).where(eq(oauthGrants.org_id, orgId));
+    assert.equal(grants.length, 1);
+    assert.equal((await db.select().from(oauthAccessTokens).where(eq(oauthAccessTokens.org_id, orgId))).length, 2);
+    assert.equal((await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.grant_id, grants[0]!.id))).length, 2);
+  });
+}
+
+test('guest consent never grants approval access, including after promotion', { skip: !safeTestDatabaseUrl() }, async t => {
+  const { ws, orgId, clientId, redirectUri } = await consentWorkspace(t);
+  const userId = await ws.person('Guest', 'guest');
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: userId, org_id: orgId, email: 'guest@example.test', role: 'guest' });
@@ -78,10 +116,6 @@ test('guest consent never grants approval access, including after promotion', { 
   assert.deepEqual(issued.scopes, ['read:workspace', 'write:tasks']);
   const reader = await (await mint(['read:workspace'])).json() as { token: string };
 
-  await db.insert(oauthClients).values({
-    client_id: clientId, client_name: 'Guest consent', redirect_uris: [redirectUri], metadata: {},
-    grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none',
-  });
   const codeVerifier = 'a'.repeat(48);
   const request = { response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
     code_challenge: pkceS256(codeVerifier), code_challenge_method: 'S256' };
