@@ -1,3 +1,4 @@
+import { isPersonalAgent } from '../lib/personal-agent-rule.js';
 import { ADDED_AN_ASSIGNEE, REMOVED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
@@ -1096,8 +1097,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
-      if (!added.length && !agent) return;
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
+      if (!added.length && !isPersonalAgent(agent?.heartbeat_overrides)) return;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),

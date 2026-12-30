@@ -4221,7 +4221,11 @@ test('the history writes dates and names as people read them, and never an id', 
       line('a6', 'assigned', 'assignee_id', null, '9d3c-gone'),
       line('a7', 'estimation_changed', 'estimation', 's', 'xl'),
       line('a8', 'parent_deleted', null, null, null),
+      line('a9', 'added_an_assignee', null, null, 'u-ben'),
+      line('a10', 'removed_an_assignee', null, 'u-ben', null),
+      line('a11', 'removed_an_assignee', null, '9d3c-gone', null),
     ],
+    'GET /api/members': [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }, { id: 'u-ben', name: 'Ben Okafor', avatar_url: null, kind: 'human' }],
   } });
   await panelOf(page).getByRole('tab', { name: 'Activity' }).click();
   await panelOf(page).getByText('added the label Print').waitFor();
@@ -4229,8 +4233,9 @@ test('the history writes dates and names as people read them, and never an id', 
   for (const said of [
     'changed Due date: none → Dec 31, 2026', 'changed Start date: Dec 10, 2026 → none', 'changed Labels: Urgent → Urgent, Print', 'changed Labels: none → another label',
     'changed Assignee: none → someone else', 'changed Size: S → XL', 'deleted the task this was a subtask of',
+    'added Ben Okafor as an additional assignee', 'removed Ben Okafor as an additional assignee', 'removed someone else as an additional assignee',
   ]) assert.ok(words.includes(said), `${said} in ${words}`);
-  assert.doesNotMatch(words, /T00:00|gone|l1|l2/);
+  assert.doesNotMatch(words, /T00:00|gone|l1|l2|u-ben/);
 });
 
 test('a saved view is deleted only after the question', async (t) => {

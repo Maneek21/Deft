@@ -8,7 +8,7 @@ import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
-import { taskRestrictionMetadata } from './task-visibility.js';
+import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
 
 export type RecurrenceTerminalStatus = 'done' | 'cancelled';
 
@@ -120,6 +120,9 @@ export async function spawnNextRecurringTaskIfNeeded(
 
     const assigneeId = recurringTask.assignee_id;
     const stays = assigneeId && !recurringTask.assignee_left && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
+    // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
+    const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
@@ -135,7 +138,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       parent_task_id: recurringTask.parent_task_id,
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
-      created_by: params.actorUserId,
+      created_by: opens ? params.actorUserId : recurringTask.created_by,
       metadata: restriction,
     }).returning({ id: tasks.id, assignee_id: tasks.assignee_id });
 

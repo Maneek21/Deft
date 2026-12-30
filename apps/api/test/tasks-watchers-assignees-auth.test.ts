@@ -254,6 +254,15 @@ test('adding a co-assignee requires a JSON object with a non-empty user id', asy
   }
 });
 
+test('adding an agent of the workspace again writes no second line, whoever does it', async () => {
+  currentMode = 'member';
+  const lines = () => withClient(async (c) => (await c.query('SELECT id FROM task_activity WHERE task_id = $1 AND new_value = $2', [taskId, agent])).rows.length);
+  await withClient((c) => c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [taskId, agent]));
+  assert.equal((await add(JSON.stringify({ user_id: agent }))).status, 200);
+  assert.equal(await lines(), 0);
+  await withClient((c) => c.query('DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2', [taskId, agent]));
+});
+
 test('history records one addition and one removal per co-assignee, including agents', async () => {
   currentMode = 'member';
   for (const id of [WATCHER_USER_ID, agent]) {

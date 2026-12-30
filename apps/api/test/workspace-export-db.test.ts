@@ -375,6 +375,11 @@ test('tasks: member scope equals the product task check; links and comments foll
     for (const row of rows(exported, 'data/task_relationships.jsonl')) assert.ok(visible.has(row.source_task_id) && visible.has(row.target_task_id));
     for (const row of rows(exported, 'data/tasks.jsonl')) assert.ok(row.parent_task_id === null || visible.has(row.parent_task_id));
   }
+  // A person's own export lists who watches a task as its page does; the export of the workspace keeps every subscription.
+  await client.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), world.a.tasks.open, world.a.other]);
+  const own = rows(await runExport({ scope: { kind: 'member', member: world.a.owner } }), 'data/task_watchers.jsonl').map((row) => `${row.task_id}:${row.user_id}`);
+  assert.deepEqual(own, [`${world.a.tasks.open}:${world.a.other}`]);
+  await client.query('DELETE FROM task_watchers WHERE task_id=$1 AND user_id=$2', [world.a.tasks.open, world.a.other]);
   const whole = await runExport({ scope: { kind: 'workspace' } });
   const tasks = new Map(rows(whole, 'data/tasks.jsonl').map((row) => [row.id, row]));
   assert.ok(!tasks.has(world.a.tasks.deleted!));
