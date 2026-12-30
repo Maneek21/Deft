@@ -106,7 +106,7 @@ const { sanitizeAgentReplyActionMetadata } = await import('../src/lib/agent-acti
 const { _setReviewerRecheckHookForTest, approveAction } = await import('../src/lib/agent-approval-resolver.js');
 const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
 const { createPlanInputForStorage, planWithDocumentReferences } = await import('../src/lib/agent-plans.js');
-/** The stored plan as anyone but its creator reads it. */
+/** The stored plan without what only its creator may read. */
 const planForOthers = async (planId: string) => planWithDocumentReferences(
   (await fx.client.query('SELECT * FROM agent_plans WHERE id = $1', [planId])).rows[0]) as any;
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
