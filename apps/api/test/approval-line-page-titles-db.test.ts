@@ -271,6 +271,25 @@ test('the line names a task or a room only when everybody in the room can open i
   }
 });
 
+test('a private room with one reader names only tasks they can open when another requester has left', { skip }, async () => {
+  const { member, owner } = fx.people;
+  const project = randomUUID();
+  await q("INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, 'Sail', 'SAL', $3, 2)", [project, fx.orgId, owner]);
+  const tasks = [randomUUID(), randomUUID()];
+  for (const [index, id] of tasks.entries()) {
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status, metadata)
+      VALUES ($1, $2, $3, $4, 'Sail', $5, 'todo', $6)`, [id, fx.orgId, project, index + 1, owner, index ? { visibility: 'restricted', visible_user_ids: [owner] } : {}]);
+  }
+  const { room, source, ids } = await propose(tasks.map((id, index) => ({
+    action: 'set_priority', params: { task_identifier: `SAL-${index + 1}`, resolved_task_id: id, priority: 'p1' },
+  })), 'private', { people: [member, owner, deftyId] });
+  await q("UPDATE agent_actions SET user_id=$2, created_at=created_at + interval '1 second' WHERE id=$1", [ids[1], owner]);
+  assert.equal((await fx.request(owner, 'POST', `/api/agent/actions/${ids[1]}/reject`, {})).status, 200);
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, owner]);
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${ids[0]}/reject`, {})).status, 200);
+  assert.deepEqual((await lineOf(source)).split('\n').slice(1), ['- set priority "SAL-1".', '- set priority.']);
+});
+
 test('a declined or failed change of a task is said with the task when everybody can open it', { skip }, async () => {
   const { member, owner } = fx.people;
   const changes = ['set_priority', 'add_label'].flatMap((action) => ['QRY', 'VLT'].map((prefix) => ({ action, prefix })));
@@ -355,6 +374,9 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     };
     const unasked = (room: string) => isOwnChat(db, fx.orgId, room, [row(room, randomUUID(), { user_id: deftyId, source: 'defty_capture', params: { source_user_id: member } })]);
     const withAgent = await chat(member, agentUser);
+    const alone = await chat(member, deftyId);
+    assert.equal(await isOwnChat(db, fx.orgId, alone, [member, owner].map(user_id =>
+      row(alone, randomUUID(), { user_id, source: 'chat' }))), false, 'the one person in the chat asked for only one of the two');
     assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
     assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
     assert.equal(await own(await chat(member, guest), first), false, 'two people');

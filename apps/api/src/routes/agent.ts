@@ -2,7 +2,7 @@ import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.j
 import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
-import { actionRequesterIdSql, actionReviewerSql } from '../lib/agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql, loadActionRequesterIds } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
 import { readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
@@ -220,15 +220,19 @@ async function maybePostApprovalConfirmation(params: {
       row.executed_at === null && !releasedAppActionIds.has(row.id)
     ))) return null;
 
+    const requesterOf = await loadActionRequesterIds(siblingActions, tx);
     const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
-      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions);
+      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions, requesterOf);
     // What a connected agent asked for is on its card, for those who may read it: a room reads what kind of thing it
     // was. What Defty did is said by its task, project or room only when everybody in the room can open that.
     const ofAgents = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
       .where(and(inArray(agentActions.id, siblingActions.map((row) => row.id)), isNotNull(agentActions.agent_employee_id), sql`NOT ${canonicalDeftyActionSql()}`)))
       .map((row) => row.id));
-    const named = ownChat ? null : await actionsNamedToAll(
-      tx, await deftyConversationAudience(params.orgId, approvalMessage.space_id, siblingActions[0]!.user_id, tx), siblingActions.filter((row) => !ofAgents.has(row.id)));
+    const audience = ownChat ? null : await deftyConversationAudience(params.orgId, approvalMessage.space_id, siblingActions[0]!.user_id, tx);
+    const named = audience && await actionsNamedToAll(tx, {
+      ...audience,
+      shared: audience.shared || !siblingActions.every(row => requesterOf.get(row.id) === audience.askerId),
+    }, siblingActions.filter(row => !ofAgents.has(row.id)));
     const said = <T extends (typeof siblingActions)[number]>(row: T) => !named || named.has(row.id)
       ? row : { ...row, params: null, result: DOCUMENT_LINE_ACTIONS.has(row.action) ? row.result : null };
     const rejectedCountSummary = `${rejectedActions.length} proposed action${rejectedActions.length === 1 ? '' : 's'}`;
