@@ -87,8 +87,9 @@ import { taskTimeIfOpen } from '../lib/task-time.js';
 
 export const taskRoutes = new Hono();
 
-/** What a change of a task answers: its row, the version of the text in it, and the mark of its sign-off now. */
-const CHANGED_TASK = { ...getTableColumns(tasks), text_version: textVersionSql, sign_off: signOffMarkSql };
+/** What a change of a task answers: its row (without embedding blob), the version of the text in it, and the mark of its sign-off now. */
+const { embedding: _taskEmbedding, ...taskReturnColumns } = getTableColumns(tasks);
+const CHANGED_TASK = { ...taskReturnColumns, text_version: textVersionSql, sign_off: signOffMarkSql };
 
 // Whatever a request would change about a task, nothing changes in a deleted
 // project. Names that share the place of a task's id ("bulk", "labels") are
@@ -1471,28 +1472,28 @@ taskRoutes.get('/:id', async (c) => {
 
       return { subtasks, sourceMessage, parentTask, parentTaskId };
     };
-    // Two at a time, beside the transaction three: the pool has four connections.
+    // Run readRest outside the read transaction so GET /:id?include=sign_offs,time holds at most 2 pool connections instead of 3.
     const readRest = (task: TaskRow) => Promise.all([readAgentAndNames(task), readAround(task)]);
 
     const read = !withSignOffs && !withTime
-      ? await readTask(db).then(async ([task]) => task && { task, rest: readRest(task), sections: {} })
+      ? await readTask(db).then(([task]) => (task ? { task, sections: {} } : undefined))
       : await db.transaction(async (tx) => {
         const [task] = await readTask(tx);
         if (!task) return undefined;
-        const rest = readRest(task);
-        // Awaited below; a failure before that is no unhandled one.
-        rest.catch(() => undefined);
-        return { task, rest, sections: {
-          ...(withSignOffs ? { sign_offs: await signOffsIfOpen(user, taskId, tx) } : {}),
-          ...(withTime ? { time: await taskTimeIfOpen(user, taskId, tx) } : {}),
-        } };
+        return {
+          task,
+          sections: {
+            ...(withSignOffs ? { sign_offs: await signOffsIfOpen(user, taskId, tx) } : {}),
+            ...(withTime ? { time: await taskTimeIfOpen(user, taskId, tx) } : {}),
+          },
+        };
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
     if (!read) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
     const { task } = read;
     const [{ latestAgentEvent, latestMilestone, milestoneText, milestoneStatus, pendingApproval, latestReconciliation, assignee, creator, labelsMap },
-      { subtasks, sourceMessage, parentTask, parentTaskId }] = await read.rest;
+      { subtasks, sourceMessage, parentTask, parentTaskId }] = await readRest(task);
 
     return c.json({
       ...withoutTaskAssignmentMetadata(task),
@@ -2108,7 +2109,7 @@ async function createTaskForProject(
 
   const { value: task, replayed } = await nativeCreate({
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
-    replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
+    replay: async (tx, id) => (await tx.select(taskReturnColumns).from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
     const created = await createNativeTask(tx,{...data,metadata:createMetadata,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.

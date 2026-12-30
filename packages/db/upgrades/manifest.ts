@@ -368,6 +368,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.174',file:'0.3.0-preview.174-address-apps.sql',description:'Remember which apps at their own address a workspace added, one row for each app, and the address of each'},
     {version:'0.3.0-preview.174.1',file:'0.3.0-preview.174.1-connected-writing.sql',description:'Remember whether connected apps may ask Defty to write in a workspace, and each question they asked, without its words'},
     {version:'0.3.0-preview.174.2',file:'0.3.0-preview.174.2-app-date-reminders.sql',description:'Add reminders for a date field of an app, and whom each told about which record, with org-qualified app and record keys and a workspace check on the people'},
+    {version:'0.3.0-preview.174.3',file:'0.3.0-preview.174.3-performance-indexes.sql',description:'Add composite and partial indexes for hot task, assignee, project, event, notification, message, space member, agent action, comment, and task activity reads'},
   ] satisfies UpgradeMigration[],
 } as const;
 

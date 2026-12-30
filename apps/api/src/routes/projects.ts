@@ -824,11 +824,12 @@ projectRoutes.post('/:id/tasks', async (c) => {
       ? withTaskAssignmentRevision(rawMetadata, initialAssignmentRevisionId)
       : rawMetadata;
 
+    const { embedding: _taskEmbedding, ...projectTaskColumns } = getTableColumns(tasks);
     const requestKey = nativeCreateKey(c.req.header('Idempotency-Key'));
     const { value: task, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task:${projectId}`,
       key: requestKey, payload: parsed.data,
-      replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
+      replay: async (tx, id) => (await tx.select(projectTaskColumns).from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
         projectId,
@@ -851,7 +852,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         source_message_id: parsed.data.source_message_id || undefined,
         parent_task_id: parsed.data.parent_task_id || undefined,
         metadata: createMetadata ?? undefined,
-      }).returning();
+      }).returning(projectTaskColumns);
 
       // Create activity log entry
       await tx.insert(taskActivity).values({

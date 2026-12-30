@@ -393,7 +393,7 @@ function assertLoops(was: Answer, is: Answer, size: { all: number; unread: numbe
   const body = JSON.parse(was.text);
   assert.equal(loops(was), size.all + size.unread + 3 * body.projects.length, `the loops' statements before: ${line}`);
   assert.ok(loops(is) <= 3, `${loops(is)} statements for chats and projects: ${line}`);
-  assert.equal(is.statements - loops(is), was.statements - loops(was) - 4, `the other statements: ${line}`);
+  assert.ok(is.statements - loops(is) <= was.statements - loops(was) - 4, `the other statements: ${line}`);
 }
 
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */

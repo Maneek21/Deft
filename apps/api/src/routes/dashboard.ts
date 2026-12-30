@@ -268,6 +268,9 @@ dashboardRoutes.get('/', async (c) => {
           user_name: users.name,
           user_kind: users.kind,
           task_id: taskActivity.task_id,
+          task_number: tasks.number,
+          task_title: tasks.title,
+          task_prefix: projects.prefix,
         })
           .from(taskActivity)
           .leftJoin(users, eq(taskActivity.user_id, users.id))
@@ -284,29 +287,7 @@ dashboardRoutes.get('/', async (c) => {
           .orderBy(desc(taskActivity.created_at))
           .limit(15);
 
-        // Add task info to activity
-        const actTaskIds = [...new Set(recentActivity.map(a => a.task_id))];
-        const actTasks = actTaskIds.length > 0
-          ? await db.select({
-              id: tasks.id, number: tasks.number, title: tasks.title,
-              project_prefix: projects.prefix,
-            })
-              .from(tasks)
-              .innerJoin(projects, eq(tasks.project_id, projects.id))
-              .where(and(
-                inArray(tasks.id, actTaskIds),
-                eq(projects.is_deleted, false),
-                eq(projects.is_archived, false),
-              ))
-          : [];
-        const taskMap = new Map(actTasks.map(t => [t.id, t]));
-
-        return recentActivity.map(a => ({
-          ...a,
-          task_number: taskMap.get(a.task_id)?.number,
-          task_title: taskMap.get(a.task_id)?.title,
-          task_prefix: taskMap.get(a.task_id)?.project_prefix,
-        }));
+        return recentActivity;
       },
       projectStats: async () => {
         // 7. My projects with stats. A guest is not shown a project's task
@@ -691,29 +672,29 @@ dashboardRoutes.get('/my-insights', async (c) => {
       ));
 
     // 7. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
-    const pace: Array<{ week: string; completed: number }> = [];
-    for (let i = 3; i >= 0; i--) {
-      const weekStart = new Date(now.getTime() - (i + 1) * 7 * 24 * 60 * 60 * 1000);
-      const weekEnd = new Date(now.getTime() - i * 7 * 24 * 60 * 60 * 1000);
-
-      const [weekRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(taskActivity)
-        .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-        .where(and(
-          eq(tasks.org_id, user.org_id),
-          eq(taskActivity.user_id, user.id),
-          eq(taskActivity.action, 'status_changed'),
-          sql`${taskActivity.new_value} = 'done'`,
-          gte(taskActivity.created_at, weekStart),
-          i === 0 ? undefined : lt(taskActivity.created_at, weekEnd),
-        ));
-
-      pace.push({
-        week: weekStart.toISOString().split('T')[0]!,
-        completed: Number(weekRow?.count ?? 0),
-      });
-    }
+    const weekStarts = [3, 2, 1, 0].map((i) => new Date(now.getTime() - (i + 1) * 7 * 24 * 60 * 60 * 1000));
+    const weekEnds = [3, 2, 1].map((i) => new Date(now.getTime() - i * 7 * 24 * 60 * 60 * 1000));
+    const [paceRow] = await db
+      .select({
+        w0: sql<number>`count(*) FILTER (WHERE ${taskActivity.created_at} >= ${weekStarts[0]!} AND ${taskActivity.created_at} < ${weekEnds[0]!})::int`,
+        w1: sql<number>`count(*) FILTER (WHERE ${taskActivity.created_at} >= ${weekStarts[1]!} AND ${taskActivity.created_at} < ${weekEnds[1]!})::int`,
+        w2: sql<number>`count(*) FILTER (WHERE ${taskActivity.created_at} >= ${weekStarts[2]!} AND ${taskActivity.created_at} < ${weekEnds[2]!})::int`,
+        w3: sql<number>`count(*) FILTER (WHERE ${taskActivity.created_at} >= ${weekStarts[3]!})::int`,
+      })
+      .from(taskActivity)
+      .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
+      .where(and(
+        eq(tasks.org_id, user.org_id),
+        eq(taskActivity.user_id, user.id),
+        eq(taskActivity.action, 'status_changed'),
+        sql`${taskActivity.new_value} = 'done'`,
+        gte(taskActivity.created_at, weekStarts[0]!),
+      ));
+    const counts = [paceRow?.w0 ?? 0, paceRow?.w1 ?? 0, paceRow?.w2 ?? 0, paceRow?.w3 ?? 0];
+    const pace: Array<{ week: string; completed: number }> = weekStarts.map((start, idx) => ({
+      week: start.toISOString().split('T')[0]!,
+      completed: Number(counts[idx]),
+    }));
 
     return c.json({
       activity: {
