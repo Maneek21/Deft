@@ -139,7 +139,7 @@ export function installRequestGate(
     release?: (request: Request) => void;
     edgeMiddleware?: MiddlewareHandler[];
     /** Refuses a request before routing and before any session check (the paused start). */
-    refuse?: (method: string, path: string) => Denial | null;
+    refuse?: (method: string, path: string, rawPath: string) => Denial | null;
   },
 ): void {
   const routedFetch = app.fetch;
@@ -160,13 +160,14 @@ export function installRequestGate(
       } catch {
         return await deny(request, { error: 'Invalid request path', code: 'INVALID_PATH', status: 400 });
       }
-      if (hasForbiddenPathCharacters(rawPathname(request.url), path)) {
+      const rawPath = rawPathname(request.url);
+      if (hasForbiddenPathCharacters(rawPath, path)) {
         // A preflight would be answered 204 by the CORS policy; answer it as a plain request instead.
         const target = request.method === 'OPTIONS' ? new Request(request.url, { headers: request.headers }) : request;
         return await deny(target, { error: 'Invalid request path', code: 'INVALID_PATH', status: 400 });
       }
       if (refusesRecoveryResetToken(request, path)) return await deny(request, { ...RECOVERY_RESET_REFUSAL, status: 401 });
-      const refusal = options.refuse?.(request.method, path);
+      const refusal = options.refuse?.(request.method, path, rawPath);
       if (refusal) return await deny(request, refusal);
       gated = isGatedApiPath(path) && !options.isPublic(request.method, path);
       if (gated && request.method === 'OPTIONS') {

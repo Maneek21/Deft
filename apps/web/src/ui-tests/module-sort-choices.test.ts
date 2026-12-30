@@ -13,14 +13,25 @@ const manifest = normalizeModuleManifest(JSON.parse(readFileSync(new URL('../../
 const collection = (key: string) => manifest.collections.find((candidate) => candidate.key === key)!;
 const field = (type: ModuleField['type'], multiple = false) => ({ key: 'f', label: 'F', type, multiple }) as ModuleField;
 
-function offered(key: string): string[] {
+function renderList(key: string, error?: string) {
   const shown = collection(key);
   const nothing = () => {};
   const page = createElement(ModuleRecordExplorer, {
-    slug: 'contacts', collection: shown, view: shown.views[0]!, records: [], providerInstanceId: 'i', search: '', sort: null, filter: null,
+    slug: 'contacts', collection: shown, view: shown.views[0]!, records: [], error, providerInstanceId: 'i', search: '', sort: null, filter: null,
     recordHref: () => '#', onViewChange: nothing, onSearchChange: nothing, onSortChange: nothing, onFilterChange: nothing, onControlsClear: nothing,
   });
-  const html = renderToStaticMarkup(createElement(AuthContext.Provider, { value: { user: null, org: null, sessionCacheScope: null } as never }, page));
+  return renderToStaticMarkup(createElement(AuthContext.Provider, { value: { user: null, org: null, sessionCacheScope: null } as never }, page));
+}
+
+test('an empty list shows its count only when it loaded', () => {
+  assert.match(renderList('contacts'), /0 records/);
+  const failed = renderList('contacts', 'Could not load records');
+  assert.match(failed, /Could not load records/);
+  assert.doesNotMatch(failed, /0 records/);
+});
+
+function offered(key: string): string[] {
+  const html = renderList(key);
   return [...html.matchAll(/<option value="[^"]*:(?:asc|desc)">([^<]*)<\/option>/g)].map((option) => option[1]!);
 }
 

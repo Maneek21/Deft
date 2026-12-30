@@ -102,6 +102,81 @@ test('the refusal rule: writes refused everywhere except login, refresh, logout 
   assert.equal(isRefusedWhilePaused('POST', '/api/tasks'), false);
 });
 
+test('paused app lists and totals have the same contents and access and leave the workspace unchanged', async () => {
+  const { getBundledModule } = await import('../src/lib/bundled-modules.js');
+  const { humanModuleActor, installModuleFromManifest } = await import('../src/lib/module-service.js');
+  const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+  const { accessToken } = await login();
+  const base = '/api/modules/contacts';
+  const read = async (token?: string) => {
+    const answers = [];
+    for (const [path, body] of [
+      ['query', { collection_key: 'deals', search: 'Gate' }],
+      ['summary', { collection_key: 'deals', group_field: 'stage', value_field: 'value' }],
+    ] as const) {
+      const response = await app.request(`${base}/records/${path}`, json(body, token));
+      answers.push({ status: response.status, body: await response.json() });
+    }
+    return answers;
+  };
+  await withClient(async c => {
+    try {
+      const actor = humanModuleActor({ orgId: ORG_ID, userId: USER_ID, role: 'owner', source: 'rest' });
+      const installed = await installModuleFromManifest(actor, getBundledModule('contacts')!, { source: 'bundled' });
+      const created = await app.request(base + '/records', json({
+        collection_key: 'deals', data: { name: 'Gate', stage: 'lead', value: 7 },
+        expected_manifest_digest: installed.manifest_digest, idempotency_key: crypto.randomUUID(),
+      }, accessToken));
+      assert.equal(created.status, 201);
+      const agent = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, bcryptRounds: 4 });
+      const live = await read(accessToken);
+      assert.deepEqual(live.map(answer => answer.status), [200, 200]);
+      assert.equal(live[0]!.body.records[0].data.name, 'Gate');
+      assert.equal(live[1]!.body.groups[0].total, '7');
+
+      // Every insert or update makes a new tuple, even if the values are the same.
+      // Compare live row versions directly, without waiting for statistics to flush.
+      const tables = await c.query(`SELECT format(
+        'SELECT %L AS name, array_agg((xmin::text, ctid)::text ORDER BY ctid) AS versions FROM public.%I WHERE %I::text = $1',
+        t.tablename, t.tablename, CASE WHEN t.tablename = 'orgs' THEN 'id' ELSE 'org_id' END) AS statement
+        FROM pg_tables t WHERE t.schemaname='public' AND (t.tablename='orgs' OR EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=t.tablename AND column_name='org_id'))`);
+      const snapshot = async () => (await c.query(tables.rows.map(row => row.statement).join(' UNION ALL ') +
+        " UNION ALL SELECT 'users', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM users WHERE id IN ($2,$3) ORDER BY name",
+      [ORG_ID, USER_ID, AGENT_USER_ID])).rows;
+      _setPausedStartForTest(true);
+      const before = await snapshot();
+      assert.deepEqual(await read(accessToken), live);
+      assert.deepEqual(await snapshot(), before);
+      for (const path of ['records', 'records/export', 'records/query/x', 'records/query/', 'records/summary/',
+        'records/%71uery', 'import/preview', 'import/commit', 'merge/preview', 'merge/commit', 'saved-views',
+        'date-reminders', 'date-reminders/x', 'records/x/restore']) {
+        const res = await app.request(base + '/' + path, json({}, accessToken));
+        assert.equal(res.status, 503, path);
+        assert.equal((await res.json()).code, 'PAUSED', path);
+      }
+      const checkAccess = async (token: string | undefined, status: number) => {
+        _setPausedStartForTest(false);
+        const refused = await read(token);
+        assert.deepEqual(refused.map(answer => answer.status), [status, status]);
+        _setPausedStartForTest(true);
+        assert.deepEqual(await read(token), refused);
+      };
+      await checkAccess(undefined, 401);
+      await checkAccess(agent.raw, 401);
+      await c.query("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 404);
+      await c.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 403);
+    } finally {
+      await c.query("UPDATE org_members SET role='owner', is_active=true WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      for (const table of ['mcp_tokens', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'audit_log']) {
+        await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [ORG_ID]);
+      }
+    }
+  });
+});
+
 test('the paused reason reaches only signed-in people, through GET /api/auth/me', async () => {
   const { accessToken } = await login();
   const me = async (token?: string) => app.request('/api/auth/me', token ? { headers: { Authorization: `Bearer ${token}` } } : {});

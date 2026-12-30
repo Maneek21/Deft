@@ -610,7 +610,7 @@ installRequestGate(app, {
   edgeMiddleware,
   // Paused start: refuse every change except login, refresh and logout, on
   // every route (MCP, OAuth, webhooks, App Runtime, uploads included).
-  refuse: (method, path) => (isRefusedWhilePaused(method, path) ? { ...PAUSED_ERROR, status: 503 } : null),
+  refuse: (method, path, rawPath) => (isRefusedWhilePaused(method, path, rawPath) ? { ...PAUSED_ERROR, status: 503 } : null),
 });
 
 export { app };
