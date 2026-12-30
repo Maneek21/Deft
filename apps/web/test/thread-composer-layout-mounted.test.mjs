@@ -84,7 +84,7 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
           if (width >= 768) {
             // Desktop live rail exposes Code block right after Inline code while the legacy strip stays hidden.
             const codeBlockToolbarTitles = await send.evaluate(button => {
-              const toolbar = button.parentElement.parentElement;
+              const toolbar = button.parentElement.parentElement.parentElement;
               return [...toolbar.querySelectorAll('button')]
                 .filter(control => control.getClientRects().length > 0)
                 .map(control => control.title || control.getAttribute('aria-label'));

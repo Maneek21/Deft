@@ -25,12 +25,12 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { Editor } from '@tiptap/core';
 import { StarterKitWithOwnClasses } from '@deft/doc-schema/own-classes';
-import { handleEditBoxKeyDown } from './src/components/message-edit-box';
+import { editBoxHint, handleEditBoxKeyDown, isSelectionInCode } from './src/components/message-edit-box';
 import { Toasts } from './src/components/toast';
 import { SavedMessages } from './src/components/saved-messages';
 import { unsavedNow } from './src/lib/unsaved-changes';
 window.__unsaved = unsavedNow;
-window.__editBoxUnit = { Editor, StarterKitWithOwnClasses, handleEditBoxKeyDown };
+window.__editBoxUnit = { Editor, StarterKitWithOwnClasses, editBoxHint, handleEditBoxKeyDown, isSelectionInCode };
 const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
 const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
@@ -1202,11 +1202,11 @@ test('after a lost connection the saved messages are read once, for the room, th
   } finally { await page.close(); }
 });
 
-test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229) and code-block Enter/Shift+Enter/Ctrl/Cmd+Enter', async () => {
+test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229), code-block shortcuts, and context-aware editBoxHint', async () => {
   const { page, errors, close } = await open();
   try {
     const result = await page.evaluate(() => {
-      const { Editor, StarterKitWithOwnClasses, handleEditBoxKeyDown } = (window as any).__editBoxUnit;
+      const { Editor, StarterKitWithOwnClasses, editBoxHint, handleEditBoxKeyDown, isSelectionInCode } = (window as any).__editBoxUnit;
       const makeEvent = (overrides: Record<string, unknown>) => {
         let prevented = false;
         let stopped = false;
@@ -1225,14 +1225,22 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
         };
       };
 
+      const hints = {
+        proseNonMac: editBoxHint(false, false),
+        proseMac: editBoxHint(false, true),
+        codeNonMac: editBoxHint(true, false),
+        codeMac: editBoxHint(true, true),
+      };
+
       const host = document.createElement('div');
       document.body.appendChild(host);
       const proseEditor = new Editor({
         element: host,
         content: '<p>hello</p>',
-        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false })],
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false, trailingNode: false })],
       });
       proseEditor.commands.focus('end');
+      const proseInCode = isSelectionInCode(proseEditor.state);
       let saves = 0;
       let cancels = 0;
       const actions = { onSave: () => { saves += 1; }, onCancel: () => { cancels += 1; } };
@@ -1245,6 +1253,7 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
       const plainEsc = makeEvent({ key: 'Escape', keyCode: 27 });
 
       const prose = {
+        proseInCode,
         composingTrueRet: handleEditBoxKeyDown(proseEditor.view, composingTrue, actions),
         composingTruePrevented: composingTrue.prevented,
         composing229Ret: handleEditBoxKeyDown(proseEditor.view, composing229, actions),
@@ -1266,10 +1275,10 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
       const codeEditor = new Editor({
         element: host,
         content: '<pre><code>let a = 1;</code></pre>',
-        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false })],
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false, trailingNode: false })],
       });
-      const codeEndPos = 1 + (codeEditor.state.doc.firstChild?.content.size ?? 0);
-      codeEditor.commands.focus(codeEndPos);
+      codeEditor.commands.focus('end');
+      const codeInCode = isSelectionInCode(codeEditor.state);
       let codeSaves = 0;
       const codeActions = { onSave: () => { codeSaves += 1; }, onCancel: () => {} };
 
@@ -1288,12 +1297,16 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
       const ctrlRet = handleEditBoxKeyDown(codeEditor.view, codeCtrlEnter, codeActions);
       const codeMetaEnter = makeEvent({ key: 'Enter', metaKey: true });
       const metaRet = handleEditBoxKeyDown(codeEditor.view, codeMetaEnter, codeActions);
+      codeEditor.commands.exitCode();
+      const afterExitInCode = isSelectionInCode(codeEditor.state);
 
       codeEditor.destroy();
       host.remove();
       return {
+        hints,
         prose,
         code: {
+          codeInCode,
           after229,
           codeEnterRet,
           codeEnterPrevented: codeEnter.prevented,
@@ -1304,11 +1317,19 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
           ctrlRet,
           metaRet,
           codeSaves,
+          afterExitInCode,
         },
       };
     });
 
+    assert.deepEqual(result.hints, {
+      proseNonMac: 'Escape to cancel \u00b7 Enter to save',
+      proseMac: 'Escape to cancel \u00b7 Enter to save',
+      codeNonMac: 'Escape to cancel \u00b7 Ctrl+Enter to save',
+      codeMac: 'Escape to cancel \u00b7 Cmd+Enter to save',
+    });
     assert.deepEqual(result.prose, {
+      proseInCode: false,
       composingTrueRet: true,
       composingTruePrevented: false,
       composing229Ret: true,
@@ -1326,6 +1347,7 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
       cancelsAfterPlainEsc: 1,
     });
     assert.deepEqual(result.code, {
+      codeInCode: true,
       after229: 'let a = 1;',
       codeEnterRet: true,
       codeEnterPrevented: true,
@@ -1336,21 +1358,22 @@ test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229
       ctrlRet: true,
       metaRet: true,
       codeSaves: 2,
+      afterExitInCode: false,
     });
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
 
-test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode 229 Escape stays open, Shift+Enter keeps break, and hint names shortcuts', async () => {
+test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode 229 Escape stays open, Shift+Enter keeps break, and prose hint stays short', async () => {
   const { page, errors, close } = await open({ onDocument: true });
   try {
     await openMenu(page, 'r1');
     await pick(page, 'Edit');
     const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
     await box.waitFor();
-    const hint = await reply(page, 'r1').getByText('Escape to cancel').innerText();
-    assert.match(hint, /Shift\+Enter/);
-    assert.match(hint, /Ctrl\/Cmd\+Enter in code/);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+    const hint = (await reply(page, 'r1').getByText('Escape to cancel').innerText()).trim();
+    assert.equal(hint, 'Escape to cancel \u00b7 Enter to save');
 
     // Neither isComposing Enter nor Safari keyCode 229 Enter saves the edit.
     await box.evaluate((el: HTMLElement) => {
@@ -1377,6 +1400,9 @@ test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode
 
 test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+Enter, Meta+Enter, and Save button save and return focus', async () => {
   const { page, errors, close } = await open();
+  const codeHint = process.platform === 'darwin'
+    ? 'Escape to cancel \u00b7 Cmd+Enter to save'
+    : 'Escape to cancel \u00b7 Ctrl+Enter to save';
   try {
     // Replace r1 with a code-block reply via live edit before editing.
     await deliver(page, 'message:edited', {
@@ -1391,8 +1417,7 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
       const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
       await box.waitFor();
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
-      await box.locator('code').click();
-      await page.keyboard.press('End');
+      await reply(page, 'r1').getByText(codeHint, { exact: true }).waitFor();
       return box;
     };
 
@@ -1404,7 +1429,20 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
     await page.keyboard.type('const c = 3;');
     assert.deepEqual(await calls(page, 'PATCH'), [], 'Enter and Shift+Enter in code do not save');
     assert.equal((await box.locator('pre').innerText()).trim(), 'const a = 1;\nconst b = 2;\nconst c = 3;');
+    // Hold PATCH across the key chord (matching real network I/O and the held focus-return test above)
+    // so focusMenuButton's rAF always runs after EditBox has unmounted.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__answers['PATCH /api/messages/r1'] = new Promise((resolve) => { w.__answerPatch = resolve; });
+    });
     await page.keyboard.press('Control+Enter');
+    await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH' && c.path === '/api/messages/r1'));
+    await page.evaluate(() => {
+      const w = window as any;
+      const answer = w.__answerPatch;
+      delete w.__answers['PATCH /api/messages/r1'];
+      answer({ status: 200, body: {} });
+    });
     await box.waitFor({ state: 'detached' });
     assert.deepEqual(await calls(page, 'PATCH'), ['/api/messages/r1']);
     assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /const a = 1;\nconst b = 2;\nconst c = 3;/);

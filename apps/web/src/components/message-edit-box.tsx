@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { newlineInCode } from '@tiptap/pm/commands';
@@ -9,6 +9,7 @@ import Link from '@tiptap/extension-link';
 import { StarterKitWithOwnClasses, withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import { isComposingKey } from '@/lib/composing-key';
+import { useIsMac } from '@/lib/editor/shortcut-hint';
 
 type EditBoxKeyView = {
   state: EditorState;
@@ -16,6 +17,18 @@ type EditBoxKeyView = {
 };
 
 type EditBoxKeyEvent = Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'keyCode' | 'preventDefault' | 'stopPropagation'>;
+
+/** True when the current selection sits inside a code block. */
+export function isSelectionInCode(state: EditorState): boolean {
+  return Boolean(state.selection.$from.parent.type.spec.code);
+}
+
+/** Short context-aware shortcut hint shown beneath EditBox. */
+export function editBoxHint(inCode: boolean, isMac: boolean): string {
+  return inCode
+    ? `Escape to cancel \u00b7 ${isMac ? 'Cmd' : 'Ctrl'}+Enter to save`
+    : 'Escape to cancel \u00b7 Enter to save';
+}
 
 /** Key rules for EditBox: respect IME composition (incl. keyCode 229), keep Shift+Enter break in prose, keep newlines in code, save on Ctrl/Cmd+Enter. */
 export function handleEditBoxKeyDown(
@@ -26,7 +39,7 @@ export function handleEditBoxKeyDown(
   if (event.key === 'Enter') {
     if (isComposingKey({ nativeEvent: event })) return true;
     const chord = event.ctrlKey || event.metaKey;
-    const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
+    const inCode = isSelectionInCode(view.state);
     if (inCode) {
       if (chord && !event.shiftKey) {
         event.preventDefault();
@@ -65,16 +78,29 @@ export function EditBox({ content, onChange, onSave, onCancel, error, changed }:
   const actions = useRef({ onChange, onSave, onCancel });
   const box = useRef<HTMLDivElement>(null);
   actions.current = { onChange, onSave, onCancel };
+  const isMac = useIsMac();
+  const [inCode, setInCode] = useState(false);
+  const syncInCode = useCallback((e: { state: EditorState }) => {
+    const next = isSelectionInCode(e.state);
+    setInCode((prev) => (prev === next ? prev : next));
+  }, []);
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
-      StarterKitWithOwnClasses.configure({ heading: false, link: false }),
+      // Avoid appending a phantom trailing paragraph after code-only messages so focus('end') stays inside code.
+      StarterKitWithOwnClasses.configure({ heading: false, link: false, trailingNode: false }),
       withOwnLinkClass(Link.configure({ openOnClick: false })),
       // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
       NativeMention.extend({ addProseMirrorPlugins: () => [] }),
     ],
     content,
-    onUpdate: ({ editor: e }) => actions.current.onChange(e.getHTML()),
+    onCreate: ({ editor: e }) => syncInCode(e),
+    onSelectionUpdate: ({ editor: e }) => syncInCode(e),
+    onUpdate: ({ editor: e }) => {
+      syncInCode(e);
+      actions.current.onChange(e.getHTML());
+    },
+    onTransaction: ({ editor: e }) => syncInCode(e),
     editorProps: {
       attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
       handleKeyDown(view, event) {
@@ -86,10 +112,11 @@ export function EditBox({ content, onChange, onSave, onCancel, error, changed }:
   useEffect(() => {
     if (!editor) return;
     editor.commands.focus('end');
+    syncInCode(editor);
     // Once it has its height: the whole box is on the screen, above the message box, not only the line being typed.
     const frame = requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'nearest' }));
     return () => cancelAnimationFrame(frame);
-  }, [editor]);
+  }, [editor, syncInCode]);
 
   // Escape is for the box, also from its buttons: it never closes the thread. The page's own Escape
   // listens on document, and so may React: the key is stopped here, before either has it.
@@ -120,7 +147,7 @@ export function EditBox({ content, onChange, onSave, onCancel, error, changed }:
       </div>
       {changed && <div role="status" className="text-[12px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>This message was changed somewhere else meanwhile. Saving replaces that.</div>}
       {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save &middot; Shift+Enter for new line &middot; Ctrl/Cmd+Enter in code</div>
+      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>{editBoxHint(inCode, isMac)}</div>
     </div>
   );
 }
