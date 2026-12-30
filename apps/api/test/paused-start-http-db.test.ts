@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
+import { MODULE_LIMITS } from '@deft/shared/modules';
 import { PAUSED_REASONS, _setPausedStartForTest, isRefusedWhilePaused } from '../src/lib/paused-start.js';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
@@ -108,13 +109,13 @@ test('paused app lists and totals have the same contents and access and leave th
   const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
   const { accessToken } = await login();
   const base = '/api/modules/contacts';
-  const read = async (token?: string) => {
+  const read = async (token?: string, more: object = {}) => {
     const answers = [];
     for (const [path, body] of [
       ['query', { collection_key: 'deals', search: 'Gate' }],
       ['summary', { collection_key: 'deals', group_field: 'stage', value_field: 'value' }],
     ] as const) {
-      const response = await app.request(`${base}/records/${path}`, json(body, token));
+      const response = await app.request(`${base}/records/${path}`, json({ ...body, ...more }, token));
       answers.push({ status: response.status, body: await response.json() });
     }
     return answers;
@@ -133,6 +134,13 @@ test('paused app lists and totals have the same contents and access and leave th
       assert.deepEqual(live.map(answer => answer.status), [200, 200]);
       assert.equal(live[0]!.body.records[0].data.name, 'Gate');
       assert.equal(live[1]!.body.groups[0].total, '7');
+      // The longest filters a list can ask for: 16, as large together as a whole app
+      // file may be. Those in the address of the page hold 8192 characters at most.
+      const longest = { search: '\u6f22'.repeat(500), filters: Array.from({ length: 16 }, () => ({
+        field: 'name', operator: 'contains', value: '\u6f22'.repeat(Math.ceil(MODULE_LIMITS.manifest_bytes / 16 / 3)) })) };
+      assert.ok(Buffer.byteLength(JSON.stringify(longest)) > MODULE_LIMITS.manifest_bytes);
+      const liveLongest = await read(accessToken, longest);
+      assert.deepEqual(liveLongest.map(answer => answer.status), [200, 200]);
 
       // Every insert or update makes a new tuple, even if the values are the same.
       // Compare live row versions directly, without waiting for statistics to flush.
@@ -147,6 +155,7 @@ test('paused app lists and totals have the same contents and access and leave th
       _setPausedStartForTest(true);
       const before = await snapshot();
       assert.deepEqual(await read(accessToken), live);
+      assert.deepEqual(await read(accessToken, longest), liveLongest);
       assert.deepEqual(await snapshot(), before);
       for (const path of ['records', 'records/export', 'records/query/x', 'records/query/', 'records/summary/',
         'records/%71uery', 'import/preview', 'import/commit', 'merge/preview', 'merge/commit', 'saved-views',
@@ -175,6 +184,45 @@ test('paused app lists and totals have the same contents and access and leave th
       }
     }
   });
+});
+
+test('a request for an app list or its totals holds at most 1 MB, paused or not', async () => {
+  const { accessToken } = await login();
+  const limit = 1024 * 1024;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  for (const paused of [false, true]) {
+    _setPausedStartForTest(paused);
+    for (const path of ['query', 'summary']) {
+      const send = (body: BodyInit, headers: Record<string, string> = {}, token: string | null = accessToken) =>
+        app.request(`/api/modules/contacts/records/${path}`, {
+          method: 'POST', body, duplex: 'half',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+        } as RequestInit);
+      const label = `${path}, ${paused ? 'paused' : 'running'}`;
+      const fits = '{}'.padEnd(limit);
+      const over = '{}'.padEnd(limit + 1);
+      for (const headers of [(text: string) => ({ 'Content-Length': String(text.length) }), () => ({})]) {
+        assert.equal((await send(fits, headers(fits))).status, 400, `${label}: at the limit the content is read`);
+        const refused = await send(over, headers(over));
+        assert.equal(refused.status, 413, `${label}: over the limit`);
+        assert.deepEqual(await refused.json(), { error: 'This request is too large.', code: 'PAYLOAD_TOO_LARGE' });
+      }
+      // Sent piece by piece without a length: reading stops at the limit.
+      let sent = 0;
+      const endless = () => new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.length;
+          if (sent > 8 * limit) controller.close(); else controller.enqueue(chunk);
+        },
+      });
+      assert.equal((await send(endless())).status, 413, `${label}: without a length`);
+      assert.ok(sent < 2 * limit, `${label}: ${sent} bytes were taken`);
+      // Nobody signed in: refused before the content is read.
+      sent = 0;
+      assert.equal((await send(endless(), {}, null)).status, 401, `${label}: signed out`);
+      assert.ok(sent < limit, `${label}: ${sent} bytes were taken for a signed-out request`);
+    }
+  }
 });
 
 test('the paused reason reaches only signed-in people, through GET /api/auth/me', async () => {
