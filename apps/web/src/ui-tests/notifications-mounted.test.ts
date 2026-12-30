@@ -1796,6 +1796,101 @@ test('Reminders: cross-mount recovery broadcasts 403 when latest and discards st
   assert.deepEqual(staleCross.server.errors, []);
 });
 
+test('Reminders: a failing latest recovery GET clears Loading on a remounted page and recovers on Try again', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  let releaseDelete!: () => void;
+  const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+  let releaseMountBInitialGet!: () => void;
+  const mountBInitialGetGate = new Promise<void>((resolve) => { releaseMountBInitialGet = resolve; });
+  let getCount = 0;
+  let settledMountBInitialGet = 0;
+  let settledRecovery500 = 0;
+  const freshAfterRetry = [reminder('s-recovered', 'Fresh after retry', 3_600_000, 'm-recovered')];
+
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE' && new URL(req.url()).pathname === '/api/reminders/s1') {
+      await deleteGate;
+      return route.abort();
+    }
+    if (req.method() === 'GET') {
+      getCount += 1;
+      if (getCount === 1) {
+        await mountBInitialGetGate;
+        settledMountBInitialGet += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([reminder('s-stale-init', 'Stale initial GET', 3_600_000, 'm-stale')]),
+        });
+      }
+      if (getCount === 2) {
+        settledRecovery500 += 1;
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Recovery failed', code: 'TEST' }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(freshAfterRetry),
+      });
+    }
+    return route.fallback();
+  });
+
+  const deleteAsked = page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await deleteAsked;
+
+  await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+
+  const beforeGets = await settledCount(page, '/api/reminders');
+  const mountBInitialAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.goBack();
+  const mountBInitialRequest = await mountBInitialAsked;
+  const mountBInitialResponse = page.waitForResponse((r: any) => r.request() === mountBInitialRequest);
+  await page.getByText('Loading…').waitFor();
+
+  // Mount A's DELETE aborts and its recovery GET supersedes Mount B's initial GET, then fails with 500.
+  const recovery500Response = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.request() !== mountBInitialRequest && new URL(r.url()).pathname === '/api/reminders');
+  releaseDelete();
+  await waitSettled(page, '/api/reminders', beforeGets + 1, recovery500Response);
+  assert.equal(settledRecovery500, 1);
+  assert.equal(await page.getByText('Loading…').count(), 0);
+  await page.getByText("Couldn't load your reminders.").waitFor();
+  await button(page, 'Try again').waitFor();
+
+  // Try again recovers and shows fresh reminders cleanly.
+  const retryResponse = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.request() !== mountBInitialRequest && new URL(r.url()).pathname === '/api/reminders');
+  await button(page, 'Try again').click();
+  await waitSettled(page, '/api/reminders', beforeGets + 2, retryResponse);
+  await row(page, 's-recovered').waitFor();
+  assert.equal(await page.getByText("Couldn't load your reminders.").count(), 0);
+
+  // Releasing Mount B's stale initial GET afterward does not corrupt state.
+  releaseMountBInitialGet();
+  await waitSettled(page, '/api/reminders', beforeGets + 3, mountBInitialResponse);
+  assert.equal(settledMountBInitialGet, 1);
+  assert.equal(await row(page, 's-recovered').count(), 1);
+  assert.equal(await row(page, 's-stale-init').count(), 0);
+  assert.deepEqual(server.errors, []);
+});
+
 test('Reminders: navigating away while DELETE is pending keeps the deleted row suppressed against a stale GET after returning', async (t) => {
   const { page, server } = await open(t, {
     width: 1280,

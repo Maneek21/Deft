@@ -34,6 +34,7 @@ type FeedHistory = {
 type FeedEvent =
   | { kind: 'deleted'; id: string }
   | { kind: 'replaced'; reminders: Reminder[] }
+  | { kind: 'read_failed'; error: unknown }
   | { kind: 'access_lost'; error: unknown };
 
 type FeedListener = (feed: string, event: FeedEvent) => void;
@@ -64,6 +65,11 @@ function recordDeleted(feed: string, scope: string | null, id: string): void {
 function recordReplaced(feed: string, scope: string | null, reminders: Reminder[]): void {
   if (scope !== getActiveSessionCacheScope()) return;
   for (const listener of feedListeners) listener(feed, { kind: 'replaced', reminders });
+}
+
+function recordReadFailed(feed: string, scope: string | null, error: unknown): void {
+  if (scope !== getActiveSessionCacheScope()) return;
+  for (const listener of feedListeners) listener(feed, { kind: 'read_failed', error });
 }
 
 function recordAccessLost(feed: string, scope: string | null, error: unknown): void {
@@ -135,7 +141,13 @@ export default function RemindersPage() {
   const [loadError, setLoadError] = useState<unknown>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
+  const loadingRef = useRef(true);
   const prevFeed = useRef(feed);
+
+  const updateLoading = useCallback((next: boolean) => {
+    loadingRef.current = next;
+    setLoading(next);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -147,8 +159,8 @@ export default function RemindersPage() {
     prevFeed.current = feed;
     setReminders([]);
     setLoadError(null);
-    setLoading(true);
-  }, [feed]);
+    updateLoading(true);
+  }, [feed, updateLoading]);
 
   useEffect(() => {
     const onFeedEvent: FeedListener = (eventFeed, event) => {
@@ -160,16 +172,22 @@ export default function RemindersPage() {
       if (event.kind === 'replaced') {
         setReminders(event.reminders);
         setLoadError(null);
-        setLoading(false);
+        updateLoading(false);
+        return;
+      }
+      if (event.kind === 'read_failed') {
+        if (!loadingRef.current) return;
+        setLoadError(event.error ?? true);
+        updateLoading(false);
         return;
       }
       setReminders([]);
       setLoadError(event.error);
-      setLoading(false);
+      updateLoading(false);
     };
     feedListeners.add(onFeedEvent);
     return () => { feedListeners.delete(onFeedEvent); };
-  }, [feed]);
+  }, [feed, updateLoading]);
 
   const load = useCallback(async () => {
     const capturedFeed = feed;
@@ -191,10 +209,10 @@ export default function RemindersPage() {
       setLoadError(error ?? true);
     } finally {
       if (mounted.current && prevFeed.current === capturedFeed && capturedScope === getActiveSessionCacheScope() && seq === historyOf(capturedFeed).readSeq) {
-        setLoading(false);
+        updateLoading(false);
       }
     }
-  }, [feed, sessionCacheScope]);
+  }, [feed, sessionCacheScope, updateLoading]);
 
   // Refresh on mount and whenever entering All or Snoozed (including browser Back/Forward).
   useEffect(() => { void load(); }, [load, tab]);
@@ -276,8 +294,9 @@ export default function RemindersPage() {
       const startedAt = history.clock;
       const recoverySeq = ++history.readSeq;
       const now = await readReminders(capturedFeed).catch((error: unknown) => {
-        if (isAccessLostError(error) && capturedScope === getActiveSessionCacheScope() && recoverySeq === historyOf(capturedFeed).readSeq) {
-          recordAccessLost(capturedFeed, capturedScope, error);
+        if (capturedScope === getActiveSessionCacheScope() && recoverySeq === historyOf(capturedFeed).readSeq) {
+          if (isAccessLostError(error)) recordAccessLost(capturedFeed, capturedScope, error);
+          else recordReadFailed(capturedFeed, capturedScope, error);
         }
         throw new DeleteUnknown();
       });
