@@ -224,6 +224,10 @@ test('the line names a task or a room only when everybody in the room can open i
     { action: 'post_message', params: { content: 'Hello', space_name: `cellar-${word}`, resolved_space_id: fx.spaces.team } },
     { action: 'create_reminder', params: { title: `Remind ${word}`, message: 'Hello', remind_at: '2099-01-01T09:00:00Z' } },
   ];
+  // Two members, no guest: all that every member can open, and no app, reminder or card without its project.
+  const team = (await propose([], 'private', { people: [member, owner, deftyId] })).room;
+  const asked = proposals.map((proposal, i) => ({ id: String(i), ...proposal, approval_status: 'rejected', result: null }));
+  assert.deepEqual([...await actionsNamedToAll(db, await deftyConversationAudience(fx.orgId, team, member), asked)], ['0', '1', '2', '4']);
   for (const withGuest of [true, false]) for (const decision of ['approve', 'reject']) {
     emitted.length = 0;
     const { room, source, ids } = await propose(proposals);
@@ -337,13 +341,15 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     }
     const chat = async (...people: string[]) => (await propose([], 'dm', { people, by: member })).room;
     const { rows: [{ id: first }] } = await q('SELECT id FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
-    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, room, by.map((agent_employee_id) => ({ agent_employee_id })));
+    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, room, by.map((agent_employee_id) => ({ agent_employee_id, user_id: agent_employee_id ? agentUser : member })));
     const withAgent = await chat(member, agentUser);
     assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
     assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
     assert.equal(await own(await chat(member, guest), first), false, 'two people');
     assert.equal(await own(await chat(member, guest, deftyId), null), false, 'two people and Defty');
     assert.equal(await own(await chat(member), null), true, 'nobody else is in it');
+    assert.equal(await own(await chat(guest, deftyId), null), false, 'the one who asked has left');
+    assert.equal(await own(await chat(guest), first), false, 'the agent that proposed it was never in it');
     // Two agents can share one account: the other one reads it too, while it works.
     await q(`INSERT INTO agent_employees(id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
       VALUES($1, $2, $3, 'Second', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`, [second, fx.orgId, agentUser, `second-${run}`, owner]);

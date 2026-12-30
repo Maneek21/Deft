@@ -25,11 +25,12 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
 /**
  * Whether the conversation is one person's own, so that nobody else reads the
  * line: with Defty, or with the agent that proposed all of `actions`. Told by
- * who is in it. Who wrote the message doesn't tell: Defty also makes proposals
- * of what one person writes to another.
+ * who is in it, and whoever asked still is. Who wrote the message doesn't tell:
+ * Defty also makes proposals of what one person writes to another.
  */
-export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, spaceId: string, actions: ReadonlyArray<{ agent_employee_id: string | null }>): Promise<boolean> {
+export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, spaceId: string, actions: ReadonlyArray<{ user_id: string; agent_employee_id: string | null }>): Promise<boolean> {
   const members = await tx.select({
+    id: users.id,
     person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
     defty: sql<boolean>`(${users.email} = ${DEFTY_EMAIL})`,
     // An agent reads through its employees, which can share one account.
@@ -37,6 +38,7 @@ export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, sp
       WHERE reader.user_id = ${users.id} AND reader.org_id = ${orgId} AND reader.is_active AND NOT reader.is_deleted)`,
   }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, spaceId));
   return members.filter((member) => member.person).length === 1
+    && actions.every((row) => members.some((member) => member.id === row.user_id))
     && members.every((member) => member.person || member.defty || member.employees.every((id) => actions.every((row) => row.agent_employee_id === id)));
 }
 
