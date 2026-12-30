@@ -133,7 +133,7 @@ after(async () => {
   try {
     if (seeded && client) {
       await client.query('DELETE FROM job_queue WHERE payload::text LIKE $1', [`%${orgId}%`]).catch(() => {});
-      for (const table of ['agent_actions', 'action_receipts', 'tasks', 'agent_plans', 'projects', 'messages', 'agent_employees']) {
+      for (const table of ['notifications', 'agent_actions', 'action_receipts', 'tasks', 'agent_plans', 'projects', 'messages', 'agent_employees']) {
         await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]).catch(() => {});
       }
       await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);

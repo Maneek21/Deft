@@ -18,7 +18,6 @@ import { db } from '../src/lib/db.js';
 import { ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { closeStoppedAgentWorkInTx, sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { issueEmployeeToken } from '../src/lib/mcp-token.js';
-import { lockRoomAccessChange } from '../src/lib/room-access-lock.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -467,29 +466,30 @@ test('a waiting plan step of an outside agent closes when the creator of its pla
   assert.equal((await linesFor(sam)).length, 1);
 });
 
-test('taking someone out of a room runs again when it and another change wait for each other', async () => {
+test('taking someone out of a room runs again when the database ended it to resolve a deadlock', async () => {
   const sam = await ws.person('Sam');
   const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
   const room = await ws.room('private', [owner, sam, agent.userId]);
   const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room });
-
-  let removing: ReturnType<typeof as> | undefined;
-  let waiting = false;
-  await db.transaction(async (tx) => {
-    // The other change holds the agent's account; the removal holds the person's lock and waits for the account.
-    const { rows: [held] } = await tx.execute(sql`SELECT pg_backend_pid() AS pid FROM users WHERE id = ${agent.userId} FOR NO KEY UPDATE`) as unknown as { rows: Array<{ pid: number }> };
-    removing = as(owner, 'DELETE', `/api/spaces/${room}/members/${sam}`);
-    for (let i = 0; i < 100 && !waiting; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      waiting = (await rowsOf(sql`SELECT 1 FROM pg_stat_activity WHERE ${held!.pid}::int = ANY(pg_blocking_pids(pid))`)).length > 0;
-    }
-    // Now each waits for the other. PostgreSQL ends the one that has waited longer: the removal.
-    await lockRoomAccessChange(tx, ws.orgId, sam);
-  });
-
-  assert.equal(waiting, true, 'the removal waited for the agent account');
-  assert.equal((await removing!).status, 200);
+  const name = `stop_once_${randomUUID().replaceAll('-', '')}`;
+  await db.execute(sql.raw(`CREATE SEQUENCE ${name}`));
+  // The first run is ended while it closes the step. A sequence keeps its count when the run is taken back.
+  await db.execute(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF nextval('${name}') = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$`));
+  await db.execute(sql.raw(`CREATE TRIGGER ${name} BEFORE UPDATE ON agent_actions FOR EACH ROW
+    WHEN (NEW.id = '${step.actionId}') EXECUTE FUNCTION ${name}()`));
+  try {
+    assert.equal((await as(owner, 'DELETE', `/api/spaces/${room}/members/${sam}`)).status, 200);
+    const { runs } = await one<{ runs: number }>(sql.raw(`SELECT last_value::int AS runs FROM ${name}`));
+    assert.ok(runs >= 2, 'the first run was ended');
+  } finally {
+    await db.execute(sql.raw(`DROP TRIGGER ${name} ON agent_actions`));
+    await db.execute(sql.raw(`DROP FUNCTION ${name}()`));
+    await db.execute(sql.raw(`DROP SEQUENCE ${name}`));
+  }
   await assertStepStopped(step.actionId, 'closed by the second run');
+  assert.equal((await rowsOf(sql`SELECT 1 FROM space_members WHERE space_id = ${room} AND user_id = ${sam}`)).length, 0);
+  assert.equal((await linesFor(sam)).length, 1, 'told once');
 });
 
 test('a waiting plan step of an outside agent in an archived public room closes on the sweep', async () => {
