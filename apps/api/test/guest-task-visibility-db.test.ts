@@ -23,6 +23,7 @@ import { visibleAttentionCondition } from '../src/lib/attention.js';
 import { getVisibleAttachment } from '../src/lib/attachment-access.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../src/lib/notification-policy.js';
 import { taskRoutes } from '../src/routes/tasks.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { workflowRoutes } from '../src/routes/workflows.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { searchRoutes } from '../src/routes/search.js';
@@ -278,6 +279,7 @@ function app(viewer: string) {
     await next();
   });
   hono.route('/api/tasks', taskRoutes);
+  hono.route('/api/dashboard', dashboardRoutes);
   hono.route('/api/projects', projectRoutes);
   hono.route('/api/search', searchRoutes);
   hono.route('/api/notifications', notificationRoutes);
@@ -852,5 +854,186 @@ test('a subscriber receives the refresh and sees files and live progress while t
     await close();
     await c.query('UPDATE tasks SET metadata = NULL WHERE id = $1', [taskIds.outOrg]);
     await c.query('DELETE FROM task_watchers WHERE task_id = $1', [taskIds.outOrg]);
+  }
+});
+
+/** What a history line says, as it was answered: a value that is missing is not one that is null. */
+const historyValues = (rows: Array<Record<string, any>>) => rows.map(({ action, field, old_value, new_value }) => ({ action, field, old_value, new_value }));
+
+test('task history names only people a guest shares a room with across task, dashboard, MCP and Defty reads', async () => {
+  const adminName = `Ada Admin ${run}`;
+  const memberName = `Mo Member ${run}`;
+  const missingName = `Former Person ${run}`;
+  type ActivityCase = {
+    action: string;
+    field: string | null;
+    old_value: string | null;
+    new_value: string | null;
+    guest_old: string | null;
+    guest_new: string | null;
+  };
+  // Each batch has at most 5 rows so Defty tools with limit 5 return every row in it.
+  const batches: ActivityCase[][] = [
+    [
+      { action: 'assigned', field: 'assignee_id', old_value: admin, new_value: member, guest_old: 'someone else', guest_new: member },
+      { action: 'assigned', field: 'assignee_id', old_value: member, new_value: admin, guest_old: member, guest_new: 'someone else' },
+      { action: 'agent_handoff_queued', field: 'assignee_id', old_value: null, new_value: looseAgent, guest_old: null, guest_new: 'someone else' },
+      { action: 'agent_handoff_queued', field: 'assignee_id', old_value: null, new_value: member, guest_old: null, guest_new: member },
+      { action: 'assigned', field: 'assignee_id', old_value: null, new_value: guest, guest_old: null, guest_new: guest },
+    ],
+    [
+      { action: 'field_changed', field: 'assignee', old_value: adminName, new_value: memberName, guest_old: 'someone else', guest_new: memberName },
+      { action: 'field_changed', field: 'assignee', old_value: memberName, new_value: adminName, guest_old: memberName, guest_new: 'someone else' },
+      { action: 'field_changed', field: 'assignee', old_value: admin, new_value: member, guest_old: 'someone else', guest_new: member },
+      { action: 'field_changed', field: 'assignee', old_value: member, new_value: admin, guest_old: member, guest_new: 'someone else' },
+      { action: 'field_changed', field: 'assignee', old_value: missingName, new_value: null, guest_old: 'someone else', guest_new: null },
+    ],
+    [
+      { action: 'added_an_assignee', field: null, old_value: null, new_value: admin, guest_old: null, guest_new: 'someone else' },
+      { action: 'added_an_assignee', field: null, old_value: null, new_value: member, guest_old: null, guest_new: member },
+      { action: 'added_an_assignee', field: null, old_value: null, new_value: guest, guest_old: null, guest_new: guest },
+      { action: 'removed_an_assignee', field: null, old_value: admin, new_value: null, guest_old: 'someone else', guest_new: null },
+      { action: 'removed_an_assignee', field: null, old_value: member, new_value: null, guest_old: member, guest_new: null },
+    ],
+    [
+      { action: 'removed_an_assignee', field: null, old_value: guest, new_value: null, guest_old: guest, guest_new: null },
+      { action: 'assigned', field: 'assignee_id', old_value: guest, new_value: null, guest_old: guest, guest_new: null },
+      { action: 'field_changed', field: 'assignee', old_value: null, new_value: `Gus Guest ${run}`, guest_old: null, guest_new: `Gus Guest ${run}` },
+      { action: 'status_changed', field: 'status', old_value: 'backlog', new_value: 'in_progress', guest_old: 'backlog', guest_new: 'in_progress' },
+      { action: 'created', field: null, old_value: null, new_value: null, guest_old: null, guest_new: null },
+    ],
+  ];
+
+  const pick = historyValues;
+
+  const projectName = `gtv ${prefixOf(pIn)}`;
+  for (const [batchIndex, batch] of batches.entries()) {
+    const ids = batch.map(() => randomUUID());
+    const storedExpected = [...batch].reverse().map(({ action, field, old_value, new_value }) => ({ action, field, old_value, new_value }));
+    const guestExpected = [...batch].reverse().map(({ action, field, guest_old, guest_new }) => ({
+      action, field, old_value: guest_old, new_value: guest_new,
+    }));
+
+    try {
+      for (const [i, entry] of batch.entries()) {
+        await c.query(
+          `INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, old_value, new_value, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + ($9::int * interval '1 second'))`,
+          [ids[i], org, taskIds.inOrg, admin, entry.action, entry.field, entry.old_value, entry.new_value, i + 1],
+        );
+      }
+
+      const readAll = async (viewer: string, label: string, expected: typeof storedExpected) => {
+        const actRes = await get(viewer, `/api/tasks/${taskIds.inOrg}/activity`);
+        assert.equal(actRes.status, 200, `${label} GET activity status`);
+        assert.deepEqual(pick(actRes.body), expected, `batch ${batchIndex} ${label} GET activity`);
+        for (const row of actRes.body) assert.equal(row.user_name, adminName, `batch ${batchIndex} ${label} GET activity actor`);
+
+        const dashRes = await get(viewer, '/api/dashboard');
+        assert.equal(dashRes.status, 200, `${label} GET dashboard status`);
+        const dashRows = (dashRes.body.recent_activity as Array<Record<string, any>>).filter((row) => row.task_id === taskIds.inOrg);
+        assert.deepEqual(pick(dashRows), expected, `batch ${batchIndex} ${label} GET dashboard`);
+        for (const row of dashRows) assert.equal(row.user_name, adminName, `batch ${batchIndex} ${label} GET dashboard actor`);
+
+        const mcpRes = JSON.parse(text(await humanTaskGet({ task_id: taskIds.inOrg }, mcp(viewer))));
+        const mcpRows = [...mcpRes.recent_activity].reverse();
+        assert.deepEqual(pick(mcpRows), expected, `batch ${batchIndex} ${label} MCP task_get`);
+        for (const row of mcpRows) assert.equal(row.user_name, adminName, `batch ${batchIndex} ${label} MCP actor`);
+
+        const detail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, viewer);
+        assert.deepEqual(pick(detail.result.activity), expected, `batch ${batchIndex} ${label} Defty get_task_detail`);
+
+        const progress = await executeToolCall('get_project_progress', { project_name: projectName }, org, viewer);
+        assert.deepEqual(pick(progress.result.recent_activity), expected, `batch ${batchIndex} ${label} Defty get_project_progress`);
+      };
+
+      await readAll(guest, 'guest', guestExpected);
+      for (const [viewer, label] of [[owner, 'owner'], [member, 'member'], [looseAgent, 'agent without membership']] as const) {
+        await readAll(viewer, label, storedExpected);
+      }
+
+      // Defty asked by a member in a shared conversation with a guest vs without a guest.
+      const withGuestDetail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, member, guestRoom);
+      assert.deepEqual(pick(withGuestDetail.result.activity), guestExpected, `batch ${batchIndex} shared with guest get_task_detail`);
+      const withGuestProgress = await executeToolCall('get_project_progress', { project_name: projectName }, org, member, guestRoom);
+      assert.deepEqual(pick(withGuestProgress.result.recent_activity), guestExpected, `batch ${batchIndex} shared with guest get_project_progress`);
+
+      const noGuestDetail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, member, memberRoom);
+      assert.deepEqual(pick(noGuestDetail.result.activity), storedExpected, `batch ${batchIndex} shared without guest get_task_detail`);
+      const noGuestProgress = await executeToolCall('get_project_progress', { project_name: projectName }, org, member, memberRoom);
+      assert.deepEqual(pick(noGuestProgress.result.recent_activity), storedExpected, `batch ${batchIndex} shared without guest get_project_progress`);
+
+      // Member calling get_user_activity still reads the stored values.
+      const userAct = await executeToolCall('get_user_activity', { user_name: adminName }, org, member);
+      const userRows = (userAct.result.recent_task_changes as Array<Record<string, any>>).filter((row) => String(row.task).includes(titleOf('inOrg')));
+      assert.deepEqual(pick(userRows), storedExpected, `batch ${batchIndex} member get_user_activity`);
+    } finally {
+      await c.query('DELETE FROM task_activity WHERE id = ANY($1::text[])', [ids]);
+    }
+  }
+});
+
+test('the line about work handed to an agent names the agent to whoever sees it, and always who handed it over', async () => {
+  const employee = randomUUID(), line = randomUUID();
+  await c.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, trust_level)
+    VALUES ($1, $2, $3, 'Lou Agent', $4, 'custom', 'test', true, true, $5, 'conservative')`, [employee, org, looseAgent, `lou-${run}`, owner]);
+  try {
+    // As the worker writes it (workers/handlers/agent-employee-task.ts).
+    await c.query(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, new_value, acting_agent_employee_id)
+      VALUES ($1, $2, $3, $4, 'agent_handoff_queued', 'assignee_id', $5, $6)`, [line, org, taskIds.inOrg, member, looseAgent, employee]);
+    const read = async (viewer: string) => {
+      const row = (await get(viewer, `/api/tasks/${taskIds.inOrg}/activity`)).body.find((one: { id: string }) => one.id === line);
+      return [row.user_name, row.new_value, row.acting_agent_employee_id, row.agent_employee_name];
+    };
+    assert.deepEqual(await read(member), [`Mo Member ${run}`, looseAgent, employee, 'Lou Agent']);
+    assert.deepEqual(await read(guest), [`Mo Member ${run}`, 'someone else', null, null]);
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [guestRoom, looseAgent]);
+    assert.deepEqual(await read(guest), [`Mo Member ${run}`, looseAgent, employee, 'Lou Agent']);
+    // What an agent did itself keeps its name for everyone who sees the task.
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
+    await c.query(`UPDATE task_activity SET action = 'agent_progress', field = NULL, new_value = 'Half way' WHERE id = $1`, [line]);
+    assert.deepEqual(await read(guest), [`Mo Member ${run}`, 'Half way', employee, 'Lou Agent']);
+  } finally {
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [guestRoom, looseAgent]);
+    await c.query('DELETE FROM task_activity WHERE id = $1', [line]);
+    await c.query('DELETE FROM agent_employees WHERE id = $1', [employee]);
+  }
+});
+
+test('Defty names in a shared conversation only the people everyone in it sees', async () => {
+  const second = randomUUID(), sideRoom = randomUUID();
+  const lines = [admin, looseAgent, member, second].map((person) => ({ id: randomUUID(), person }));
+  await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, 'human', false, 'hash')`,
+    [second, `gtv-${run}-${second}@test.local`, `Gia Guest ${run}`]);
+  try {
+    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'guest', true)`, [org, second]);
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'gtv side room', 'private', $3)`, [sideRoom, org, owner]);
+    // Both guests are in the conversation. Only the second one shares a room with the admin, only the first one with the agent.
+    for (const [room, user] of [[guestRoom, second], [sideRoom, second], [sideRoom, admin], [archivedRoom, looseAgent]]) {
+      await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, user]);
+    }
+    for (const [i, line] of lines.entries()) {
+      await c.query(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, new_value, created_at)
+        VALUES ($1, $2, $3, $4, 'added_an_assignee', $5, now() + ($6::int * interval '1 second'))`, [line.id, org, taskIds.inOrg, owner, line.person, i + 1]);
+    }
+    const told = async (viewer: string, room?: string) => {
+      const detail = await executeToolCall('get_task_detail', { task_identifier: taskIds.inOrg }, org, viewer, room);
+      const progress = await executeToolCall('get_project_progress', { project_name: `gtv ${prefixOf(pIn)}` }, org, viewer, room);
+      const values = [detail.result.activity, progress.result.recent_activity]
+        .map((rows: Array<Record<string, any>>) => rows.filter((row) => row.action === 'added_an_assignee').map((row) => row.new_value).reverse());
+      assert.deepEqual(values[0], values[1], 'both tools say the same');
+      return values[0];
+    };
+    assert.deepEqual(await told(guest), ['someone else', looseAgent, member, second], 'the first guest alone');
+    assert.deepEqual(await told(second), [admin, 'someone else', member, second], 'the second guest alone');
+    for (const viewer of [member, guest, second]) {
+      assert.deepEqual(await told(viewer, guestRoom), ['someone else', 'someone else', member, second], 'everyone in the conversation');
+    }
+  } finally {
+    await c.query('DELETE FROM task_activity WHERE id = ANY($1::text[])', [lines.map((line) => line.id)]);
+    await c.query('DELETE FROM space_members WHERE user_id = $1 OR space_id = $2 OR (space_id = $3 AND user_id = $4)', [second, sideRoom, archivedRoom, looseAgent]);
+    await c.query('DELETE FROM spaces WHERE id = $1', [sideRoom]);
+    await c.query('DELETE FROM org_members WHERE user_id = $1', [second]);
+    await c.query('DELETE FROM users WHERE id = $1', [second]);
   }
 });
