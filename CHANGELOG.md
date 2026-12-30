@@ -13,6 +13,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [0.3.0-preview.179] — 2026-12-31 (prerelease)
 
 A quieter and quicker version: no old alerts after a stop, refusals that say why, and pages that ask the database less.
+**If your Deft can be reached from the internet, please install it soon.**
 This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
@@ -45,6 +46,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### For people who run or connect to Deft
 
+- **The library for live connections, `ws`, is 8.23.4.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234). Older versions of Deft need this update to get it.
 - **A new installation needs the pinned Postgres image** that `docker-compose.yml` names. The hint for a missing `vector` extension names it too, and the self-hosting guide says what a new database must look like.
 - **A request that is too large hears so** while it is still being sent, instead of losing the connection.
 - `inbox_list`, `list_my_tasks`, `space_list` and `memory_list` name the allowed values when one is wrong.
