@@ -49,16 +49,18 @@ function withPlanApprover(steps: PlanStep[], userId: string): PlanStep[] {
 }
 
 /**
+ * What approving, pausing or aborting a plan answers: the plan to its
+ * creator, its id and status to an owner or admin who decided for them.
  * Pause and abort stay open whoever lost what (stopping is always safe), but
- * a plan whose creator lost one of its rooms is answered with its id and
- * status only (check 13: nothing of the room is shown).
+ * a creator who lost one of the plan's rooms reads its id and status only
+ * (check 13: nothing of the room is shown).
  */
-async function stopReply(plan: typeof agentPlans.$inferSelect | undefined, viewerId: string) {
+async function decisionReply(plan: typeof agentPlans.$inferSelect | undefined, viewerId: string) {
   if (!plan) return plan;
-  const [kept] = await db.select({ id: agentPlans.id }).from(agentPlans)
-    .where(and(eq(agentPlans.id, plan.id), eq(agentPlans.org_id, plan.org_id), planCreatorKeepsRoomsSql()))
+  const [shown] = await db.select({ id: agentPlans.id }).from(agentPlans)
+    .where(and(eq(agentPlans.id, plan.id), eq(agentPlans.org_id, plan.org_id), eq(agentPlans.user_id, viewerId), planCreatorKeepsRoomsSql()))
     .limit(1);
-  return kept ? withDestructiveMarks(plan, viewerId) : { id: plan.id, status: plan.status };
+  return shown ? withDestructiveMarks(plan, viewerId) : { id: plan.id, status: plan.status };
 }
 
 /**
@@ -66,9 +68,9 @@ async function stopReply(plan: typeof agentPlans.$inferSelect | undefined, viewe
  * written for a plan's steps (kept like a pending draft until the step
  * completes): only its creator, who asked for it. Nothing shows where that
  * text came from (Defty may have copied it from a document only the creator
- * can open), so anyone else, an owner or admin who approves, starts or
- * aborts the plan (planManagerScope) included, and everyone once the plan
- * has ended, sees each text as its size.
+ * can open), so anyone else, and everyone once the plan has ended, sees each
+ * text as its size. An owner or admin who decides on the plan is answered
+ * without it (decisionReply).
  */
 function readsPlanLiterals(plan: { user_id?: string }, viewerId: string): boolean {
   return plan.user_id === viewerId;
@@ -371,7 +373,7 @@ agentPlanRoutes.post('/:id/approve', async (c) => {
     });
     if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
 
-    return c.json(await withDestructiveMarks(updated, user.id));
+    return c.json(await decisionReply(updated, user.id));
   } catch (err) {
     const refusal = planAccessRefusal(err);
     if (refusal) return c.json(refusal.body, refusal.status);
@@ -449,7 +451,7 @@ agentPlanRoutes.post('/:id/pause', async (c) => {
       .where(eq(agentPlans.id, planId))
       .returning();
 
-    return c.json(await stopReply(updated, user.id));
+    return c.json(await decisionReply(updated, user.id));
   } catch (err) {
     console.error('Failed to pause plan:');
     return c.json({ error: 'Failed to pause plan', code: 'INTERNAL_ERROR' }, 500);
@@ -540,7 +542,7 @@ agentPlanRoutes.post('/:id/abort', async (c) => {
     // It ended meanwhile, and keeps what it holds now.
     if (!updated) return alreadyEnded();
 
-    return c.json(await stopReply(updated, user.id));
+    return c.json(await decisionReply(updated, user.id));
   } catch (err) {
     console.error('Failed to abort plan:');
     return c.json({ error: 'Failed to abort plan', code: 'INTERNAL_ERROR' }, 500);

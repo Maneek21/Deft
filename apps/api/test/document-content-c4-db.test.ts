@@ -262,13 +262,10 @@ test('fix round 3: text copied from a private read into a plan\'s literal is sho
     ],
   });
 
-  // An admin approving the plan (planManagerScope) is never shown the text: each literal is its size.
+  // An admin approving the plan (planManagerScope) is answered with its id and status.
   const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`, {});
   assert.equal(approved.status, 200, await approved.clone().text());
-  const approvedBody = await approved.json() as any;
-  for (const leaked of [phrase, token('ctitle')]) assert.ok(!text(approvedBody).includes(leaked), `the admin's approval response shows no ${leaked}`);
-  const copy = approvedBody.steps.find((step: any) => step.id === 'copy');
-  assert.equal(copy.params.markdown.content_omitted, true);
+  assert.deepEqual(await approved.json(), { id: planId, status: 'approved' });
 
   // The plan's creator, who asked for it, still sees it.
   const mine = await fx.request(member, 'GET', `/api/agent-plans/${planId}`);
