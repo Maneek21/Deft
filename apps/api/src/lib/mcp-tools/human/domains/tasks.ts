@@ -8,7 +8,7 @@ import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
-import { taskAliasColumns, toldTaskActivitySql, visibleTaskSql } from '../../../task-visibility.js';
+import { taskAliasColumns, toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskSql } from '../../../task-visibility.js';
 import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
 import { projectAliasColumns, toldProjectDescriptionSql, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
@@ -136,8 +136,12 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     LIMIT 10
   `);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  const activityEntry = { action: sql`a.action`, field: sql`a.field` };
   const activity = await db.execute(sql`
-    SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
+    SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field,
+      ${toldTaskActivityValueSql(sql`a.old_value`, activityEntry, viewer)} AS old_value,
+      ${toldTaskActivityValueSql(sql`a.new_value`, activityEntry, viewer)} AS new_value,
+      a.created_at
     FROM task_activity a
     LEFT JOIN users u ON u.id = a.user_id
     WHERE a.org_id = ${ctx.org_id}
