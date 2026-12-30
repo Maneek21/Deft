@@ -144,13 +144,16 @@ function shortRows(doc: PmNode, visit: (row: PmNode, end: number, count: number,
   });
 }
 
+/** Whether this person changed the document, not somebody else. */
+const hasOwnChange = (transactions: readonly Transaction[]) => transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr));
+
 /**
  * The table library completes a short row on its left at times, so words move to another column. Where it is about to
  * complete a table, rows that were short before the change get their cells at the end first. The rest is left to it.
  */
 function completeShortRows(transactions: readonly Transaction[], before: EditorState, state: EditorState): Transaction | null {
   // A later pass starts after the change, when a row that was full before it can look short.
-  if (transactions[0]?.getMeta('appendedTransaction')) return null;
+  if (transactions[0]?.getMeta('appendedTransaction') || !hasOwnChange(transactions)) return null;
   const library = fixTables(state, before);
   if (!library) return null;
   const mapping = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
@@ -160,8 +163,8 @@ function completeShortRows(transactions: readonly Transaction[], before: EditorS
     // A selection across rows can leave the old end attached to a different first cell.
     const first = mapping.mapResult(end - row.content.size);
     if (!mapped.deletedAcross && !first.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
-    // Deleting a row can move another row by copying its content.
-    if (mapped.deleted) gaps.set(row.content, { row, count });
+    // Deleting a row can move another row by copying its content. All rows without cells have the same content.
+    if (mapped.deleted && row.content.size) gaps.set(row.content, { row, count });
   });
   if (!gaps.size) return null;
   // Filling only some gaps can make the library switch sides on another row.
@@ -170,7 +173,8 @@ function completeShortRows(transactions: readonly Transaction[], before: EditorS
   const prepend = new Set<number>();
   shortRows(state.doc, (row, end, _count, start) => {
     const first = end - row.content.size;
-    if (library.mapping.map(first, -1) === library.mapping.map(first)) return;
+    // A row without cells has no words that could move, and its left end is also its right end.
+    if (!row.content.size || library.mapping.map(first, -1) === library.mapping.map(first)) return;
     // A copied row can have fresh block ids and no corresponding end in the old document.
     if (gaps.has(end) || gaps.has(row.content) || inverse.mapResult(end, -1).deletedAcross) prepend.add(start);
   });
@@ -205,7 +209,7 @@ function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
           ...plugin.spec,
           appendTransaction(transactions, oldState, newState) {
             const added = append.call(this, transactions, oldState, newState);
-            return added?.docChanged && !transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr)) ? null : added;
+            return added?.docChanged && !hasOwnChange(transactions) ? null : added;
           },
         });
       });

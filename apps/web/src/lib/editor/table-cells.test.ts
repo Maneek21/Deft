@@ -156,6 +156,25 @@ test('adding a column keeps short rows under their headings', () => {
   }
 });
 
+test('a row without cells moves no words in the rows above it', () => {
+  for (const [grid, rowGone] of [
+    [[['A', 'B', 'C'], ['D', 'E'], [], ['G', 'H', 'I']], false],
+    [[['A', 'B', 'C'], ['G', 'H', 'I'], ['D', 'E'], [], []], true],
+  ] as const) {
+    const state = stateOf([table(grid.map((cells) => [...cells]))]);
+    const tr = state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'), placeOf(state.doc, 'C') + 1));
+    if (rowGone) {
+      let last = 0;
+      state.doc.descendants((node, at) => { if (node.type.name === 'tableRow') last = at; });
+      tr.delete(last, last + 2);
+    }
+    tr.replaceSelectionWith(state.schema.text('x'), true);
+    const rows = rowsOf(state.apply(tr).doc);
+    assert.deepEqual(rows.filter((cells) => cells[0]), [['A', 'x', ''], ...(rowGone ? [['G', 'H', 'I'], ['D', 'E', '']] : [['D', 'E', ''], ['G', 'H', 'I']])]);
+    assert.equal(rows.length, 4);
+  }
+});
+
 test('deleting a column at the end of a short row keeps the rest of the row in its columns', () => {
   const state = stateOf([table([['A', 'B'], ['C', 'D', 'E']])]);
   const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'))));
