@@ -1489,10 +1489,12 @@ any 171:
 3. Delete the workspace's own templates in **Settings → Task templates**. 171
    has only the built-in ones. Copy what you want to keep first.
 4. From 174 or newer: 171 doesn't know the filter **Next 30 days** and can't
-   show its list of apps with it. Pick another filter in the saved views that
-   use it. Then delete the apps that use it; of the starters these are Client
+   show its list of apps while an app uses it. On 174 or 175, update to 176
+   first. Then delete the apps that use it; of the starters these are Client
    work, Event planner and Vendor tracker. **Bring back** returns them for 30
-   days.
+   days. Ask people to pick another filter in their own saved views that use
+   it. Otherwise they don't see their saved views of that list until you go
+   forward again.
 5. Choose a moment when nobody works, and leave 172 running for a minute. Then
    run this on Deft's database. It must show no rows, or the notices of the
    last messages are lost (the messages themselves are safe):

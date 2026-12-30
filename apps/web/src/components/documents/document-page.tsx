@@ -146,7 +146,7 @@ export function caretColor(userId: string): string {
 /** What the page says about the live connection, if anything. */
 export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean, keepsUnsaved = false): string | null {
   if (keepsUnsaved) {
-    return `${status === 'crowded' ? 'Too many people have this document open' : 'Live editing is full'} right now. Your latest changes are not saved yet: keep this tab open. It tries again every 15 seconds.`;
+    return `${status === 'crowded' ? 'Too many people have this document open' : 'Live editing is full'} right now: keep this tab open until your latest changes are saved.`;
   }
   switch (status) {
     case 'busy': return 'Busy, try again. Live editing is full right now, so this is a read-only copy. It tries again every 15 seconds.';

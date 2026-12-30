@@ -2051,7 +2051,7 @@ for (const [what, kind, keys, code = 4429] of [
       else await text.getByRole('gridcell').first().click();
       for (const key of keys) await (key === 'Enter' ? tab.keyboard.press(key) : tab.keyboard.type(key));
       down = { code, reason: code === 4430 ? 'crowded' : 'busy' };
-      const notice = tab.getByText(`${code === 4430 ? 'Too many people have this document open' : 'Live editing is full'} right now. Your latest changes are not saved yet: keep this tab open. It tries again every 15 seconds.`);
+      const notice = tab.getByText(`${code === 4430 ? 'Too many people have this document open' : 'Live editing is full'} right now: keep this tab open until your latest changes are saved.`, { exact: true });
       const refused = sockets.length;
       await notice.waitFor({ timeout: 40_000 });
       assert.ok(sockets.length <= refused + 1, 'said at the first refusal');
@@ -2065,6 +2065,7 @@ for (const [what, kind, keys, code = 4429] of [
       await notice.waitFor({ state: 'detached', timeout: 40_000 });
       await eventually(() => saved().length === words.length, 'all of it is saved');
       for (const word of words) await text.getByText(word).first().waitFor();
+      assert.equal(await asksBeforeClosing(tab), false, 'nothing waits any more');
       assert.deepEqual(errors, []);
       await tab.close();
     } finally {
@@ -2089,7 +2090,7 @@ test('access that ends while live editing is full ends the page, also with words
     await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
     await tab.keyboard.type('Typed offline');
     down = { code: 4429, reason: 'busy' };
-    await tab.getByText(/Your latest changes are not saved yet/).waitFor({ timeout: 40_000 });
+    await tab.getByText(/keep this tab open until your latest changes are saved/).waitFor({ timeout: 40_000 });
     lost = true;
     await tab.getByText('You don\'t have access to this document').waitFor({ timeout: 20_000 });
     assert.equal(await tab.locator('.ProseMirror').count(), 0, 'no document body');
