@@ -1504,6 +1504,20 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
     await reply(page, 'r2').locator('span.message-content').getByText('@Lee', { exact: true }).waitFor();
     await reply(page, 'r2').locator('span.message-content code').getByText('<@u1|Sam>', { exact: true }).waitFor();
     assert.equal(await reply(page, 'r2').locator('code span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre title="a > </pre>">&lt;@u1|Quoted&gt;</pre>',
+      edited_at: '2026-10-22T10:10:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre').getByText('<@u1|Quoted>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('pre span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<pre title=docs/>&lt;@u1|Slash&gt;</pre>',
+      edited_at: '2026-10-22T10:11:00.000Z',
+    });
+    await reply(page, 'r2').locator('span.message-content pre').getByText('<@u1|Slash>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('pre span').count(), 0);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

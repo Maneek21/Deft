@@ -28,25 +28,45 @@ export function linkifyChatTaskReferences(html: string): string {
     .map((part) => part.startsWith('<') ? part : part.replace(/\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g, '<a href="/tasks?task=$1" style="color:var(--primary);font-family:var(--font-mono)">$1</a>')).join('');
 }
 
-const HTML_OR_CODE_TAG = /<(\/?)(pre|code)(?=[\s>/])[^>]*>|<\/?[a-z][^>]*>/gi;
+const TAG_OPEN = /<(\/?)([a-z][a-z0-9-]*)(?=[\s>/]|$)/iy;
+
+/** Find the closing `>` of an HTML tag after its name, respecting quotes only after `=`. */
+function findTagEnd(html: string, from: number): number {
+  let quote = '', expectVal = false;
+  for (let i = from; i < html.length; i += 1) {
+    const ch = html[i]!;
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '>') return i;
+    if (expectVal) {
+      if (ch === '"' || ch === "'") { quote = ch; expectVal = false; }
+      else if (!/\s/.test(ch)) expectVal = false;
+    } else if (ch === '=') expectVal = true;
+  }
+  return -1;
+}
 
 /** Rewrite text segments outside `<pre>`/`<code>` blocks and HTML tags without decoding entities first. */
 function replaceOutsideCode(html: string, replace: (segment: string) => string): string {
-  let out = '';
-  let last = 0;
-  let depth = 0;
-  for (const match of html.matchAll(HTML_OR_CODE_TAG)) {
-    const start = match.index!;
-    if (start > last) {
-      const chunk = html.slice(last, start);
-      out += depth === 0 ? replace(chunk) : chunk;
-    }
-    out += match[0];
-    if (match[2]) depth = match[1] ? Math.max(0, depth - 1) : match[0].endsWith('/>') ? depth : depth + 1;
-    last = start + match[0].length;
+  let out = '', last = 0, pos = 0, depth = 0;
+  const emit = (end: number) => {
+    if (end > last) out += depth === 0 ? replace(html.slice(last, end)) : html.slice(last, end);
+  };
+  while (pos < html.length) {
+    const idx = html.indexOf('<', pos);
+    if (idx === -1) break;
+    TAG_OPEN.lastIndex = idx;
+    const tag = TAG_OPEN.exec(html);
+    if (!tag) { pos = idx + 1; continue; }
+    const end = findTagEnd(html, idx + tag[0].length);
+    if (end === -1) { emit(idx); return out + html.slice(idx); }
+    emit(idx);
+    out += html.slice(idx, end + 1);
+    const name = tag[2]!.toLowerCase();
+    if (name === 'pre' || name === 'code') depth = tag[1] ? Math.max(0, depth - 1) : depth + 1;
+    last = pos = end + 1;
   }
-  const tail = html.slice(last);
-  return tail ? out + (depth === 0 ? replace(tail) : tail) : out;
+  emit(html.length);
+  return out;
 }
 
 export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typeof document === 'undefined' ? undefined : document): string {
