@@ -88,6 +88,16 @@ async function open({ phone = false, thread = true, theme = 'light' as 'light' |
   return { page, errors, close: () => context.close() };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms: ${label}`)), ms);
+    Promise.resolve(promise).then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 const reply = (page: any, id: string) => page.locator(`[data-thread-reply="${id}"]`);
 const menuOf = (page: any) => page.getByRole('menu', { name: 'More message actions' });
 const openMenu = async (page: any, id: string) => {
@@ -1382,7 +1392,11 @@ test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
     });
-    await page.waitForTimeout(80);
+    await withTimeout(
+      page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))),
+      5_000,
+      'composition settle',
+    );
     assert.equal(await box.count(), 1, 'edit box stays open on composition Enter/Escape');
     assert.equal(await reply(page, 'r2').count(), 1, 'thread stays open on keyCode 229 Escape');
     assert.deepEqual(await calls(page, 'PATCH'), []);
@@ -1523,12 +1537,12 @@ test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+
   } finally { await close(); }
 });
 
-test('forwarded code-only answer renders sanitized pre/code without stripping', async () => {
+test('forwarded code-only answer renders sanitized pre/code without stripping', { timeout: 30_000 }, async () => {
   const forwardedCode = '<blockquote><pre><code>const ship = 42;</code></pre></blockquote><p><em>Forwarded from #ops</em></p>';
   assert.equal(forwardedMarkdown(forwardedCode), null);
-  const { page, errors, close } = await open();
+  const { page, errors, close } = await withTimeout(open(), 15_000, 'open thread page');
   try {
-    await deliver(page, 'message:new', {
+    await withTimeout(deliver(page, 'message:new', {
       id: 'r3',
       space_id: 's1',
       parent_id: 'm1',
@@ -1543,12 +1557,22 @@ test('forwarded code-only answer renders sanitized pre/code without stripping', 
       created_at: '2026-10-22T10:12:00.000Z',
       reactions: [],
       file_ids: [],
-    });
-    await reply(page, 'r3').locator('span.message-content blockquote pre code').getByText('const ship = 42;', { exact: true }).waitFor();
-    await reply(page, 'r3').locator('span.message-content').getByText('Forwarded from #ops', { exact: true }).waitFor();
-    assert.equal(await reply(page, 'r3').locator('div.message-content').count(), 0);
-    const rendered = await reply(page, 'r3').locator('span.message-content').innerText();
+    }), 10_000, 'deliver forwarded code reply');
+    await withTimeout(
+      reply(page, 'r3').locator('span.message-content blockquote pre code').getByText('const ship = 42;', { exact: true }).waitFor(),
+      10_000,
+      'wait for forwarded code block',
+    );
+    await withTimeout(
+      reply(page, 'r3').locator('span.message-content').getByText('Forwarded from #ops', { exact: true }).waitFor(),
+      10_000,
+      'wait for forwarded label',
+    );
+    assert.equal(await withTimeout(reply(page, 'r3').locator('div.message-content').count(), 5_000, 'count markdown wrappers'), 0);
+    const rendered: string = await withTimeout(reply(page, 'r3').locator('span.message-content').innerText(), 5_000, 'read forwarded reply text');
     assert.doesNotMatch(rendered, /<\/?(?:blockquote|pre|code|p|em)\b/i);
     assert.deepEqual(errors, []);
-  } finally { await close(); }
+  } finally {
+    await withTimeout(close(), 5_000, 'close thread context');
+  }
 });

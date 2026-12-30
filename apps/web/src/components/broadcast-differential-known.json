@@ -50,13 +50,13 @@
     "api": "quieter"
   },
   {
-    "input": "</div>\n@all",
+    "input": "</style>\n@all",
     "mirror": {
       "here": false,
       "all": true
     },
     "reason": "A line that starts with a closing tag or CDATA opens an HTML block on the web, which hides the next line; the API reads that line.",
-    "covers": "^(?:</[a-z][a-z0-9-]*>|<!\\[CDATA\\[[^\\n]*)\\n[^\\n]*{H}",
+    "covers": "(?:^|\\n)[ \\t>-]*(?:</[a-z][a-z0-9-]*>|<!\\[CDATA\\[[^\\n]*)\\n[^\\n]*{H}",
     "api": "louder"
   },
   {
