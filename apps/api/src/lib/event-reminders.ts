@@ -17,7 +17,7 @@ import { eventReminders, type EventReminderRow } from '@deft/db/event-reminders'
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { liveHumanCalendarEventCondition } from './calendar-event-visibility.js';
-import { eventRepeat, isDateOnly, LATEST, seriesDates, type EventRow } from './event-repeat.js';
+import { eventRepeat, isDateOnly, LATEST, lengthOf, seriesDates, type EventRow } from './event-repeat.js';
 import { instantOf } from './ics-series.js';
 import { enqueue, enqueueOrRearmFailed, QUEUE_NAMES } from './queues.js';
 import { isValidTimezone, resolveViewerTimezone } from './task-dates.js';
@@ -100,6 +100,15 @@ async function nextDate(tx: Tx, reminder: EventReminderRow, after: Date, since =
   if (!event || !canRemind(event)) return 'gone';
   if (eventRepeat(event.metadata)) return first(seriesDates(event, from, LATEST, 5 + Math.ceil(ZONE_ROOM / DAY)).map((day) => found(event, day.start)));
   return first([found(event)]);
+}
+
+/** The end belongs to this occurrence. For an all-day event the next midnight can be 23 or 25 hours away.
+ * An event without an end counts as an hour, or a reminder for the moment it starts would never come. */
+function reminderEnd(date: ReminderDate): number {
+  const length = lengthOf(date.event) ?? 0;
+  return date.allDay
+    ? instantOf(date.stored.getTime() + Math.max(DAY, length), date.timezone)
+    : date.start.getTime() + (length > 0 ? length : 60 * MINUTE);
 }
 
 /** The date a reminder waits for, or null when the event no longer has it. */
@@ -305,7 +314,7 @@ export async function takeDueReminder<T>(
       await plan(tx, reminder, date);
       return null;
     }
-    const sent = await send(tx, reminder, date);
+    const sent = Date.now() < reminderEnd(date) ? await send(tx, reminder, date) : null;
     await planNext(tx, reminder, date.stored);
     return sent;
   });
