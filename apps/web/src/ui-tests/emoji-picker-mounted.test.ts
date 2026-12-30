@@ -135,8 +135,12 @@ test('Q07: searching rocket lists one rocket, and picking it works', async (t) =
 });
 
 async function waitForFrames(page: any): Promise<void> {
-  await page.evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  await withTimeout(
+    page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    ),
+    'animation frames',
+    5_000,
   );
 }
 
