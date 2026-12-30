@@ -886,7 +886,8 @@ work. The setting is read once, when the API process starts. While paused:
   re-queues is skipped;
 - every request other than `GET`, `HEAD` and `OPTIONS` is refused with 503 and
   `code: "PAUSED"`, except sign-in (including two-step verification and, where it is
-  required, enrolment), token refresh and logout;
+  required, enrolment), token refresh, logout, and the two requests that read an app's
+  list and its totals;
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
@@ -1492,15 +1493,16 @@ Then recreate the app with the Compose files you started it with, for example
 A plain `docker compose restart` does not read `.env` again. Check that `/health`
 shows `"paused": true`.
 
-People can then sign in, read chats, tasks, documents, sheets and Knowledge, and
-open and download files. Until you start normally again, these don't work:
-Notifications, the lists in apps (they look empty, but nothing is lost), the
-list of people (direct chats show "Unknown"), links for people without an
-account, calendar feeds, live updates, and everything agents and Defty do.
+People can then sign in, read chats, tasks, documents, sheets, Knowledge and the
+lists in apps, and open and download files. Until you start normally again,
+these don't work: Notifications, the list of people (direct chats show
+"Unknown"), links for people without an account, calendar feeds, live updates,
+and everything agents and Defty do.
 
 To start normally again, take the two lines out and recreate the app the same
-way. Check that `/health` shows `"paused": false`, then ask everybody to reload
-the page.
+way. Check that `/health` shows `"paused": false`. Pages that are still open say
+so within a minute or two and offer **Reload**. Until they are reloaded they get
+no new messages and documents can't be edited in them.
 
 The steps below are for workspaces without guests.
 

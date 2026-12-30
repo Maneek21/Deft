@@ -28,7 +28,8 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
  * line: with Defty, or with the agent that proposed all of `actions`, and that
  * person asked for all of them (agent-action-requester.ts).
  */
-export async function isOwnChat(tx: Pick<typeof db, 'select' | 'execute'>, orgId: string, spaceId: string, actions: readonly RequesterActionRow[]): Promise<boolean> {
+export async function isOwnChat(tx: Pick<typeof db, 'select' | 'execute'>, orgId: string, spaceId: string,
+  actions: readonly RequesterActionRow[], requesters?: ReadonlyMap<string, string>): Promise<boolean> {
   const members = await tx.select({
     id: users.id,
     person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
@@ -39,7 +40,7 @@ export async function isOwnChat(tx: Pick<typeof db, 'select' | 'execute'>, orgId
   }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, spaceId));
   const people = members.filter((member) => member.person);
   if (people.length !== 1) return false;
-  const requesterOf = await loadActionRequesterIds(actions, tx);
+  const requesterOf = requesters ?? await loadActionRequesterIds(actions, tx);
   return actions.every((row) => requesterOf.get(row.id) === people[0]!.id)
     && members.every((member) => member.person || member.defty || member.employees.every((id) => actions.every((row) => row.agent_employee_id === id)));
 }

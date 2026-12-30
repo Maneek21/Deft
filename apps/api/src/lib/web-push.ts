@@ -37,6 +37,8 @@ import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 export const PUSH_MAX_ATTEMPTS = 4;
+// Give a queued alert the same hour from its due time as an ordinary push gets at the service.
+const PUSH_TTL_SECONDS = 3600;
 
 export function webPushConfigured() {
   return Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.VAPID_SUBJECT);
@@ -631,6 +633,11 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     await db.update(attentionDeliveries).set({ status: 'superseded', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'superseded' };
   }
+  const due = row.delivery.next_attempt_at ?? row.delivery.created_at;
+  if (Date.now() - due.getTime() > PUSH_TTL_SECONDS * 1000) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'too_old' };
+  }
   const { attentionItemStillVisible, filterVisibleAttentionItems } = await import('./attention.js');
   // Whether the person may still see it: for a room's message, the entry as it is now and the message itself.
   const stillVisible = async () => roomMessage
@@ -726,7 +733,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const payload = await attentionPushPayload(row.item);
       if (await shownInApp(row.item)) { suppressedReason = 'shown_in_app'; break; }
       if (!(await stillSubscribed(subscription))) { ended = true; continue; }
-      await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : 3600, agent);
+      await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : PUSH_TTL_SECONDS, agent);
       sent += 1;
       await db.update(webPushSubscriptions).set({ failure_count: 0, last_used_at: new Date(), updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
     } catch (error) {
