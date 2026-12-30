@@ -19,7 +19,7 @@ This is a core release with no Hermes compatibility claim.
 ### Before you upgrade
 
 - **From 175 there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
-- **To go back to 175,** start it again with the same database. A deleted app stays hidden there and is not erased, and installing the same app again fails. Its 30 days go on counting. If they are over when you start 176 again, bring the app back within the first hour.
+- **To go back to 175,** start it again with the same database. A deleted app stays hidden there and is not erased, and installing the same app again fails. Its 30 days go on counting. If they are over when you start 176 again, bring the app back within the first hour. A document that opens only since 176 doesn't open on 175, and opens again once you run 176.
 - **Reload open pages** after the update.
 
 ### Added
@@ -27,7 +27,7 @@ This is a core release with no Hermes compatibility claim.
 - **Delete an app.** In **Settings → Apps** an owner or admin chooses **Delete app** and types the app's name. The question before it says what goes with the app (its records, links, reminders and waiting requests) and what stays. The app is gone at once from the menu, the search, tasks, the Inbox and what agents can use. A link to it in another app says "Not available".
 - **Recently deleted** in **Settings → Apps** brings an app back for 30 days, with its records, views, reminders and the links that nobody removed meanwhile. An app that was off comes back off. Defty and agent employees have no access to it until an owner or admin gives it again.
 - **Waiting requests to change the app's records, reminders or links are closed and stay closed.** A request for a new task that names a record of the app can still be approved. While the app is gone, the task is made without the link.
-- **After 30 days the app is erased.** Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. What people or agents quoted in messages, documents, notes or the title and description of a plan stays, and so do the title of a record in a task's history and the history of who did what. The clean-up never erases an app in the first hour after a start of the server.
+- **After 30 days the app is erased.** Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. What people or agents quoted in messages, documents, notes or the title, description and error text of a plan stays, and so do the title of a record in a task's history and the history of who did what. The clean-up never erases an app in the first hour after a start of the server.
 - An app can't be deleted if it belongs to an App package, or if it has a public form or answers from one. The page says why.
 - **Want a copy of the records?** Export each list before you delete the app. Archived records are not in that file, so bring back the ones you want to keep first. See [Delete an app](docs/modules-and-apps.md#delete-an-app).
 
