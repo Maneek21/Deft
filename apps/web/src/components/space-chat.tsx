@@ -65,6 +65,8 @@ import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
+import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/hooks/use-custom-emoji';
+import { CustomEmojiReaction } from './custom-emoji';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
@@ -566,6 +568,8 @@ export function SpaceChat({
   const quotedMessage = outbox.read().quotes[0] ?? null;
   const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
   const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
+  const hasCustomReaction = useMemo(() => drawnMessages.some((m) => m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null)), [drawnMessages]);
+  const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
   // A saved message goes on in the row it was sent in: the id it was sent under, by the saved message's.
   const rowKeys = useRef(new Map<string, string>());
   const shownRowIds = useRef<ReadonlySet<string>>(new Set());
@@ -2022,7 +2026,9 @@ export function SpaceChat({
                 prompts={postingPrompts[msg.id]}
                 placed={placedActions.get(msg.id)}
                 orgMembers={orgMembers.length > 0 ? orgMembers : NO_MEMBERS}
+                customEmojiById={customEmojiById}
                 userId={user?.id}
+                userRole={user?.role}
                 sessionScope={sessionCacheScope}
                 spaceId={spaceId}
                 spaceName={spaceName}
@@ -2515,7 +2521,9 @@ type MessageRowProps = {
   prompts: string[] | undefined;
   placed: ReadonlyArray<{ sourceId: string; action: RowAction }> | undefined;
   orgMembers: RowMembers;
+  customEmojiById: ReadonlyMap<string, CustomEmojiItem>;
   userId: string | undefined;
+  userRole: string | undefined;
   sessionScope: string | null;
   spaceId: string;
   spaceName: string;
@@ -2545,7 +2553,7 @@ const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
-  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
+  orgMembers, customEmojiById, userId, userRole, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2665,7 +2673,7 @@ const MessageRow = memo(function MessageRow({
                 <Smile size={16} strokeWidth={1.5} />
               </button>
               {pickerOpen && (
-                <EmojiPicker
+                <EmojiPicker enableCustomEmoji
                   onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
                   onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                 />
@@ -2940,6 +2948,9 @@ const MessageRow = memo(function MessageRow({
                   <MessageReactions
                     reactions={msg.reactions}
                     userId={userId}
+                    userRole={userRole}
+                    sessionScope={sessionScope}
+                    customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
                     onAdd={(emoji) => handleReaction(msg.id, emoji)}
                     emojiPickerOpen={reactionPickerOpen}
@@ -3113,6 +3124,9 @@ const MessageRow = memo(function MessageRow({
                   <MessageReactions
                     reactions={msg.reactions}
                     userId={userId}
+                    userRole={userRole}
+                    sessionScope={sessionScope}
+                    customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
                     onAdd={(emoji) => handleReaction(msg.id, emoji)}
                     emojiPickerOpen={reactionPickerOpen}
@@ -3142,6 +3156,9 @@ const MessageRow = memo(function MessageRow({
 function MessageReactions({
   reactions,
   userId,
+  userRole,
+  sessionScope,
+  customEmojiById,
   onToggle,
   onAdd,
   emojiPickerOpen,
@@ -3151,6 +3168,9 @@ function MessageReactions({
 }: {
   reactions?: Reaction[];
   userId?: string;
+  userRole?: string;
+  sessionScope?: string | null;
+  customEmojiById?: ReadonlyMap<string, CustomEmojiItem>;
   onToggle: (emoji: string) => void;
   onAdd: (emoji: string) => void;
   emojiPickerOpen: boolean;
@@ -3180,7 +3200,9 @@ function MessageReactions({
             aria-pressed={userReacted}
             className="deft-chip justify-center"
           >
-            <span>{displayEmoji(reaction.emoji)}</span>
+            {parseCustomEmojiToken(reaction.emoji)
+              ? <CustomEmojiReaction token={reaction.emoji} customById={customEmojiById} size={18} sessionScope={sessionScope ?? null} role={userRole} />
+              : <span>{displayEmoji(reaction.emoji)}</span>}
             <span className="deft-num">{reaction.count}</span>
           </button>
         );
@@ -3196,7 +3218,7 @@ function MessageReactions({
           <Smile size={14} strokeWidth={1.7} aria-hidden />
         </button>
         {emojiPickerOpen && (
-          <EmojiPicker
+          <EmojiPicker enableCustomEmoji
             onSelect={onAdd}
             onClose={onCloseEmojiPicker}
           />

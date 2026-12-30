@@ -37,21 +37,32 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     reserveStorage: async (root: string) => { reserved.push(root); if (storageFull) throw new WorkspaceLimitError(); return () => {}; },
     storageFullError: () => new Error(), storageLimitApplies: () => false,
   } });
+  const rolesByUser: Record<string, string> = {
+    member: 'member',
+    creator: 'member',
+    'other-member': 'member',
+    admin: 'admin',
+    owner: 'owner',
+  };
   mock.module(new URL('../src/lib/org-membership.js', import.meta.url).href, { namedExports: {
-    getActiveOrgMembership: async () => ({ id: 'membership-1', role: 'member' }),
+    getActiveOrgMembership: async (_orgId: string, userId: string) => {
+      const role = rolesByUser[userId];
+      return role ? { id: `membership-${userId}`, role } : null;
+    },
   } });
   const { emojiRoutes, emojiFileRoutes } = await import('../src/routes/emoji.js');
   const app = new Hono();
   app.use('*', async (c, next) => {
     const org = c.req.header('test-org');
     if (!org) return c.json({ code: 'NO_TOKEN' }, 401);
-    c.set('user', { id: 'member', org_id: org, email: 'test@example.test', sid: 'session' });
+    const userId = c.req.header('test-user') ?? 'member';
+    c.set('user', { id: userId, org_id: org, email: 'test@example.test', sid: 'session' });
     await next();
   });
   app.route('/api/emoji', emojiRoutes); app.route('/api/files/emoji', emojiFileRoutes);
-  const upload = (bytes: Buffer, name: string, filename = 'lie.html') => {
+  const upload = (bytes: Buffer, name: string, filename = 'lie.html', user = 'member') => {
     const body = new FormData(); body.set('name', name); body.set('file', new Blob([new Uint8Array(bytes)], { type: 'text/html' }), filename);
-    return app.request('/api/emoji', { method: 'POST', body, headers: { 'test-org': 'one' } });
+    return app.request('/api/emoji', { method: 'POST', body, headers: { 'test-org': 'one', 'test-user': user } });
   };
   for (const [type, hex] of [['png', '89504e470d0a1a0a'], ['jpeg', 'ffd8ffe0'], ['gif', '474946383961'], ['webp', '524946460c0000005745425056503820']]) {
     const bytes = Buffer.from(hex!, 'hex');
@@ -111,4 +122,61 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   assert.equal((await app.request(rows[0].image_url, { headers: { 'test-org': 'one' } })).headers.get('content-type'), 'image/gif');
   rows.push({ id: randomUUID(), org_id: 'one', image_url: '/api/files/emoji/..%2Foutside.png' });
   assert.equal((await app.request(rows[1].image_url, { headers: { 'test-org': 'one' } })).status, 404);
+  rows.length = 0;
+
+  // Duplicate org+name returns 409 NAME_TAKEN without writing a second file.
+  const pngHeader = Buffer.from('89504e470d0a1a0a', 'hex');
+  const firstDup = await upload(pngHeader, 'dup_fox', 'fox.png', 'creator');
+  assert.equal(firstDup.status, 201);
+  const dupRow = await firstDup.json() as any;
+  ownedFiles.add(dupRow.image_url.split('/').at(-1));
+  const filesBeforeDup = await readdir(dir);
+  const secondDup = await upload(pngHeader, 'dup_fox', 'fox.png', 'creator');
+  assert.equal(secondDup.status, 409);
+  assert.equal(((await secondDup.json()) as any).code, 'NAME_TAKEN');
+  assert.deepEqual(await readdir(dir), filesBeforeDup);
+
+  // Non-creator member DELETE returns 403 while creator, admin, and owner succeed; deleted file returns 404 with private, no-store.
+  const forbiddenDel = await app.request(`/api/emoji/${dupRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'other-member' } });
+  assert.equal(forbiddenDel.status, 403);
+  assert.equal(((await forbiddenDel.json()) as any).code, 'FORBIDDEN');
+  assert.equal((await app.request(dupRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
+
+  const creatorDel = await app.request(`/api/emoji/${dupRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } });
+  assert.equal(creatorDel.status, 200);
+  const deletedFileRes = await app.request(dupRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'creator' } });
+  assert.equal(deletedFileRes.status, 404);
+  assert.equal(deletedFileRes.headers.get('cache-control'), 'private, no-store');
+
+  for (const moderator of ['admin', 'owner'] as const) {
+    const uploaded = await upload(pngHeader, `mod_${moderator}`, 'fox.png', 'creator');
+    assert.equal(uploaded.status, 201);
+    const modRow = await uploaded.json() as any;
+    ownedFiles.add(modRow.image_url.split('/').at(-1));
+    const modDel = await app.request(`/api/emoji/${modRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': moderator } });
+    assert.equal(modDel.status, 200);
+    const afterModDel = await app.request(modRow.image_url, { headers: { 'test-org': 'one', 'test-user': moderator } });
+    assert.equal(afterModDel.status, 404);
+    assert.equal(afterModDel.headers.get('cache-control'), 'private, no-store');
+  }
+
+  // Exact 256 KiB boundary: 262,144 bytes passes; 262,145 bytes returns 400 FILE_TOO_LARGE.
+  const exactMax = Buffer.alloc(262_144);
+  pngHeader.copy(exactMax, 0);
+  const maxOkRes = await upload(exactMax, 'exact_256k', 'max.png', 'creator');
+  assert.equal(maxOkRes.status, 201);
+  const maxRow = await maxOkRes.json() as any;
+  ownedFiles.add(maxRow.image_url.split('/').at(-1));
+  const maxRead = await app.request(maxRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'creator' } });
+  assert.equal(maxRead.status, 200);
+  assert.equal(maxRead.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await app.request(`/api/emoji/${maxRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
+
+  const overMax = Buffer.alloc(262_145);
+  pngHeader.copy(overMax, 0);
+  const filesBeforeOver = await readdir(dir);
+  const overRes = await upload(overMax, 'over_256k', 'over.png', 'creator');
+  assert.equal(overRes.status, 400);
+  assert.equal(((await overRes.json()) as any).code, 'FILE_TOO_LARGE');
+  assert.deepEqual(await readdir(dir), filesBeforeOver);
 });
