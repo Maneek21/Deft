@@ -1,6 +1,6 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.177`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.176 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
+This page covers `v0.3.0-preview.177`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.177 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
@@ -53,7 +53,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Self-hosted storage does not imply local AI processing: configured providers and permitted external clients can receive workspace content. See [AI data flow](self-hosting.md#ai-data-flow).
 - Model output is probabilistic. Deft validates structured drafts and applies permission and approval rules, but cannot guarantee perfect interpretation.
 - Agent employees require a separately operated compatible runtime. Deft does not host every external runtime or tool.
-- A seeded demo identity is not proof of a live Hermes integration. Preview.176 is a core release and makes no Hermes compatibility claim.
+- A seeded demo identity is not proof of a live Hermes integration. Preview.177 is a core release and makes no Hermes compatibility claim.
 - A healthy token or connection does not guarantee that an external runtime is online, subscribed, or able to finish assigned work.
 - Autonomous behavior remains bounded by scopes, trust, approvals, action caps, provider availability, and customer configuration.
 - Defty asks before creating tasks or posting messages when you ask it in chat. It changes an existing document only for someone who can edit it. At Standard or Autonomous trust the edit can go straight in, which includes replacing or deleting text, when the request or that person's setting allows it and the drive accepts direct edits. You can undo the edit. Otherwise, and always in a document that guests can open, it is a suggestion for that person to review.
@@ -109,7 +109,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 [Modules and Apps](modules-and-apps.md) use different packaging and installation paths. Standalone Modules do not require the experimental Apps flags. Module v1 records are organization-wide for owners, admins, and members; guests are denied, and private rows, collections, and fields are not supported.
 
 - App packages are disabled by default. The API requires `DEFT_APPS_ENABLED=true`, and the web build requires `NEXT_PUBLIC_FEATURE_APPS=true`.
-- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.176.
+- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.177.
 - Internal Apps provide declarative records and native views. The Apps developer preview adds bounded trusted UI, external Runtime and governed source-sync contracts that need reviewed setup. Arbitrary custom UI, public portals and self-granted execution are not provided.
 - A package's requested permissions are review input. The host owns installation, grants, connector binding, activation, and execution authority.
 
