@@ -440,24 +440,22 @@ messageRoutes.post('/:spaceId', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    // Phase 7 invariant — verify membership BEFORE insert. Without this, any
-    // authenticated user could POST a message into any space (including
-    // cross-org spaces) by passing the foreign space_id in the URL.
-    const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
-    if (!isMember) {
-      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
-    }
-    // An archived space is read-only, as for Defty and MCP posts. A room sealed
-    // for private context takes no ordinary message; asked before the insert
-    // only: the database seals no room that holds a message, and refuses an
-    // ordinary message in a sealed one (app_private_defty_seal_guard).
+    // Phase 7 invariant — verify membership AND space state in one query BEFORE insert.
     const [targetSpace] = await db.select({
       is_archived: spaces.is_archived,
       // Names its columns itself: a select's columns are written without their table.
       is_private_defty: privateDeftySpaceSql(sql.raw('spaces.org_id'), sql.raw('spaces.id')),
-    }).from(spaces)
-      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id))).limit(1);
-    if (!targetSpace || targetSpace.is_archived) return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }).from(spaceMembers)
+      .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+      .where(and(
+        eq(spaceMembers.space_id, spaceId),
+        eq(spaceMembers.user_id, user.id),
+        eq(spaces.org_id, user.org_id),
+      )).limit(1);
+    if (!targetSpace) {
+      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    }
+    if (targetSpace.is_archived) return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
     if (targetSpace.is_private_defty) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
     let reply: ReturnType<typeof directReply> = null;
@@ -916,6 +914,9 @@ messageRoutes.get('/:id/thread', async (c) => {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const rawLimit = Number.parseInt(c.req.query('limit') ?? '200', 10);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 200;
+
     const replies = await db.select({
       id: messages.id,
       content: messages.content,
@@ -941,7 +942,8 @@ messageRoutes.get('/:id/thread', async (c) => {
           eq(messages.space_id, parentMsg.space_id),
         )
       )
-      .orderBy(messages.created_at, messages.id);
+      .orderBy(messages.created_at, messages.id)
+      .limit(limit);
 
     // Fetch reactions for parent + replies so deep-linked thread drawers can
     // hydrate from this endpoint without needing the parent message list first.

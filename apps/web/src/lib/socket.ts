@@ -110,9 +110,36 @@ export function getSocket(token: string): Socket {
     if (socket !== createdSocket) return;
     noteRoomApprovalEventsDown();
     notifyConnectionChange(false);
-    if (reason === 'io server disconnect') {
-      // Server forced disconnect — likely auth failure, don't auto-reconnect
-      createdSocket.connect();
+    if (reason === 'io server disconnect' && !refusedWhilePaused) {
+      // Server forced disconnect (commonly 15m JWT expiry): refresh first with
+      // jitter so 60 tabs do not stampede with expired tokens simultaneously.
+      const delay = 150 + Math.floor(Math.random() * 850);
+      if (authRetry) clearTimeout(authRetry);
+      authRetry = setTimeout(async () => {
+        authRetry = null;
+        if (socket !== createdSocket || refusedWhilePaused || createdSocket.active) return;
+        try {
+          const fresh = await refreshAccessToken();
+          if (socket !== createdSocket || refusedWhilePaused) return;
+          if (isSameWebSession(token, fresh)) {
+            createdSocket.auth = { token: fresh };
+            createdSocket.connect();
+            return;
+          }
+          if (!fresh && !hasStoredSessionChanged(token)) {
+            void endBrowserPush(readStoredRefreshToken(), { next: token });
+          }
+        } catch (error) {
+          if (socket !== createdSocket || refusedWhilePaused) return;
+          if (error instanceof SessionRefreshUnavailableError && !authRetry) {
+            const retryMs = error instanceof SessionRefreshRateLimitedError ? Math.max(5000, error.retryAfterMs) : 5000;
+            authRetry = setTimeout(() => {
+              authRetry = null;
+              if (socket === createdSocket && !refusedWhilePaused && !createdSocket.active) createdSocket.connect();
+            }, retryMs);
+          }
+        }
+      }, delay);
     }
   });
 

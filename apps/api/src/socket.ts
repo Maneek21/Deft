@@ -97,9 +97,58 @@ export async function getAuthorizedHuddleRecipientIds(
   return recipients.map((recipient) => recipient.user_id);
 }
 
+const LAST_SEEN_THROTTLE_MS = 60_000;
+const LAST_SEEN_MAX_ENTRIES = 10_000;
+const lastSeenSentAt = new Map<string, number>();
+
 function updateLastSeen(userId: string) {
-  db.update(users).set({ last_seen_at: new Date() }).where(eq(users.id, userId)).catch(() => {});
+  const now = Date.now();
+  const prev = lastSeenSentAt.get(userId);
+  if (prev !== undefined && now - prev < LAST_SEEN_THROTTLE_MS) return;
+  if (lastSeenSentAt.size >= LAST_SEEN_MAX_ENTRIES) {
+    for (const [id, at] of lastSeenSentAt) {
+      if (now - at >= LAST_SEEN_THROTTLE_MS) lastSeenSentAt.delete(id);
+    }
+    if (lastSeenSentAt.size >= LAST_SEEN_MAX_ENTRIES) lastSeenSentAt.clear();
+  }
+  lastSeenSentAt.set(userId, now);
+  db.update(users).set({ last_seen_at: new Date(now) }).where(eq(users.id, userId)).catch(() => {});
 }
+
+const PACKET_AUTH_CACHE_TTL_MS = 10_000;
+const PACKET_AUTH_CACHE_MAX_ENTRIES = 4_096;
+type VerifiedWebAccess = Awaited<ReturnType<typeof verifyWebAccess>>;
+const packetAccessCache = new Map<string, { value: VerifiedWebAccess; cachedAt: number }>();
+
+function clearPacketAccessForSession(sid: string): void {
+  for (const [token, entry] of packetAccessCache) {
+    if (entry.value.sid === sid) packetAccessCache.delete(token);
+  }
+}
+
+function clearPacketAccessForOrg(orgId: string): void {
+  for (const [token, entry] of packetAccessCache) {
+    if (entry.value.org_id === orgId) packetAccessCache.delete(token);
+  }
+}
+
+async function verifyPacketAccessDefault(token: string): Promise<VerifiedWebAccess> {
+  const now = Date.now();
+  const hit = packetAccessCache.get(token);
+  if (hit && now - hit.cachedAt < PACKET_AUTH_CACHE_TTL_MS && (hit.value.exp ?? 0) * 1000 > now) {
+    return hit.value;
+  }
+  if (hit) packetAccessCache.delete(token);
+  const verified = await verifyWebAccess(token);
+  if (packetAccessCache.size >= PACKET_AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = packetAccessCache.keys().next().value;
+    if (oldestKey !== undefined) packetAccessCache.delete(oldestKey);
+  }
+  packetAccessCache.set(token, { value: verified, cachedAt: now });
+  return verified;
+}
+
+webSessionEvents.on('revoked', clearPacketAccessForSession);
 
 let io: SocketIOServer | null = null;
 let realtimeAccessGeneration = 0;
@@ -118,6 +167,7 @@ export function isRealtimeAccessGenerationCurrent(generation: number): boolean {
 
 export function bumpRealtimeAccessGeneration(scope: HuddleEvictionScope): number {
   realtimeAccessGeneration += 1;
+  clearPacketAccessForOrg(scope.orgId);
   // Until presence registration, initialization checks the global generation.
   if (onlineUsers.has(scope.orgId)) lastPacketInvalidation.set(scope.orgId, realtimeAccessGeneration);
   return realtimeAccessGeneration;
@@ -939,7 +989,9 @@ type SocketSetupDependencies = {
 
 export function setupSocket(server: HTTPServer, dependencies: SocketSetupDependencies = {}) {
   const verifyAccess = dependencies.verifyAccess ?? verifyWebAccess;
+  const verifyPacketAccess = dependencies.verifyAccess ?? verifyPacketAccessDefault;
   const requireMembership = dependencies.requireMembership ?? requireActiveOrgMembership;
+  const customMembershipCheck = dependencies.requireMembership !== undefined;
   const getSpaceAccess = dependencies.getSpaceAccess ?? getHuddleSpaceAccess;
   const recordLastSeen = dependencies.recordLastSeen ?? updateLastSeen;
   io = new SocketIOServer(server, {
@@ -949,8 +1001,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       credentials: true,
     },
     allowRequest: (request, callback) => callback(null, socketOriginAllowed(request.headers.origin)),
-    pingInterval: 10000,
-    pingTimeout: 5000,
+    pingInterval: 25000,
+    pingTimeout: 20000,
     // Upgrades on other paths belong to live editing (/api/collab and /collab, collab/server.ts),
     // whose listener also ends every unknown path. engine.io would otherwise end
     // them itself after a second.
@@ -976,11 +1028,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
     try {
       const payload = await verifyAccess(token);
       const authorizationGeneration = captureRealtimeAccessGeneration();
-      const membership = await requireMembership(payload.org_id, payload.id);
+      // Default verifyWebAccess already joined active org_members and returned role.
+      const role = !customMembershipCheck && payload.role
+        ? payload.role
+        : (await requireMembership(payload.org_id, payload.id)).role;
       if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
         return next(new Error('Workspace access changed; reconnect'));
       }
-      (socket as any).user = { ...payload, role: membership.role };
+      (socket as any).user = { ...payload, role };
       (socket as any).realtimeAccessGeneration = authorizationGeneration;
       next();
     } catch {
@@ -1035,7 +1090,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
           return;
         }
         // Not in turn: a check that fails ends the connection at once.
-        await verifyAccess(socket.handshake.auth.token);
+        await verifyPacketAccess(socket.handshake.auth.token);
         await earlier;
         // A later change elsewhere must neither disconnect this call nor
         // hide a revocation here while this packet waited its turn.
@@ -1398,42 +1453,50 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
               created_by: user.id,
               participants,
             });
-            // In the call already: nothing rings for them.
-            if (room.joined.has(recipientId)) continue;
-            const notification = await createNotificationIfAllowed({
-              org_id: user.org_id,
-              user_id: recipientId,
-              type: 'huddle_started',
-              title: `${creatorName} started a huddle`,
-              body: `#${spaceName}`,
-              link: `/chat?space=${data.space_id}`,
-              metadata: { huddle_id: id, space_id: data.space_id },
-            }, {
-              channel: 'chat',
-              spaceId: data.space_id,
-              isMention: false,
-              respectDnd: true,
-            }).catch(() => null);
-            // They joined the call, or it ended, while their row was being made.
-            const call = { orgId: user.org_id, spaceId: data.space_id, huddleId: id };
-            if (room.joined.has(recipientId)) {
-              await callJoined({ ...call, userId: recipientId });
-              continue;
-            }
-            if (huddle.getRoom(id) !== room) await callEnded(call);
+          }
+
+          const ringTargets = recipientIds.filter((recipientId) => !room.joined.has(recipientId));
+          const call = { orgId: user.org_id, spaceId: data.space_id, huddleId: id };
+          for (let i = 0; i < ringTargets.length; i += 4) {
             if (!isRealtimeAccessGenerationCurrent(fanoutGeneration) || huddle.getRoom(id) !== room) return;
-            if (!notification) continue;
+            const chunk = ringTargets.slice(i, i + 4);
+            await Promise.all(chunk.map(async (recipientId) => {
+              if (!isRealtimeAccessGenerationCurrent(fanoutGeneration) || huddle.getRoom(id) !== room) return;
+              if (room.joined.has(recipientId)) return;
+              const notification = await createNotificationIfAllowed({
+                org_id: user.org_id,
+                user_id: recipientId,
+                type: 'huddle_started',
+                title: `${creatorName} started a huddle`,
+                body: `#${spaceName}`,
+                link: `/chat?space=${data.space_id}`,
+                metadata: { huddle_id: id, space_id: data.space_id },
+              }, {
+                channel: 'chat',
+                spaceId: data.space_id,
+                isMention: false,
+                respectDnd: true,
+              }).catch(() => null);
+              // They joined the call, or it ended, while their row was being made.
+              if (room.joined.has(recipientId)) {
+                await callJoined({ ...call, userId: recipientId });
+                return;
+              }
+              if (huddle.getRoom(id) !== room) await callEnded(call);
+              if (!isRealtimeAccessGenerationCurrent(fanoutGeneration) || huddle.getRoom(id) !== room) return;
+              if (!notification) return;
 
-            emitToUser(user.org_id, recipientId, 'huddle:ring', {
-              huddle_id: id,
-              space_id: data.space_id,
-              space_name: spaceName,
-              created_by: user.id,
-              created_by_name: creatorName,
-              participants,
-            });
+              emitToUser(user.org_id, recipientId, 'huddle:ring', {
+                huddle_id: id,
+                space_id: data.space_id,
+                space_name: spaceName,
+                created_by: user.id,
+                created_by_name: creatorName,
+                participants,
+              });
 
-            emitToUser(user.org_id, recipientId, 'notification:new', notification);
+              emitToUser(user.org_id, recipientId, 'notification:new', notification);
+            }));
           }
         } catch (err) {
           console.error('Failed to send huddle rings:');

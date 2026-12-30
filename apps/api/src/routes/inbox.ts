@@ -225,35 +225,47 @@ inboxRoutes.get('/', async (c) => {
       ));
 
     const dmItems: InboxItem[] = [];
-    for (const s of dmSpaces) {
-      const [agg] = await db.select({
+    if (dmSpaces.length > 0) {
+      const dmSpaceById = new Map(dmSpaces.map((s) => [s.space_id, s]));
+      const dmSpaceIds = dmSpaces.map((s) => s.space_id);
+      const dmAggRows = await db.select({
+        space_id: messages.space_id,
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
-        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND is_deleted = false ORDER BY created_at DESC LIMIT 1)`,
+        preview: countOnly
+          ? sql<string | null>`null`
+          : sql<string | null>`(SELECT m2.content FROM ${messages} m2 WHERE m2.space_id = ${messages.space_id} AND m2.org_id = ${user.org_id} AND m2.user_id <> ${user.id} AND m2.is_deleted = false ORDER BY m2.created_at DESC LIMIT 1)`,
       })
         .from(messages)
+        .innerJoin(spaceMembers, and(
+          eq(spaceMembers.space_id, messages.space_id),
+          eq(spaceMembers.user_id, user.id),
+        ))
         .where(and(
-          eq(messages.space_id, s.space_id),
+          inArray(messages.space_id, dmSpaceIds),
           eq(messages.org_id, user.org_id),
-          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
+          sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
-        ));
-      if (!agg) continue;
-      const count = agg.count ?? 0;
-      if (count <= 0) continue;
-      dmItems.push({
-        id: `dm:${s.space_id}`,
-        kind: 'dm_unread',
-        title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
-        body: agg.preview,
-        link: `/chat?space=${s.space_id}`,
-        created_at: (agg.latest ?? new Date()).toISOString(),
-        read: false,
-        source: 'dm',
-        dm: { space_id: s.space_id, unread_count: count, last_message_preview: agg.preview },
-      });
+        ))
+        .groupBy(messages.space_id);
+      for (const agg of dmAggRows) {
+        const s = dmSpaceById.get(agg.space_id);
+        const count = agg.count ?? 0;
+        if (!s || count <= 0) continue;
+        dmItems.push({
+          id: `dm:${s.space_id}`,
+          kind: 'dm_unread',
+          title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
+          body: agg.preview,
+          link: `/chat?space=${s.space_id}`,
+          created_at: (agg.latest ?? new Date()).toISOString(),
+          read: false,
+          source: 'dm',
+          dm: { space_id: s.space_id, unread_count: count, last_message_preview: agg.preview },
+        });
+      }
     }
 
     const wantsApprovals = wantsKind('pending_approval') || wantsKind('work_capture');

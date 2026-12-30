@@ -189,41 +189,34 @@ spaceRoutes.post('/', async (c) => {
       }
       // 1:1 dm requires exactly the caller + one other; group_dm requires >= 3 members.
       const expectedSize = targetSet.size;
-      const candidateSpaces = await db.select({ space_id: spaceMembers.space_id })
-        .from(spaceMembers)
-        .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+      const targetIds = [...targetSet];
+      const [matchingSpace] = await db.select({ space: spaces })
+        .from(spaces)
+        .innerJoin(spaceMembers, eq(spaceMembers.space_id, spaces.id))
         .where(and(
           eq(spaces.type, type),
           eq(spaces.org_id, user.org_id),
-          eq(spaceMembers.user_id, user.id),
         ))
-        .orderBy(asc(spaces.is_archived), asc(spaces.created_at), asc(spaces.id));
-      for (const cand of candidateSpaces) {
-        const memberRows = await db.select({ user_id: spaceMembers.user_id })
-          .from(spaceMembers)
-          .where(eq(spaceMembers.space_id, cand.space_id));
-        if (memberRows.length !== expectedSize) continue;
-        const memberSet = new Set(memberRows.map((m) => m.user_id));
-        let allMatch = true;
-        for (const id of targetSet) if (!memberSet.has(id)) { allMatch = false; break; }
-        if (allMatch) {
-          const [existingSpace] = await db.select().from(spaces).where(eq(spaces.id, cand.space_id)).limit(1);
-          if (!existingSpace) continue;
-          if (!existingSpace.is_archived) return c.json(existingSpace, 200);
+        .groupBy(spaces.id)
+        .having(sql`count(*) = ${expectedSize} AND count(*) FILTER (WHERE ${inArray(spaceMembers.user_id, targetIds)}) = ${expectedSize}`)
+        .orderBy(asc(spaces.is_archived), asc(spaces.created_at), asc(spaces.id))
+        .limit(1);
+      if (matchingSpace) {
+        const existingSpace = matchingSpace.space;
+        if (!existingSpace.is_archived) return c.json(existingSpace, 200);
 
-          const [restoredSpace] = await db.update(spaces)
-            .set({ is_archived: false })
-            .where(and(
-              eq(spaces.id, existingSpace.id),
-              eq(spaces.org_id, user.org_id),
-            ))
-            .returning();
-          if (!restoredSpace) {
-            return c.json({ error: 'Space not found', code: 'NOT_FOUND' }, 404);
-          }
-          tellRoomIsThere(user.org_id, targetSet, restoredSpace.id);
-          return c.json(restoredSpace, 200);
+        const [restoredSpace] = await db.update(spaces)
+          .set({ is_archived: false })
+          .where(and(
+            eq(spaces.id, existingSpace.id),
+            eq(spaces.org_id, user.org_id),
+          ))
+          .returning();
+        if (!restoredSpace) {
+          return c.json({ error: 'Space not found', code: 'NOT_FOUND' }, 404);
         }
+        tellRoomIsThere(user.org_id, targetSet, restoredSpace.id);
+        return c.json(restoredSpace, 200);
       }
     }
 

@@ -164,16 +164,22 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
   const nobody = [senderId, ...members.filter((member) => member.left_out).map((member) => member.user_id)];
 
   const mentionNotices: Array<typeof notifications.$inferSelect> = [];
-  for (const userId of mentionedUserIds) {
-    // The native publication owns the notice of a native mention.
-    if (nobody.includes(userId) || nativeRecipientIds.includes(userId)) continue;
-    try {
-      const notice = await createNotificationIfAllowed({
-        id: noticeId(userId), org_id: orgId, user_id: userId, type: 'mention',
-        title: `${senderName} mentioned you`, body, link,
-      }, { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true });
-      if (notice) mentionNotices.push(notice);
-    } catch { failed = true; console.error('[message-alerts] a mention notice could not be made'); }
+  const mentionTargets = mentionedUserIds.filter((userId) => !nobody.includes(userId) && !nativeRecipientIds.includes(userId));
+  for (let i = 0; i < mentionTargets.length; i += 6) {
+    const chunk = mentionTargets.slice(i, i + 6);
+    const created = await Promise.all(chunk.map(async (userId) => {
+      try {
+        return await createNotificationIfAllowed({
+          id: noticeId(userId), org_id: orgId, user_id: userId, type: 'mention',
+          title: `${senderName} mentioned you`, body, link,
+        }, { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true });
+      } catch {
+        failed = true;
+        console.error('[message-alerts] a mention notice could not be made');
+        return null;
+      }
+    }));
+    for (const notice of created) if (notice) mentionNotices.push(notice);
   }
   await emitVisibleNotifications(mentionNotices).catch(() => console.error('[message-alerts] mention notices could not be shown live'));
 

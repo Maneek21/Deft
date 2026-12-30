@@ -19,8 +19,25 @@ export const spreadDelay = () => Math.random() * REJOIN_SPREAD_MS;
 export function onConnectionReturn(socket: Pick<Socket, 'on' | 'off'>, onReturn: () => void): () => void {
   let answered: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let waitingForVisible = false;
+  const clearVisibility = () => {
+    if (waitingForVisible && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
+    waitingForVisible = false;
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(onReturn, spreadDelay());
+  };
+  const onVisibility = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    clearVisibility();
+    schedule();
+  };
   const onLost = () => {
     clearTimeout(timer);
+    clearVisibility();
     if (!lostSince.has(socket)) lostSince.set(socket, Date.now());
   };
   const onBack = () => {
@@ -30,13 +47,20 @@ export function onConnectionReturn(socket: Pick<Socket, 'on' | 'off'>, onReturn:
     // Every other listener of this event still finds it.
     queueMicrotask(() => { lostSince.delete(socket); answered = undefined; });
     clearTimeout(timer);
-    timer = setTimeout(onReturn, spreadDelay());
+    clearVisibility();
+    if (typeof document !== 'undefined' && document.hidden) {
+      waitingForVisible = true;
+      document.addEventListener('visibilitychange', onVisibility);
+      return;
+    }
+    schedule();
   };
   socket.on('disconnect', onLost);
   socket.on('connect_error', onLost);
   socket.on('presence:init', onBack);
   return () => {
     clearTimeout(timer);
+    clearVisibility();
     socket.off('disconnect', onLost);
     socket.off('connect_error', onLost);
     socket.off('presence:init', onBack);

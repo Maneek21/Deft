@@ -434,15 +434,21 @@ export async function emitCurrentMessageToSpaceViewers(
   io: SpaceEmitter | null | undefined, spaceId: string, event: string, payload: unknown,
 ): Promise<void> {
   if (!io || !payload || typeof payload !== 'object' || !('id' in payload) || typeof payload.id !== 'string') return;
-  const [message] = await db.select().from(messages).where(and(
-    eq(messages.id, payload.id), eq(messages.space_id, spaceId), eq(messages.is_deleted, false),
-  )).limit(1);
-  if (!message) return;
-  await emitMessageToSpaceViewers(io, { orgId: message.org_id, spaceId, event, message: { ...payload, ...message } });
+  const [current] = await db.select({ message: messages, user_kind: users.kind }).from(messages)
+    .innerJoin(users, eq(users.id, messages.user_id))
+    .where(and(
+      eq(messages.id, payload.id), eq(messages.space_id, spaceId), eq(messages.is_deleted, false),
+    )).limit(1);
+  if (!current) return;
+  const snapshot = { ...current.message, user_kind: current.user_kind };
+  await emitMessageToSpaceViewers(io, {
+    orgId: current.message.org_id, spaceId, event, message: { ...payload, ...snapshot }, preloaded: snapshot,
+  });
 }
 
 export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   orgId: string; spaceId: string; event: string; message: DetailMessage & Record<string, unknown>;
+  preloaded?: DetailMessage & Record<string, unknown>;
 }): Promise<void> {
   // The sender's kind comes from the stored sender, so a live message says who
   // wrote it (a person, an agent or a channel webhook) the way a read does.
@@ -455,9 +461,9 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
       )).limit(1);
     return current ? { ...current.message, user_kind: current.user_kind } : undefined;
   };
-  const source = await liveSnapshot();
+  const source = input.preloaded ?? await liveSnapshot();
   if (!source) return;
-  if (input.event === 'message:new') sendUnreadSignals(source);
+  if (input.event === 'message:new') sendUnreadSignals(source as unknown as typeof messages.$inferSelect);
   input = { ...input, message: { ...input.message, ...source } };
   // Per-viewer metadata resolution below can itself outlive a delete or edit.
   const unchanged = async () => {

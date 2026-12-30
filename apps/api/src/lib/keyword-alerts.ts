@@ -91,32 +91,40 @@ export async function notifyKeywordWatchers(input: {
     : `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}`;
   const created = [];
   const patterns: KeywordPatterns = new Map();
+  const hits: Array<{ userId: string; keyword: string }> = [];
   for (const watcher of watchers) {
     const keyword = matchedKeyword(text, savedKeywords(watcher.preferences, watcher.legacy), patterns);
     if (!keyword) continue;
     matched.add(watcher.user_id);
-    try {
-      const notification = await createNotificationIfAllowed({
-        id: input.noticeId(watcher.user_id),
-        org_id: input.orgId,
-        user_id: watcher.user_id,
-        type: 'mention',
-        title: `${name} said "${keyword}" in #${space.name}`,
-        body,
-        link,
-        metadata: {
-          message_id: input.messageId,
-          space_id: input.spaceId,
-          keyword_alert: true,
-          attention_dedupe_key: `mention:${input.messageId}`,
-        },
-        // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
-        // Unlike a tag, a muted room stays silent.
-      }, { channel: 'chat', spaceId: input.spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
-      if (notification) created.push(notification);
-    } catch {
-      input.onFailure();
-    }
+    hits.push({ userId: watcher.user_id, keyword });
+  }
+  for (let i = 0; i < hits.length; i += 6) {
+    const chunk = hits.slice(i, i + 6);
+    const results = await Promise.all(chunk.map(async ({ userId, keyword }) => {
+      try {
+        return await createNotificationIfAllowed({
+          id: input.noticeId(userId),
+          org_id: input.orgId,
+          user_id: userId,
+          type: 'mention',
+          title: `${name} said "${keyword}" in #${space.name}`,
+          body,
+          link,
+          metadata: {
+            message_id: input.messageId,
+            space_id: input.spaceId,
+            keyword_alert: true,
+            attention_dedupe_key: `mention:${input.messageId}`,
+          },
+          // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
+          // Unlike a tag, a muted room stays silent.
+        }, { channel: 'chat', spaceId: input.spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
+      } catch {
+        input.onFailure();
+        return null;
+      }
+    }));
+    for (const notification of results) if (notification) created.push(notification);
   }
   await emitVisibleNotifications(created).catch(() => console.error('[keyword-alerts] keyword alerts could not be sent'));
   return matched;

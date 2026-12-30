@@ -31,6 +31,7 @@ import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { isPhoneEndpoint, pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { queueWakeNotify } from './queue-wake-sql.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
 import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-notice-ids.js';
@@ -574,12 +575,30 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[], { room
     .onConflictDoNothing()
     .returning();
   const delayByItem = new Map(deliveryValues.map((value) => [value.attention_item_id, value.delay]));
-  await Promise.all(deliveries.map((delivery) => enqueue(
-    QUEUE_NAMES.SCHEDULED_JOBS,
-    'attention-delivery',
-    { delivery_id: delivery.id },
-    { delay: delayByItem.get(delivery.attention_item_id) ?? 0, maxAttempts: PUSH_MAX_ATTEMPTS },
-  )));
+  if (deliveries.length > 0) {
+    const jobValues = deliveries.map((delivery) => {
+      const delay = Math.max(0, delayByItem.get(delivery.attention_item_id) ?? 0);
+      return sql`(
+        ${crypto.randomUUID()},
+        ${delivery.org_id},
+        ${QUEUE_NAMES.SCHEDULED_JOBS},
+        'attention-delivery',
+        ${JSON.stringify({ delivery_id: delivery.id })}::jsonb,
+        'pending',
+        ${PUSH_MAX_ATTEMPTS},
+        now() + (${delay} * interval '1 millisecond')
+      )`;
+    });
+    await db.execute(sql`
+      WITH queued AS (
+        INSERT INTO job_queue (id, org_id, queue, name, data, status, max_attempts, run_at)
+        VALUES ${sql.join(jobValues, sql`, `)}
+        ON CONFLICT DO NOTHING
+        RETURNING queue, run_at
+      )
+      SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke FROM queued
+    `);
+  }
   return deliveries;
 }
 
