@@ -7,7 +7,7 @@ import { CustomEmojiImage } from './custom-emoji';
 
 type Props = {
   mode: 'add' | 'manage'; items: readonly CustomEmojiItem[]; canDelete: (item: CustomEmojiItem) => boolean;
-  sessionScope: string | null; role: string | undefined;
+  deletingId: string | null; sessionScope: string | null; role: string | undefined;
   onUpload: (name: string, file: File | null) => Promise<CustomEmojiMutationResult>;
   onDelete: (id: string) => Promise<CustomEmojiMutationResult>;
   onBack: () => void; onOpenAdd: () => void; onDone: () => void;
@@ -15,13 +15,12 @@ type Props = {
 
 const Alert = ({ message }: { message: string }) => <p role="alert" className="text-[12px]" style={{ color: 'var(--danger)' }}>{message}</p>;
 
-export function CustomEmojiManager({ mode, items, canDelete, sessionScope, role, onUpload, onDelete, onBack, onOpenAdd, onDone }: Props) {
+export function CustomEmojiManager({ mode, items, canDelete, deletingId, sessionScope, role, onUpload, onDelete, onBack, onOpenAdd, onDone }: Props) {
   const nameId = useId(), fileId = useId();
   const [name, setName] = useState(''), [file, setFile] = useState<File | null>(null), [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false), submittingRef = useRef(false);
   const [fieldError, setFieldError] = useState<{ field: 'name' | 'file' | 'form'; message: string } | null>(null);
-  const [confirmId, setConfirmId] = useState<string | null>(null), [deletingId, setDeletingId] = useState<string | null>(null);
-  const deletingRef = useRef<string | null>(null), [deleteError, setDeleteError] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null), [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!file) { setPreviewUrl(null); return; }
@@ -42,13 +41,11 @@ export function CustomEmojiManager({ mode, items, canDelete, sessionScope, role,
   };
 
   const handleDelete = async (id: string) => {
-    if (deletingRef.current !== null) return;
-    deletingRef.current = id; setDeletingId(id); setDeleteError(null);
-    try {
-      const res = await onDelete(id);
-      if (res.ok) { setConfirmId(null); return; }
-      setDeleteError(res.error);
-    } finally { deletingRef.current = null; setDeletingId(null); }
+    if (deletingId !== null) return;
+    setDeleteError(null);
+    const res = await onDelete(id);
+    if (res.ok) setConfirmId(null);
+    else setDeleteError(res.error);
   };
 
   return (
@@ -100,7 +97,7 @@ export function CustomEmojiManager({ mode, items, canDelete, sessionScope, role,
             <div key={item.id} className="flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-1">
               <CustomEmojiImage emoji={item} size={20} sessionScope={sessionScope} role={role} />
               <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>:{item.name}:</span>
-              {allowed && <button type="button" disabled={deletingId !== null} onClick={() => { if (deletingRef.current !== null) return; setConfirmId(item.id); setDeleteError(null); }} aria-label={`Delete :${item.name}:`} title={`Delete :${item.name}:`} className="deft-icon-button flex-shrink-0" style={{ color: 'var(--outline)' }}><Trash2 size={14} strokeWidth={1.7} aria-hidden /></button>}
+              {allowed && <button type="button" disabled={deletingId !== null} onClick={() => { if (deletingId !== null) return; setConfirmId(item.id); setDeleteError(null); }} aria-label={`Delete :${item.name}:`} title={`Delete :${item.name}:`} className="deft-icon-button flex-shrink-0" style={{ color: 'var(--outline)' }}><Trash2 size={14} strokeWidth={1.7} aria-hidden /></button>}
             </div>
           );
         })}</div>}

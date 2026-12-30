@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -17,6 +17,10 @@ const URL_RE = /^\/api\/files\/emoji\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const EMPTY_ITEMS: CustomEmojiItem[] = [];
 const EMPTY_MAP: ReadonlyMap<string, CustomEmojiItem> = new Map();
 const latestSeqByKey = new Map<string, number>();
+let activeDelete: { scope: string; id: string } | null = null;
+const deleteListeners = new Set<() => void>();
+const subscribeDelete = (fn: () => void) => { deleteListeners.add(fn); return () => { deleteListeners.delete(fn); }; };
+const notifyDelete = () => { for (const fn of deleteListeners) fn(); };
 
 export const isActiveNonGuestRole = (role: unknown): role is 'owner' | 'admin' | 'member' => role === 'owner' || role === 'admin' || role === 'member';
 export const isValidCustomEmojiName = (name: string): boolean => NAME_RE.test(name);
@@ -88,6 +92,7 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
   const { data, isLoading, mutate } = useSWR<CustomEmojiItem[]>(key, fetchCustomEmoji, {
     revalidateOnMount: true, revalidateOnFocus: true, dedupingInterval: 0, focusThrottleInterval: 0, keepPreviousData: false, shouldRetryOnError: false,
   });
+  const deletingId = useSyncExternalStore(subscribeDelete, () => (sessionCacheScope && activeDelete?.scope === sessionCacheScope ? activeDelete.id : null), () => null);
   const items = isActiveNonGuest && key && Array.isArray(data) ? data : EMPTY_ITEMS;
   const byId = useMemo<ReadonlyMap<string, CustomEmojiItem>>(() => (items.length === 0 ? EMPTY_MAP : new Map(items.map((item) => [item.id, item]))), [items]);
   const canDelete = useCallback((item: CustomEmojiItem) => Boolean(isActiveNonGuest && user && (item.uploaded_by === user.id || user.role === 'owner' || user.role === 'admin')), [isActiveNonGuest, user]);
@@ -101,8 +106,8 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       const res = await api.upload(PATH, file, { fields: { name } });
       if (scope !== getActiveSessionCacheScope()) return { ok: false, error: 'Session changed', field: 'form' };
       if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && scope === getActiveSessionCacheScope()) void mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
         const { error, code } = await readApiError(res, 'Could not add emoji');
-        if ((res.status === 401 || res.status === 403) && scope === getActiveSessionCacheScope()) await mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
         const field = code === 'NAME_TAKEN' || (res.status === 400 && /name/i.test(error)) ? 'name' : code === 'FILE_TOO_LARGE' || code === 'STORAGE_FULL' || (res.status === 400 && /image|file|256/i.test(error)) ? 'file' : 'form';
         return { ok: false, error, field };
       }
@@ -114,21 +119,24 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
   const deleteCustomEmoji = useCallback(async (id: string): Promise<CustomEmojiMutationResult> => {
     if (!isActiveNonGuest || !sessionCacheScope || sessionCacheScope !== getActiveSessionCacheScope()) return { ok: false, error: 'You cannot delete workspace emoji.' };
     const scope = sessionCacheScope;
+    if (activeDelete?.scope === scope) return { ok: false, error: 'A delete is already in progress.' };
+    activeDelete = { scope, id }; notifyDelete();
     try {
       const res = await api.delete(`${PATH}/${encodeURIComponent(id)}`);
       if (scope !== getActiveSessionCacheScope()) return { ok: false, error: 'Session changed' };
       if (!res.ok) {
-        const { error } = await readApiError(res, 'Could not delete emoji');
         if (scope === getActiveSessionCacheScope()) {
-          if (res.status === 401 || res.status === 403) await mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
-          else if (res.status === 404) await mutate?.((rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS), { revalidate: true }).catch(() => undefined);
+          if (res.status === 401 || res.status === 403) void mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
+          else if (res.status === 404) void mutate?.((rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS), { revalidate: true }).catch(() => undefined);
         }
+        const { error } = await readApiError(res, 'Could not delete emoji');
         return { ok: false, error };
       }
       if (scope === getActiveSessionCacheScope()) await mutate?.((rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS), { revalidate: true }).catch(() => undefined);
       return { ok: true };
     } catch (err) { return { ok: false, error: err instanceof Error && err.message ? err.message : 'Could not delete emoji' }; }
+    finally { if (activeDelete?.scope === scope && activeDelete.id === id) { activeDelete = null; notifyDelete(); } }
   }, [isActiveNonGuest, sessionCacheScope, mutate]);
 
-  return { items, byId, isLoading: Boolean(key && isLoading), canUse: isActiveNonGuest, canUpload: isActiveNonGuest, canDelete, uploadCustomEmoji, deleteCustomEmoji, sessionCacheScope, role: user?.role };
+  return { items, byId, deletingId, isLoading: Boolean(key && isLoading), canUse: isActiveNonGuest, canUpload: isActiveNonGuest, canDelete, uploadCustomEmoji, deleteCustomEmoji, sessionCacheScope, role: user?.role };
 }

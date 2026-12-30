@@ -175,16 +175,27 @@ const SPY_INIT_SCRIPT = `
   window.__spies = { fetches, createdUrls, revokedUrls };
 
   const origFetch = window.fetch.bind(window);
-  window.fetch = (input, init) => {
+  window.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+    const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
     const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
     fetches.push({
       url,
-      method: (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase(),
+      method,
       cache: init?.cache ?? null,
       auth: headers.get('authorization'),
     });
-    return origFetch(input, init);
+    const res = await origFetch(input, init);
+    if (window.__stallNextUpload403Body && method === 'POST' && new URL(url, location.href).pathname === '/api/emoji' && res.status === 403) {
+      window.__stallNextUpload403Body = false;
+      let release;
+      const bodyHold = new Promise((resolve) => { release = resolve; });
+      const timer = setTimeout(() => release(), 5000);
+      window.__releaseStalled403Body = () => { clearTimeout(timer); release(); };
+      const origJson = res.json.bind(res);
+      res.json = async () => { await bodyHold; return origJson(); };
+    }
+    return res;
   };
 
   const origCreate = URL.createObjectURL.bind(URL);
@@ -787,7 +798,7 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(deleteCalls.length, 0);
 
-  // Confirm Delete (double-click protected & serializes other rows' Trash buttons) removes party_fox by ID.
+  // Confirm Delete (double-click protected & serializes other rows' Trash buttons even across Back -> Manage remount).
   await deleteFoxBtn.click();
   const confirmDelete = picker.getByRole('button', { name: 'Delete', exact: true });
   const deleteParrotBtn = picker.getByRole('button', { name: 'Delete :own_parrot:', exact: true });
@@ -799,11 +810,26 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   await confirmDelete.click({ force: true });
   await deleteParrotBtn.click({ force: true });
   assert.equal(await picker.getByText('Delete :own_parrot:?').count(), 0, 'in-flight delete blocks opening confirm on another row');
+
+  // Unmount and remount Manage view (Back -> Manage) while DELETE is still in flight: Trash buttons stay disabled and no second DELETE fires.
+  await picker.getByRole('button', { name: 'Back', exact: true }).click();
+  await picker.getByRole('button', { name: 'Manage', exact: true }).click();
+  const remountedDeleteParrot = picker.getByRole('button', { name: 'Delete :own_parrot:', exact: true });
+  await remountedDeleteParrot.waitFor();
+  assert.equal(await remountedDeleteParrot.isDisabled(), true, 'remounted Manage keeps other row Trash disabled during in-flight deletion');
+  await remountedDeleteParrot.click({ force: true });
+  assert.equal(await picker.getByText('Delete :own_parrot:?').count(), 0);
+  assert.deepEqual(deleteCalls, ['ce-fox']);
+
   releaseDelete();
   await afterDeleteList;
 
   assert.deepEqual(deleteCalls, ['ce-fox']);
   await picker.getByText(':party_fox:').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[role="dialog"][aria-label="Emoji"] button[aria-label="Delete :own_parrot:"]') as HTMLButtonElement | null;
+    return Boolean(btn && !btn.disabled);
+  }, undefined, { timeout: 5_000 });
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), foxSrcBeforeDelete);
   await page.keyboard.press('Escape');
@@ -874,7 +900,7 @@ test('upload 403 wipes cached catalog immediately, delete survives 500 refresh G
   const liveFoxSrc = await foxReactionImg.getAttribute('src');
   assert.ok(liveFoxSrc?.startsWith('blob:'));
 
-  // Upload 403 wipes cached catalog immediately (revoking live reaction blob URL without extra GET).
+  // Upload 403 wipes cached catalog immediately BEFORE awaiting a stalled error body.
   await page.getByRole('button', { name: 'React' }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
@@ -882,12 +908,17 @@ test('upload 403 wipes cached catalog immediately, delete survives 500 refresh G
   await picker.getByRole('button', { name: 'Add emoji', exact: true }).click();
   await picker.getByLabel('Name').fill('new_fox');
   await picker.getByLabel('Choose image').setInputFiles({ name: 'fox.png', mimeType: 'image/png', buffer: VALID_PNG });
+  await evalBounded(page, () => { (window as any).__stallNextUpload403Body = true; });
+  t.after(async () => { await evalBounded(page, () => { (window as any).__releaseStalled403Body?.(); }).catch(() => {}); });
   const deniedUpload = page.waitForResponse((res: any) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
   await picker.locator('button[type="submit"]').click();
   await deniedUpload;
-  await picker.getByRole('alert').filter({ hasText: 'Guests cannot upload custom emoji' }).waitFor();
+  // Catalog clears and blob URL revokes while the 403 error body is still stalled.
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), liveFoxSrc);
+  assert.equal(await picker.getByRole('alert').count(), 0, '403 error body is still stalled while catalog is already wiped');
+  await evalBounded(page, () => { (window as any).__releaseStalled403Body?.(); });
+  await picker.getByRole('alert').filter({ hasText: 'Guests cannot upload custom emoji' }).waitFor();
 
   // Reopen picker to restore catalog, then DELETE succeeds even when follow-up refresh GET returns 500.
   await page.keyboard.press('Escape');

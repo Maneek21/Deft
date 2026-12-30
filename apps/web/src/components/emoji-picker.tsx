@@ -157,7 +157,7 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
         visibility: pos ? 'visible' : 'hidden',
       } as CSSProperties}
     >
-      {effectiveView !== 'grid' && custom ? <CustomEmojiManager mode={effectiveView} items={custom.items} canDelete={custom.canDelete} sessionScope={custom.sessionCacheScope} role={custom.role} onUpload={custom.uploadCustomEmoji} onDelete={custom.deleteCustomEmoji} onBack={() => setView('grid')} onOpenAdd={() => setView('add')} onDone={() => { setActiveCategory(WORKSPACE); setView('grid'); }} /> : <>
+      {effectiveView !== 'grid' && custom ? <CustomEmojiManager mode={effectiveView} items={custom.items} canDelete={custom.canDelete} deletingId={custom.deletingId} sessionScope={custom.sessionCacheScope} role={custom.role} onUpload={custom.uploadCustomEmoji} onDelete={custom.deleteCustomEmoji} onBack={() => setView('grid')} onOpenAdd={() => setView('add')} onDone={() => { setActiveCategory(WORKSPACE); setView('grid'); }} /> : <>
       {/* Search input */}
       <div className="flex-shrink-0 px-2 pt-2">
         <input ref={searchRef}
