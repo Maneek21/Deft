@@ -13,7 +13,13 @@ import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { prosemirrorJSONToYDoc, ySyncPluginKey } from '@tiptap/y-tiptap';
 import { getDocumentSchema } from '@deft/doc-schema/extensions';
 import { CODE_LANGUAGE_OPTIONS, resolveCodeLanguageDisplay } from '@/components/documents/code-block-node';
-import { createDocumentExtensions, createDocumentReadOnlyExtensions } from './document-extensions';
+import { codeColouring } from './blocks/code-colouring';
+import {
+  createDocumentExtensions,
+  createDocumentReadOnlyExtensions,
+  safeCodeColouring,
+  sanitizeCodeLanguages,
+} from './document-extensions';
 
 function mockProvider() {
   return {
@@ -124,8 +130,11 @@ test('code language display maps canonical keys, common aliases, and neutral Oth
     ],
   );
 
-  for (const empty of [null, undefined, '', '   ', 42]) {
+  for (const empty of [null, undefined, '', '   ']) {
     assert.deepEqual(resolveCodeLanguageDisplay(empty), { value: '', label: 'Auto', token: '', isOther: false });
+  }
+  for (const nonString of [42, {}, ['js'], true, false]) {
+    assert.deepEqual(resolveCodeLanguageDisplay(nonString), { value: null, label: 'Other', token: '', isOther: true });
   }
 
   const aliasCases: Array<[string, string, string, string]> = [
@@ -181,7 +190,7 @@ test('fenced code block input rule preserves block id through fence creation and
       const rules = getExtensionField<() => InputRule[]>(codeBlock, 'addInputRules', {
         name: codeBlock.name,
         options: codeBlock.options,
-        storage: editor.extensionStorage[codeBlock.name],
+        storage: codeBlock.storage,
         editor,
         type: editor.schema.nodes.codeBlock!,
       })();
@@ -248,7 +257,10 @@ test('opening and navigating a document ending in code blocks performs zero muta
 
   const { editor: ro } = createReadOnlyEditor(SAMPLE_DOC);
   try {
+    assert.equal(ro.extensionManager.extensions.some((extension) => extension.name === 'trailingNode'), false);
+    ro.commands.setContent(SAMPLE_DOC);
     assert.equal(ro.state.doc.childCount, 3);
+    assert.equal(ro.state.doc.lastChild!.type.name, 'codeBlock');
     assert.equal(ro.state.doc.child(1).attrs.id, 'cb-1');
     assert.equal(ro.state.doc.child(1).attrs.language, 'js');
     assert.equal(ro.state.doc.child(2).attrs.id, 'cb-2');
@@ -258,4 +270,45 @@ test('opening and navigating a document ending in code blocks performs zero muta
   } finally {
     ro.destroy();
   }
+});
+
+test('safeCodeColouring guards non-string language attributes without mutating the doc or breaking sibling highlights', () => {
+  const schema = getDocumentSchema();
+  const cleanDoc = schema.nodeFromJSON(SAMPLE_DOC);
+  assert.equal(sanitizeCodeLanguages(cleanDoc, 'codeBlock'), cleanDoc, 'fast-path returns untouched doc');
+
+  const mixedJson: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-num', language: 42 as unknown as string }, content: [{ type: 'text', text: 'const x = 1;' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-obj', language: {} as unknown as string }, content: [{ type: 'text', text: 'plain' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-arr', language: ['js'] as unknown as string }, content: [{ type: 'text', text: 'plain' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-js', language: 'javascript' }, content: [{ type: 'text', text: 'const team = "Deft";' }] },
+    ],
+  };
+  const mixedDoc = schema.nodeFromJSON(mixedJson);
+  const sanitized = sanitizeCodeLanguages(mixedDoc, 'codeBlock');
+  assert.notEqual(sanitized, mixedDoc);
+  assert.equal(sanitized.nodeSize, mixedDoc.nodeSize);
+  assert.equal(sanitized.child(0).attrs.language, null);
+  assert.equal(sanitized.child(1).attrs.language, null);
+  assert.equal(sanitized.child(2).attrs.language, null);
+  assert.equal(sanitized.child(3).attrs.language, 'javascript');
+  assert.equal(mixedDoc.child(0).attrs.language, 42, 'original doc stays untouched');
+
+  const plugin = safeCodeColouring(codeColouring('codeBlock', null), 'codeBlock');
+  const state = EditorState.create({ doc: mixedDoc, plugins: [plugin] });
+  assert.equal(state.doc.child(0).attrs.language, 42);
+  const jsStart = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize + state.doc.child(2).nodeSize;
+  const jsDecos = plugin.getState(state).find(jsStart, jsStart + state.doc.child(3).nodeSize);
+  assert.ok(jsDecos.some((d: { type: { attrs?: { class?: string } } }) => d.type.attrs?.class === 'hljs-keyword'));
+  assert.ok(jsDecos.some((d: { type: { attrs?: { class?: string } } }) => d.type.attrs?.class === 'hljs-string'));
+
+  const edited = state.apply(state.tr.insertText(' return 7;', state.doc.content.size - 1));
+  assert.equal(edited.doc.child(0).attrs.language, 42);
+  const updatedDecos = plugin.getState(edited).find(jsStart, edited.doc.content.size);
+  assert.ok(
+    updatedDecos.some((d: { from: number; to: number; type: { attrs?: { class?: string } } }) =>
+      d.type.attrs?.class === 'hljs-keyword' && edited.doc.textBetween(d.from, d.to) === 'return'),
+  );
 });
