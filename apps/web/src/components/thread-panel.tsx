@@ -40,6 +40,7 @@ import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMe
 import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
+import { displayEmoji } from '@/lib/emoji-data';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { deleteMessage, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
@@ -193,22 +194,6 @@ async function apiErrorMessage(res: Response, fallback: string) {
 }
 
 // formatTime imported as formatMessageTime from @/lib/time
-
-const SHORTCODE_TO_EMOJI: Record<string, string> = {
-  thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
-  eyes: '👀', joy: '😂', open_mouth: '😮', pray: '🙏', white_check_mark: '✅',
-  x: '❌', '100': '💯', rocket: '🚀', muscle: '💪', clap: '👏',
-  thinking: '🤔', heart_eyes: '😍', cry: '😢', angry: '😡', handshake: '🤝',
-  bulb: '💡', star: '⭐', trophy: '🏆', dart: '🎯',
-  '+1': '👍', '-1': '👎', smile: '😄', laughing: '😂', wink: '😉',
-  ok_hand: '👌', wave: '👋', raised_hands: '🙌',
-};
-
-function displayEmoji(emoji: string): string {
-  if (/[^\x00-\x7F]/.test(emoji)) return emoji;
-  const key = emoji.replace(/^:|:$/g, '').toLowerCase();
-  return SHORTCODE_TO_EMOJI[key] || emoji;
-}
 
 function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => string | null): string {
   if (!text) return '';

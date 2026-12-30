@@ -64,6 +64,7 @@ import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
+import { displayEmoji } from '@/lib/emoji-data';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
@@ -262,26 +263,6 @@ function shouldGroup(prev: Message, curr: Message) {
   if (prev.user_id !== curr.user_id) return false;
   if (prev.is_deleted || curr.is_deleted) return false;
   return new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60 * 1000;
-}
-
-const SHORTCODE_TO_EMOJI: Record<string, string> = {
-  thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
-  eyes: '👀', joy: '😂', open_mouth: '😮', pray: '🙏', white_check_mark: '✅',
-  x: '❌', '100': '💯', rocket: '🚀', muscle: '💪', clap: '👏',
-  thinking: '🤔', heart_eyes: '😍', cry: '😢', angry: '😡', handshake: '🤝',
-  bulb: '💡', star: '⭐', trophy: '🏆', dart: '🎯',
-  '+1': '👍', '-1': '👎', smile: '😄', laughing: '😂', wink: '😉',
-  ok_hand: '👌', wave: '👋', raised_hands: '🙌',
-};
-
-/** Returns unicode emoji. If the input is already a unicode character, returns as-is.
- *  Otherwise tries to map a shortcode string to its unicode equivalent. */
-function displayEmoji(emoji: string): string {
-  // If it looks like it already contains non-ASCII (i.e. a real emoji), return as-is
-  if (/[^\x00-\x7F]/.test(emoji)) return emoji;
-  // Strip optional colons (e.g. ":thumbsup:")
-  const key = emoji.replace(/^:|:$/g, '').toLowerCase();
-  return SHORTCODE_TO_EMOJI[key] || emoji;
 }
 
 function isImageType(type: string) {
