@@ -18,6 +18,7 @@ import { db } from '../src/lib/db.js';
 import { ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { closeStoppedAgentWorkInTx, sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { issueEmployeeToken } from '../src/lib/mcp-token.js';
+import { lockRoomAccessChange } from '../src/lib/room-access-lock.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -415,7 +416,7 @@ async function assertStepStopped(id: string, label: string) {
   assert.equal(row.executed_at, null, `${label}: never ran`);
 }
 
-test('a waiting plan step of an outside agent closes when its creator is removed from the workspace', async () => {
+test('a waiting plan step of an outside agent closes when the creator of its plan is removed from the workspace', async () => {
   const sam = await ws.person('Sam');
   const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
   const room = await ws.room('private', [owner, sam, agent.userId]);
@@ -430,7 +431,7 @@ test('a waiting plan step of an outside agent closes when its creator is removed
   assert.deepEqual(await linesFor(owner), []);
 });
 
-test('a waiting plan step of an outside agent closes when its creator becomes a guest', async () => {
+test('a waiting plan step of an outside agent closes when the creator of its plan becomes a guest', async () => {
   const sam = await ws.person('Sam');
   const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
   const room = await ws.room('private', [owner, sam, agent.userId]);
@@ -445,7 +446,7 @@ test('a waiting plan step of an outside agent closes when its creator becomes a 
   assert.deepEqual(await linesFor(owner), []);
 });
 
-test('a waiting plan step of an outside agent closes when its creator is removed from the plan room', async () => {
+test('a waiting plan step of an outside agent closes when the creator of its plan is removed from the plan room', async () => {
   const sam = await ws.person('Sam');
   const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
   const room = await ws.room('private', [owner, sam, agent.userId]);
@@ -464,6 +465,31 @@ test('a waiting plan step of an outside agent closes when its creator is removed
   await sweepStoppedAgentWork({ orgId: ws.orgId });
   await assertStepStopped(step.actionId, 'stays expired after access is restored');
   assert.equal((await linesFor(sam)).length, 1);
+});
+
+test('taking someone out of a room runs again when it and another change wait for each other', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room });
+
+  let removing: ReturnType<typeof as> | undefined;
+  let waiting = false;
+  await db.transaction(async (tx) => {
+    // The other change holds the agent's account; the removal holds the person's lock and waits for the account.
+    const { rows: [held] } = await tx.execute(sql`SELECT pg_backend_pid() AS pid FROM users WHERE id = ${agent.userId} FOR NO KEY UPDATE`) as unknown as { rows: Array<{ pid: number }> };
+    removing = as(owner, 'DELETE', `/api/spaces/${room}/members/${sam}`);
+    for (let i = 0; i < 100 && !waiting; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waiting = (await rowsOf(sql`SELECT 1 FROM pg_stat_activity WHERE ${held!.pid}::int = ANY(pg_blocking_pids(pid))`)).length > 0;
+    }
+    // Now each waits for the other. PostgreSQL ends the one that has waited longer: the removal.
+    await lockRoomAccessChange(tx, ws.orgId, sam);
+  });
+
+  assert.equal(waiting, true, 'the removal waited for the agent account');
+  assert.equal((await removing!).status, 200);
+  await assertStepStopped(step.actionId, 'closed by the second run');
 });
 
 test('a waiting plan step of an outside agent in an archived public room closes on the sweep', async () => {

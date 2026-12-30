@@ -111,7 +111,7 @@ const stoppedActionSql = (scope: Scope, overrides?: SQL) => and(
   sql`not ${actionAskerAuthoritySql('agent_actions', overrides && { overrides })}`,
 )!;
 
-/** Pending plan steps of an outside agent whose creator lost access to the plan or its rooms. */
+/** Pending plan steps of an outside agent, when the plan's creator lost access to it or its rooms. */
 const stoppedPlanStepSql = (scope: Scope) => and(
   eq(agentActions.approval_status, 'pending'),
   scope.orgId ? eq(agentActions.org_id, scope.orgId) : undefined,
