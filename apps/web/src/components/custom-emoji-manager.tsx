@@ -42,7 +42,7 @@ export function CustomEmojiManager({ mode, items, canDelete, sessionScope, role,
   };
 
   const handleDelete = async (id: string) => {
-    if (deletingRef.current === id) return;
+    if (deletingRef.current !== null) return;
     deletingRef.current = id; setDeletingId(id); setDeleteError(null);
     try {
       const res = await onDelete(id);
@@ -100,7 +100,7 @@ export function CustomEmojiManager({ mode, items, canDelete, sessionScope, role,
             <div key={item.id} className="flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-1">
               <CustomEmojiImage emoji={item} size={20} sessionScope={sessionScope} role={role} />
               <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>:{item.name}:</span>
-              {allowed && <button type="button" onClick={() => { setConfirmId(item.id); setDeleteError(null); }} aria-label={`Delete :${item.name}:`} title={`Delete :${item.name}:`} className="deft-icon-button flex-shrink-0" style={{ color: 'var(--outline)' }}><Trash2 size={14} strokeWidth={1.7} aria-hidden /></button>}
+              {allowed && <button type="button" disabled={deletingId !== null} onClick={() => { if (deletingRef.current !== null) return; setConfirmId(item.id); setDeleteError(null); }} aria-label={`Delete :${item.name}:`} title={`Delete :${item.name}:`} className="deft-icon-button flex-shrink-0" style={{ color: 'var(--outline)' }}><Trash2 size={14} strokeWidth={1.7} aria-hidden /></button>}
             </div>
           );
         })}</div>}

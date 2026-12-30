@@ -102,10 +102,11 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       if (scope !== getActiveSessionCacheScope()) return { ok: false, error: 'Session changed', field: 'form' };
       if (!res.ok) {
         const { error, code } = await readApiError(res, 'Could not add emoji');
+        if ((res.status === 401 || res.status === 403) && scope === getActiveSessionCacheScope()) await mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
         const field = code === 'NAME_TAKEN' || (res.status === 400 && /name/i.test(error)) ? 'name' : code === 'FILE_TOO_LARGE' || code === 'STORAGE_FULL' || (res.status === 400 && /image|file|256/i.test(error)) ? 'file' : 'form';
         return { ok: false, error, field };
       }
-      if (scope === getActiveSessionCacheScope()) await mutate?.();
+      if (scope === getActiveSessionCacheScope()) await mutate?.().catch(() => undefined);
       return { ok: true };
     } catch (err) { return { ok: false, error: err instanceof Error && err.message ? err.message : 'Could not add emoji', field: 'form' }; }
   }, [isActiveNonGuest, sessionCacheScope, mutate]);
@@ -118,10 +119,13 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       if (scope !== getActiveSessionCacheScope()) return { ok: false, error: 'Session changed' };
       if (!res.ok) {
         const { error } = await readApiError(res, 'Could not delete emoji');
-        if ([401, 403, 404].includes(res.status) && scope === getActiveSessionCacheScope()) await mutate?.();
+        if (scope === getActiveSessionCacheScope()) {
+          if (res.status === 401 || res.status === 403) await mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
+          else if (res.status === 404) await mutate?.((rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS), { revalidate: true }).catch(() => undefined);
+        }
         return { ok: false, error };
       }
-      if (scope === getActiveSessionCacheScope()) await mutate?.();
+      if (scope === getActiveSessionCacheScope()) await mutate?.((rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS), { revalidate: true }).catch(() => undefined);
       return { ok: true };
     } catch (err) { return { ok: false, error: err instanceof Error && err.message ? err.message : 'Could not delete emoji' }; }
   }, [isActiveNonGuest, sessionCacheScope, mutate]);

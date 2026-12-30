@@ -215,11 +215,20 @@ async function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): P
   }
 }
 
-async function waitForFrames(page: any): Promise<void> {
-  await withTimeout(
-    page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))),
-    'animation frames',
+function evalBounded<R>(page: any, fn: () => R | Promise<R>): Promise<R>;
+function evalBounded<R, A>(page: any, fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
+function evalBounded<R, A>(page: any, fn: (arg?: A) => R | Promise<R>, arg?: A): Promise<R> {
+  return withTimeout(
+    arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg),
+    'page.evaluate',
     5_000,
+  );
+}
+
+async function waitForFrames(page: any): Promise<void> {
+  await evalBounded(
+    page,
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
   );
 }
 
@@ -301,7 +310,7 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
 
   await page.goto('http://127.0.0.1/');
   if (options.initConfig) {
-    await page.evaluate((cfg: Record<string, unknown>) => { (window as any).__initConfig = cfg; }, options.initConfig);
+    await evalBounded(page, (cfg: Record<string, unknown>) => { (window as any).__initConfig = cfg; }, options.initConfig);
   }
   await page.addScriptTag({ content: js });
   await page.locator('[data-ready]').waitFor();
@@ -310,7 +319,7 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
 
 test('validators, URL guards, token parsing, and exact-case preservation enforce strict custom emoji rules', async (t) => {
   const { page, pageErrors } = await mountPage(t);
-  const check = await page.evaluate((foxUuid: string) => {
+  const check = await evalBounded(page, (foxUuid: string) => {
     const h = (window as any).__customEmojiHelpers;
     return {
       validName: h.isValidCustomEmojiName('Party_Fox_2'),
@@ -404,7 +413,7 @@ test('active member opens picker, searches fox for both Unicode and :party_fox:,
   await picker.getByRole('button', { name: ':party_fox:', exact: true }).click();
   await picker.waitFor({ state: 'detached' });
   assert.equal((await page.locator('#picked').textContent())?.trim(), 'custom:ce-fox');
-  const frequentRaw = await page.evaluate(() => localStorage.getItem('deft-frequent-emoji'));
+  const frequentRaw = await evalBounded(page, () => localStorage.getItem('deft-frequent-emoji'));
   assert.equal(frequentRaw, null, 'custom pick must not write to deft-frequent-emoji');
   assert.deepEqual(pageErrors, []);
 });
@@ -441,7 +450,7 @@ test('authenticated blob fetch uses cache no-store, rejects non-raster/oversized
         if (holdScopeAFetch) {
           holdScopeAFetch = false;
           sawHeldScopeA();
-          await scopeAHold;
+          await withTimeout(scopeAHold, 'route hold', 5_000).catch(() => {});
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_ITEM]) }).catch(() => {});
         }
         if (listStatus !== 200) {
@@ -482,7 +491,7 @@ test('authenticated blob fetch uses cache no-store, rejects non-raster/oversized
   });
 
   // Verify cache: 'no-store' and Authorization header on catalog & image fetches, and corrupt PNG blob URL revoked on decode error.
-  const spiesAfterLoad = await page.evaluate(() => (window as any).__spies);
+  const spiesAfterLoad = await evalBounded(page, () => (window as any).__spies);
   const emojiFetches = spiesAfterLoad.fetches.filter((f: any) => new URL(f.url).pathname === '/api/emoji');
   const imageFetches = spiesAfterLoad.fetches.filter((f: any) => new URL(f.url).pathname.startsWith('/api/files/emoji/'));
   assert.ok(emojiFetches.length >= 1 && emojiFetches.every((f: any) => f.cache === 'no-store' && f.auth?.startsWith('Bearer ')));
@@ -494,36 +503,36 @@ test('authenticated blob fetch uses cache no-store, rejects non-raster/oversized
   // Access loss (403 on focus revalidation) clears stale rows immediately and revokes live blob URLs.
   listStatus = 403;
   const deniedRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await deniedRes;
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
   listStatus = 200;
   const restoredRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await restoredRes;
   await foxImg.waitFor();
 
   // Role demotion revokes active blob URL and switches chip to neutral fallback.
-  await page.evaluate(() => (window as any).__harness.setAuthState({ user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'guest' } }));
+  await evalBounded(page, () => (window as any).__harness.setAuthState({ user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'guest' } }));
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
 
   // Restore member role so fox reloads, then test unmount revocation.
-  await page.evaluate(() => (window as any).__harness.setAuthState({ user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' } }));
+  await evalBounded(page, () => (window as any).__harness.setAuthState({ user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' } }));
   await foxImg.waitFor();
-  await page.evaluate(() => (window as any).__harness.setShowReactions(false));
+  await evalBounded(page, () => (window as any).__harness.setShowReactions(false));
   await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
 
   // Remount, verify focus revalidation clearing stale rows when server returns empty catalog (removal revokes blob URL).
-  await page.evaluate(() => {
+  await evalBounded(page, () => {
     (window as any).__harness.setReactions([{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }]);
     (window as any).__harness.setShowReactions(true);
   });
   await foxImg.waitFor();
   currentCatalog = [];
   const focusRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await focusRes;
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
@@ -531,16 +540,16 @@ test('authenticated blob fetch uses cache no-store, rejects non-raster/oversized
   // Session switch discards in-flight scope-A response and revokes blob URLs.
   currentCatalog = [FOX_ITEM];
   const reloadRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await reloadRes;
   await foxImg.waitFor();
 
   holdScopeAFetch = true;
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await withTimeout(scopeAArrived, 'held scope-A fetch', 5_000);
   currentCatalog = [];
   const scopeBRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  await page.evaluate(() => (window as any).__harness.setAuthState({
+  await evalBounded(page, () => (window as any).__harness.setAuthState({
     sessionCacheScope: 'org-2:u-other:s2:2',
     orgId: 'org-2',
     user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
@@ -622,7 +631,7 @@ test('Add emoji form validates inputs, prevents double submit, retains form on 4
         if (holdFirstUpload) {
           holdFirstUpload = false;
           sawFirstUpload();
-          await firstUploadHold;
+          await withTimeout(firstUploadHold, 'route hold', 5_000).catch(() => {});
         }
         const scripted = scriptedErrors.shift();
         if (scripted) {
@@ -672,7 +681,7 @@ test('Add emoji form validates inputs, prevents double submit, retains form on 4
   await submitBtn.click();
   await withTimeout(firstUploadArrived, 'held upload request', 5_000);
   assert.equal(await submitBtn.isDisabled(), true);
-  await page.evaluate(() => {
+  await evalBounded(page, () => {
     const form = document.querySelector('[role="dialog"][aria-label="Emoji"] form');
     form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
@@ -732,7 +741,7 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
         if (holdDelete) {
           holdDelete = false;
           sawDelete();
-          await deleteHold;
+          await withTimeout(deleteHold, 'route hold', 5_000).catch(() => {});
         }
         catalog = catalog.filter((item) => item.id !== id);
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
@@ -760,7 +769,7 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   assert.equal(await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).count(), 0);
 
   // Promote to admin -> Delete :party_fox: appears; capture live reaction blob URL after role update.
-  await page.evaluate(() => (window as any).__harness.setAuthState({
+  await evalBounded(page, () => (window as any).__harness.setAuthState({
     user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'admin' },
   }));
   const deleteFoxBtn = picker.getByRole('button', { name: 'Delete :party_fox:', exact: true });
@@ -778,19 +787,23 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(deleteCalls.length, 0);
 
-  // Confirm Delete (double-click protected) removes party_fox by ID and turns reaction chip into removable Unavailable emoji.
+  // Confirm Delete (double-click protected & serializes other rows' Trash buttons) removes party_fox by ID.
   await deleteFoxBtn.click();
   const confirmDelete = picker.getByRole('button', { name: 'Delete', exact: true });
+  const deleteParrotBtn = picker.getByRole('button', { name: 'Delete :own_parrot:', exact: true });
   const afterDeleteList = page.waitForResponse((res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
   await confirmDelete.click();
   await withTimeout(deleteArrived, 'held delete request', 5_000);
   assert.equal(await confirmDelete.isDisabled(), true);
+  assert.equal(await deleteParrotBtn.isDisabled(), true, 'other row Trash button stays disabled during in-flight deletion');
   await confirmDelete.click({ force: true });
+  await deleteParrotBtn.click({ force: true });
+  assert.equal(await picker.getByText('Delete :own_parrot:?').count(), 0, 'in-flight delete blocks opening confirm on another row');
   releaseDelete();
   await afterDeleteList;
 
   assert.deepEqual(deleteCalls, ['ce-fox']);
-  assert.equal(await picker.getByText(':party_fox:').count(), 0);
+  await picker.getByText(':party_fox:').waitFor({ state: 'detached' });
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), foxSrcBeforeDelete);
   await page.keyboard.press('Escape');
@@ -799,5 +812,103 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   // Deleted custom reaction chip stays clickable/removable by its reactor.
   await page.locator('[data-reaction-token="custom:ce-fox"]').click();
   assert.deepEqual(JSON.parse((await page.locator('#toggled').textContent()) || '[]'), ['custom:ce-fox']);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('upload 403 wipes cached catalog immediately, delete survives 500 refresh GET, and transient 503 image recovers on focus', async (t) => {
+  let failImageOnce = true;
+  let postStatus = 403;
+  let failPostDeleteRefresh = true;
+  let imageCalls = 0;
+  let sawFirstImg503!: () => void;
+  const firstImg503Arrived = new Promise<void>((resolve) => { sawFirstImg503 = resolve; });
+
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      scope: 'org-1:u-admin:s1:1',
+      user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+    },
+    onApiRoute: async (route, url) => {
+      const method = route.request().method();
+      if (url.pathname === '/api/emoji' && method === 'GET') {
+        if (failPostDeleteRefresh && !failImageOnce && postStatus === 200) {
+          failPostDeleteRefresh = false;
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Transient error' }) });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_ITEM, PARROT_ITEM]) });
+      }
+      if (url.pathname === '/api/emoji' && method === 'POST') {
+        return route.fulfill({ status: postStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Guests cannot upload custom emoji', code: 'FORBIDDEN' }) });
+      }
+      if (url.pathname === '/api/emoji/ce-fox' && method === 'DELETE') {
+        postStatus = 200;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        imageCalls += 1;
+        if (failImageOnce) {
+          failImageOnce = false;
+          sawFirstImg503();
+          return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Unavailable' }) });
+        }
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG });
+      }
+      if (url.pathname === PARROT_ITEM.image_url) {
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // Transient 503 on image fetch shows fallback first, then recovers on window focus.
+  const foxReactionImg = page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+  await withTimeout(firstImg503Arrived, 'initial 503 image fetch', 5_000);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await waitForFrames(page);
+  assert.equal(imageCalls, 1);
+  const retryImgRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_ITEM.image_url && res.status() === 200, { timeout: 5_000 });
+  await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
+  await retryImgRes;
+  await foxReactionImg.waitFor();
+  const liveFoxSrc = await foxReactionImg.getAttribute('src');
+  assert.ok(liveFoxSrc?.startsWith('blob:'));
+
+  // Upload 403 wipes cached catalog immediately (revoking live reaction blob URL without extra GET).
+  await page.getByRole('button', { name: 'React' }).click();
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await picker.getByRole('button', { name: 'Add emoji', exact: true }).click();
+  await picker.getByLabel('Name').fill('new_fox');
+  await picker.getByLabel('Choose image').setInputFiles({ name: 'fox.png', mimeType: 'image/png', buffer: VALID_PNG });
+  const deniedUpload = page.waitForResponse((res: any) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  await picker.locator('button[type="submit"]').click();
+  await deniedUpload;
+  await picker.getByRole('alert').filter({ hasText: 'Guests cannot upload custom emoji' }).waitFor();
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), liveFoxSrc);
+
+  // Reopen picker to restore catalog, then DELETE succeeds even when follow-up refresh GET returns 500.
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  const reloadedCatalog = page.waitForResponse((res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  await page.getByRole('button', { name: 'React' }).click();
+  await reloadedCatalog;
+  await picker.waitFor();
+  await foxReactionImg.waitFor();
+  const foxBeforeDelete = await foxReactionImg.getAttribute('src');
+  assert.ok(foxBeforeDelete?.startsWith('blob:'));
+
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await picker.getByRole('button', { name: 'Manage', exact: true }).click();
+  await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
+  const failedRefresh = page.waitForResponse((res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji' && res.status() === 500, { timeout: 5_000 });
+  await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+  await failedRefresh;
+  await picker.getByText(':party_fox:').waitFor({ state: 'detached' });
+  assert.equal(await picker.getByText(':own_parrot:').isVisible(), true);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), foxBeforeDelete);
   assert.deepEqual(pageErrors, []);
 });
