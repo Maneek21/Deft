@@ -705,17 +705,17 @@ test('the next occurrence of a restricted task keeps a personal agent left out a
       assert.deepEqual(sorted(departedNext.metadata.visible_user_ids), sorted([named, owner]));
       assert.equal(await visibleFor(departedNext.id, departed), false);
 
-      // Finished by an account that acts for another person: the same rule.
+      // Finished through the agent's owner's account, on behalf of another person: that person counts.
       const actedFor = randomUUID();
       createdTaskIds.push(actedFor);
       await c.query(
         `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, metadata, status, recurrence)
-         VALUES ($1, $2, $3, 1109, $4, $5, $6, $7::jsonb, 'done', 'weekly')`,
+         VALUES ($1, $2, $3, 1199, $4, $5, $6, $7::jsonb, 'done', 'weekly')`,
         [actedFor, org, project, `rt9 ${run} (agent repeat acted for)`, owner, agent.userId, restricted],
       );
       const acted = await spawnNextRecurringTaskIfNeeded({
         task: { id: actedFor, created_by: owner, metadata: JSON.parse(restricted), recurrence: 'weekly' },
-        nextStatus: 'done', actorUserId: admin, finishedBy: { assignedBy: owner },
+        nextStatus: 'done', actorUserId: named, finishedBy: { assignedBy: owner },
       });
       assert.equal(acted.created, true);
       const { rows: [actedNext] } = await c.query(`SELECT assignee_id, metadata FROM tasks WHERE id = $1`, [acted.nextTaskId]);
