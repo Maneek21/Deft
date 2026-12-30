@@ -10,6 +10,24 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.15] — 2026-12-30 (prerelease)
+
+A small update for installations that stay on 171.14 for now. **If you already run preview.172 or later, do not install this version:** it is older.
+**If your team uses Defty in rooms, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.14 runs on the same database.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **After a yes or no to something Defty proposed, the line in a room names a task, a project or a room only when everybody there can open it.** Otherwise it says what kind of thing it was. In your own chat with Defty it names it as before.
+- **A chat counts as your own for this line only while you are the one person in it** and you asked for everything the line is about.
+- When the details aren't named, the line is still a whole sentence, such as "Set the due date of the task."
+
 ## [0.3.0-preview.171.14] — 2026-12-30 (prerelease)
 
 A small update for installations that stay on 171.13 for now. **If you already run preview.172 or later, do not install this version:** it is older.
