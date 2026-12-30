@@ -138,7 +138,13 @@ const SERVER_SCRIPT = `(() => {
   });
   window.__deftApiOverride = (method, path) => {
     if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [m1, m2] } };
-    if (method === 'GET' && path === '/api/messages/m1/thread') return { body: { parent: window.__parents.m1, replies: window.__threadReplies.m1 } };
+    if (method === 'GET' && path === '/api/messages/m1/thread') {
+      if (window.__failNextM1ThreadRead) {
+        window.__failNextM1ThreadRead = false;
+        return { status: 500, body: { error: 'Temporary thread read error' } };
+      }
+      return { body: { parent: window.__parents.m1, replies: window.__threadReplies.m1 } };
+    }
     if (method === 'GET' && path === '/api/messages/m2/thread') return { body: { parent: window.__parents.m2, replies: window.__threadReplies.m2 } };
     if (method === 'POST' && path === '/api/upload') {
       const latest = (window.__deftUploads ?? []).at(-1);
@@ -512,6 +518,52 @@ test('mounted: A -> B -> A late clip upload completion does not terminate a fres
     await thread.getByRole('button', { name: 'Cancel recording' }).click();
     await thread.getByTitle('Record audio clip').waitFor();
     await page.waitForFunction(() => (window as any).__streams.every((s: MediaStream) => s.getTracks().every((t) => t.readyState === 'ended')));
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test('mounted: failed post-clip reconciliation shows catch-up error and Retry recovers the clip reply', async () => {
+  const { page, thread, errors, close } = await openThread();
+  try {
+    await page.evaluate(() => {
+      (window as any).__nextClipResponse = { id: 'clip-retry', message_id: 'clip-msg-retry', status: 'transcribing' };
+      (window as any).__failNextM1ThreadRead = true;
+      (window as any).__threadReplies.m1.push({
+        id: 'clip-msg-retry',
+        parent_id: 'm1',
+        space_id: 's1',
+        content: '[[clip:clip-retry:uploading]]',
+        user_id: 'u-priya',
+        user_name: 'Priya Shah',
+        user_kind: 'human',
+        user_avatar: null,
+        is_deleted: false,
+        edited_at: null,
+        created_at: '2026-10-22T10:04:00.000Z',
+        reactions: [],
+        file_ids: [],
+        metadata: { clip_id: 'clip-retry', clip_status: 'processing' },
+      });
+    });
+
+    await thread.getByTitle('Record audio clip').click();
+    await thread.getByRole('button', { name: 'Send voice message' }).waitFor();
+    await page.waitForFunction(() => {
+      const b = document.querySelector('button[aria-label="Send voice message"]') as HTMLButtonElement | null;
+      return Boolean(b && !b.disabled);
+    });
+    await thread.getByRole('button', { name: 'Send voice message' }).click();
+
+    await thread.getByText('Could not load new replies.').waitFor();
+    await thread.locator('[data-thread-reply="r-nometa"]').waitFor();
+    assert.equal(await thread.locator('[data-thread-reply="clip-msg-retry"]').count(), 0);
+
+    await thread.getByRole('button', { name: 'Retry', exact: true }).click();
+    await thread.locator('[data-thread-reply="clip-msg-retry"]').waitFor();
+    await thread.locator('[data-thread-reply="clip-msg-retry"]').getByText('Processing…').waitFor();
+    assert.equal(await thread.getByText('Could not load new replies.').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await close();

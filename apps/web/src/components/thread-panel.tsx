@@ -430,7 +430,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     && accessLostSpaceId !== spaceId
     && (spaces.length === 0 || Boolean(currentSpace && !currentSpace.is_archived)),
   );
-  const clipRecorderKey = `${sessionCacheScope ?? ''}:${spaceId}:${messageId}`;
+  const clipRecorderKey = `${sessionCacheScope ?? ''}\0${spaceId}\0${messageId}`;
   const clipRecordingSeqRef = useRef(0);
   const [clipRecordingState, setClipRecordingState] = useState<{ key: string; token: number } | null>(null);
   if (clipRecordingState !== null && (!canRecordClip || clipRecordingState.key !== clipRecorderKey)) {
@@ -624,12 +624,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     listEnd.toEnd();
     repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [listEnd]);
-  const scheduleFollowScroll = useCallback((scope: string) => {
+  const scheduleFollowScroll = useCallback((scope: string, requireStaying = true) => {
     if (loadingRef.current || pendingTargetRef.current) return;
     clearFollowScrollTimer();
     followScrollTimerRef.current = setTimeout(() => {
       followScrollTimerRef.current = null;
-      if (activeScopeRef.current === scope && !pendingTargetRef.current && listEnd.staying) scrollToBottom();
+      if (activeScopeRef.current === scope && !pendingTargetRef.current && (!requireStaying || listEnd.staying)) scrollToBottom();
     }, 50);
   }, [clearFollowScrollTimer, listEnd, scrollToBottom]);
 
@@ -655,12 +655,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const [catchUpError, setCatchUpError] = useState(false);
   const [catchUpRetrying, setCatchUpRetrying] = useState(false);
   const catchUpRetryRef = useRef<(() => Promise<CatchUpResult>) | null>(null);
-  const retryCatchUp = useCallback(() => {
-    const retry = catchUpRetryRef.current;
-    if (!retry) return;
-    setCatchUpRetrying(true);
-    void retry().finally(() => setCatchUpRetrying(false));
-  }, []);
 
   // Load thread replies only (parent message is passed as a prop)
   useEffect(() => {
@@ -817,6 +811,11 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       setLoadRetrying(false);
     }
   }, [messageId, targetScope, failLatestRead]);
+  const retryCatchUp = useCallback(() => {
+    const retry = catchUpRetryRef.current;
+    setCatchUpRetrying(true);
+    void (retry ? retry() : retryLoad()).finally(() => setCatchUpRetrying(false));
+  }, [retryLoad]);
 
   // Replies the server has said are deleted: one whose delete lost its answer on the way is not brought back.
   const deletedLive = useRef(new Set<string>());
@@ -979,6 +978,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
     if (!user) throw new Error('Failed to send reply');
     const requestMessageId = messageId;
+    const sendScope = targetScope;
     const { files, quotes: [quote = null] } = outbox.read();
     // Send pressed twice before the box was drawn again: the first press took everything.
     if (!text.trim() && files.length === 0) return;
@@ -1012,12 +1012,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
     void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
-    if (activeMessageIdRef.current !== requestMessageId) return;
+    if (activeScopeRef.current !== sendScope || activeMessageIdRef.current !== requestMessageId) return;
     setReplies((prev) => (
       prev.some((reply) => reply.id === createdReply.id) ? prev : [...prev, createdReply]
     ));
     if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-    setTimeout(scrollToBottom, 50);
+    scheduleFollowScroll(sendScope, false);
   };
 
   const handleClipComplete = useCallback((
@@ -1041,7 +1041,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const res = await api.get(`/api/messages/${requestMessageId}/thread`);
         if (activeScopeRef.current !== capturedScope || activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
         if (!res.ok) {
-          if (loadingRef.current) failLatestRead('load');
+          failLatestRead('catch-up');
           return;
         }
         const data = await res.json();
@@ -1062,8 +1062,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         if (pendingBySpaceKey) void swrMutate(pendingBySpaceKey).catch(() => undefined);
         scheduleFollowScroll(capturedScope);
       } catch {
-        if (activeScopeRef.current === capturedScope && activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket) && loadingRef.current) {
-          failLatestRead('load');
+        if (activeScopeRef.current === capturedScope && activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket)) {
+          failLatestRead('catch-up');
         }
       } finally {
         reads.settle(ticket);
@@ -1597,18 +1597,19 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           onSlashCommand={(command, args) => {
             // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
             const requestParentId = messageId;
+            const requestScope = targetScope;
             return runThreadSlashCommand<Message>(command, args, {
               api,
               spaceId,
               parentId: requestParentId,
               onPosted: ({ messageId: replyId, documentId, message }) => {
-                if (activeMessageIdRef.current !== requestParentId) return;
+                if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== requestParentId) return;
                 // The card shows from the post's answer, as a socket `message:new` would add it, so it appears even
                 // while the socket is down; the later socket event adds nothing.
                 applyLive({ type: 'new', message });
                 setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
                 toast({ message: `Document "${args.trim() || 'Untitled'}" posted` });
-                setTimeout(scrollToBottom, 50);
+                scheduleFollowScroll(requestScope, false);
               },
             });
           }}
