@@ -203,6 +203,8 @@ mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
 mock.module(new URL('../src/lib/queues.ts', import.meta.url).href, {
   namedExports: {
     QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs', SCHEDULED_JOBS: 'scheduled-jobs' },
+    EXPIRED_QUESTION: 'expired',
+    JobTimeoutError: class JobTimeoutError extends Error {},
     RetryLaterJobError: class RetryLaterJobError extends Error {
       constructor(message: string, readonly delayMs: number) {
         super(message);
