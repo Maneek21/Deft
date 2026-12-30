@@ -1,10 +1,72 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MCP_REQUEST_BYTES, McpRequestBodyError, readMcpRequestJson } from '../src/lib/mcp-request-body.js';
+import { MCP_REQUEST_BYTES, McpRequestBodyError, McpRequestRefusedError, readMcpRequestJson } from '../src/lib/mcp-request-body.js';
 
 function request(body: ReadableStream<Uint8Array> | string, headers?: HeadersInit, signal?: AbortSignal) {
   return new Request('http://localhost/api/mcp/v1', { method: 'POST', body, headers, signal, duplex: 'half' } as RequestInit);
 }
+
+function pieces(...values: string[]) {
+  const state = { bytes: 0, cancelled: false };
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const value = values.shift();
+      if (value === undefined) return controller.close();
+      const chunk = new TextEncoder().encode(value);
+      state.bytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    cancel() { state.cancelled = true; },
+  }, { highWaterMark: 0 });
+  return { stream, state };
+}
+
+test('MCP admits a declared large body once before reading and preserves the whole value', async () => {
+  const { stream, state } = pieces('[1,', '2,', '3]');
+  const checks: number[] = [];
+  const value = await readMcpRequestJson(request(stream, { 'content-length': '7' }), 10, {
+    openBytes: 3,
+    async admitLarger() {
+      await Promise.resolve();
+      checks.push(state.bytes);
+    },
+  });
+  assert.deepEqual(checks, [0]);
+  assert.deepEqual(value, [1, 2, 3]);
+});
+
+test('MCP admits only above the open byte limit, including with no or understated length', async () => {
+  for (const headers of [undefined, { 'content-length': '4' }]) {
+    const checks: number[] = [];
+    const { stream, state } = pieces('"é"', ' ', '  ', ' ');
+    const options = { openBytes: 4, async admitLarger() { checks.push(state.bytes); } };
+    assert.equal(await readMcpRequestJson(request('"é"', headers), 10, options), 'é');
+    assert.deepEqual(checks, []);
+    assert.equal(await readMcpRequestJson(request(stream, headers), 10, options), 'é');
+    assert.deepEqual(checks, [5]);
+  }
+});
+
+test('MCP takes a refused body to its end and returns the same error, with an oversize body taking precedence', async () => {
+  const refusal = new Error('Request declined');
+  let checks = 0;
+  const options = { openBytes: 3, async admitLarger() { checks++; throw refusal; } };
+  const oversized = pieces('true');
+  await assert.rejects(readMcpRequestJson(request(oversized.stream, { 'content-length': '11' }), 10, options), { status: 413 });
+  assert.equal(oversized.state.cancelled, true);
+  assert.equal(checks, 0);
+  for (const headers of [undefined, { 'content-length': '7' }]) {
+    const { stream, state } = pieces('tru', 'e', '  }');
+    await assert.rejects(readMcpRequestJson(request(stream, headers), 10, options),
+      (err) => err instanceof McpRequestRefusedError && err.reason === refusal);
+    assert.deepEqual(state, { bytes: 7, cancelled: false });
+  }
+  assert.equal(checks, 2);
+  const endless = pieces('true', '    ', '    ', '    ');
+  await assert.rejects(readMcpRequestJson(request(endless.stream), 10, options), { status: 413 });
+  assert.deepEqual(endless.state, { bytes: 12, cancelled: true });
+  assert.equal(checks, 3);
+});
 
 test('MCP transport preserves maximum bounded bulk/App/document envelopes', async () => {
   // Each record is exactly the existing 256KiB canonical record ceiling.
