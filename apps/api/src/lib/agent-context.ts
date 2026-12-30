@@ -56,7 +56,7 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, asc, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, asc, desc, sql, lt, gte, inArray, or, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
@@ -69,8 +69,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { toldTaskActivitySql, visibleTaskCondition } from './task-visibility.js';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
+import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition } from './task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
@@ -404,7 +404,17 @@ async function executeToolCallFor(
   };
 
   // What the history of a task tells the asker and everyone who reads the answer.
-  const toldTaskActivity = toldTaskActivitySql([fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)]);
+  const activityFullViews = [fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)];
+  const toldTaskActivity = toldTaskActivitySql(activityFullViews);
+  const heldAudience = sharedAudience(audience);
+  const toldTaskActivityValue = (value: SQLWrapper) => toldTaskActivityValueSql(value, {}, {
+    orgId,
+    fullViews: activityFullViews,
+    readerIds: [_userId, ...(heldAudience ? heldAudience.readerIds : [])],
+    seen: (personId) => sql`((${fullWorkspaceViewSql(_userId, sql`${orgId}`)} OR ${personId} = ${_userId}
+      OR ${personId} IN (${sharedSpacePeopleSql({ orgId, userId: _userId })}))
+      AND ${personVisibleToAudienceSql(audience, personId)})`,
+  });
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
@@ -901,8 +911,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           created_at: taskActivity.created_at,
         })
         .from(taskActivity)
@@ -1245,8 +1255,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           task_title: tasks.title,
           task_number: tasks.number,
           created_at: taskActivity.created_at,
@@ -1530,8 +1540,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           task_title: tasks.title,
           task_number: tasks.number,
           project_prefix: projects.prefix,

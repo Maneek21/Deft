@@ -17,13 +17,13 @@ import { DAYS_ROW_LIMIT, eventsOnDays } from '../lib/event-repeat.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { toldTaskActivitySql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
 
@@ -140,6 +140,9 @@ dashboardRoutes.get('/', async (c) => {
     }
     // The stable sort keeps the database's order for tasks due at the same time.
     dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
+
+    let viewerPromise: Promise<PeopleViewer> | null = null;
+    const readViewer = () => (viewerPromise ??= peopleViewer(user.org_id, user.id));
 
     // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
     // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
@@ -258,12 +261,13 @@ dashboardRoutes.get('/', async (c) => {
       },
       activity: async () => {
         // 6. Recent activity (last 15 items relevant to me)
+        const viewer = await readViewer();
         return db.select({
           id: taskActivity.id,
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
+          new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
           created_at: taskActivity.created_at,
           user_name: users.name,
           user_kind: users.kind,
@@ -291,7 +295,7 @@ dashboardRoutes.get('/', async (c) => {
       projectStats: async () => {
         // 7. My projects with stats. A guest is not shown a project's task
         // counter: it counts tasks hidden from them too (lib/task-visibility.ts).
-        const guestViewer = (await peopleViewer(user.org_id, user.id)).guest;
+        const guestViewer = (await readViewer()).guest;
         const myProjects = await db.select({
           id: projects.id,
           name: projects.name,
