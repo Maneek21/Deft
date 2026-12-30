@@ -71,6 +71,15 @@ export function requiresWorkspaceEvidence(request: string): boolean {
   return Boolean(summaryTarget && /^(?:the\s+)?[A-Z][A-Za-z0-9&.'’-]*/u.test(summaryTarget));
 }
 
+/** Requests that target App/Module records rather than purely native tasks/messages/docs. */
+export function requiresAppRecordEvidence(request: string): boolean {
+  const appResource = String.raw`(?:workspace\s+)?(?:record|contact|company|deal|module|account|app)s?`;
+  if (new RegExp(String.raw`\b(?:existing|canonical|current|workspace)\b[^\n.!?]{0,80}\b${appResource}\b`, 'iu').test(request)) return true;
+  if (new RegExp(String.raw`\b(?:find|search|look\s*up|lookup)\b[^\n.!?]{0,80}\b${appResource}\b`, 'iu').test(request)) return true;
+  const summaryTarget = request.match(/\b(?:summarize|summary\s+(?:of|for)|brief\s+(?:on|for))\s+([^\n.!?]+)/iu)?.[1]?.trim();
+  return Boolean(summaryTarget && /^(?:the\s+)?[A-Z][A-Za-z0-9&.'’-]*/u.test(summaryTarget));
+}
+
 /** The person named the web, so an answer from a web search needs no workspace record. */
 export function asksForTheWeb(request: string): boolean {
   return /\b(?:web|internet|online|google)\b/iu.test(request);

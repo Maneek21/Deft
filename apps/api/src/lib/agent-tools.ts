@@ -1,5 +1,8 @@
 import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from './app-reminder-action.js';
-import { NATIVE_MENTION_CONTENT_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+
+const SHORT_MENTION_FIELD_HINT = 'Use exact native_mentions_search tokens for requested @ references when enabled; never use placeholder IDs.';
+const SHORT_NATIVE_MENTION_SEARCH_DESC = 'Find authorized people, agents, tasks and wikis by ONE name, title, or task key per query (empty query returns a bounded catalog). Follow the native @ reference workflow in system instructions; never invent IDs or use display labels as identity.';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -87,7 +90,9 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {name:'app_runtime_action_request',description:'Request one declared Runtime action for a binding supplied in authorized context. The assigned owner must approve exact input before any external effect. Owner policy can deny requests; installation grants no autonomy. Never invent a binding or actor.',
     input_schema:{type:'object',additionalProperties:false,properties:{runtime_binding_id:{type:'string',format:'uuid'},idempotency_key:{type:'string',minLength:1,maxLength:80},input:{type:'object',additionalProperties:{anyOf:[{type:'string',maxLength:16384},{type:'number'},{type:'boolean'}]}}},required:['runtime_binding_id','idempotency_key','input']}},
   ...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map(tool => ({
-    name: tool.name, description: tool.description, input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
+    name: tool.name,
+    description: tool.name === 'native_mentions_search' ? SHORT_NATIVE_MENTION_SEARCH_DESC : tool.description,
+    input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
   })),
   {
     name: 'search_members',
@@ -179,7 +184,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
         },
         assignee_name: { type: 'string', description: 'Assignee name' },
         due_date: { type: 'string', description: 'Due date in YYYY-MM-DD format' },
-        description: { type: 'string', description: 'Task description. ' + NATIVE_MENTION_CONTENT_GUIDANCE },
+        description: { type: 'string', description: 'Task description. ' + SHORT_MENTION_FIELD_HINT },
         subtasks: {
           type: 'array',
           description:
@@ -188,7 +193,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
             type: 'object',
             properties: {
               title: { type: 'string', description: 'Subtask title' },
-              description: { type: 'string', description: 'Optional subtask description. ' + NATIVE_MENTION_CONTENT_GUIDANCE },
+              description: { type: 'string', description: 'Optional subtask description. ' + SHORT_MENTION_FIELD_HINT },
               assignee_name: { type: 'string', description: 'Optional subtask assignee name' },
               due_date: { type: 'string', description: 'Optional due date in YYYY-MM-DD format' },
               priority: {
@@ -289,7 +294,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       type: 'object' as const,
       properties: {
         task_identifier: { type: 'string', description: 'Task ID like DEFT-5 or the task UUID' },
-        content: { type: 'string', description: 'Comment body (markdown). ' + NATIVE_MENTION_CONTENT_GUIDANCE },
+        content: { type: 'string', description: 'Comment body (markdown). ' + SHORT_MENTION_FIELD_HINT },
       },
       required: ['task_identifier', 'content'],
     },
@@ -427,7 +432,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
           type: 'string',
           description: 'Name of the space (e.g., "general", "engineering")',
         },
-        content: { type: 'string', description: 'Message content. ' + NATIVE_MENTION_CONTENT_GUIDANCE },
+        content: { type: 'string', description: 'Message content. ' + SHORT_MENTION_FIELD_HINT },
       },
       required: ['space_name', 'content'],
     },
@@ -704,7 +709,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       properties: {
         slug: { type: 'string', description: 'Optional: slug of existing page to update. Omit to create new.' },
         title: { type: 'string', description: 'Page title (required for new pages)' },
-        content: { type: 'string', description: 'Page content in markdown. ' + NATIVE_MENTION_CONTENT_GUIDANCE },
+        content: { type: 'string', description: 'Page content in markdown. ' + SHORT_MENTION_FIELD_HINT },
         type: { type: 'string', enum: ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'], description: 'Page type (required for new pages)' },
         summary: { type: 'string', description: 'One-sentence summary' },
         related_slugs: {

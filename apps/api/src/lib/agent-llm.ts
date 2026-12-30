@@ -19,6 +19,7 @@
  *   - prompt caching (cache_control) is Anthropic-only and applied here, so
  *     callers pass a plain `system` string + plain `tools`.
  */
+import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { anthropicClientAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
@@ -53,6 +54,8 @@ export type CreateAgentMessageParams = {
   messages: Anthropic.MessageParam[];
   tools: Anthropic.Tool[];
   maxTokens: number;
+  /** Optional per-call reasoning effort override (e.g. 'low' for implicit followed turns). */
+  reasoningEffortOverride?: 'none' | 'low' | 'medium' | 'high';
   /** Chat sorting disables reasoning and needs no extra reasoning tokens. */
   useExactOutputLimit?: boolean;
   abortSignal?: AbortSignal;
@@ -211,19 +214,55 @@ function withCachedEnd(messages: Anthropic.MessageParam[]): Anthropic.MessagePar
   return [...messages.slice(0, -1), { ...last, content: blocks.map((block, i) => (i === at ? marked : block)) } as Anthropic.MessageParam];
 }
 
+const ANTHROPIC_CLIENT_CACHE_MAX = 32;
+const anthropicClientCache = new Map<string, Anthropic>();
+
+function getCachedAnthropicClient(apiKey: string, baseUrl?: string | null, maxRetries = 1): Anthropic {
+  const address = anthropicClientAddress(baseUrl);
+  const keyHash = createHash('sha256').update(apiKey).digest('hex');
+  const cacheKey = `${keyHash}:${address.baseURL ?? ''}:${maxRetries}`;
+  const existing = anthropicClientCache.get(cacheKey);
+  if (existing) {
+    anthropicClientCache.delete(cacheKey);
+    anthropicClientCache.set(cacheKey, existing);
+    return existing;
+  }
+  const client = new Anthropic({
+    apiKey,
+    timeout: 60_000,
+    logLevel: 'off',
+    maxRetries,
+    fetch: (input, init) => globalThis.fetch(input, init),
+    ...address,
+  });
+  anthropicClientCache.set(cacheKey, client);
+  while (anthropicClientCache.size > ANTHROPIC_CLIENT_CACHE_MAX) {
+    const oldest = anthropicClientCache.keys().next().value;
+    if (oldest === undefined) break;
+    anthropicClientCache.delete(oldest);
+  }
+  return client;
+}
+
+export function clearAnthropicClientCacheForTest(): void {
+  anthropicClientCache.clear();
+}
+
 async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('Anthropic API key not configured (org or env)');
   // SDK environment headers are outside the immutable private credential review.
   if (p.privateResponseBytes !== undefined && process.env.ANTHROPIC_CUSTOM_HEADERS?.trim()) {
     throw new Error('Private Anthropic custom headers unavailable');
   }
-  const anthropic = new Anthropic({ apiKey: p.resolved.apiKey, timeout: 60_000, logLevel: 'off',
-    maxRetries: p.privateResponseBytes === undefined ? 1 : 0,
-    ...(p.privateResponseBytes === undefined ? anthropicClientAddress(p.resolved.baseUrl) : { baseURL: p.resolved.baseUrl }),
-    ...(p.privateResponseBytes === undefined ? {} : { authToken: null }),
-    ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
-    ...(p.writing ? { openTelemetry: false } : {}),
-  });
+  const anthropic = p.privateResponseBytes === undefined && !p.writing
+    ? getCachedAnthropicClient(p.resolved.apiKey, p.resolved.baseUrl, 1)
+    : new Anthropic({ apiKey: p.resolved.apiKey, timeout: 60_000, logLevel: 'off',
+        maxRetries: p.privateResponseBytes === undefined ? 1 : 0,
+        ...(p.privateResponseBytes === undefined ? anthropicClientAddress(p.resolved.baseUrl) : { baseURL: p.resolved.baseUrl }),
+        ...(p.privateResponseBytes === undefined ? {} : { authToken: null }),
+        ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
+        ...(p.writing ? { openTelemetry: false } : {}),
+      });
 
   // Three cache breakpoints (the API allows four): end of the tools list, end
   // of the stable part of system, and, when tools can lead to another call,
@@ -306,7 +345,8 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   };
   if (isReasoning) {
     body.max_completion_tokens = p.writing ? p.maxTokens : Math.max(p.maxTokens, 16384);
-    if (p.resolved.reasoningEffort) body.reasoning_effort = p.resolved.reasoningEffort;
+    const effort = p.reasoningEffortOverride ?? p.resolved.reasoningEffort;
+    if (effort) body.reasoning_effort = effort;
   } else {
     body.max_tokens = p.maxTokens;
   }
@@ -332,12 +372,14 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
 
   const data = await res.json();
   const choice = data.choices?.[0];
+  const chatCachedTokens = data.usage?.prompt_tokens_details?.cached_tokens ?? 0;
   return {
     ...fromOpenAIMessage(choice?.message),
     stop_reason: p.writing && (!choice?.finish_reason || choice.message?.refusal) ? null : mapFinishReason(choice?.finish_reason),
     usage: {
       input_tokens: data.usage?.prompt_tokens ?? 0,
       output_tokens: data.usage?.completion_tokens ?? 0,
+      ...(chatCachedTokens > 0 ? { cache_read: chatCachedTokens } : {}),
     },
     ...(p.writing ? { tokens: { in: tokensSaid(data.usage?.prompt_tokens), out: tokensSaid(data.usage?.completion_tokens) } } : {}),
   };
@@ -358,7 +400,8 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     max_output_tokens: p.useExactOutputLimit || p.writing ? p.maxTokens : Math.max(p.maxTokens, 16384),
     store: false,
   };
-  if (p.resolved.reasoningEffort) body.reasoning = { effort: p.resolved.reasoningEffort };
+  const effort = p.reasoningEffortOverride ?? p.resolved.reasoningEffort;
+  if (effort) body.reasoning = { effort };
   if (p.tools.length > 0) {
     body.tools = toResponsesTools(p.tools);
     body.tool_choice = 'auto';
@@ -394,6 +437,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     throw new Error('AI provider returned an empty response; retry the request.');
   }
   const hasToolCall = (data.output ?? []).some((o: any) => o.type === 'function_call');
+  const responsesCachedTokens = data.usage?.input_tokens_details?.cached_tokens ?? 0;
   return {
     content,
     stop_reason: hasToolCall ? 'tool_use' : data.status === 'completed' && (!p.writing || isWhole(data)) ? 'end_turn'
@@ -401,6 +445,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     usage: {
       input_tokens: data.usage?.input_tokens ?? 0,
       output_tokens: data.usage?.output_tokens ?? 0,
+      ...(responsesCachedTokens > 0 ? { cache_read: responsesCachedTokens } : {}),
     },
     ...(p.writing ? { tokens: { in: tokensSaid(data.usage?.input_tokens), out: tokensSaid(data.usage?.output_tokens) } } : {}),
   };

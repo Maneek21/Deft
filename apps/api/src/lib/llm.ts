@@ -1,4 +1,6 @@
 // Unified multi-model LLM router — all LLM calls in the codebase go through this.
+import { createHash } from 'node:crypto';
+import Anthropic from '@anthropic-ai/sdk';
 import { env } from './env.js';
 import { AiProviderError } from './ai-provider-error.js';
 import { parseModelJsonObject } from './model-json.js';
@@ -264,6 +266,36 @@ export async function llm(params: {
   return result;
 }
 
+const ANTHROPIC_CLIENT_CACHE_MAX = 32;
+const anthropicClientCache = new Map<string, Anthropic>();
+
+function getAnthropicClient(apiKey: string, baseUrl?: string | null): Anthropic {
+  const address = anthropicClientAddress(baseUrl);
+  const keyHash = createHash('sha256').update(apiKey).digest('hex');
+  const cacheKey = `${keyHash}:${address.baseURL ?? ''}`;
+  const existing = anthropicClientCache.get(cacheKey);
+  if (existing) {
+    anthropicClientCache.delete(cacheKey);
+    anthropicClientCache.set(cacheKey, existing);
+    return existing;
+  }
+  const client = new Anthropic({
+    apiKey,
+    timeout: 60_000,
+    maxRetries: 1,
+    fetch: (input, init) => globalThis.fetch(input, init),
+    ...address,
+    logLevel: 'off',
+  });
+  anthropicClientCache.set(cacheKey, client);
+  while (anthropicClientCache.size > ANTHROPIC_CLIENT_CACHE_MAX) {
+    const oldest = anthropicClientCache.keys().next().value;
+    if (oldest === undefined) break;
+    anthropicClientCache.delete(oldest);
+  }
+  return client;
+}
+
 async function callAnthropic(
   config: LLMConfig,
   apiKey: string,
@@ -274,8 +306,7 @@ async function callAnthropic(
     tools?: any[];
   },
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
-  const Anthropic = (await import('@anthropic-ai/sdk')).default;
-  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1, ...anthropicClientAddress(config.baseUrl), logLevel: 'off' });
+  const client = getAnthropicClient(apiKey, config.baseUrl);
 
   // Filter out system messages — Anthropic uses the system parameter instead
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system');
@@ -291,7 +322,9 @@ async function callAnthropic(
   };
 
   if (params.system) {
-    createParams.system = params.system;
+    createParams.system = params.system.length >= 4096
+      ? [{ type: 'text', text: params.system, cache_control: { type: 'ephemeral' } }]
+      : params.system;
   }
 
   if (params.tools && params.tools.length > 0) {
