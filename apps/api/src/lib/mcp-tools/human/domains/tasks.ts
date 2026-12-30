@@ -20,7 +20,7 @@ import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput 
 import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
-import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
+import { isTaskStatus, TASK_STATUSES, TASK_STATUS_MESSAGE, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { exactlyNamed, resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
@@ -74,13 +74,14 @@ export async function humanListMyTasks(args: { status?: string; include_complete
   const scopeError = requireScope(ctx, 'read:tasks');
   if (scopeError) return scopeError;
   const status = args.status ?? args.filter?.status;
+  if (status != null && !validTaskStatus(status)) return errorResult(TASK_STATUS_MESSAGE);
   const conditions = [
     eq(tasks.org_id, ctx.org_id),
     writableTaskCondition(),
     eq(tasks.assignee_id, ctx.user_id),
   ];
   if (status) {
-    conditions.push(eq(tasks.status, status as any));
+    conditions.push(eq(tasks.status, status));
   } else if (!args.include_completed) {
     conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')` as any);
   }
@@ -1136,12 +1137,12 @@ export const tasksTools: HumanToolDescriptor[] = [
       inputSchema: {
         type: 'object',
         properties: {
-          status: { type: 'string', description: 'Optional task status filter, such as todo, in_progress, in_review, done, or cancelled.' },
+          status: { type: 'string', enum: TASK_STATUSES, description: 'Optional task status filter.' },
           include_completed: { type: 'boolean', description: 'Include done and cancelled tasks. Defaults to false.' },
           filter: {
             type: 'object',
             properties: {
-              status: { type: 'string' },
+              status: { type: 'string', enum: TASK_STATUSES },
               project_id: { type: 'string' },
             },
             additionalProperties: false,

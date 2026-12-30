@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
+import { notificationTypeEnum, spaceTypeEnum, taskStatusEnum, wikiPageTypeEnum } from '@deft/db/schema';
+import { db } from '../src/lib/db.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { oauthWellKnownRoutes } from '../src/routes/oauth-mcp.js';
 import { canonicalizeOAuthMcpResource } from '../src/lib/oauth-mcp.js';
@@ -30,6 +32,26 @@ function createApp() {
 }
 
 describe('direct Personal MCP interop and discovery', () => {
+  for (const [name, args, values] of [
+    ['inbox_list', { type: 'unknown' }, notificationTypeEnum.enumValues],
+    ['list_my_tasks', { status: 'unknown' }, taskStatusEnum.enumValues],
+    ['list_my_tasks', { filter: { status: 'unknown' } }, taskStatusEnum.enumValues],
+    ['space_list', { type: 'unknown' }, spaceTypeEnum.enumValues],
+    ['memory_list', { type: 'unknown' }, wikiPageTypeEnum.enumValues],
+  ] as const) {
+    test(`${name} names the allowed filters for ${JSON.stringify(args)}`, async (t) => {
+      const unexpected = () => { throw new Error('Unexpected database query'); };
+      t.mock.method(db, 'select', unexpected);
+      t.mock.method(db, 'execute', unexpected);
+      const person = { org_id: 'workspace', user_id: 'person', role: 'member' as const };
+      const call = (scopes: string[]) => HUMAN_TOOLS[name]!(args, { ...person, scopes });
+      assert.match((await call([])).content[0]!.text, /Missing MCP scope/);
+      const result = await call(['read:workspace', 'read:messages', 'read:tasks', 'read:wiki']);
+      assert.equal(result.isError, true);
+      assert.equal(result.content[0]!.text, `${'type' in args ? 'type' : 'status'} must be one of ${values.join(', ')}`);
+    });
+  }
+
   test('GET and DELETE on /api/mcp/v1 return honest 405 Method Not Allowed with Allow: POST', async () => {
     const app = createApp();
 

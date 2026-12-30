@@ -655,6 +655,57 @@ const goTo = async (app: any, address: string) => {
   await settle();
 };
 
+test('activity resets the five-minute timer at most once a second and wakes the page immediately', async (t) => {
+  const { window, until } = await open(t);
+  let now = window.performance.now() + 1000;
+  t.mock.method(window.performance, 'now', () => now);
+  const start = window.setTimeout;
+  const cancel = window.clearTimeout;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  let starts = 0;
+  window.setTimeout = (run: () => void, delay: number, ...args: unknown[]) => {
+    if (delay !== 300_000) return start.call(window, run, delay, ...args);
+    const id = -(++starts);
+    timers.set(id, { at: now + delay, run });
+    return id;
+  };
+  window.clearTimeout = (id: number) => {
+    if (!timers.delete(id)) cancel.call(window, id);
+  };
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of timers) if (timer.at <= now) {
+      timers.delete(id);
+      timer.run();
+    }
+  };
+  const move = () => window.dispatchEvent(new window.MouseEvent('mousemove'));
+  const signals = () => Array.from<string>(window.__deftEmitted()).filter((event) => event.startsWith('presence:'));
+  for (let i = 0; i < 200; i++) { move(); advance(5); }
+  assert.equal(starts, 1);
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a' }));
+  assert.equal(starts, 2);
+  advance(1000);
+  window.dispatchEvent(new window.MouseEvent('click'));
+  assert.equal(starts, 3);
+  assert.equal(timers.size, 1);
+  advance(299_999);
+  assert.deepEqual(signals(), []);
+  advance(1);
+  assert.deepEqual(signals(), ['presence:idle']);
+  move();
+  assert.deepEqual(signals(), ['presence:idle', 'presence:active']);
+  move();
+  assert.equal(starts, 4);
+  assert.deepEqual(signals(), ['presence:idle', 'presence:active']);
+  window.localStorage.removeItem('deft-access-token');
+  window.__deftSignOut();
+  await until('signing out clears the timer', () => timers.size === 0);
+  advance(1000);
+  move();
+  assert.equal(starts, 4);
+});
+
 test('page changes leave the listeners up: none is added, dropped or put back', async (t) => {
   const app = await open(t);
   // A page that goes before its fade ends cancels it, which this page without a browser reports as an error.

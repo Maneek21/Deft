@@ -1,6 +1,6 @@
 import { logNumber } from '../lib/log-metadata.js';
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { bodyLimit } from '../lib/request-body.js';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
