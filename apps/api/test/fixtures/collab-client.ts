@@ -131,8 +131,8 @@ export function ydocText(ydoc: Y.Doc): string {
   return jsonToText(yDocToJson(ydoc));
 }
 
-export function connectCollab(i: { url: string; documentId: string; token: string | (() => string); reconnect?: boolean }): CollabTestClient {
-  const ydoc = new Y.Doc();
+export function connectCollab(i: { url: string; documentId: string; token: string | (() => string); reconnect?: boolean; ydoc?: Y.Doc }): CollabTestClient {
+  const ydoc = i.ydoc ?? new Y.Doc();
   const closes: CloseInfo[] = [];
   const closeWaiters: Array<(c: CloseInfo) => void> = [];
   let reconnect = i.reconnect ?? false;
