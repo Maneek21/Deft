@@ -77,21 +77,20 @@ for (const role of ['member', 'guest'] as const) {
     });
     const exchange = (code: string) => exchangeAuthorizationCode({ code, clientId, redirectUri, codeVerifier });
     const refresh = (refreshToken: string) => refreshOAuthAccessToken({ clientId, refreshToken });
-    const tokens = await exchange((await authorize()).code);
-    const rotated = await refresh(tokens.refresh_token);
-    assert.equal(rotated.scope, 'read:workspace');
+    const [renewed, kept] = [await exchange((await authorize()).code), await exchange((await authorize()).code)];
+    assert.equal((await refresh(renewed.refresh_token)).scope, 'read:workspace');
     const pending = await authorize();
     await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId)));
     await t.test('exchange', async () => {
       await assert.rejects(exchange(pending.code), { status: 400, code: 'invalid_grant' });
     });
     await t.test('refresh', async () => {
-      await assert.rejects(refresh(rotated.refresh_token), { status: 400, code: 'invalid_grant' });
+      await assert.rejects(refresh(kept.refresh_token), { status: 400, code: 'invalid_grant' });
     });
     const grants = await db.select().from(oauthGrants).where(eq(oauthGrants.org_id, orgId));
-    assert.equal(grants.length, 1);
-    assert.equal((await db.select().from(oauthAccessTokens).where(eq(oauthAccessTokens.org_id, orgId))).length, 2);
-    assert.equal((await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.grant_id, grants[0]!.id))).length, 2);
+    assert.equal(grants.length, 2);
+    assert.equal((await db.select().from(oauthAccessTokens).where(eq(oauthAccessTokens.org_id, orgId))).length, 3);
+    assert.equal((await db.select().from(oauthRefreshTokens).where(inArray(oauthRefreshTokens.grant_id, grants.map(grant => grant.id)))).length, 3);
   });
 }
 
