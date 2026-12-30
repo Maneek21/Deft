@@ -106,17 +106,20 @@ test('a completed plan step keeps document references only: the creator who lost
 
   // A plan stored before this rule (its completed read kept the text) is read back as references.
   const oldPhrase = token('old');
-  const { rows: [old] } = await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status, context)
-    VALUES ($1, $2, $3, $4, 'Old plan', $5::jsonb, 'completed', $6::jsonb) RETURNING id`, [randomUUID(), fx.orgId, member, dm,
-    JSON.stringify([{ id: 'r', description: 'Read', tool: 'read_note', status: 'completed', params: { note_id: doc },
-      result: { id: doc, document_id: doc, title, content: oldPhrase, url: `/d/${doc}` } }]),
-    JSON.stringify({ r: { result: { id: doc, document_id: doc, title, content: oldPhrase } } })]);
-  for (const path of [`/api/agent-plans/${old.id}`, '/api/agent-plans']) {
-    const listed = await fx.request(member, 'GET', path);
-    assert.equal(listed.status, 200, path);
-    const shown = await listed.text();
-    assert.ok(shown.includes(old.id), path);
-    assert.ok(!shown.includes(oldPhrase) && !shown.includes(token('title')), `${path} shows no content of the old plan`);
+  // The same whatever its step is called.
+  for (const step of ['r', 'task_id']) {
+    const { rows: [old] } = await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status, context)
+      VALUES ($1, $2, $3, $4, 'Old plan', $5::jsonb, 'completed', $6::jsonb) RETURNING id`, [randomUUID(), fx.orgId, member, dm,
+      JSON.stringify([{ id: step, description: 'Read', tool: 'read_note', status: 'completed', params: { note_id: doc },
+        result: { id: doc, document_id: doc, title, content: oldPhrase, url: `/d/${doc}` } }]),
+      JSON.stringify({ [step]: { result: { id: doc, document_id: doc, title, content: oldPhrase } } })]);
+    for (const path of [`/api/agent-plans/${old.id}`, '/api/agent-plans']) {
+      const listed = await fx.request(member, 'GET', path);
+      assert.equal(listed.status, 200, path);
+      const shown = await listed.text();
+      assert.ok(shown.includes(old.id), path);
+      assert.ok(!shown.includes(oldPhrase) && !shown.includes(token('title')), `${path} shows no content of the old plan, step ${step}`);
+    }
   }
 });
 
