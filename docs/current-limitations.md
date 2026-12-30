@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.176`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.176 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
+This page covers `v0.3.0-preview.177`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.176 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.176 and preview.175 have no database upgrade of their own, preview.174 has three, preview.173 has none, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. From preview.174 or 175 you need none. From an older one, make a backup, stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.174.2`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
+- Preview.177, 176 and 175 have no database upgrade of their own, preview.174 has three, preview.173 has none, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. From preview.174, 175 or 176 you need none. From an older one, make a backup, stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.174.2`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
 - Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.

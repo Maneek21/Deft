@@ -1458,7 +1458,8 @@ configuration backups for recovery.
 Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
-`schema_head` and `schema_applied`.
+`schema_head` and `schema_applied`. If you go straight to 174 or newer, it reports that
+release, and `0.3.0-preview.174.2` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that
@@ -1627,8 +1628,9 @@ pnpm selfhost:upgrade --prod
 ```
 
 For a named GHCR release, first create the recovery artifact above using the
-current `.env` and previous image digest, but leave `deft` stopped instead of
-running the final `start deft` command. Then pin `DEFT_IMAGE` in the working
+current `.env` and previous image digest, but leave `deft` stopped: skip the
+`start deft` command near the end, and still run the commands after it, because the
+next step checks the checksums they write. Then pin `DEFT_IMAGE` in the working
 `.env` to the target digest. Keep Deft stopped and set `RECOVERY` to the absolute
 recovery-folder path. Before replacing its container, copy any captured legacy
 uploads into the persistent volume; older releases may have written files into
@@ -1646,7 +1648,10 @@ if [ -d "$RECOVERY/legacy-container-uploads" ]; then
 fi
 ```
 
-Then run using the target release's downloaded Compose assets:
+Then download `docker-compose.yml`, `compose.prod.yml`, `compose.release.yml`,
+`release-manifest.json` and `SHA256SUMS` of the target release into this folder, in
+place of the old ones. The recovery folder keeps the old ones, with any change you
+made to them. Then run:
 
 ```bash
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml pull deft upgrade doctor smoke
