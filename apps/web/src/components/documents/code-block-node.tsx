@@ -49,6 +49,26 @@ export function resolveCodeLanguageDisplay(rawLanguage: unknown): CodeLanguageDi
   return { value: null, label: 'Other', token, isOther: true };
 }
 
+function CodeLanguageSelect({ expectedBlockId, display, onSelect }: {
+  expectedBlockId: string | undefined;
+  display: CodeLanguageDisplay;
+  onSelect: (next: SelectLanguageValue, expectedId: string | undefined) => void;
+}) {
+  const [frozenId] = useState(expectedBlockId);
+  const onChange = useCallback((next: SelectLanguageValue) => { onSelect(next, frozenId); }, [frozenId, onSelect]);
+  return (
+    <MenuSelect<SelectLanguageValue>
+      ariaLabel="Code language"
+      size="sm"
+      variant="flat"
+      value={display.value ?? OTHER_LANGUAGE}
+      options={CODE_LANGUAGE_OPTIONS}
+      onChange={onChange}
+      renderValue={(option) => <span className="truncate font-medium text-[var(--on-surface-variant)]">{option?.label ?? display.label}</span>}
+    />
+  );
+}
+
 /** Docs code block node view: non-editable top controls (language + copy) over a ProseMirror-owned code region. */
 export function DocumentCodeBlockView({ node, editor, extension, getPos, updateAttributes }: NodeViewProps) {
   const [editable, setEditable] = useState(() => editor.isEditable);
@@ -79,15 +99,13 @@ export function DocumentCodeBlockView({ node, editor, extension, getPos, updateA
   const languageClass = display.token && prefix ? `${prefix}${display.token}` : '';
   const blockId = typeof node.attrs.id === 'string' && node.attrs.id ? node.attrs.id : undefined;
 
-  const onLanguageChange = useCallback((next: SelectLanguageValue) => {
+  const onLanguageChange = useCallback((next: SelectLanguageValue, expectedId: string | undefined) => {
     if (next === OTHER_LANGUAGE || editor.isDestroyed || !editor.isEditable || typeof getPos !== 'function') return;
     const pos = getPos();
     if (typeof pos !== 'number') return;
     const current = editor.state.doc.nodeAt(pos);
     if (!current || current.type !== node.type) return;
-    const sameBlock = typeof node.attrs.id === 'string' && node.attrs.id
-      ? current.attrs.id === node.attrs.id
-      : current.eq(node);
+    const sameBlock = expectedId ? current.attrs.id === expectedId : current.eq(node);
     if (!sameBlock) return;
     updateAttributes({ language: next || null });
   }, [editor, getPos, node, updateAttributes]);
@@ -126,15 +144,7 @@ export function DocumentCodeBlockView({ node, editor, extension, getPos, updateA
       >
         <div className="flex min-w-0 items-center">
           {editable ? (
-            <MenuSelect<SelectLanguageValue>
-              ariaLabel="Code language"
-              size="sm"
-              variant="flat"
-              value={display.value ?? OTHER_LANGUAGE}
-              options={CODE_LANGUAGE_OPTIONS}
-              onChange={onLanguageChange}
-              renderValue={(option) => <span className="truncate font-medium text-[var(--on-surface-variant)]">{option?.label ?? display.label}</span>}
-            />
+            <CodeLanguageSelect key={blockId ?? 'unkeyed'} expectedBlockId={blockId} display={display} onSelect={onLanguageChange} />
           ) : (
             <span data-code-language-badge="" className="min-w-0 truncate px-1 text-[12.5px] font-medium text-[var(--on-surface-variant)]">
               {display.label}

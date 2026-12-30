@@ -600,3 +600,59 @@ test('phone width (390x844): 44px control row, horizontal scroll confined to cod
   await page.getByRole('dialog', { name: 'Code language' }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('peer replacement at the same position closes an open language menu and protects the replacement block', async (t) => {
+  const { page, errors } = await openPage(t);
+  const initialDoc = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { id: 'p-1' }, content: [{ type: 'text', text: 'Setup guide' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-1', language: 'plaintext' }, content: [{ type: 'text', text: 'const team = "Deft";' }] },
+    ],
+  };
+
+  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), initialDoc);
+  const original = page.locator('[data-code-block][data-id="cb-1"]');
+  await original.waitFor();
+
+  await original.getByRole('button', { name: 'Code language: Plain text' }).click();
+  const jsItem = page.getByRole('menuitemradio', { name: 'JavaScript', exact: true });
+  await jsItem.waitFor();
+
+  const sentBefore = await evalBounded(page, () => (window as any).sentUpdates.length);
+  await evalBounded(page, () => {
+    const doc = (window as any).readYDocJson();
+    const index = doc.content.findIndex((n: any) => n.attrs?.id === 'cb-1');
+    doc.content[index] = {
+      type: 'codeBlock',
+      attrs: { id: 'cb-replacement', language: 'python' },
+      content: [{ type: 'text', text: 'def greet():\n    return 1' }],
+    };
+    (window as any).applyPeerDoc(doc);
+  });
+
+  await jsItem.waitFor({ state: 'detached' });
+  const replacement = page.locator('[data-code-block][data-id="cb-replacement"]');
+  await replacement.waitFor();
+  await replacement.locator('.hljs-keyword', { hasText: 'def' }).waitFor();
+  await nextFrames(page);
+
+  assert.equal(
+    await evalBounded(page, () => (window as any).readYDocJson().content.find((n: any) => n.attrs?.id === 'cb-replacement')?.attrs?.language),
+    'python',
+    'replacement block keeps python language',
+  );
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), sentBefore, 'peer replacement sends zero local writes');
+
+  await replacement.getByRole('button', { name: 'Code language: Python' }).click();
+  await page.getByRole('menuitemradio', { name: 'TypeScript', exact: true }).click();
+  await withTimeout(
+    page.waitForFunction(
+      () => (window as any).readYDocJson().content.find((n: any) => n.attrs?.id === 'cb-replacement')?.attrs?.language === 'typescript',
+    ),
+    BOUND_MS,
+    'replacement block language updated to typescript',
+  );
+  assert.equal(await replacement.locator('code').getAttribute('class'), 'language-typescript');
+  assert.deepEqual(errors, []);
+});
