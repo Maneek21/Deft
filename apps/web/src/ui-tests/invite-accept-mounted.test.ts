@@ -132,7 +132,7 @@ test('a 503 PAUSED reply says Deft is read-only for now instead of unreachable',
   {
     const { page, join } = await open(t, { preview: [{ body: PREVIEW }], accept: [pausedReply] });
     await join();
-    await page.getByRole('alert').getByText(/read-only for now/i).waitFor();
+    await page.getByRole('alert').getByText('Nobody can join while Deft is read-only.').waitFor();
     assert.equal(await page.getByText(/could not be reached/i).count(), 0);
   }
 });

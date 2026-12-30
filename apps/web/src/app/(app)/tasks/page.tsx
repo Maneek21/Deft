@@ -79,7 +79,7 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
-import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { mayBeSaved, sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
 import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
@@ -1230,7 +1230,7 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(!res || res.status >= 500);
+    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(mayBeSaved({ status: res?.status ?? 0, code: answer?.body?.code }));
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };

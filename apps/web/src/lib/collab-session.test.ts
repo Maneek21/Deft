@@ -516,7 +516,7 @@ test('a paused document recovers on reopen for editors, stays read-only for view
     signIn('ana');
     const server = collabServer();
     server.state.down = { code: 4503, reason: 'paused' };
-    const { session } = open(server);
+    const { session, statuses } = open(server);
     try {
       await until(() => session.status === 'read_only', `${label}: paused`);
       await delay(80);
@@ -524,7 +524,8 @@ test('a paused document recovers on reopen for editors, stays read-only for view
 
       Object.assign(server.state, afterReopen);
       assert.equal(session.reopen(), true, `${label}: clean paused session reopens in place`);
-      // A second call while reconnecting does not open another socket.
+      // The page hears of it, so that another refusal is news to it. A second call opens no other socket.
+      assert.equal(statuses.at(-1), 'connecting');
       assert.equal(session.reopen(), true);
       await until(() => session.status === expected.status && server.sockets.length === 2, `${label}: reaches ${expected.status}`);
       assert.equal(session.readOnlyScope, expected.readOnlyScope, label);

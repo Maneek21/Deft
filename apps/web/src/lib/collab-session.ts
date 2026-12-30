@@ -226,6 +226,7 @@ export function openDocumentSession(i: {
         if (closed || status !== 'read_only') return true;
         if (changed) return false;
         status = 'connecting';
+        listener?.(status);
         connection.retry();
         return true;
       },

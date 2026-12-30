@@ -173,20 +173,20 @@ function useCollab(scope: string | null, documentId: string | null, paused: bool
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
   const onStatusRef = useRef(onStatus);
-  const collabRef = useRef<Collab | null>(null);
-  const wasPausedRef = useRef(paused);
   useEffect(() => { onStatusRef.current = onStatus; });
-  collabRef.current = collab;
 
-  // The workspace is open again: connect again, or start afresh when the last changes were refused.
+  // Refused as paused, and as far as this page knows the workspace is open: connect again, or start afresh when the last
+  // changes were refused. A pause it has yet to hear of refuses again, and is asked about then (reportPausedRefusal).
+  const refused = collab?.status === 'read_only' ? collab.session : null;
   useEffect(() => {
-    const wasPaused = wasPausedRef.current;
-    wasPausedRef.current = paused;
-    const session = collabRef.current?.session;
-    if (!wasPaused || paused || session?.status !== 'read_only' || session.reopen()) return;
-    setCollab(null);
-    setGeneration((value) => value + 1);
-  }, [paused]);
+    if (paused || !refused) return;
+    const timer = setTimeout(() => {
+      if (refused.reopen()) return;
+      setCollab(null);
+      setGeneration((value) => value + 1);
+    }, READ_ONLY_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [paused, refused]);
 
   useEffect(() => {
     if (!documentId) return;

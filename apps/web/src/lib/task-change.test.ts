@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PAUSED_WRITE_MESSAGE } from './paused-notice';
-import { sendTaskChange, taskRefusalText } from './task-change';
+import { mayBeSaved, sendTaskChange, taskRefusalText } from './task-change';
 
 const answer = (status: number, body: unknown) => sendTaskChange(async () => new Response(JSON.stringify(body), { status }));
 
@@ -35,4 +35,9 @@ test('a 503 PAUSED task refusal keeps the calm paused reason instead of a generi
   assert.deepEqual(refused, {
     ok: false, status: 503, code: 'PAUSED', reason: PAUSED_WRITE_MESSAGE, error: PAUSED_WRITE_MESSAGE,
   });
+  // Nothing was done, so a later save replaces no value of this one. Without an answer that is not known.
+  assert.equal(mayBeSaved({ status: 503, code: 'PAUSED' }), false);
+  assert.equal(mayBeSaved({ status: 409, code: 'FIELD_CHANGED' }), false);
+  assert.equal(mayBeSaved({ status: 502, code: '' }), true);
+  assert.equal(mayBeSaved({ status: 0 }), true);
 });

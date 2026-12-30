@@ -60,6 +60,7 @@ const VIEWS: ReadonlyArray<{ id: KnowledgeView; label: string }> = [
 ];
 
 const PHONE = '(max-width: 767px)';
+const NOT_DELETED = 'This page could not be deleted.';
 
 /** True below 768 px: the page opened from the map is a sheet there, a side panel above. False on the server. */
 function useIsPhone(): boolean {
@@ -508,7 +509,7 @@ export default function KnowledgePage() {
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesFailed, setSpacesFailed] = useState(false);
   const [spacesReload, setSpacesReload] = useState(0);
-  const [deleteError, setDeleteError] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   // An answer or a graph that comes back after a newer request is thrown away.
   const askRequest = useRef(0);
   const activityRequest = useRef(0);
@@ -773,7 +774,7 @@ export default function KnowledgePage() {
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
-    setDeleteError(false);
+    setDeleteError(null);
     if (searchParams.get('slug') || searchParams.get('id')) {
       // The list this page was opened from is there already: no second one is written.
       const steps = stepsBackToList(searchParams);
@@ -878,7 +879,7 @@ export default function KnowledgePage() {
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
-    setDeleteError(false);
+    setDeleteError(null);
     if (!selectedSlug) {
       setDetailSnapshot(null);
       return;
@@ -1116,7 +1117,7 @@ export default function KnowledgePage() {
     const deletedSlug = detail.slug;
     const fromMap = mapPanel;
     setDeleting(true);
-    setDeleteError(false);
+    setDeleteError(null);
     try {
       const res = await api.delete(`/api/wiki/${encodeURIComponent(deletedSlug)}`);
       if (res.ok) {
@@ -1124,9 +1125,12 @@ export default function KnowledgePage() {
         if (shown.current.graph) refreshGraph();
         if (activeSlug.current !== deletedSlug) return;
         if (fromMap) closePanel(); else handleBackToKnowledge();
-      } else if (activeSlug.current === deletedSlug) setDeleteError(true);
+      } else {
+        const said = await refusalWords(res, NOT_DELETED);
+        if (activeSlug.current === deletedSlug) setDeleteError(said);
+      }
     } catch {
-      if (activeSlug.current === deletedSlug) setDeleteError(true);
+      if (activeSlug.current === deletedSlug) setDeleteError(NOT_DELETED);
     } finally {
       setDeleting(false);
     }
@@ -1292,7 +1296,7 @@ export default function KnowledgePage() {
               <button type="button" onClick={startEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <Pencil size={12} aria-hidden="true" /> Edit
               </button>
-              <button type="button" onClick={() => { setDeleteError(false); setShowDeleteConfirm(true); }} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
+              <button type="button" onClick={() => { setDeleteError(null); setShowDeleteConfirm(true); }} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
                 <Trash2 size={12} aria-hidden="true" /> Delete
               </button>
             </div>
@@ -1328,7 +1332,7 @@ export default function KnowledgePage() {
                 {deleting ? 'Deleting...' : 'Delete'}
               </button>
             </div>
-            {deleteError && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--danger)' }}>This page could not be deleted.</p>}
+            {deleteError && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--danger)' }}>{deleteError}</p>}
           </div>
         )}
 

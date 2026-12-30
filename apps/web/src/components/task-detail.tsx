@@ -25,7 +25,7 @@ import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
-import { changedMeanwhileText, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
+import { changedMeanwhileText, mayBeSaved, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { PAUSED_WRITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
 import { dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft } from '@/lib/task-comment-draft';
@@ -1863,7 +1863,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       return { refusal: null, took: false };
     }
     if (!answer.ok && !answer.unchanged) {
-      const told = own.failed(answer.status === 0 || answer.status >= 500);
+      const told = own.failed(mayBeSaved(answer));
       if (answer.outdated) {
         // What came after it was made in another tab: this page has yet to see it.
         if (told && isOpen(id)) void loadTaskRef.current(true).catch(() => {});
@@ -1922,7 +1922,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       withdrawToast(unsavedNotice(id, 'title'));
       const again = (replaces: ExpectedValues) => void changeTask(id, { title: words }, { replaces, again, session }).then(({ refusal }) => refusal && sayTitleUnsaved(id, words, refusal));
       const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, replaces, again, session });
-      return refusal && { reason: refusal.reason, code: refusal.code, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
+      return refusal && { reason: refusal.reason, code: refusal.code, unsure: mayBeSaved(refusal), expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
     onLeftUnsaved: (id, words, { reason, code, newer, expected }) => sayTitleUnsaved(id, words, { reason, code, expected, ...(newer !== undefined && { current: { title: newer } }) }),
   });

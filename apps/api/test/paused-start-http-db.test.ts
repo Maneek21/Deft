@@ -452,11 +452,11 @@ test('paused: GET /api/drives and GET /api/spaces/:id/documents read without cre
   const countDrives = () => withClient(async (c) =>
     Number((await c.query('SELECT count(*)::int AS n FROM drives WHERE org_id = $1', [ORG_ID])).rows[0].n));
   await withClient(async (c) => {
-    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-docs-space', 'channel', $3)`,
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-docs-space', 'private', $3)`,
       [spaceId, ORG_ID, USER_ID]);
-    await c.query(`INSERT INTO space_members (id, space_id, user_id, role) VALUES ($1, $2, $3, 'member')`,
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`,
       [crypto.randomUUID(), spaceId, USER_ID]);
-    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-other-space', 'channel', $3)`,
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-other-space', 'private', $3)`,
       [otherSpaceId, ORG_ID, AGENT_USER_ID]);
   });
   try {

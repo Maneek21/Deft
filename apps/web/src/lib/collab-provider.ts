@@ -23,7 +23,7 @@
 // - 4429 busy, 4430 crowded, 4503 live editing off: the page shows the stored
 //   JSON read-only, and the client tries again every 15 s;
 // - 4503 with reason `paused`: the workspace is paused (`read_only`); nothing
-//   is tried again until the page is reloaded;
+//   is tried again until the page asks for it, once the workspace is open;
 // - anything else (a dropped network): `offline`, while the socket reconnects
 //   on its own with backoff.
 // `live` follows each completed sync.

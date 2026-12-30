@@ -126,12 +126,15 @@ export default function EmployeeAccessPage() {
           api.fetch('/api/teams').then(async (r) => {
             if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load teams.');
             const body = await r.json();
-            return Array.isArray(body) ? (body as TeamChoice[]) : [];
+            // Read as an empty list, it would take every chosen team away.
+            if (!Array.isArray(body)) throw new Error('Could not load teams.');
+            return body as TeamChoice[];
           }),
           api.fetch('/api/members').then(async (r) => {
             if (!r.ok) throw new Error((await pausedResponseMessage(r)) ?? 'Could not load workspace people.');
             const body = await r.json();
-            return Array.isArray(body) ? (body as MemberChoice[]) : [];
+            if (!Array.isArray(body)) throw new Error('Could not load workspace people.');
+            return body as MemberChoice[];
           }),
         ]);
 

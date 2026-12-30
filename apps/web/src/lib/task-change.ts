@@ -33,6 +33,9 @@ export function taskRefusalText(status: number, body: unknown): string {
   return /[.!?]$/.test(error) ? error : `${error}.`;
 }
 
+/** Whether a change that was not confirmed can be saved all the same: no answer came, or the server broke off. A pause refuses before anything is done. */
+export const mayBeSaved = ({ status, code }: { status: number; code?: unknown }) => status === 0 || (status >= 500 && code !== 'PAUSED');
+
 /** What is said when somebody else changed the same field: what it holds now, and that `wanted` was not saved. Null is no value. */
 export const changedMeanwhileText = (name: string, now: string | null, wanted: string | null) =>
   `${name} was ${now === null ? 'cleared' : `changed to “${now}”`} meanwhile, so ${wanted === null ? 'it was not cleared' : `“${wanted}” was not saved`}.`;

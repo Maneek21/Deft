@@ -787,7 +787,7 @@ export function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
 }) {
-  const { user, org, logout } = useAuth();
+  const { user, org, logout, paused } = useAuth();
   const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
@@ -1004,7 +1004,7 @@ export function Sidebar({
       return <TasksSidebarContent onNav={handleNav} />;
     }
     if (pathname.startsWith('/drive') || isDriveNavActive(pathname, '/drive')) {
-      return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} />;
+      return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} paused={Boolean(paused)} />;
     }
     if (pathname.startsWith('/modules') || pathname.startsWith('/dashboard')) {
       return null;

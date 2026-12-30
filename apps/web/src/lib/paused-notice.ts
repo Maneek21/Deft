@@ -31,7 +31,7 @@ export const PAUSED_PASSWORD_MESSAGE =
 
 /** On the invitation page, where nobody is signed in: no reason. */
 export const PAUSED_INVITE_MESSAGE =
-  'Deft is read-only for now, so this invitation cannot be accepted yet. You can accept it later once Deft is open again.';
+  'Nobody can join while Deft is read-only. Try this invitation again when Deft is open.';
 
 /** Fired on window whenever the API or realtime refuses something as paused. */
 export const PAUSED_REFUSED_EVENT = 'deft:paused-refused';

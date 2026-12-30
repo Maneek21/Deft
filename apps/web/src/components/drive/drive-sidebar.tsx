@@ -186,34 +186,34 @@ function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void
 }
 
 /** The sidebar's contextual area on /drive, /d/ and /f/: Quick access, then My drive, your drives and + New drive (not for guests). */
-export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
+export function DriveSidebarContent({ role, pathname, onNav, paused = false }: { role?: string; pathname: string; onNav?: () => void; paused?: boolean }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
   /** Held here and not by the drive's row, so the window stays when the drive leaves the list. */
   const [settingsDrive, setSettingsDrive] = useState<DriveListItem | null>(null);
-  const [mineState, setMineState] = useState<'ok' | 'paused' | 'failed'>('ok');
+  const [mineFailed, setMineFailed] = useState(false);
   const asked = useRef(false);
   const { mine, others } = sidebarDrives(data?.drives ?? []);
   const isGuest = role === 'guest';
 
-  // Everyone has a My drive: if the list holds none of the caller's own, make it once.
+  // Everyone has a My drive: if the list holds none of the caller's own, make it once. While the workspace is paused, it waits.
   useEffect(() => {
-    if (!data || asked.current) return;
+    if (!data || paused || asked.current) return;
     asked.current = true;
     void ensureMyDrive(data.drives, api).then((outcome) => {
       if (!outcome) return;
       if (outcome.ok) void mutate();
-      else setMineState(outcome.paused ? 'paused' : 'failed');
+      else setMineFailed(true);
     });
-  }, [data, mutate]);
+  }, [data, mutate, paused]);
   return (
     <div className="px-2 pb-1">
       <QuickAccess pathname={pathname} onNav={onNav} />
       <GroupName>{DRIVES}</GroupName>
       {error && !data && <p role="alert" className={note}>Could not load your drives.</p>}
       {!data && !error && <p className={note}>Loading drives...</p>}
-      {mineState === 'paused' && !mine && <p className={note}>My drive will be here when Deft is open again.</p>}
-      {mineState === 'failed' && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
+      {data && paused && !mine && <p className={note}>My drive will be here when Deft is open again.</p>}
+      {mineFailed && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
       {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />}
       {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />)}
       {!isGuest && (
