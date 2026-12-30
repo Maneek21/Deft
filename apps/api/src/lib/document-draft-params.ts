@@ -128,24 +128,30 @@ const ID_SHAPE = new RegExp(ID_PATTERN);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Whether a field came out as it was asked for. A date is compared as a time. */
+const cameOutAsAsked = (key: string, asked: unknown, now: unknown) => asked !== undefined
+  && (asked === now || (key === 'due_date' && Boolean(asked) && Boolean(now)
+    && new Date(asked as string).getTime() === new Date(now as string).getTime()));
+
 /**
  * The result of a change as a person reads it: its outcome, and the fields
- * their stored request names. The rest is read where the task or page is
- * opened. A page's slug is made from its title.
+ * that came out as their stored request asked. The rest is read where the
+ * task or page is opened. A page's slug is made from its title. Who was not
+ * notified of a mention (`saveAgentMentions`) is said to the agent.
  */
 export function actionResultForPerson(action: unknown, params: unknown, result: unknown): unknown {
   if (!isRecord(result)) return result;
   const fields = action === 'task_update' || action === 'add_task_comment'
     ? ['title', 'status', 'priority', 'assignee_id', 'due_date', 'allowed_next_statuses']
     : action === 'wiki_update' ? ['title', 'slug', 'type', 'scope']
-    : action === 'task_create' ? ['project_name'] : null;
-  if (!fields) return result;
+    : action === 'task_create' ? ['project_name'] : [];
+  if (fields.length === 0 && !Object.hasOwn(result, 'skipped_mention_names')) return result;
   const input = isRecord(params) ? params : {};
-  const requested = action !== 'task_create' && isRecord(input.patch) ? input.patch : input;
-  const shown = { ...result };
-  for (const key of fields) {
-    const named = key === 'slug' ? input.slug === result.slug : Object.hasOwn(requested, key === 'allowed_next_statuses' ? 'status' : key);
-    if (!named) delete shown[key];
+  const requested = action !== 'task_create' && isRecord(input.patch) ? { ...input.patch, slug: input.slug } : input;
+  const { skipped_mention_names: _notNotified, ...shown } = result;
+  for (const field of fields) {
+    const key = field === 'allowed_next_statuses' ? 'status' : field;
+    if (!cameOutAsAsked(key, requested[key], result[key])) delete shown[field];
   }
   return shown;
 }

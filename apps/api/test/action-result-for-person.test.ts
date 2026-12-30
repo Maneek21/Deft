@@ -32,6 +32,31 @@ test('task_create includes the project name when supplied', () => {
   assert.deepEqual(actionResultForPerson('task_create', { project_name: 'Port' }, result), result);
 });
 
+test('a field that came out otherwise than asked is left to the task or page', () => {
+  const day = '2030-04-05T12:00:00.000Z';
+  const dated = { ...task, due_date: day };
+  for (const other of [null, '', 0, 'Other']) {
+    const patch = { title: other, status: other, priority: other, assignee_id: other, due_date: other };
+    assert.deepEqual(actionResultForPerson('task_update', { patch }, dated), saved);
+    assert.deepEqual(actionResultForPerson('add_task_comment', patch, dated), saved);
+    assert.deepEqual(actionResultForPerson('wiki_update', { slug: other, patch: { title: other, type: other, scope: other } },
+      { page_id: 'page', title: 'Plan', slug: 'plan', type: 'fact', scope: 'org' }), { page_id: 'page' });
+    assert.deepEqual(actionResultForPerson('task_create', { project_name: other }, { id: 'task', project_name: 'Port' }), { id: 'task' });
+  }
+  for (const asked of [day, '2030-04-05T17:30:00+05:30']) {
+    assert.deepEqual(actionResultForPerson('task_update', { patch: { due_date: asked } }, dated), { ...saved, due_date: day });
+  }
+  assert.deepEqual(actionResultForPerson('task_update', { patch: { due_date: undefined } }, task), saved);
+});
+
+test('who was not notified is said to the agent', () => {
+  for (const action of ['task_update', 'task_create', 'wiki_update', 'wiki_create', 'message_post', 'create_task']) {
+    const row = { action, params: {}, result: { ...saved, skipped_mention_names: ['Ana'] } };
+    assert.deepEqual(documentTextParamsForViewer(row, 'member').result, saved);
+    assert.equal(documentTextParamsForViewer(row, 'member', 'agent').result, row.result);
+  }
+});
+
 test('what the server compares a proposal with is not part of the card', () => {
   const before = (state: object) => documentTextParamsForViewer({ action: 'task_update', params: {}, before_state: state }, 'member').before_state;
   assert.equal(before({ task_basis: { title: 'Plan' } }), null);
