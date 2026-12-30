@@ -46,7 +46,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### For people who run or connect to Deft
 
-- **The library for live connections, `ws`, is 8.23.4.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234). Older versions of Deft need this update to get it.
+- **The library for live connections, `ws`, is 8.23.4, for chat and for live documents.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234). Older versions of Deft need this update to get it.
 - **A new installation needs the pinned Postgres image** that `docker-compose.yml` names. The hint for a missing `vector` extension names it too, and the self-hosting guide says what a new database must look like.
 - **A request that is too large hears so** while it is still being sent, instead of losing the connection.
 - `inbox_list`, `list_my_tasks`, `space_list` and `memory_list` name the allowed values when one is wrong.
