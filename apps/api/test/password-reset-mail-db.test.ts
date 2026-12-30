@@ -276,6 +276,14 @@ test('a request that is not an address is refused; nothing about it is logged', 
   } finally { Object.assign(console, saved); }
 });
 
+test('without hosted mail, password recovery stays with the admin', async () => {
+  world.fresh({ ...HOSTED_ENV, DEFT_HOSTED_MAIL: undefined });
+  assert.ok(!('password_email' in (await world.call('GET', '/api/auth/has-workspace')).body));
+  await world.confirm('member');
+  assert.equal((await forgot(world.address('member'))).body.self_service, false);
+  assert.equal(world.service.personMails.length, 0);
+});
+
 test('self-hosted: the answers are what they always were', async () => {
   world.fresh(SELF_HOSTED_ENV);
   await world.confirm('member');
