@@ -261,6 +261,24 @@ test('without access to the task the warning says that it was edited, and a seco
   assert.equal((await task(id)).title, 'Agent title');
 });
 
+test('an approval of a status the task cannot go to says so, and leaves its status to the task', options, async () => {
+  for (const [proposed, words] of [['in_review', 'in review'], ['finished', 'finished']] as const) {
+    const id = await newTask();
+    await edit(id, { status: 'cancelled' });
+    const before = await task(id);
+    const proposal = await propose(id, { status: proposed, comment: 'Ready' });
+    const refused = await approve(proposal);
+    const text = `This task can’t go to “${words}” from the status it has now. Nothing was changed. Open the task to see its status.`;
+    assert.equal((await action(proposal)).error, text);
+    assert.ok(JSON.stringify(refused.body).includes(text), JSON.stringify(refused.body));
+    const card = await (await f.as(f.adminId, `/api/agent/actions/${proposal}`)).json();
+    const { rows: receipts } = await f.client.query('SELECT * FROM action_receipts WHERE action_id = $1', [proposal]);
+    assert.doesNotMatch(JSON.stringify([refused.body, card.error, card.result, receipts]), /cancelled|allowed_next_statuses/);
+    assert.deepEqual(await task(id), before);
+    assert.equal(await comments(id), 0);
+  }
+});
+
 test('an edit to another field, or to the same value, does not stand in the way', options, async () => {
   const other = await newTask();
   const priority = await propose(other, { priority: 'p0' });
