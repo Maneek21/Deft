@@ -334,7 +334,8 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     outOfScope: noEmployees ? employeeActionSql() : sql`false`,
     askers: (noEmployees ? 'defty' : 'any') as RequesterRows,
     asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR (${specialApproval} AND ${personal})))`,
-    assigned: (requester: BoundRequester) => sql`(${pageOfGuest} AND ${assignedReviewerSql(userId, orgId, requester.id)})`,
+    // Looks up the person's place in the workspace: a guest is never assigned.
+    assigned: (requester: BoundRequester) => assignedReviewerSql(userId, orgId, requester.id),
     rooms: sql`(CASE
         WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         ELSE ${sourceMessageRoomSql(userId, 'history', scope)}
