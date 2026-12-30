@@ -386,17 +386,20 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
-  // Guests can't make projects, and add tasks only where a fresh server list for this session and role says so.
+  // Guests can't make projects, add tasks only where can_add_tasks is true, and apply templates only once a fresh server list for this session and role confirms it.
   const projectPermissionScope = user ? `${sessionCacheScope ?? ''}:${user.id}:${user.role}` : null;
   const guestPermissionsFresh = projectPermissionScope !== null && projectsPermissionsScope === projectPermissionScope;
   const canCreateProject = user?.role !== 'guest';
   const canAddTo = (project: Project | null | undefined) =>
-    user?.role === 'guest'
-      ? guestPermissionsFresh && project?.can_add_tasks === true
-      : project?.can_add_tasks !== false;
+    user?.role === 'guest' ? project?.can_add_tasks === true : project?.can_add_tasks !== false;
   const canAddTasks = canAddTo(selectedProject);
   const canSaveTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && user?.role !== 'guest';
-  const canApplyTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && canAddTasks;
+  const canApplyTemplate =
+    Boolean(user) &&
+    !isMyTasksView &&
+    Boolean(selectedProject) &&
+    canAddTasks &&
+    (user?.role !== 'guest' || guestPermissionsFresh);
   const currentTemplatePickerScope = selectedProject
     ? `${selectedProject.id}:${sessionCacheScope ?? ''}:${user?.role ?? ''}`
     : null;

@@ -630,6 +630,59 @@ test('Apply a template resets on project switch or permission loss and suppresse
   assert.deepEqual(errors, []);
   assert.deepEqual(nav.errors, []);
 });
+test('guest Quick Create and Import CSV drafts stay open during a permission refresh while Apply waits for fresh permissions', async (t) => {
+  const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', {
+    role: 'guest', data: { templates: TEMPLATES },
+  });
+  const templatesBtn = page.getByRole('button', { name: 'Templates', exact: true });
+  await templatesBtn.waitFor();
+
+  // Quick Create draft stays mounted and intact while forgetBoards() reloads projects.
+  await page.getByRole('button', { name: 'New task' }).click();
+  const quickCreate = dialog(page, 'New task');
+  await quickCreate.getByLabel('Task title').fill('Order stage banners');
+  assert.equal(await templatesBtn.count(), 1);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.holdProjects = true;
+    w.__deftBoards.forgetBoards();
+  });
+  await page.waitForFunction(() => ((window as any).__deftHeldProjects?.length ?? 0) > 0);
+  assert.equal(await templatesBtn.count(), 0, 'Apply blocked while permissions refresh');
+  assert.equal(await quickCreate.count(), 1, 'Quick Create stays mounted');
+  assert.equal(await quickCreate.getByLabel('Task title').inputValue(), 'Order stage banners');
+  await page.evaluate(() => (window as any).__deftReleaseProjects());
+  await templatesBtn.waitFor();
+  assert.equal(await quickCreate.getByLabel('Task title').inputValue(), 'Order stage banners');
+  await quickCreate.getByRole('button', { name: 'Cancel' }).click();
+  await gone(quickCreate);
+
+  // Import CSV dialog keeps its chosen project and file draft intact while forgetBoards() reloads projects.
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  const importModal = dialog(page, 'Import tasks from CSV');
+  await importModal.getByLabel('Add the tasks to').selectOption('p2');
+  await importModal.locator('input[type="file"]').setInputFiles({
+    name: 'harbor.csv', mimeType: 'text/csv', buffer: Buffer.from('Title\nCheck permits\n'),
+  });
+  await importModal.getByText('harbor.csv').waitFor();
+  assert.equal(await templatesBtn.count(), 1);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.holdProjects = true;
+    w.__deftBoards.forgetBoards();
+  });
+  await page.waitForFunction(() => ((window as any).__deftHeldProjects?.length ?? 0) > 0);
+  assert.equal(await templatesBtn.count(), 0, 'Apply blocked while permissions refresh');
+  assert.equal(await importModal.count(), 1, 'Import CSV stays mounted');
+  assert.equal(await importModal.getByLabel('Add the tasks to').inputValue(), 'p2');
+  assert.equal(await importModal.getByText('harbor.csv').count(), 1);
+  assert.equal(await importModal.getByRole('button', { name: 'Continue' }).isEnabled(), true);
+  await page.evaluate(() => (window as any).__deftReleaseProjects());
+  await templatesBtn.waitFor();
+  assert.equal(await importModal.getByLabel('Add the tasks to').inputValue(), 'p2');
+  assert.equal(await importModal.getByText('harbor.csv').count(), 1);
+  assert.deepEqual(errors, []);
+});
 test('a paused workspace permits browsing templates, keeps selection and date on 503 PAUSED and retries manually with the same key', async (t) => {
   const paused = 'Nothing was changed: this workspace is paused. See the notice at the top of the page.';
   const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', {
