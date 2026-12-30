@@ -87,7 +87,8 @@ test('MCP takes a refused body to its end and returns the same error, with a dec
 test('MCP keeps no piece of a refused body', async () => {
   setFlagsFromString('--expose-gc');
   const collect = runInNewContext('gc') as () => void;
-  const held = () => { collect(); return process.memoryUsage().arrayBuffers; };
+  // One collection does not always free the last pieces.
+  const held = () => { collect(); collect(); collect(); return process.memoryUsage().arrayBuffers; };
   const piece = 1024 * 1024;
   const before = held();
   let left = 12;
