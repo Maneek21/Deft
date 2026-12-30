@@ -140,13 +140,13 @@ export function DocumentCodeBlockView({ node, editor, extension, getPos, updateA
         data-code-block-controls=""
         data-print-hide=""
         contentEditable={false}
-        className="flex min-h-[36px] min-w-0 select-none items-center justify-between gap-2 border-b border-[var(--outline-variant)] px-3 text-[12.5px] leading-4 text-[var(--on-surface-variant)] [font-family:var(--font-sans)] max-[720px]:min-h-[44px] pointer-coarse:min-h-[44px] print:hidden [.deft-sg-old_&]:no-underline [.deft-sg-removed_&]:no-underline"
+        className="flex min-h-[36px] min-w-0 select-none items-center justify-between gap-2 border-b border-[var(--outline-variant)] px-3 text-[12px] leading-4 text-[var(--on-surface-variant)] [font-family:var(--font-sans)] max-[720px]:min-h-[44px] pointer-coarse:min-h-[44px] print:hidden [.deft-sg-old_&]:no-underline [.deft-sg-removed_&]:no-underline"
       >
         <div className="flex min-w-0 items-center">
           {editable ? (
             <CodeLanguageSelect key={blockId ?? 'unkeyed'} expectedBlockId={blockId} display={display} onSelect={onLanguageChange} />
           ) : (
-            <span data-code-language-badge="" className="min-w-0 truncate px-1 text-[12.5px] font-medium text-[var(--on-surface-variant)]">
+            <span data-code-language-badge="" className="min-w-0 truncate px-1 text-[12px] font-medium text-[var(--on-surface-variant)]">
               {display.label}
             </span>
           )}
@@ -156,7 +156,7 @@ export function DocumentCodeBlockView({ node, editor, extension, getPos, updateA
             type="button"
             aria-label={copyState === 'copied' ? 'Copied' : 'Copy code'}
             onClick={() => { void onCopy(); }}
-            className="deft-control deft-control-sm inline-flex items-center gap-1.5 rounded-[var(--radius-md)] px-2 text-[12.5px] font-medium text-[var(--on-surface-variant)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--on-surface)] active:bg-[var(--surface-container-highest)]"
+            className="deft-control deft-control-sm inline-flex items-center gap-1.5 rounded-[var(--radius-md)] px-2 text-[12px] font-medium text-[var(--on-surface-variant)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--on-surface)] active:bg-[var(--surface-container-highest)]"
           >
             {copyState === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
             <span>{copyState === 'copied' ? 'Copied' : 'Copy'}</span>
