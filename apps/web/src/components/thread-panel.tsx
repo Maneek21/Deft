@@ -40,6 +40,8 @@ import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMe
 import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
+import { ClipCard } from './clip-card';
+import { ClipRecorder } from './clip-recorder';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { deleteMessage, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
@@ -96,6 +98,22 @@ type FileAttachment = {
   height?: number;
 };
 
+type ThreadClipSummary = {
+  tldr: string;
+  decisions: string[];
+  actions: string[];
+  blockers: string[];
+};
+
+export type ThreadClipInfo = {
+  clipId: string;
+  status: string;
+  summary?: ThreadClipSummary;
+  duration?: number;
+  userName?: string;
+  hasTranscript?: boolean;
+};
+
 type Message = {
   id: string;
   content: string;
@@ -115,8 +133,61 @@ type Message = {
     agent_blocks?: AgentMessageBlocksProps['blocks'];
     /** Documents posted with the message (F13): ids only, each reader's card is read for them. */
     documents?: Array<{ id: string }>;
+    clip_id?: string;
+    clip_status?: string;
+    clip_summary?: ThreadClipSummary;
+    clip_duration_s?: number;
+    clip_user_name?: string;
+    clip_has_transcript?: boolean;
   };
 };
+
+const THREAD_CLIP_STATUSES = new Set(['uploading', 'processing', 'transcribing', 'summarizing', 'ready', 'failed']);
+const THREAD_CLIP_MARKER = /^\[\[clip:([A-Za-z0-9_-]{1,128}):([a-z]+)\]\]$/;
+
+function parseClipSummary(value: unknown): ThreadClipSummary | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.tldr !== 'string'
+    || !Array.isArray(record.decisions) || !record.decisions.every((item) => typeof item === 'string')
+    || !Array.isArray(record.actions) || !record.actions.every((item) => typeof item === 'string')
+    || !Array.isArray(record.blockers) || !record.blockers.every((item) => typeof item === 'string')
+  ) {
+    return undefined;
+  }
+  return {
+    tldr: record.tldr,
+    decisions: record.decisions,
+    actions: record.actions,
+    blockers: record.blockers,
+  };
+}
+
+/** Recognize a whole server-authored clip marker with a safe ID and matching clip_id metadata. */
+export function parseThreadClipMarker(
+  content: string,
+  metadata: unknown,
+  fallbackUserName?: string,
+): ThreadClipInfo | null {
+  const match = THREAD_CLIP_MARKER.exec(content);
+  if (!match) return null;
+  const clipId = match[1]!;
+  const markerStatus = match[2]!;
+  if (!THREAD_CLIP_STATUSES.has(markerStatus) || !metadata || typeof metadata !== 'object') return null;
+  const meta = metadata as Record<string, unknown>;
+  if (meta.clip_id !== clipId) return null;
+  const metaStatus = meta.clip_status;
+  if (metaStatus !== undefined && (typeof metaStatus !== 'string' || !THREAD_CLIP_STATUSES.has(metaStatus))) return null;
+  return {
+    clipId,
+    status: typeof metaStatus === 'string' ? metaStatus : markerStatus,
+    summary: parseClipSummary(meta.clip_summary),
+    duration: typeof meta.clip_duration_s === 'number' && Number.isFinite(meta.clip_duration_s) ? meta.clip_duration_s : undefined,
+    userName: typeof meta.clip_user_name === 'string' && meta.clip_user_name.trim() ? meta.clip_user_name : fallbackUserName,
+    hasTranscript: typeof meta.clip_has_transcript === 'boolean' ? meta.clip_has_transcript : undefined,
+  };
+}
 
 const FILE_API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -319,10 +390,12 @@ type Props = {
   /** Told the agent ids this thread's notes name, and null when the thread closes, so the conversation weighs them too. */
   onNoteIds?: (ids: ThreadNoteIds | null) => void;
   broadcasts: boolean;
+  /** A deep-linked reply in this thread to center and highlight once loaded. */
+  highlightMessageId?: string;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, highlightMessageId, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -332,15 +405,95 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Committed space only: events and reads use it, never a render not yet committed.
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
-  const { user, org, sessionCacheScope } = useAuth();
-  const { orgMembers, spaces } = useChatContext();
+  const { user, org, paused, sessionCacheScope } = useAuth();
+  const { orgMembers, spaces, accessLostSpaceId = null } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  const repliesRef = useRef(replies);
+  repliesRef.current = replies;
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
+  const shownRepliesRef = useRef(shownReplies);
+  shownRepliesRef.current = shownReplies;
   // A deleted reply keeps its place and is not counted, as under the message in the room.
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
+  // Voice clips are only offered on a writable live thread; switching session, space, or root unmounts the recorder.
+  const currentSpace = spaces.find((s) => s.id === spaceId) as { id: string; is_archived?: boolean } | undefined;
+  const canRecordClip = Boolean(
+    user
+    && !paused
+    && spaceId
+    && messageId
+    && !shownParent.is_deleted
+    && (!shownParent.space_id || shownParent.space_id === spaceId)
+    && accessLostSpaceId !== spaceId
+    && (spaces.length === 0 || Boolean(currentSpace && !currentSpace.is_archived)),
+  );
+  const clipRecorderKey = `${sessionCacheScope ?? ''}:${spaceId}:${messageId}`;
+  const clipRecordingSeqRef = useRef(0);
+  const [clipRecordingState, setClipRecordingState] = useState<{ key: string; token: number } | null>(null);
+  if (clipRecordingState !== null && (!canRecordClip || clipRecordingState.key !== clipRecorderKey)) {
+    setClipRecordingState(null);
+  }
+  const clipRecording = canRecordClip && clipRecordingState?.key === clipRecorderKey ? clipRecordingState : null;
+  useEffect(() => () => { clipRecordingSeqRef.current += 1; }, [clipRecorderKey, canRecordClip]);
+  // Deep-link reply target, captured before URL cleanup and scoped to the current session, space, and thread root.
+  const targetScope = `${sessionCacheScope ?? ''}\0${spaceId}\0${messageId}`;
+  const activeScopeRef = useRef(targetScope);
+  activeScopeRef.current = targetScope;
+  const targetSeqRef = useRef(0);
+  const pendingTargetRef = useRef<{ scope: string; replyId: string; token: number } | null>(null);
+  const lastHighlightRef = useRef<{ scope: string; id: string | undefined }>({ scope: targetScope, id: undefined });
+  const openingBottomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [highlightedReplyId, setHighlightedReplyId] = useState<string | null>(null);
+  const [loadedRead, setLoadedRead] = useState<{ scope: string; version: number } | null>(null);
+  if (lastHighlightRef.current.scope !== targetScope) {
+    const hydratedSameThread = lastHighlightRef.current.scope.startsWith('\0')
+      && lastHighlightRef.current.scope.slice(1) === `${spaceId}\0${messageId}`
+      && Boolean(sessionCacheScope);
+    if (hydratedSameThread && pendingTargetRef.current && !highlightMessageId) {
+      pendingTargetRef.current = { ...pendingTargetRef.current, scope: targetScope };
+    } else {
+      pendingTargetRef.current = highlightMessageId
+        ? { scope: targetScope, replyId: highlightMessageId, token: ++targetSeqRef.current }
+        : null;
+    }
+    lastHighlightRef.current = { scope: targetScope, id: highlightMessageId };
+  } else if (highlightMessageId !== lastHighlightRef.current.id) {
+    lastHighlightRef.current = { scope: targetScope, id: highlightMessageId };
+    if (highlightMessageId) {
+      pendingTargetRef.current = { scope: targetScope, replyId: highlightMessageId, token: ++targetSeqRef.current };
+    }
+  }
+  const clearOpeningBottomTimer = useCallback(() => {
+    if (openingBottomTimerRef.current !== null) {
+      clearTimeout(openingBottomTimerRef.current);
+      openingBottomTimerRef.current = null;
+    }
+  }, []);
+  const clearFollowScrollTimer = useCallback(() => {
+    if (followScrollTimerRef.current !== null) {
+      clearTimeout(followScrollTimerRef.current);
+      followScrollTimerRef.current = null;
+    }
+  }, []);
+  const clearHighlightTimer = useCallback(() => {
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    setHighlightedReplyId(null);
+    return () => {
+      clearOpeningBottomTimer();
+      clearFollowScrollTimer();
+      clearHighlightTimer();
+    };
+  }, [targetScope, clearOpeningBottomTimer, clearFollowScrollTimer, clearHighlightTimer]);
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
   const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
@@ -465,12 +618,20 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [messageId, router, spaceId]);
+  }, [messageId, router, spaceId, highlightMessageId]);
 
   const scrollToBottom = useCallback(() => {
     listEnd.toEnd();
     repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [listEnd]);
+  const scheduleFollowScroll = useCallback((scope: string) => {
+    if (loadingRef.current || pendingTargetRef.current) return;
+    clearFollowScrollTimer();
+    followScrollTimerRef.current = setTimeout(() => {
+      followScrollTimerRef.current = null;
+      if (activeScopeRef.current === scope && !pendingTargetRef.current && listEnd.staying) scrollToBottom();
+    }, 50);
+  }, [clearFollowScrollTimer, listEnd, scrollToBottom]);
 
   const [loadError, setLoadError] = useState(false);
   const [loadRetrying, setLoadRetrying] = useState(false);
@@ -507,14 +668,24 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setLoadError(false);
     setCatchUpError(false);
     setReplies([]);
+    setLoadedRead(null);
     let cancelled = false;
+    const loadScope = targetScope;
+    clearOpeningBottomTimer();
+    clearFollowScrollTimer();
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
       void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+      if (pendingTargetRef.current?.scope === loadScope) {
+        listEnd.open(false);
+        return;
+      }
       listEnd.open(true);
       // A later read of this same thread must not cancel its opening scroll.
-      setTimeout(() => {
-        if (!cancelled && activeMessageIdRef.current === messageId && listEnd.staying) scrollToBottom();
+      clearOpeningBottomTimer();
+      openingBottomTimerRef.current = setTimeout(() => {
+        openingBottomTimerRef.current = null;
+        if (!cancelled && activeScopeRef.current === loadScope && activeMessageIdRef.current === messageId && listEnd.staying) scrollToBottom();
       }, 100);
     });
     threadReadsRef.current = reads;
@@ -525,14 +696,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     async function load() {
       try {
         const threadRes = await api.get(`/api/messages/${messageId}/thread`);
-        if (cancelled || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
+        if (cancelled || activeScopeRef.current !== loadScope || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
         if (!threadRes.ok) {
           setLoadError(true);
           return;
         }
         const data = await threadRes.json();
         const events = reads.settle(ticket);
-        if (cancelled || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
+        if (cancelled || activeScopeRef.current !== loadScope || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
         const loaded: Message[] = data.replies || data.messages || [];
         messagesRead(loaded);
         // Fetched rows are authoritative; live events received during the
@@ -540,43 +711,99 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         setReplies((previous) => replayMessageEvents(mergeMessagesById(previous, loaded), events));
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
+        setLoadedRead((prev) => ({ scope: loadScope, version: (prev?.version ?? 0) + 1 }));
         reads.finishInitialLoad(ticket);
       } catch {
-        if (!cancelled && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) setLoadError(true);
+        if (!cancelled && activeScopeRef.current === loadScope && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) setLoadError(true);
       } finally {
         reads.settle(ticket);
-        if (!cancelled && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) {
+        if (!cancelled && activeScopeRef.current === loadScope && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) {
           setLoading(false);
         }
       }
     }
     void load();
-    return () => { cancelled = true; reads.dispose(); };
-  }, [messageId, scrollToBottom, listEnd]);
+    return () => { cancelled = true; clearOpeningBottomTimer(); clearFollowScrollTimer(); reads.dispose(); };
+  }, [messageId, targetScope, scrollToBottom, listEnd, clearOpeningBottomTimer, clearFollowScrollTimer]);
+
+  // Center and highlight a deep-linked reply once on the latest successful render, or fall back to ordinary opening.
+  useEffect(() => {
+    const target = pendingTargetRef.current;
+    if (!target || target.scope !== targetScope) return;
+    if (loading || loadedRead?.scope !== targetScope) return;
+
+    pendingTargetRef.current = null;
+    const liveReply = shownRepliesRef.current.find((reply) => reply.id === target.replyId && !reply.is_deleted);
+    const scroller = listRef.current;
+    const row = liveReply && scroller
+      ? scroller.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(target.replyId)}"]`)
+      : null;
+    const visible = Boolean(
+      row
+      && !row.hidden
+      && scroller?.contains(row)
+      && (typeof getComputedStyle !== 'function' || getComputedStyle(row).display !== 'none'),
+    );
+
+    if (row && visible) {
+      clearOpeningBottomTimer();
+      clearFollowScrollTimer();
+      listEnd.open(false);
+      row.scrollIntoView({ block: 'center' });
+      listEnd.hold(() => {
+        const currentScroller = listRef.current;
+        const currentRow = currentScroller?.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(target.replyId)}"]`);
+        return currentScroller && currentRow
+          ? currentRow.getBoundingClientRect().top - currentScroller.getBoundingClientRect().top
+          : null;
+      });
+      clearHighlightTimer();
+      setHighlightedReplyId(target.replyId);
+      highlightTimerRef.current = setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedReplyId((current) => (current === target.replyId ? null : current));
+      }, 3000);
+      return;
+    }
+
+    // Absent or deleted target always clears any active highlight and falls back to ordinary bottom opening.
+    clearHighlightTimer();
+    setHighlightedReplyId(null);
+    clearFollowScrollTimer();
+    listEnd.open(true);
+    clearOpeningBottomTimer();
+    const fallbackScope = targetScope;
+    openingBottomTimerRef.current = setTimeout(() => {
+      openingBottomTimerRef.current = null;
+      if (activeScopeRef.current === fallbackScope && listEnd.staying) scrollToBottom();
+    }, 100);
+  }, [loadedRead, targetScope, loading, highlightMessageId, listEnd, scrollToBottom, clearOpeningBottomTimer, clearFollowScrollTimer, clearHighlightTimer]);
 
   // Retry a failed replies read without resetting the thread: shown replies,
   // the draft and pending attachments stay, and a successful read is merged in.
   const retryLoad = useCallback(async () => {
     const requestMessageId = messageId;
+    const requestScope = targetScope;
     const reads = threadReadsRef.current;
     const ticket = reads.begin();
     setLoadRetrying(true);
     try {
       const res = await api.get(`/api/messages/${requestMessageId}/thread`);
-      if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
+      if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       if (!res.ok) {
         failLatestRead('load');
         return;
       }
       const data = await res.json();
       const events = reads.settle(ticket);
-      if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
+      if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
       messagesRead(loaded);
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
       setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
+      setLoadedRead((prev) => ({ scope: requestScope, version: (prev?.version ?? 0) + 1 }));
       setLoadError(false);
       setCatchUpError(false);
       setLoading(false);
@@ -584,12 +811,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         void api.post(`/api/messages/${requestMessageId}/thread-read`).catch(() => {});
       }
     } catch {
-      if (activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket)) failLatestRead('load');
+      if (activeScopeRef.current === requestScope && activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket)) failLatestRead('load');
     } finally {
       reads.settle(ticket);
       setLoadRetrying(false);
     }
-  }, [messageId, failLatestRead]);
+  }, [messageId, targetScope, failLatestRead]);
 
   // Replies the server has said are deleted: one whose delete lost its answer on the way is not brought back.
   const deletedLive = useRef(new Set<string>());
@@ -621,7 +848,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const follow = listEnd.atEnd();
         live({ type: 'new', message: msg });
         if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-        if (follow) setTimeout(scrollToBottom, 50);
+        if (follow) scheduleFollowScroll(activeScopeRef.current);
         else if (msg.user_id !== user?.id) setNewBelow(true);
       }
     };
@@ -654,19 +881,20 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     // reconnect, read the thread again and merge by id without touching the
     // draft or the scroll position.
     const catchUp = async (): Promise<CatchUpResult> => {
+      const requestScope = activeScopeRef.current;
       const reads = threadReadsRef.current;
       const ticket = reads.begin();
       if (pendingBySpaceKey) void swrMutate(pendingBySpaceKey).catch(() => undefined);
       try {
         const res = await api.get(`/api/messages/${messageId}/thread`);
-        if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
+        if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         if (!res.ok) {
           failLatestRead('catch-up');
           return 'failed';
         }
         const data = await res.json();
         const events = reads.settle(ticket);
-        if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
+        if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         messagesRead(fetched);
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
@@ -679,13 +907,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         }
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
+        setLoadedRead((prev) => ({ scope: requestScope, version: (prev?.version ?? 0) + 1 }));
         setLoadError(false);
         setCatchUpError(false);
         // It may have superseded the initial read, which then never ends loading.
         setLoading(false);
         return 'ok';
       } catch {
-        if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
+        if (activeScopeRef.current !== requestScope || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         // Network or JSON failure: also ends the loading state it superseded.
         failLatestRead('catch-up');
         return 'failed';
@@ -707,7 +936,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
     };
-  }, [messageId, pendingBySpaceKey, listEnd, user?.id, scrollToBottom, failLatestRead, applyLive]);
+  }, [messageId, pendingBySpaceKey, listEnd, user?.id, scheduleFollowScroll, failLatestRead, applyLive]);
 
   // An open thread is read as replies arrive while the person is at it, so a
   // delayed phone alert for one of them is not sent as well
@@ -791,12 +1020,70 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setTimeout(scrollToBottom, 50);
   };
 
+  const handleClipComplete = useCallback((
+    capturedScope: string,
+    requestSpaceId: string,
+    requestMessageId: string,
+    capturedKey: string,
+    capturedToken: number,
+    createdMessageId?: string,
+  ) => {
+    if (activeScopeRef.current !== capturedScope) return;
+    setClipRecordingState((cur) => (cur?.key === capturedKey && cur.token === capturedToken ? null : cur));
+    if (!createdMessageId || repliesRef.current.some((reply) => reply.id === createdMessageId) || deletedLive.current.has(createdMessageId)) {
+      scheduleFollowScroll(capturedScope);
+      return;
+    }
+    const reads = threadReadsRef.current;
+    const ticket = reads.begin();
+    void (async () => {
+      try {
+        const res = await api.get(`/api/messages/${requestMessageId}/thread`);
+        if (activeScopeRef.current !== capturedScope || activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
+        if (!res.ok) {
+          if (loadingRef.current) failLatestRead('load');
+          return;
+        }
+        const data = await res.json();
+        const events = reads.settle(ticket);
+        if (activeScopeRef.current !== capturedScope || activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
+        const loaded: Message[] = data.replies || data.messages || [];
+        messagesRead(loaded);
+        setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+        setCatchUps((count) => count + 1);
+        setParent((current) => adoptFetchedThreadParent(current, data.parent, events, requestSpaceId));
+        setLoadedRead((prev) => ({ scope: capturedScope, version: (prev?.version ?? 0) + 1 }));
+        setLoadError(false);
+        setCatchUpError(false);
+        setLoading(false);
+        if (!reads.finishInitialLoad(ticket)) {
+          void api.post(`/api/messages/${requestMessageId}/thread-read`).catch(() => {});
+        }
+        if (pendingBySpaceKey) void swrMutate(pendingBySpaceKey).catch(() => undefined);
+        scheduleFollowScroll(capturedScope);
+      } catch {
+        if (activeScopeRef.current === capturedScope && activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket) && loadingRef.current) {
+          failLatestRead('load');
+        }
+      } finally {
+        reads.settle(ticket);
+      }
+    })();
+  }, [pendingBySpaceKey, scheduleFollowScroll, failLatestRead]);
+
   const handlePaste = async (e: React.ClipboardEvent) => {
     // Every pasted image in one batch, so a refusal for one is still shown when another succeeds.
-    const images = Array.from(e.clipboardData.items).filter((item) => item.type.startsWith('image/'));
-    const files = images.map((item) => item.getAsFile()).filter((file): file is File => file !== null);
-    if (images.length > 0) {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageItems = items.filter((item) => item.type.startsWith('image/'));
+    const directImages = imageItems.length === 0
+      ? Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
+      : [];
+    if (imageItems.length > 0 || directImages.length > 0) {
+      e.preventDefault();
     }
+    const files = imageItems.length > 0
+      ? imageItems.map((item) => item.getAsFile()).filter((file): file is File => file !== null)
+      : directImages;
     if (files.length === 0) return;
     const results = await uploadFiles(files);
     if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
@@ -935,6 +1222,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const settledNote = isParent ? undefined : settledNotes.get(msg.id);
     const legacyContent = parseLegacyFileMarkers(msg.content);
     const displayContent = localDeliveryTime(inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage), msg.metadata);
+    const clipInfo = !settledNote ? parseThreadClipMarker(msg.content, msg.metadata, msg.user_name) : null;
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
     const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
     const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
@@ -1037,6 +1325,21 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               onCancel={() => endEdit(msg.id)} error={editError} changed={changedMeanwhile(msg.content)} />
           ) : (
             <>
+              {clipInfo && (
+                <>
+                  <ClipCard
+                    key={clipInfo.clipId}
+                    clipId={clipInfo.clipId}
+                    clipStatus={clipInfo.status}
+                    clipSummary={clipInfo.summary}
+                    clipDuration={clipInfo.duration}
+                    clipUserName={clipInfo.userName}
+                    clipHasTranscript={clipInfo.hasTranscript}
+                  />
+                  <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                </>
+              )}
+              {!clipInfo && <>
               <div
                 data-knowledge-words=""
                 className={MESSAGE_TEXT}
@@ -1054,6 +1357,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               </div>
               {/* With a mouse the dot follows the last word (or stands by the time); by touch it is the badge on the "…". */}
               <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContent}`} />
+              </>}
               <SentBySchedule metadata={msg.metadata} />
 
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
@@ -1211,9 +1515,23 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             )}
 
             {/* Replies */}
-            {shownReplies.map((reply) => (
-              <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
-            ))}
+            {shownReplies.map((reply) => {
+              const highlighted = highlightedReplyId === reply.id && !reply.is_deleted;
+              return (
+                <div
+                  key={reply.id}
+                  data-thread-reply={reply.id}
+                  data-highlighted={highlighted ? 'true' : undefined}
+                  className={`rounded-[var(--radius-md)] px-2 -mx-2 ${highlighted ? 'message-highlight' : ''}`}
+                  style={{
+                    background: highlighted ? 'var(--accent-subtle)' : 'transparent',
+                    transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  }}
+                >
+                  {renderMessage(reply)}
+                </div>
+              );
+            })}
             <div ref={repliesEndRef} className={CALL_ROOM} />
             {newBelow && <JumpToLatestPill onClick={scrollToBottom} news />}
           </>
@@ -1235,7 +1553,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         <BlockedFiles files={pendingFiles} />
         {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
-        {quotedMessage && (
+        {!clipRecording && quotedMessage && (
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
@@ -1246,6 +1564,20 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             </button>
           </div>
         )}
+        {clipRecording && (
+          <div className="px-3 md:px-4 py-2 md:py-3">
+            <ClipRecorder
+              key={`${clipRecording.key}:${clipRecording.token}`}
+              spaceId={spaceId}
+              contextType="thread"
+              contextId={messageId}
+              parentId={messageId}
+              onComplete={(_clipId, createdMessageId) => handleClipComplete(targetScope, spaceId, messageId, clipRecording.key, clipRecording.token, createdMessageId)}
+              onCancel={() => setClipRecordingState((cur) => (cur?.key === clipRecording.key && cur.token === clipRecording.token ? null : cur))}
+            />
+          </div>
+        )}
+        {!clipRecording && (
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
@@ -1256,6 +1588,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}
           onPaste={handlePaste}
+          onClipRecord={canRecordClip ? () => setClipRecordingState({ key: clipRecorderKey, token: ++clipRecordingSeqRef.current }) : undefined}
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
@@ -1281,6 +1614,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           }}
           slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
+        )}
       </div>
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
       {createTask && <TaskFromChat key={createTask.messageId} spaceId={spaceId} {...createTask} onReopen={() => { if (activeMessageIdRef.current === messageId) setCreateTask(createTask); }} onClose={() => setCreateTask(null)} />}

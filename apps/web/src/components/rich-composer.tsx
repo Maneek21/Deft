@@ -355,6 +355,7 @@ export function RichComposer({
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
   slashOnlyRef.current = slashCommandsOnly;
+  const handledImagePastesRef = useRef(new WeakSet<Event>());
   // True while the / or @ popup has something to pick — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
@@ -1167,7 +1168,21 @@ export function RichComposer({
         {/* The text on top, its tools in a row under it: the same order on a phone, where formatting is in the "+" sheet. */}
         <div
           className="max-h-[150px] min-w-0 overflow-y-auto px-3.5 pb-1 pt-3 md:max-h-[220px]"
-          onPaste={onPaste as unknown as React.ClipboardEventHandler<HTMLDivElement>}
+          onPasteCapture={(e) => {
+            const hasImage = Array.from(e.clipboardData?.items ?? []).some((item) => item.type.startsWith('image/'))
+              || Array.from(e.clipboardData?.files ?? []).some((file) => file.type.startsWith('image/'));
+            if (!hasImage) return;
+            // Capture image pastes (including mixed image + HTML clipboards) before ProseMirror's native paste handler runs.
+            handledImagePastesRef.current.add(e.nativeEvent);
+            e.preventDefault();
+            e.stopPropagation();
+            e.nativeEvent.stopPropagation();
+            onPaste(e);
+          }}
+          onPaste={(e) => {
+            if (handledImagePastesRef.current.has(e.nativeEvent)) return;
+            onPaste(e);
+          }}
         >
           <EditorContent editor={editor} />
         </div>
