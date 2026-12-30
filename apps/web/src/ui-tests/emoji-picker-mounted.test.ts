@@ -253,30 +253,25 @@ test('closing the picker before CLDR fetch resolves causes no stale update or er
   page.on('console', (msg: any) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
-  const failedIndexRequests: string[] = [];
-  let markFirstRequestFailed!: () => void;
-  const firstRequestFailed = new Promise<void>((resolve) => { markFirstRequestFailed = resolve; });
-  page.on('requestfailed', (request: any) => {
-    const pathname = new URL(request.url()).pathname;
-    if (pathname === '/emoji/cldr-en-v1.json') {
-      failedIndexRequests.push(pathname);
-      markFirstRequestFailed();
-    }
-  });
 
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
   await requestArrived;
 
+  const firstRequestFailed = page.waitForEvent('requestfailed', {
+    predicate: (request: any) => new URL(request.url()).pathname === '/emoji/cldr-en-v1.json',
+    timeout: 5_000,
+  });
+
   await page.keyboard.press('Escape');
   await picker.waitFor({ state: 'detached' });
   await waitForFrames(page);
 
   releaseFirst();
-  await Promise.all([firstRequestFailed, firstRouteSettled]);
+  const [failedRequest] = await Promise.all([firstRequestFailed, firstRouteSettled]);
   await waitForFrames(page);
-  assert.deepEqual(failedIndexRequests, ['/emoji/cldr-en-v1.json'], 'first in-flight request was aborted');
+  assert.equal(new URL(failedRequest.url()).pathname, '/emoji/cldr-en-v1.json', 'first in-flight request was aborted');
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
 

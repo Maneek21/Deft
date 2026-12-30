@@ -18,7 +18,7 @@ export const CLDR_LICENSE_NOTICE = [
   '',
   'COPYRIGHT AND PERMISSION NOTICE',
   '',
-  'Copyright © 2015-2024 Unicode, Inc.',
+  'Copyright © 2004-2025 Unicode, Inc.',
   '',
   'NOTICE TO USER: Carefully read the following legal agreement. BY',
   'DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR',
@@ -161,7 +161,7 @@ export const EXPLICIT_SHORTCODE_ALIASES: Readonly<Record<string, readonly string
   '🔓': ['unlock'],
 };
 
-const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const PINNED_V1_FILENAME = 'cldr-en-v1.json';
 
 function stripVariationSelectors(value: string): string {
@@ -216,8 +216,8 @@ function validateCldrIdentity(identity: CldrIdentity | undefined, label: string,
 
 function assertMutableOutputTarget(outPath: string, version: string): void {
   const isPinnedV1 =
-    path.resolve(outPath) === path.resolve(defaultOutputPath()) ||
-    path.basename(outPath) === PINNED_V1_FILENAME;
+    path.resolve(outPath).toLowerCase() === path.resolve(defaultOutputPath()).toLowerCase() ||
+    path.basename(outPath).toLowerCase() === PINNED_V1_FILENAME.toLowerCase();
   if (isPinnedV1 && version !== CLDR_VERSION) {
     throw new Error(
       `Refusing to write CLDR ${version} to ${outPath}: ${PINNED_V1_FILENAME} is pinned to CLDR ${CLDR_VERSION}; upgrades require a new versioned filename (e.g. cldr-en-v2.json).`,

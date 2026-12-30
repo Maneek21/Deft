@@ -45,7 +45,7 @@ test('cldr-en-v1.json maps every distinct emoji in EMOJI_DATA with pinned metada
   assert.match(index.source.license, /Unicode/i);
   assert.match(index.source.license, /Unicode-3\.0/);
   assert.equal(index.source.licenseNotice, CLDR_LICENSE_NOTICE);
-  assert.ok(index.source.licenseNotice.includes('Copyright © 2015-2024 Unicode, Inc.'));
+  assert.ok(index.source.licenseNotice.includes('Copyright © 2004-2025 Unicode, Inc.'));
   assert.ok(index.source.licenseNotice.includes('Permission is hereby granted'));
   assert.ok(index.source.licenseNotice.includes('SPDX-License-Identifier: Unicode-3.0'));
 
@@ -198,6 +198,7 @@ test('generator enforces English-only CLDR identity, version pinning, and immuta
     /_cldrVersion/,
   );
   assert.throws(() => buildEmojiSearchIndex({ ...makePair({ language: 'en' }), version: '47' }), /semver/);
+  assert.throws(() => buildEmojiSearchIndex({ ...makePair({ language: 'en' }), version: '047.0.0' }), /semver/);
   assert.throws(() => buildEmojiSearchIndex({ ...makePair({ language: 'en' }), version: 'latest' }), /semver/);
 
   // Targeting cldr-en-v1.json with a version other than 47.0.0 is refused without mutating disk.
@@ -222,6 +223,21 @@ test('generator enforces English-only CLDR identity, version pinning, and immuta
       /pinned to CLDR 47\.0\.0/,
     );
     assert.equal(existsSync(pinnedV1Out), false, 'refused write does not create cldr-en-v1.json');
+
+    const upperPinnedV1Out = path.join(workDir, 'CLDR-EN-V1.JSON');
+    assert.throws(
+      () =>
+        generateEmojiIndexFiles({
+          annotationsPath: annPath,
+          derivedPath: derPath,
+          outPath: upperPinnedV1Out,
+          emojis: ['🦊'],
+          legacyAliases: {},
+          version: '48.0.0',
+        }),
+      /pinned to CLDR 47\.0\.0/,
+    );
+    assert.equal(existsSync(upperPinnedV1Out), false, 'case-insensitive pinned v1 target is also refused');
 
     const cli = spawnSync(
       process.execPath,
