@@ -29,6 +29,7 @@ import { MAX_ATTACHMENT_BYTES, processAttachmentHead } from '../lib/attachment-p
 import { AttachmentDownloadAuthorityError, authorizeAttachmentDownload, getVisibleAttachment } from '../lib/attachment-access.js';
 import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
+import { isPausedStart } from '../lib/paused-start.js';
 import { roleAtLeast } from '../lib/document-access.js';
 import {
   DriveFileChangedError, DriveFileStreamError, deliverWithRelease, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
@@ -444,10 +445,12 @@ driveFileRoutes.get('/:id/preview', async (c) => {
     const content = Buffer.byteLength(text.content, 'utf8') > PREVIEW_TEXT_BYTES
       ? Buffer.from(text.content, 'utf8').subarray(0, PREVIEW_TEXT_BYTES).toString('utf8') : text.content;
     // A preview reads the file's content as a download does, so it is audited as one (purpose 'preview').
-    await logAuditEvent({
-      orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: viewer.file.id,
-      metadata: { drive_id: viewer.drive.id, version: viewer.file.version_count, current: true, purpose: 'preview' },
-    });
+    if (!isPausedStart()) {
+      await logAuditEvent({
+        orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: viewer.file.id,
+        metadata: { drive_id: viewer.drive.id, version: viewer.file.version_count, current: true, purpose: 'preview' },
+      });
+    }
     return c.json({ kind: viewer.file.preview, text: content, truncated: content.length < text.content.length || visible.size_bytes > PREVIEW_TEXT_BYTES });
   } catch (error) {
     return failed(c, error, 'load the preview');
@@ -525,11 +528,13 @@ driveFileRoutes.get('/:id/content', async (c) => {
       await stream.cancel().catch(() => undefined);
       throw error;
     }
-    await logAuditEvent({
-      orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: fileId,
-      metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId,
-        purpose },
-    });
+    if (!isPausedStart()) {
+      await logAuditEvent({
+        orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: fileId,
+        metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId,
+          purpose },
+      });
+    }
     const headers = driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
       ? versionedName(viewer.file.name, versionNumber) : viewer.file.name);
     // Nobody reads the body of this answer, so there is none to hold the slot.

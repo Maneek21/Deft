@@ -153,3 +153,34 @@ test('paused seat refresher performs no fetch, timer registration or statement i
     names.forEach((name, index) => { if (previous[index] === undefined) delete process.env[name]; else process.env[name] = previous[index]; });
   }
 });
+
+test('paused: ensureWorkspaceDriveOnRead performs no database write while paused and creates Workspace when open', async () => {
+  const { ensureWorkspaceDriveOnRead } = await import('../src/lib/drives.js');
+  let reads = 0;
+  let inserts = 0;
+  let stored: Record<string, unknown> | undefined;
+  const executor = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => { reads += 1; return stored ? [stored] : []; },
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: (row: Record<string, unknown>) => ({
+        onConflictDoNothing: async () => { inserts += 1; stored = { id: 'drive-1', ...row }; },
+      }),
+    }),
+    execute: async () => { throw new Error('unexpected execute'); },
+  };
+  _setPausedStartForTest(true);
+  assert.equal(await ensureWorkspaceDriveOnRead('org-1', executor as any), null);
+  assert.equal(reads, 0);
+  assert.equal(inserts, 0);
+
+  _setPausedStartForTest(false);
+  const created = await ensureWorkspaceDriveOnRead('org-1', executor as any);
+  assert.equal(created?.system_key, 'workspace');
+  assert.equal(inserts, 1);
+});
