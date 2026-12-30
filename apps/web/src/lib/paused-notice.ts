@@ -18,6 +18,8 @@ export const PAUSED_BANNER_TEXT: Record<PausedReason, string> = {
     'messages and reminders wait until the stop is lifted.',
 };
 
+export const REOPENED_BANNER_TEXT = 'This workspace is open again. Reload the page to go on.';
+
 /** Shown in place of the server's operator wording when a change is refused. */
 export const PAUSED_WRITE_MESSAGE = 'Nothing was changed: this workspace is paused. See the notice at the top of the page.';
 /** Shown when a read is refused (a few reads would change shared state). */
