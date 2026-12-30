@@ -33,12 +33,16 @@ export const useParams = () => ({});`,
   'next/link': `import { createElement } from 'react';
 import { go } from 'next/navigation';
 export default function Link({ href, children, prefetch, onClick, ...rest }) {
-  return createElement('a', { href, ...rest, onClick: (event) => { onClick?.(event); if (!event.defaultPrevented) { event.preventDefault(); window.opened = [...(window.opened ?? []), href]; go(href); } } }, children);
+  return createElement('a', { href, ...(prefetch === false ? { 'data-prefetch': 'false' } : {}), ...rest, onClick: (event) => { onClick?.(event); if (!event.defaultPrevented) { event.preventDefault(); window.opened = [...(window.opened ?? []), href]; go(href); } } }, children);
 }`,
-  '@/lib/api': `export const api = {
-  get: (p) => fetch(p),
-  delete: (p) => fetch(p, { method: 'DELETE' }),
-  post: (p, body, options) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: options?.signal }),
+  '@/lib/api': `const track = (p, request) => request.then(
+  (res) => { window.__settled = { ...(window.__settled ?? {}), [p]: ((window.__settled ?? {})[p] ?? 0) + 1 }; return res; },
+  (err) => { window.__settled = { ...(window.__settled ?? {}), [p]: ((window.__settled ?? {})[p] ?? 0) + 1 }; throw err; },
+);
+export const api = {
+  get: (p) => track(p, fetch(p)),
+  delete: (p) => track(p, fetch(p, { method: 'DELETE' })),
+  post: (p, body, options) => track(p, fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: options?.signal })),
 };`,
   '@/lib/socket': 'export const getSocket = () => ({ on() {}, off() {} });',
   '@/lib/auth-context': "export const useAuth = () => ({ sessionCacheScope: 'scope-1', user: { id: 'me', org_id: 'org' }, org: null });",
@@ -125,16 +129,24 @@ const ran = () => ({ success: true, result: { message_id: 'm9', space_id: 'room-
 const request = (hoursAgo: number): Row => ({ ...listOf(1)[0]!, id: 'ask', kind: 'document_access_request', source_type: 'document_access_request', source_id: 'req-1', link: '/d/doc-1',
   last_event_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
   metadata: { document_id: 'doc-1', access_request_id: 'req-1', document_title: 'Board deck', role_requested: 'edit' } });
-const reminders = (length: number) => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
+type ReminderItem = { id: string; message: string; remind_at: string; source_message_id: string | null };
+const reminders = (length: number): ReminderItem[] => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
+const reminder = (id: string, message: string, offsetMs: number, source_message_id: string | null = null): ReminderItem => ({
+  id,
+  message,
+  remind_at: new Date(Date.now() + offsetMs).toISOString(),
+  source_message_id,
+});
 
 /** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. `deduping`: a list read this short ago is not read again. */
-type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
-async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
+type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; reminderList?: ReminderItem[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), reminderList, fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
+  await context.addInitScript('globalThis.__name = (value) => value;');
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const server = { rows, unseen, reminders: reminders(14), decided: [] as string[], posted: [] as string[], errors: [] as string[] };
+  const server = { rows, unseen, reminders: reminderList ? reminderList.map((one) => ({ ...one })) : reminders(14), decided: [] as string[], posted: [] as string[], errors: [] as string[] };
   page.on('pageerror', (e: Error) => server.errors.push(e.message));
   const reply = (route: any, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/*', async (route: any) => {
@@ -1150,3 +1162,960 @@ for (const width of [1280, 390]) {
     assert.deepEqual(server.errors, []);
   });
 }
+
+const settledCount = (page: any, targetPath: string): Promise<number> => page.evaluate((p: string) => (window as any).__settled?.[p] ?? 0, targetPath);
+const waitSettled = async (page: any, targetPath: string, want: number, pendingResponse?: Promise<any>) => {
+  if (pendingResponse) await (await pendingResponse).finished();
+  await page.waitForFunction(([p, n]: [string, number]) => ((window as any).__settled?.[p] ?? 0) >= n, [targetPath, want]);
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+};
+const refreshReminders = async (page: any) => {
+  const before = await settledCount(page, '/api/reminders');
+  const answered = page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitSettled(page, '/api/reminders', before + 1, answered);
+};
+
+test('Reminders: All and Snoozed filter message reminders, show Open message only on sourced cards, and handle empty lists', async (t) => {
+  const mixed = [
+    reminder('p1', 'Call hotel', 3_600_000, null),
+    reminder('s1', 'Review the launch copy', 3_600_000, 'msg/a b?x=1'),
+    reminder('s2', 'Confirm venue deposit', -3_600_000, 'msg-past'),
+    reminder('p2', 'Check badges', 7_200_000, '   '),
+  ];
+  const { page, server } = await open(t, { width: 1440, height: 900, at: '/reminders', reminderList: mixed });
+  const allTab = page.getByRole('tab', { name: 'All', exact: true });
+  const snoozedTab = page.getByRole('tab', { name: 'Snoozed', exact: true });
+  await row(page, 's1').waitFor();
+
+  assert.equal(await allTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await snoozedTab.getAttribute('aria-selected'), 'false');
+  assert.match(await allTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), /underline/);
+  assert.equal(await snoozedTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), 'none');
+
+  // All shows both plain and sourced reminders; Open message appears only on non-empty source_message_id with prefetch disabled.
+  assert.equal(await row(page, 'p1').getByRole('link').count(), 0);
+  assert.equal(await row(page, 'p2').getByRole('link').count(), 0);
+  const s1LinkAll = row(page, 's1').getByRole('link', { name: 'Open message', exact: true });
+  const s2LinkAll = row(page, 's2').getByRole('link', { name: 'Open message', exact: true });
+  assert.equal(await s1LinkAll.getAttribute('href'), '/chat?message=msg%2Fa%20b%3Fx%3D1');
+  assert.equal(await s2LinkAll.getAttribute('href'), '/chat?message=msg-past');
+  assert.equal(await s1LinkAll.getAttribute('data-prefetch'), 'false');
+  assert.equal(await s2LinkAll.getAttribute('data-prefetch'), 'false');
+
+  // Switching to Snoozed filters before grouping into Upcoming/Past and updates the URL.
+  await snoozedTab.click();
+  await row(page, 'p1').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await snoozedTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await allTab.getAttribute('aria-selected'), 'false');
+  assert.match(await snoozedTab.evaluate((el: HTMLElement) => getComputedStyle(el).textDecorationLine), /underline/);
+  assert.equal(await row(page, 'p2').count(), 0);
+  const s1LinkSnoozed = row(page, 's1').getByRole('link', { name: 'Open message', exact: true });
+  const s2LinkSnoozed = row(page, 's2').getByRole('link', { name: 'Open message', exact: true });
+  assert.equal(await s1LinkSnoozed.getAttribute('href'), '/chat?message=msg%2Fa%20b%3Fx%3D1');
+  assert.equal(await s2LinkSnoozed.getAttribute('href'), '/chat?message=msg-past');
+  assert.equal(await s1LinkSnoozed.getAttribute('data-prefetch'), 'false');
+  assert.equal(await s2LinkSnoozed.getAttribute('data-prefetch'), 'false');
+  assert.equal(await page.getByRole('heading', { name: 'Upcoming', level: 2 }).count(), 1);
+  assert.equal(await page.getByRole('heading', { name: 'Past', level: 2 }).count(), 1);
+
+  // Clicking Open message navigates directly to /chat?message=<encoded> with no extra lookups.
+  const lookups: string[] = [];
+  page.on('request', (req: any) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.startsWith('/api/') && pathname !== '/api/reminders') lookups.push(pathname);
+  });
+  await row(page, 's1').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg%2Fa%20b%3Fx%3D1']);
+  assert.deepEqual(lookups, []);
+  assert.deepEqual(server.errors, []);
+
+  // Plain-only list shows an empty Snoozed tab; completely empty list shows each tab's empty copy.
+  const plainOnly = await open(t, { width: 1280, height: 800, at: '/reminders', reminderList: [reminder('p1', 'Call hotel', 3_600_000, null)] });
+  await row(plainOnly.page, 'p1').waitFor();
+  await plainOnly.page.getByRole('tab', { name: 'Snoozed', exact: true }).click();
+  await plainOnly.page.getByText('No snoozed messages').waitFor();
+  await plainOnly.page.getByText('Choose Remind me on a message.').waitFor();
+  assert.equal(await plainOnly.page.locator('[data-notification]').count(), 0);
+  assert.deepEqual(plainOnly.server.errors, []);
+
+  const empty = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: [] });
+  await empty.page.getByText('No snoozed messages').waitFor();
+  await empty.page.getByText('Choose Remind me on a message.').waitFor();
+  await empty.page.getByRole('tab', { name: 'All', exact: true }).click();
+  await empty.page.getByText('No reminders').waitFor();
+  assert.equal(await empty.page.evaluate(() => window.location.pathname + window.location.search), '/reminders');
+  assert.deepEqual(empty.server.errors, []);
+});
+
+test('Reminders: /reminders?tab=snoozed direct link, Back scroll/focus restoration, tab Back, and refresh on return', async (t) => {
+  const list: ReminderItem[] = [
+    reminder('p1', 'Call hotel', 120_000, null),
+    ...Array.from({ length: 24 }, (_, i) => reminder(`s${i + 1}`, `Review note ${i + 1}`, (i + 1) * 3_600_000, `msg-${i + 1}`)),
+  ];
+  const { page, server } = await open(t, { width: 1280, height: 600, at: '/reminders?tab=snoozed', reminderList: list });
+  await row(page, 's20').waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await row(page, 'p1').count(), 0);
+
+  await row(page, 's20').scrollIntoViewIfNeeded();
+  const top = () => row(page, 's20').evaluate((el: HTMLElement) => Math.round(el.getBoundingClientRect().top));
+  const before = await top();
+  await row(page, 's20').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg-20']);
+
+  // Another snoozed message arrives above s20 while away; Back restores Snoozed, scroll place, and link focus.
+  server.reminders = [reminder('s0', 'Urgent reply', 60_000, 'msg-0'), ...server.reminders];
+  await page.goBack();
+  await row(page, 's20').waitFor();
+  await row(page, 's0').waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await focusedRow(page), 's20');
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLAnchorElement | null)?.getAttribute('href')), '/chat?message=msg-20');
+  assert.ok(Math.abs(await top() - before) <= 2, `${await top()} px, was ${before}`);
+
+  // Switching to All then going Back returns to Snoozed.
+  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  await row(page, 'p1').waitFor();
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders');
+  await page.goBack();
+  await row(page, 'p1').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.location.pathname + window.location.search), '/reminders?tab=snoozed');
+  assert.equal(await page.getByRole('tab', { name: 'Snoozed', exact: true }).getAttribute('aria-selected'), 'true');
+
+  // Deleting a snoozed card passes focus to the next card's Open message link; returning after sources vanish shows empty copy.
+  const two = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'First snooze', 3_600_000, 'm1'),
+      reminder('s2', 'Second snooze', 7_200_000, 'm2'),
+    ],
+  });
+  await button(row(two.page, 's1'), 'Delete reminder').focus();
+  await two.page.keyboard.press('Enter');
+  await row(two.page, 's1').waitFor({ state: 'detached' });
+  await two.page.waitForFunction(() => document.activeElement?.tagName === 'A'
+    && (document.activeElement.closest('[data-notification]') as HTMLElement | null)?.dataset.notification === 's2');
+
+  two.server.reminders = [];
+  const refreshed = two.page.waitForResponse((r: any) => new URL(r.url()).pathname === '/api/reminders');
+  await two.page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await refreshed;
+  await two.page.getByText('No snoozed messages').waitFor();
+  assert.equal(await two.page.locator('[data-notification]').count(), 0);
+  assert.deepEqual(server.errors, []);
+  assert.deepEqual(two.server.errors, []);
+});
+
+test('Reminders: cancel/delete prevents a late in-flight read from restoring the deleted row', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+
+  let releaseStale!: () => void;
+  const held = new Promise<void>((resolve) => { releaseStale = resolve; });
+  let heldOnce = false;
+  let settledStale = 0;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET' || heldOnce) return route.fallback();
+    heldOnce = true;
+    const staleSnapshot = JSON.stringify(server.reminders);
+    await held;
+    settledStale += 1;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: staleSnapshot });
+  });
+
+  const beforeGets = await settledCount(page, '/api/reminders');
+  const refreshAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const staleRequest = await refreshAsked;
+  const staleResponse = page.waitForResponse((r: any) => r.request() === staleRequest);
+
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await row(page, 's1').waitFor({ state: 'detached' });
+
+  releaseStale();
+  await waitSettled(page, '/api/reminders', beforeGets + 1, staleResponse);
+  assert.equal(settledStale, 1);
+  assert.equal(await row(page, 's1').count(), 0, 'deleted row must not be restored by a late read');
+  assert.equal(await row(page, 's2').count(), 1);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: stale tab-switch responses (data and errors) are discarded', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders',
+    reminderList: [
+      reminder('p1', 'Call hotel', 3_600_000, null),
+      reminder('s1', 'Initial snooze', 7_200_000, 'm1'),
+    ],
+  });
+  await row(page, 'p1').waitFor();
+
+  // Case 1: slow read from All resolves after Snoozed has already loaded fresh data.
+  let releaseOldData!: () => void;
+  const oldDataGate = new Promise<void>((resolve) => { releaseOldData = resolve; });
+  let readCount = 0;
+  let settledOldData = 0;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    readCount += 1;
+    if (readCount === 1) {
+      await oldDataGate;
+      settledOldData += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([reminder('s-stale', 'Stale snooze from All', 3_600_000, 'm-stale')]),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([reminder('s-fresh', 'Fresh snoozed item', 3_600_000, 'm-fresh')]),
+    });
+  });
+
+  const beforeDataGets = await settledCount(page, '/api/reminders');
+  const firstAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const firstRequest = await firstAsked;
+  const firstResponse = page.waitForResponse((r: any) => r.request() === firstRequest);
+
+  await page.getByRole('tab', { name: 'Snoozed', exact: true }).click();
+  await row(page, 's-fresh').waitFor();
+
+  releaseOldData();
+  await waitSettled(page, '/api/reminders', beforeDataGets + 2, firstResponse);
+  assert.equal(settledOldData, 1);
+  assert.equal(await row(page, 's-fresh').count(), 1);
+  assert.equal(await row(page, 's-stale').count(), 0);
+
+  // Case 2: slow failing read from Snoozed settles after switching back to All.
+  await page.unroute('**/api/reminders');
+  let releaseOldError!: () => void;
+  const oldErrorGate = new Promise<void>((resolve) => { releaseOldError = resolve; });
+  let errReadCount = 0;
+  let settledOldError = 0;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    errReadCount += 1;
+    if (errReadCount === 1) {
+      await oldErrorGate;
+      settledOldError += 1;
+      return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Old tab boom', code: 'TEST' }) });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([reminder('p-fresh', 'Fresh all item', 3_600_000, null)]),
+    });
+  });
+
+  const beforeErrorGets = await settledCount(page, '/api/reminders');
+  const failingAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const failingRequest = await failingAsked;
+  const failingResponse = page.waitForResponse((r: any) => r.request() === failingRequest);
+
+  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  await row(page, 'p-fresh').waitFor();
+
+  releaseOldError();
+  await waitSettled(page, '/api/reminders', beforeErrorGets + 2, failingResponse);
+  assert.equal(settledOldError, 1);
+  assert.equal(await row(page, 'p-fresh').count(), 1);
+  assert.equal(await page.getByText("Couldn't load your reminders.").count(), 0);
+  assert.deepEqual(server.errors, []);
+});
+
+for (const deleteStatus of [403, 401] as const) {
+  test(`Reminders: DELETE ${deleteStatus} immediately clears visible reminders while a GET is held and discards the late GET`, async (t) => {
+    const { page, server } = await open(t, {
+      width: 1280,
+      height: 800,
+      at: '/reminders?tab=snoozed',
+      reminderList: [
+        reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+        reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+      ],
+    });
+    await row(page, 's1').waitFor();
+    await row(page, 's2').waitFor();
+
+    let releaseHeldGet!: () => void;
+    const heldGetGate = new Promise<void>((resolve) => { releaseHeldGet = resolve; });
+    let getCount = 0;
+    let settledHeldGet = 0;
+    await page.route('**/api/reminders**', async (route: any) => {
+      const req = route.request();
+      if (req.method() === 'DELETE') {
+        return route.fulfill({
+          status: deleteStatus,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: deleteStatus === 401 ? 'Unauthorized' : 'Forbidden', code: deleteStatus === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN' }),
+        });
+      }
+      if (req.method() === 'GET') {
+        getCount += 1;
+        const snapshot = JSON.stringify(server.reminders);
+        await heldGetGate;
+        settledHeldGet += 1;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: snapshot });
+      }
+      return route.fallback();
+    });
+
+    const beforeGets = await settledCount(page, '/api/reminders');
+    const heldAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const heldRequest = await heldAsked;
+    const heldResponse = page.waitForResponse((r: any) => r.request() === heldRequest);
+
+    await button(row(page, 's1'), 'Delete reminder').click();
+    // Immediately wiped and refused before the held GET finishes, with no extra recovery GET.
+    await page.getByText("You don't have access to these reminders.").waitFor();
+    assert.equal(getCount, 1);
+    assert.equal(await page.locator('[data-notification]').count(), 0);
+    assert.equal(await button(page, 'Try again').count(), 0);
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Review the launch copy|Follow up with venue/);
+
+    // Releasing the older in-flight GET must not restore any row.
+    releaseHeldGet();
+    await waitSettled(page, '/api/reminders', beforeGets + 1, heldResponse);
+    assert.equal(settledHeldGet, 1);
+    assert.equal(await page.getByText("You don't have access to these reminders.").count(), 1);
+    assert.equal(await page.locator('[data-notification]').count(), 0);
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Review the launch copy|Follow up with venue/);
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('Reminders: navigating away and remounting before a pending DELETE returns 403 clears the remounted page immediately', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  let releaseDelete!: () => void;
+  const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+  let settledDelete = 0;
+  await page.route('**/api/reminders/s1', async (route: any) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    await deleteGate;
+    settledDelete += 1;
+    return route.fulfill({
+      status: 403,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }),
+    });
+  });
+
+  const beforeDeletes = await settledCount(page, '/api/reminders/s1');
+  const deleteAsked = page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(page, 's1'), 'Delete reminder').click();
+  const deleteRequest = await deleteAsked;
+  const deleteResponse = page.waitForResponse((r: any) => r.request() === deleteRequest);
+
+  // Navigate to Chat and back before DELETE settles so a fresh RemindersPage instance is mounted.
+  await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+  await page.goBack();
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  releaseDelete();
+  await waitSettled(page, '/api/reminders/s1', beforeDeletes + 1, deleteResponse);
+  assert.equal(settledDelete, 1);
+  await page.getByText("You don't have access to these reminders.").waitFor();
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  assert.equal(await button(page, 'Try again').count(), 0);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Review the launch copy|Follow up with venue/);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: a delayed recovery GET (403 or stale empty 200) is discarded after a newer successful tab refresh', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('p1', 'Call hotel', 3_600_000, null),
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+
+  // Case 1: delayed recovery GET returning 403 does not erase the newer All tab refresh.
+  let releaseRecovery!: () => void;
+  const recoveryGate = new Promise<void>((resolve) => { releaseRecovery = resolve; });
+  let getCount = 0;
+  let settledRecovery = 0;
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') return route.abort();
+    if (req.method() === 'GET') {
+      getCount += 1;
+      if (getCount === 1) {
+        await recoveryGate;
+        settledRecovery += 1;
+        return route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([reminder('p-fresh', 'Fresh after tab switch', 3_600_000, null)]),
+      });
+    }
+    return route.fallback();
+  });
+
+  const beforeGets = await settledCount(page, '/api/reminders');
+  const recoveryAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await button(row(page, 's1'), 'Delete reminder').click();
+  const recoveryRequest = await recoveryAsked;
+  const recoveryResponse = page.waitForResponse((r: any) => r.request() === recoveryRequest);
+
+  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  await row(page, 'p-fresh').waitFor();
+
+  releaseRecovery();
+  await waitSettled(page, '/api/reminders', beforeGets + 2, recoveryResponse);
+  assert.equal(settledRecovery, 1);
+  assert.equal(await row(page, 'p-fresh').count(), 1);
+  assert.equal(await page.getByText("You don't have access to these reminders.").count(), 0);
+  assert.deepEqual(server.errors, []);
+
+  // Case 2: delayed successful recovery GET (missing s1) superseded by a newer tab refresh must not recordDeleted or hide s1.
+  const initialList = [
+    reminder('p1', 'Call hotel', 3_600_000, null),
+    reminder('s1', 'Keep when newer refresh returns it', 3_600_000, 'm1'),
+  ];
+  const newerList = [
+    ...initialList,
+    reminder('p-fresh', 'Fresh sentinel from All refresh', 7_200_000, null),
+  ];
+  const superseded = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initialList });
+  await row(superseded.page, 's1').waitFor();
+
+  let releaseStaleRecovery!: () => void;
+  const staleRecoveryGate = new Promise<void>((resolve) => { releaseStaleRecovery = resolve; });
+  let staleGetCount = 0;
+  let settledStaleRecovery = 0;
+  await superseded.page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') return route.abort();
+    if (req.method() === 'GET') {
+      staleGetCount += 1;
+      if (staleGetCount === 1) {
+        await staleRecoveryGate;
+        settledStaleRecovery += 1;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(newerList) });
+    }
+    return route.fallback();
+  });
+
+  const beforeSupersededGets = await settledCount(superseded.page, '/api/reminders');
+  const staleAsked = superseded.page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await button(row(superseded.page, 's1'), 'Delete reminder').click();
+  const staleRequest = await staleAsked;
+  const staleResponse = superseded.page.waitForResponse((r: any) => r.request() === staleRequest);
+
+  await superseded.page.getByRole('tab', { name: 'All', exact: true }).click();
+  // Wait for the refresh-only sentinel so we know the newer tab GET settled before releasing recovery.
+  await row(superseded.page, 'p-fresh').waitFor();
+  assert.equal(await row(superseded.page, 's1').count(), 1);
+
+  releaseStaleRecovery();
+  await waitSettled(superseded.page, '/api/reminders', beforeSupersededGets + 2, staleResponse);
+  assert.equal(settledStaleRecovery, 1);
+  assert.equal(await row(superseded.page, 'p-fresh').count(), 1);
+  assert.equal(await row(superseded.page, 'p1').count(), 1);
+  assert.equal(await row(superseded.page, 's1').count(), 1, 'superseded recovery must not remove or overwrite rows from newer refresh');
+
+  // Switching back to Snoozed proves recordDeleted was not called for s1.
+  const snoozedResponse = superseded.page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await superseded.page.getByRole('tab', { name: 'Snoozed', exact: true }).click();
+  await waitSettled(superseded.page, '/api/reminders', beforeSupersededGets + 3, snoozedResponse);
+  assert.equal(await row(superseded.page, 's1').count(), 1);
+  assert.deepEqual(superseded.server.errors, []);
+});
+
+test('Reminders: cross-mount recovery broadcasts 403 when latest and discards stale empty recovery after remount GET', async (t) => {
+  // (a) Remounted RemindersPage clears its rows when an earlier mount's recovery GET returns 403 as the latest request on the feed.
+  const latest403 = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(latest403.page, 's1').waitFor();
+  await row(latest403.page, 's2').waitFor();
+
+  let releaseAbortDelete!: () => void;
+  const abortDeleteGate = new Promise<void>((resolve) => { releaseAbortDelete = resolve; });
+  let latestGetCount = 0;
+  let settledRecovery403 = 0;
+  await latest403.page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE' && new URL(req.url()).pathname === '/api/reminders/s1') {
+      await abortDeleteGate;
+      return route.abort();
+    }
+    if (req.method() === 'GET') {
+      latestGetCount += 1;
+      if (latestGetCount === 1) return route.fallback();
+      settledRecovery403 += 1;
+      return route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }),
+      });
+    }
+    return route.fallback();
+  });
+
+  const deleteAsked = latest403.page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(latest403.page, 's1'), 'Delete reminder').click();
+  await deleteAsked;
+
+  await row(latest403.page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await latest403.page.getByText('Page /chat').waitFor();
+
+  const beforeRemountGets = await settledCount(latest403.page, '/api/reminders');
+  const remountResponse = latest403.page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await latest403.page.goBack();
+  await waitSettled(latest403.page, '/api/reminders', beforeRemountGets + 1, remountResponse);
+  await row(latest403.page, 's1').waitFor();
+
+  // Now the earlier mount's pending DELETE aborts and runs recovery GET as the newest request on the feed -> 403 wipes remounted page.
+  const beforeRecoveryGets = await settledCount(latest403.page, '/api/reminders');
+  const recovery403Response = latest403.page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  releaseAbortDelete();
+  await waitSettled(latest403.page, '/api/reminders', beforeRecoveryGets + 1, recovery403Response);
+  assert.equal(settledRecovery403, 1);
+  await latest403.page.getByText("You don't have access to these reminders.").waitFor();
+  assert.equal(await latest403.page.locator('[data-notification]').count(), 0);
+  assert.equal(await button(latest403.page, 'Try again').count(), 0);
+  assert.doesNotMatch(await latest403.page.evaluate(() => document.body.innerText), /Review the launch copy|Follow up with venue/);
+  assert.deepEqual(latest403.server.errors, []);
+
+  // (b) An older recovery GET returning [] after a remount's fresher GET does not delete the row returned on remount.
+  const initialCross = [
+    reminder('s1', 'Keep on remount', 3_600_000, 'm1'),
+    reminder('s2', 'Navigate via me', 7_200_000, 'm2'),
+  ];
+  const remountedList = [
+    ...initialCross,
+    reminder('s-remount', 'Fresh sentinel on remount', 10_800_000, 'm3'),
+  ];
+  const staleCross = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initialCross });
+  await row(staleCross.page, 's1').waitFor();
+  await row(staleCross.page, 's2').waitFor();
+
+  let releaseOldRecovery!: () => void;
+  const oldRecoveryGate = new Promise<void>((resolve) => { releaseOldRecovery = resolve; });
+  let crossGetCount = 0;
+  let settledOldRecovery = 0;
+  await staleCross.page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') return route.abort();
+    if (req.method() === 'GET') {
+      crossGetCount += 1;
+      if (crossGetCount === 1) {
+        await oldRecoveryGate;
+        settledOldRecovery += 1;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(remountedList) });
+    }
+    return route.fallback();
+  });
+
+  const beforeCrossGets = await settledCount(staleCross.page, '/api/reminders');
+  const oldRecoveryAsked = staleCross.page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await button(row(staleCross.page, 's1'), 'Delete reminder').click();
+  const oldRecoveryRequest = await oldRecoveryAsked;
+  const oldRecoveryResponse = staleCross.page.waitForResponse((r: any) => r.request() === oldRecoveryRequest);
+
+  await row(staleCross.page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await staleCross.page.getByText('Page /chat').waitFor();
+
+  await staleCross.page.goBack();
+  await row(staleCross.page, 's-remount').waitFor();
+  assert.equal(await row(staleCross.page, 's1').count(), 1);
+
+  releaseOldRecovery();
+  await waitSettled(staleCross.page, '/api/reminders', beforeCrossGets + 2, oldRecoveryResponse);
+  assert.equal(settledOldRecovery, 1);
+  assert.equal(await row(staleCross.page, 's-remount').count(), 1);
+  assert.equal(await row(staleCross.page, 's1').count(), 1, 'older recovery GET must not erase rows returned by remount');
+
+  await refreshReminders(staleCross.page);
+  assert.equal(await row(staleCross.page, 's1').count(), 1, 'older recovery GET must not call recordDeleted for s1');
+  assert.deepEqual(staleCross.server.errors, []);
+});
+
+test('Reminders: a failing latest recovery GET clears Loading on a remounted page and recovers on Try again', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  let releaseDelete!: () => void;
+  const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+  let releaseMountBInitialGet!: () => void;
+  const mountBInitialGetGate = new Promise<void>((resolve) => { releaseMountBInitialGet = resolve; });
+  let getCount = 0;
+  let settledMountBInitialGet = 0;
+  let settledRecovery500 = 0;
+  const freshAfterRetry = [reminder('s-recovered', 'Fresh after retry', 3_600_000, 'm-recovered')];
+
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE' && new URL(req.url()).pathname === '/api/reminders/s1') {
+      await deleteGate;
+      return route.abort();
+    }
+    if (req.method() === 'GET') {
+      getCount += 1;
+      if (getCount === 1) {
+        await mountBInitialGetGate;
+        settledMountBInitialGet += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([reminder('s-stale-init', 'Stale initial GET', 3_600_000, 'm-stale')]),
+        });
+      }
+      if (getCount === 2) {
+        settledRecovery500 += 1;
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Recovery failed', code: 'TEST' }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(freshAfterRetry),
+      });
+    }
+    return route.fallback();
+  });
+
+  const deleteAsked = page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await deleteAsked;
+
+  await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+
+  const beforeGets = await settledCount(page, '/api/reminders');
+  const mountBInitialAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.goBack();
+  const mountBInitialRequest = await mountBInitialAsked;
+  const mountBInitialResponse = page.waitForResponse((r: any) => r.request() === mountBInitialRequest);
+  await page.getByText('Loading…').waitFor();
+
+  // Mount A's DELETE aborts and its recovery GET supersedes Mount B's initial GET, then fails with 500.
+  const recovery500Response = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.request() !== mountBInitialRequest && new URL(r.url()).pathname === '/api/reminders');
+  releaseDelete();
+  await waitSettled(page, '/api/reminders', beforeGets + 1, recovery500Response);
+  assert.equal(settledRecovery500, 1);
+  assert.equal(await page.getByText('Loading…').count(), 0);
+  await page.getByText("Couldn't load your reminders.").waitFor();
+  await button(page, 'Try again').waitFor();
+
+  // Try again recovers and shows fresh reminders cleanly.
+  const retryResponse = page.waitForResponse((r: any) => r.request().method() === 'GET' && r.request() !== mountBInitialRequest && new URL(r.url()).pathname === '/api/reminders');
+  await button(page, 'Try again').click();
+  await waitSettled(page, '/api/reminders', beforeGets + 2, retryResponse);
+  await row(page, 's-recovered').waitFor();
+  assert.equal(await page.getByText("Couldn't load your reminders.").count(), 0);
+
+  // Releasing Mount B's stale initial GET afterward does not corrupt state.
+  releaseMountBInitialGet();
+  await waitSettled(page, '/api/reminders', beforeGets + 3, mountBInitialResponse);
+  assert.equal(settledMountBInitialGet, 1);
+  assert.equal(await row(page, 's-recovered').count(), 1);
+  assert.equal(await row(page, 's-stale-init').count(), 0);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: navigating away while DELETE is pending keeps the deleted row suppressed against a stale GET after returning', async (t) => {
+  const { page, server } = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Delete me while leaving', 3_600_000, 'm1'),
+      reminder('s2', 'Keep me open', 7_200_000, 'm2'),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  let releaseDelete!: () => void;
+  const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+  let releaseRemountGet!: () => void;
+  const remountGetGate = new Promise<void>((resolve) => { releaseRemountGet = resolve; });
+  let settledDelete = 0;
+  let settledRemountGet = 0;
+  let heldRemountGet = false;
+
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE' && new URL(req.url()).pathname === '/api/reminders/s1') {
+      await deleteGate;
+      server.reminders = server.reminders.filter((one) => one.id !== 's1');
+      settledDelete += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+    }
+    if (req.method() === 'GET' && !heldRemountGet) {
+      heldRemountGet = true;
+      const staleSnapshot = JSON.stringify(server.reminders);
+      await remountGetGate;
+      settledRemountGet += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: staleSnapshot });
+    }
+    return route.fallback();
+  });
+
+  const beforeDeletes = await settledCount(page, '/api/reminders/s1');
+  const beforeGets = await settledCount(page, '/api/reminders');
+  const deleteAsked = page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(page, 's1'), 'Delete reminder').click();
+  const deleteRequest = await deleteAsked;
+  const deleteResponse = page.waitForResponse((r: any) => r.request() === deleteRequest);
+
+  // Navigate to Chat while DELETE is still pending, unmounting RemindersPage.
+  await row(page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await page.getByText('Page /chat').waitFor();
+
+  // Return to Reminders: remounted page issues a GET that captures the pre-delete snapshot.
+  const remountGetAsked = page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await page.goBack();
+  const remountGetRequest = await remountGetAsked;
+  const remountGetResponse = page.waitForResponse((r: any) => r.request() === remountGetRequest);
+
+  // Pending DELETE completes first (from the unmounted page), then the remounted page's stale GET resolves.
+  releaseDelete();
+  await waitSettled(page, '/api/reminders/s1', beforeDeletes + 1, deleteResponse);
+  assert.equal(settledDelete, 1);
+
+  releaseRemountGet();
+  await waitSettled(page, '/api/reminders', beforeGets + 1, remountGetResponse);
+  assert.equal(settledRemountGet, 1);
+
+  await row(page, 's2').waitFor();
+  assert.equal(await row(page, 's1').count(), 0, 'remounted page must not restore a row whose delete completed cross-mount');
+  assert.equal(await row(page, 's2').count(), 1);
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders: paused, offline, and access-loss errors show fresh error states without stale rows', async (t) => {
+  const initial = [reminder('s1', 'Review the launch copy', 3_600_000, 'm1')];
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initial });
+  await row(page, 's1').waitFor();
+
+  // Paused 503 on delete: calm refusal copy, no extra GET retry, row stays.
+  let getsDuringPausedDelete = 0;
+  await page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') {
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This Deft install started paused: DEFT_PAUSED_START', code: 'PAUSED' }),
+      });
+    }
+    getsDuringPausedDelete += 1;
+    return route.fallback();
+  });
+  await button(row(page, 's1'), 'Delete reminder').click();
+  await row(page, 's1').getByRole('alert').getByText('Nothing was changed: this workspace is paused. See the notice at the top of the page.').waitFor();
+  assert.equal(getsDuringPausedDelete, 0);
+  assert.equal(await row(page, 's1').count(), 1);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /DEFT_PAUSED_START/);
+
+  // Paused 503 on list read: shows calm paused message, hides stale rows, recovers on Try again.
+  await page.unroute('**/api/reminders**');
+  let pausedRead = true;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && pausedRead) {
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This Deft install started paused: DEFT_PAUSED_START', code: 'PAUSED' }),
+      });
+    }
+    return route.fallback();
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByText('This is not available while the workspace is paused. See the notice at the top of the page.').waitFor();
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  assert.equal(await page.getByText('No snoozed messages').count(), 0);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /DEFT_PAUSED_START|Review the launch copy/);
+  pausedRead = false;
+  await button(page, 'Try again').click();
+  await row(page, 's1').waitFor();
+
+  // Offline error on read: shows offline copy, hides stale rows, recovers on online event.
+  await page.unroute('**/api/reminders');
+  let offline = true;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && offline) return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.getByText("You're offline. Couldn't load your reminders.").waitFor();
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  assert.equal(await page.getByText('No snoozed messages').count(), 0);
+  offline = false;
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+  });
+  await row(page, 's1').waitFor();
+
+  // Access loss (403) clears old rows and stays refused across a subsequent 500 until a read works.
+  await page.unroute('**/api/reminders');
+  let accessStatus: number | null = 403;
+  await page.route('**/api/reminders', async (route: any) => {
+    if (route.request().method() === 'GET' && accessStatus !== null) {
+      return route.fulfill({ status: accessStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }) });
+    }
+    return route.fallback();
+  });
+  for (const status of [403, 500] as const) {
+    accessStatus = status;
+    await refreshReminders(page);
+    await page.getByText("You don't have access to these reminders.").waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 0, String(status));
+    assert.equal(await button(page, 'Try again').count(), 0, String(status));
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Review the launch copy|Forbidden/);
+  }
+  accessStatus = null;
+  server.reminders = [];
+  await refreshReminders(page);
+  await page.getByText('No snoozed messages').waitFor();
+  assert.deepEqual(server.errors, []);
+});
+
+test('Reminders on phone (390x844): equal-width tabs and separate 44 px touch targets for Open message and trash', async (t) => {
+  const { page, server } = await open(t, {
+    width: 390,
+    height: 844,
+    touch: true,
+    mobile: true,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy before the evening handoff with marketing and engineering', 3_600_000, 'msg-launch'),
+      reminder('s2', 'Confirm hotel block count', 7_200_000, 'msg-hotel'),
+      reminder('p1', 'Call hotel', 10_800_000, null),
+    ],
+  });
+  await row(page, 's1').waitFor();
+  await row(page, 's2').waitFor();
+
+  const allTab = page.getByRole('tab', { name: 'All', exact: true });
+  const snoozedTab = page.getByRole('tab', { name: 'Snoozed', exact: true });
+  const [allBox, snoozedBox] = [await allTab.boundingBox(), await snoozedTab.boundingBox()];
+  assert.ok(Math.abs(allBox.width - snoozedBox.width) <= 1, `tabs should be equal width: ${allBox.width} vs ${snoozedBox.width}`);
+  assert.ok(allBox.height >= 43.5 && snoozedBox.height >= 43.5, `tabs should be >=44 px tall: ${allBox.height}, ${snoozedBox.height}`);
+  assert.ok(await takes44(allTab), 'All tab takes a 44 px tap');
+  assert.ok(await takes44(snoozedTab), 'Snoozed tab takes a 44 px tap');
+  assert.deepEqual(await tapFaults(page.locator('[role="tab"]')), []);
+
+  const openLink = row(page, 's1').getByRole('link', { name: 'Open message', exact: true });
+  const trashBtn = button(row(page, 's1'), 'Delete reminder');
+  const [linkBox, trashBox] = [await openLink.boundingBox(), await trashBtn.boundingBox()];
+  assert.ok(linkBox.width >= 43.5 && linkBox.height >= 43.5, JSON.stringify(linkBox));
+  assert.ok(trashBox.width >= 43.5 && trashBox.height >= 43.5, JSON.stringify(trashBox));
+  assert.ok(await takes44(openLink), 'Open message takes a 44 px tap');
+  assert.ok(await takes44(trashBtn), 'Delete reminder takes a 44 px tap');
+
+  // Verify expanded 44 px tap areas across tabs and card controls never overlap.
+  const boxes: Array<{ name: string; x: number; y: number; w: number; h: number }> = await page
+    .locator('[role="tab"], [data-notification] a, [data-notification] [data-row-action]')
+    .evaluateAll((all: HTMLElement[]) => all.map((el) => {
+      const b = el.getBoundingClientRect();
+      return { name: (el.getAttribute('aria-label') || el.innerText).trim().slice(0, 24), x: b.x, y: b.y, w: b.width, h: b.height };
+    }));
+  assert.equal(boxes.length, 6);
+  const taps = boxes.map((b) => ({
+    ...b,
+    x: b.x - Math.max(0, 44 - b.w) / 2,
+    y: b.y - Math.max(0, 44 - b.h) / 2,
+    w: Math.max(b.w, 44),
+    h: Math.max(b.h, 44),
+  }));
+  for (const [i, a] of taps.entries()) for (const b of taps.slice(i + 1)) {
+    const apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
+    assert.ok(apart, `${a.name} and ${b.name} overlap`);
+  }
+
+  // Single-column layout with no horizontal overflow.
+  const [card1Box, card2Box] = [await row(page, 's1').boundingBox(), await row(page, 's2').boundingBox()];
+  assert.ok(card2Box.y >= card1Box.y + card1Box.height - 0.5, 'cards stack in one column');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll');
+
+  // Tapping Open message navigates without triggering delete.
+  await openLink.tap();
+  await page.getByText('Page /chat').waitFor();
+  assert.deepEqual(await opened(page), ['/chat?message=msg-launch']);
+  assert.equal(server.reminders.some((one) => one.id === 's1'), true);
+  assert.deepEqual(server.errors, []);
+});
