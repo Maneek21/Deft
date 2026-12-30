@@ -737,34 +737,37 @@ export async function executeTaskUpdate(
       const fields = editedSince(opts?.basis, current, patch, opts?.review);
       if (fields.length === 0) return null;
       if (!opts?.review) return errorResult('This task was edited. Review it before approving.');
-      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch, opts.review);
+      // Without access to the task the reviewer reads that it was edited, not what it holds now.
+      const opens = await taskVisibleToUser(current.id, opts.review.reviewerId, ctx.org_id);
+      const refusal = await taskEditedRefusal(ctx.org_id, opens ? fields : [], current, patch, opts.review);
       return { ...errorResult(refusal.message), structuredContent: refusal };
     };
     const editedAlready = await refuseIfEdited(existingTask);
     if (editedAlready) return editedAlready;
 
+    // The answer to an approval is kept with the request, for everybody who reads it: the status stays with the task.
+    const refuseMove = (refused: { current_status: string; requested_status: string; allowed_next_statuses: string[] }) => errorResult(opts?.review
+      ? `This task can’t go to “${refused.requested_status === 'todo' ? 'to do' : refused.requested_status.replace('_', ' ')}” from the status it has now. Nothing was changed. Open the task to see its status.`
+      : JSON.stringify({ error: 'task_update: invalid status transition', code: 'INVALID_TRANSITION', ...refused }));
+
     if (patch.status !== undefined && !isTaskStatus(patch.status)) {
       const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-      return errorResult(JSON.stringify({
-        error: 'task_update: invalid status transition',
-        code: 'INVALID_TRANSITION',
+      return refuseMove({
         current_status: existingTask.status,
         requested_status: patch.status,
         allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
-      }));
+      });
     }
     let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (patch.status && isTaskStatus(patch.status)) {
       if (patch.status !== existingTask.status) {
         resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
         if (!isValidTransition(existingTask.status, patch.status, resolvedStatusConfig)) {
-          return errorResult(JSON.stringify({
-            error: 'task_update: invalid status transition',
-            code: 'INVALID_TRANSITION',
+          return refuseMove({
             current_status: existingTask.status,
             requested_status: patch.status,
             allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
-          }));
+          });
         }
         update.status = patch.status;
         activityEntries.push({
@@ -943,13 +946,7 @@ export async function executeTaskUpdate(
       });
       const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
       if (refused) return refused;
-      if (invalidStatusTransition.value) {
-        return errorResult(JSON.stringify({
-          error: 'task_update: invalid status transition',
-          code: 'INVALID_TRANSITION',
-          ...invalidStatusTransition.value,
-        }));
-      }
+      if (invalidStatusTransition.value) return refuseMove(invalidStatusTransition.value);
       row = txResult.row;
       updatedRow = txResult.updated;
     } else if (Object.keys(update).length > 0) {
