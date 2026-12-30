@@ -85,9 +85,9 @@ async function checkAnswers(user: string, request: { id: string; message: string
   const first = await approve();
   const second = await approve();
   const card = await web(user, request.id);
-  const response = await fx.request(user, 'GET', `/api/agent/actions/settled-by-space?space_id=${fx.spaces.team}&message_ids=${request.message}`);
+  const response = await fx.request(user, 'GET', `/api/agent/actions/settled-by-space?space_id=${fx.spaces.team}`);
   assert.equal(response.status, 200);
-  const [room] = await response.json();
+  const room = (await response.json()).find((row: { id: string }) => row.id === request.id);
   const personal = await mcp(user, request.id, true);
   assert.equal(first.status, 'approved', JSON.stringify(first));
   assert.equal(second.status, 'approved');
