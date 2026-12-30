@@ -895,7 +895,8 @@ work. The setting is read once, when the API process starts. While paused:
 - signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`.
 
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
-API. Leave it unset in normal operation. The pause covers the API process only: if you
+API; with Compose, recreate the app with `up -d deft`, because a plain `restart` does
+not read `.env` again. Leave it unset in normal operation. The pause covers the API process only: if you
 run the separate Email helper, stop it yourself before you restore.
 
 ### Who can reach the web and API ports
@@ -1479,20 +1480,27 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 **Going back to 171.** On 171 everybody reads by the rules of 171 again, also
 what was written since the update. If guests use your workspace, don't go back.
 Start the new version read-only instead, and update to the next release when it
-is out. Put these two lines in `.env` and start Deft again:
+is out. Put these two lines in `.env`:
 
 ```bash
 DEFT_PAUSED_START=true
 DEFT_PAUSED_REASON=emergency_stop
 ```
 
+Then recreate the app with the Compose files you started it with, for example
+`docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d deft`.
+A plain `docker compose restart` does not read `.env` again. Check that `/health`
+shows `"paused": true`.
+
 People can then sign in, read chats, tasks, documents, sheets and Knowledge, and
 open and download files. Until you start normally again, these don't work:
 Notifications, the lists in apps (they look empty, but nothing is lost), the
 list of people (direct chats show "Unknown"), links for people without an
-account, calendar feeds, live updates, and everything agents and Defty do. To
-start normally again, take the two lines out and start Deft again, then ask
-everybody to reload the page.
+account, calendar feeds, live updates, and everything agents and Defty do.
+
+To start normally again, take the two lines out and recreate the app the same
+way. Check that `/health` shows `"paused": false`, then ask everybody to reload
+the page.
 
 The steps below are for workspaces without guests.
 
