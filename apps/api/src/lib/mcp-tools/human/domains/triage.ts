@@ -8,7 +8,7 @@ import { withoutUnverifiableReplyText } from '../../../reply-notification-text.j
 import { withoutHiddenRequesters } from '../../../access-request-notice-people.js';
 import { withoutUnreadablePreps } from '../../../meeting-prep-access.js';
 import { withMentionNames } from '../../../mention-preview-text.js';
-import { agentActions, attentionItems, notifications, orgMembers, orgs, users } from '@deft/db/schema';
+import { agentActions, attentionItems, notifications, notificationTypeEnum, orgMembers, orgs, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { enrichOAuthAuditActions } from '../../../oauth-audit-receipts.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
@@ -466,11 +466,13 @@ const readableNoticeSql = (ctx: HumanToolContext) => and(
 export async function humanInboxList(args: { unread_only?: boolean; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
+  const type = notificationTypeEnum.enumValues.find((value) => value === args.type);
+  if (args.type != null && !type) return errorResult(`type must be one of ${notificationTypeEnum.enumValues.join(', ')}`);
   const rows = await db.select().from(notifications).where(and(
     eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     readableNoticeSql(ctx),
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
-    args.type ? eq(notifications.type, args.type as any) : sql`true`,
+    type ? eq(notifications.type, type) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
   return textResult((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters(rows)))).map(withoutUnverifiableReplyText));
 }
@@ -747,7 +749,7 @@ export const triageTools: HumanToolDescriptor[] = [
     scope: 'read:workspace', scopeOrder: 62,
     handler: humanInboxList,
     schemaOrder: 14,
-    schema: () => read('inbox_list', 'List Deft Inbox', 'List notifications for the connected user.', { unread_only: { type: 'boolean' }, type: { type: 'string' }, limit: limit() }),
+    schema: () => read('inbox_list', 'List Deft Inbox', 'List notifications for the connected user.', { unread_only: { type: 'boolean' }, type: { type: 'string', enum: notificationTypeEnum.enumValues }, limit: limit() }),
   },
   {
     name: 'inbox_get', order: 86, mode: 'read', modeOrder: 54,
