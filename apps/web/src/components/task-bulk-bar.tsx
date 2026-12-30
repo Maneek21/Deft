@@ -7,10 +7,11 @@ import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
 import { statusLabel } from '@/lib/task-status-labels';
+import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 import { askForAccess } from '@/lib/agent-access';
 import { countedTasks } from '@/lib/task-bulk-text';
 
-const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done'];
+const STATUSES = TASK_STATUS_COLUMNS.map(({ id }) => id);
 const PRIORITIES = [
   { value: 'p0', label: 'P0 — Urgent' },
   { value: 'p1', label: 'P1 — High' },
