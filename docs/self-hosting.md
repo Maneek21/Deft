@@ -271,6 +271,11 @@ Drizzle cannot fully express. `db:seed` seeds Defty, internal agent/tool bundles
 task templates, and first-party employee templates. It is idempotent and does not
 insert demo users.
 
+Start from an empty database that has no extension other than `vector`, on the
+Postgres image pinned in `docker-compose.yml`. A newer Postgres or pgvector
+version is refused for a new installation. Add other extensions, such as
+`pg_stat_statements`, after the installation.
+
 ### 4. Verify
 
 ```bash
