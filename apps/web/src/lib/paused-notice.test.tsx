@@ -92,7 +92,7 @@ test('a visible paused page checks quietly and offers a reload to the same perso
     assert.equal(refreshUser.mock.callCount(), 1);
     await show(false);
     await show(false);
-    assert.match(document.querySelector('[role=status]')!.textContent!, /This workspace is open again\. Reload the page to go on\./);
+    assert.match(document.querySelector('[role=status]')!.textContent!, /This workspace is open again\. Send or copy what you have typed, then reload the page\./);
     assert.equal(reload.mock.callCount(), 0);
     const button = document.querySelector('button')!;
     assert.equal(button.textContent, 'Reload');
