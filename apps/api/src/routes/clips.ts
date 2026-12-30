@@ -5,7 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
-import { holdSeat } from '../lib/space-membership.js';
+import { holdRoomForMember } from '../lib/space-membership.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -206,7 +206,9 @@ clipRoutes.post(
     // be there although its answer was lost: then the file stays.
     let written = false;
     const saved = await againAfterDeadlock(() => db.transaction(async (tx) => {
-      if (!(await holdSeat(tx, targetSpaceId, user.id))) return null;
+      const room = await holdRoomForMember(tx, targetSpaceId, user.id);
+      if (!room) return null;
+      if (room.is_archived) return 'archived' as const;
       const [clip] = await tx.insert(clips).values({
         org_id: user.org_id,
         space_id: targetSpaceId || null,
@@ -238,9 +240,10 @@ clipRoutes.post(
       if (!written) await clipFiles.delete(fileKey);
       throw error;
     });
-    if (!saved) {
+    if (!saved || saved === 'archived') {
       await clipFiles.delete(fileKey);
-      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+      return saved ? c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409)
+        : c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
     const { clip, msg } = saved;
 

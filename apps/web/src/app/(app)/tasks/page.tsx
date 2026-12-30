@@ -80,7 +80,7 @@ import {
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
 import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
-import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { mayBeSaved, sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
 import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
@@ -1268,7 +1268,7 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(!res || res.status >= 500);
+    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(mayBeSaved({ status: res?.status ?? 0, code: answer?.body?.code }));
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };
@@ -1310,7 +1310,7 @@ export default function TasksPage() {
       if (tryAgain) setTimeout(say); else say();
     } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' || code === 'PAUSED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error',
         // The same change made again and saved takes it away.
         once: noticeOfRefusal(taskId, things[0] ?? '', code) });

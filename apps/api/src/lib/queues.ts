@@ -61,6 +61,15 @@ export type FailJobOptions = {
   terminal?: boolean;
 };
 
+export class JobTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JobTimeoutError';
+  }
+}
+
+export const EXPIRED_QUESTION = 'Defty question waited more than six hours in the queue';
+
 /** A handler can request a fenced pause without consuming its retry budget.
  * This is reserved for operational gates where retrying immediately cannot
  * make progress but the durable occurrence must remain resumable. */
@@ -491,7 +500,7 @@ export async function failJob(
       error,
     });
   }
-  if (row.status === 'failed') await noticeFailedWork(row);
+  if (row.status === 'failed') await noticeFailedWork(row, error);
   return true;
 }
 
@@ -502,13 +511,13 @@ export async function failJob(
  * person of a scheduled message or a reminder is told (scheduled-work-notice.ts).
  * A plan is paused and says that it stopped (agent-plans.ts).
  */
-async function noticeFailedWork(row: Record<string, unknown>): Promise<void> {
+async function noticeFailedWork(row: Record<string, unknown>, error?: string): Promise<void> {
   if (!['agent-reply', 'agent-employee-task', 'scheduled-message-send', 'reminder-fire', 'plan-executor'].includes(String(row.name))) return;
   try {
     const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
     if (row.name === 'agent-reply') {
       const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
-      await postDeftyReplyFailureNotice(data);
+      await postDeftyReplyFailureNotice(data, error === EXPIRED_QUESTION);
     } else if (row.name === 'scheduled-message-send' || row.name === 'reminder-fire') {
       const { giveUpReminder, giveUpScheduledMessage } = await import('./scheduled-work-notice.js');
       if (typeof row.org_id !== 'string') return;

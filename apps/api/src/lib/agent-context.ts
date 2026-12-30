@@ -1991,66 +1991,64 @@ async function executeToolCallFor(
             : members)
         : members.filter((m) => m.userId === _userId);
 
+      const healthCards: any[] = [];
+      const result = userIsManager
+        ? { cards: healthCards }
+        : { note: 'Showing your own health data only (manager access required for team view)', cards: healthCards };
+      if (!targetMembers.length) return { result, citations: [] };
+
+      const memberIds = sql`${sql.param(targetMembers.map((member) => member.userId))}::text[]`;
       const now = new Date();
       const today = await askersToday();
       const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      const healthCards: any[] = [];
+      const taskRows = await db
+        .select({
+          userId: tasks.assignee_id,
+          active: sql<number>`count(*)::int`,
+          overdue: sql<number>`count(*) filter (where ${overdueSql(today)})::int`,
+        })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(
+          eq(tasks.org_id, orgId),
+          sql`${tasks.assignee_id} = any(${memberIds})`,
+          eq(tasks.is_deleted, false),
+          ...(await taskReadConditions()),
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        ))
+        .groupBy(tasks.assignee_id);
+      const tasksByMember = new Map(taskRows.map((row) => [row.userId, row]));
+
+      // Count recent messages only in rooms the asker can read.
+      const messageRows = await db
+        .select({ userId: messages.user_id, count: sql<number>`count(*)::int` })
+        .from(messages)
+        .where(and(
+          eq(messages.org_id, orgId),
+          sql`${messages.user_id} = any(${memberIds})`,
+          readableSpaceSql(_userId, messages.space_id, messages.org_id),
+          eq(messages.is_deleted, false),
+          gte(messages.created_at, oneWeekAgo),
+        ))
+        .groupBy(messages.user_id);
+      const messagesByMember = new Map(messageRows.map((row) => [row.userId, row.count]));
+
+      // The graph has at most one activity trend per person in this workspace.
+      const trends = !graphAllowed ? [] : await db
+        .select({ userId: peoplePatterns.user_id, pattern_data: peoplePatterns.pattern_data })
+        .from(peoplePatterns)
+        .where(and(
+          eq(peoplePatterns.org_id, orgId),
+          sql`${peoplePatterns.user_id} = any(${memberIds})`,
+          eq(peoplePatterns.pattern_type, 'activity_trend'),
+        ));
+      const trendsByMember = new Map(trends.map((row) => [row.userId, row.pattern_data]));
 
       for (const member of targetMembers) {
-        // Active tasks
-        const [activeRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          ));
-        const activeTasks = Number(activeRow?.count ?? 0);
-
-        // Overdue tasks
-        const [overdueRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-            overdueSql(today),
-          ));
-        const overdueTasks = Number(overdueRow?.count ?? 0);
-
-        // Recent messages, in rooms the asker can read: a private room, DM or
-        // group DM they are not in counts for nothing.
-        const [msgRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(messages)
-          .where(and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
-            readableSpaceSql(_userId, messages.space_id, messages.org_id),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, oneWeekAgo),
-          ));
-        const messageCount = Number(msgRow?.count ?? 0);
-
-        // Activity trend from peoplePatterns, built only from rooms every
-        // member can read (services/people-graph.ts).
-        const [activityTrend] = !graphAllowed ? [] : await db
-          .select({ pattern_data: peoplePatterns.pattern_data })
-          .from(peoplePatterns)
-          .where(and(
-            eq(peoplePatterns.org_id, orgId),
-            eq(peoplePatterns.user_id, member.userId),
-            eq(peoplePatterns.pattern_type, 'activity_trend'),
-          ))
-          .limit(1);
+        const counts = tasksByMember.get(member.userId);
+        const activeTasks = Number(counts?.active ?? 0);
+        const overdueTasks = Number(counts?.overdue ?? 0);
+        const messageCount = Number(messagesByMember.get(member.userId) ?? 0);
 
         // Determine health status
         let status: 'green' | 'yellow' | 'red' = 'green';
@@ -2076,18 +2074,11 @@ async function executeToolCallFor(
           active_tasks: activeTasks,
           overdue_tasks: overdueTasks,
           messages_7d: messageCount,
-          activity_trend: activityTrend?.pattern_data ?? null,
+          activity_trend: trendsByMember.get(member.userId) ?? null,
         });
       }
 
-      if (!userIsManager) {
-        return {
-          result: { note: 'Showing your own health data only (manager access required for team view)', cards: healthCards },
-          citations: [],
-        };
-      }
-
-      return { result: { cards: healthCards }, citations: [] };
+      return { result, citations: [] };
     }
 
     case 'get_team_performance': {

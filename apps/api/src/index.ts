@@ -547,16 +547,13 @@ app.get('/health/ready', async (c) => {
   try {
     const result = await db.execute(sql`
       SELECT
-        COUNT(*) FILTER (
-          WHERE table_name = 'agent_channel_events'
-            AND column_name IN ('claim_token', 'claim_owner', 'lease_expires_at')
-        )::int AS channel_column_count,
-        EXISTS (
-          SELECT 1 FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'wiki_memory_syncs'
-        ) AS has_memory_sync
-      FROM information_schema.columns
-      WHERE table_schema = 'public'
+        COUNT(*)::int AS channel_column_count,
+        COALESCE(has_table_privilege(to_regclass('public.wiki_memory_syncs'), 'SELECT'), false) AS has_memory_sync
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = to_regclass('public.agent_channel_events')
+        AND attnum > 0 AND NOT attisdropped
+        AND attname IN ('claim_token', 'claim_owner', 'lease_expires_at')
+        AND has_column_privilege(attrelid, attnum, 'SELECT')
     `);
     const rows = Array.isArray(result) ? result : ('rows' in result ? result.rows : []);
     const row = rows[0] as { channel_column_count?: number; has_memory_sync?: boolean } | undefined;

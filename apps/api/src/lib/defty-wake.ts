@@ -425,7 +425,7 @@ async function postProviderUnavailableReply(
  * an active member of the (unarchived) space and the trigger must still exist,
  * as for the handler itself.
  */
-export async function postDeftyReplyFailureNotice(jobData: unknown): Promise<void> {
+export async function postDeftyReplyFailureNotice(jobData: unknown, expired = false): Promise<void> {
   if (!jobData || typeof jobData !== 'object') return;
   const data = jobData as Record<string, unknown>;
   const { orgId, spaceId, messageId, userId } = data;
@@ -452,7 +452,8 @@ export async function postDeftyReplyFailureNotice(jobData: unknown): Promise<voi
       org_id: orgId,
       space_id: spaceId,
       user_id: agentUserId,
-      content: 'I could not finish this reply. Please try again.',
+      content: expired ? 'This question waited while Deft was stopped. Ask again if you still need an answer.'
+        : 'I could not finish this reply. Please try again.',
       parent_id: parent,
       metadata: { is_agent_reply: true, reply_to_message_id: messageId, kind: 'defty_reply_failed' } as never,
     }).returning();

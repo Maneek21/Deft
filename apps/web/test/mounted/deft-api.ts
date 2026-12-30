@@ -6,7 +6,7 @@
  */
 export * from '../../src/lib/api';
 
-import { noteSentWrite, noteUnsentWrite, watchWrite } from '../../src/lib/unsent-write';
+import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, watchWrite } from '../../src/lib/unsent-write';
 import {
   CHANNEL_MESSAGES,
   DESTINATION_MESSAGE_ID,
@@ -66,7 +66,18 @@ async function call(method: string, path: string, once?: boolean, body?: unknown
     throw error;
   }
   // A whole answer, for a test that reads its headers or its bytes.
-  if ((override as unknown) instanceof Response) return override as unknown as Response;
+  if ((override as unknown) instanceof Response) {
+    const answer = override as unknown as Response;
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (await isUnanswered(answer)) {
+        const error = new UnansweredWriteError();
+        noteUnsentWrite(method, error, path);
+        throw error;
+      }
+      if (answer.ok) noteSentWrite(method, path);
+    }
+    return answer;
+  }
   const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);
   const answer = jsonResponse(found.body, found.status ?? 200, found.headers);
   if (method !== 'GET' && answer.ok) noteSentWrite(method, path);

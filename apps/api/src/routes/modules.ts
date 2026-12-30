@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { bodyLimit } from '../lib/request-body.js';
 import { z } from 'zod';
 import {
   MODULE_LIMITS,
