@@ -128,16 +128,17 @@ const ID_SHAPE = new RegExp(ID_PATTERN);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Whether a field came out as it was asked for. A date is compared as a time. */
+/** Whether a field came out as it was asked for. A date written as text is compared as a time. */
 const cameOutAsAsked = (key: string, asked: unknown, now: unknown) => asked !== undefined
-  && (asked === now || (key === 'due_date' && Boolean(asked) && Boolean(now)
-    && new Date(asked as string).getTime() === new Date(now as string).getTime()));
+  && (asked === now || (key === 'due_date' && typeof asked === 'string' && (typeof now === 'string' || now instanceof Date)
+    && new Date(asked).getTime() === new Date(now).getTime()));
 
 /**
  * The result of a change as a person reads it: its outcome, and the fields
  * that came out as their stored request asked. The rest is read where the
- * task or page is opened. A page's slug is made from its title. Who was not
- * notified of a mention (`saveAgentMentions`) is said to the agent.
+ * task or page is opened. A page's slug is made from its title. A task
+ * comment changes no field. Who was not notified of a mention
+ * (`saveAgentMentions`) is said to the agent.
  */
 export function actionResultForPerson(action: unknown, params: unknown, result: unknown): unknown {
   if (!isRecord(result)) return result;
@@ -147,7 +148,8 @@ export function actionResultForPerson(action: unknown, params: unknown, result: 
     : action === 'task_create' ? ['project_name'] : [];
   if (fields.length === 0 && !Object.hasOwn(result, 'skipped_mention_names')) return result;
   const input = isRecord(params) ? params : {};
-  const requested = action !== 'task_create' && isRecord(input.patch) ? { ...input.patch, slug: input.slug } : input;
+  const requested = action === 'task_create' ? input
+    : { ...(action !== 'add_task_comment' && isRecord(input.patch) ? input.patch : {}), slug: input.slug };
   const { skipped_mention_names: _notNotified, ...shown } = result;
   for (const field of fields) {
     const key = field === 'allowed_next_statuses' ? 'status' : field;
@@ -399,7 +401,9 @@ export function draftOutcomeReferences(action: string, value: unknown): unknown 
  * The signature still covers what was stored (`verified` is computed from
  * the stored row before this projection); signing never authorizes showing.
  */
-export function receiptForViewer<T extends { action_name?: unknown; action_params_json?: unknown; result_json?: unknown }>(receipt: T): T {
+export function receiptForViewer<T extends { action_name?: unknown; action_params_json?: unknown; result_json?: unknown }>(stored: T): T {
+  const shown = actionResultForPerson(stored.action_name, stored.action_params_json, stored.result_json);
+  const receipt = shown === stored.result_json ? stored : { ...stored, result_json: shown };
   // M7 consult O-F4: an edit's receipt shows its summary's size, whenever it was signed.
   if (receipt.action_name === EDIT_DOCUMENT_ACTION) return { ...receipt, action_params_json: editParamsWithSummarySize(receipt.action_params_json) };
   // A note_to_wiki receipt signed while its params still held the title kept
@@ -417,10 +421,7 @@ export function receiptForViewer<T extends { action_name?: unknown; action_param
       ...(isRecord(result) && isRecord(result.linked_record) ? { result_json: { ...result, linked_record: withoutKey(result.linked_record, 'title') } } : {}),
     };
   }
-  if (!isDraftTextAction(receipt.action_name)) {
-    const result = actionResultForPerson(receipt.action_name, receipt.action_params_json, receipt.result_json);
-    return result === receipt.result_json ? receipt : { ...receipt, result_json: result };
-  }
+  if (!isDraftTextAction(receipt.action_name)) return receipt;
   const action = receipt.action_name as string;
   const result = draftOutcomeReferences(action, receipt.result_json ?? null);
   return {
