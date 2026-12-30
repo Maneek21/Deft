@@ -76,15 +76,19 @@ function activeView(editor: Editor): EditorView | null {
 }
 
 function safeNodeDom(view: EditorView, pos: number): HTMLElement | null {
-  try {
-    const dom = view.nodeDOM(pos);
-    return dom instanceof HTMLElement && view.dom.contains(dom) ? dom : null;
-  } catch { return null; }
+  try { const dom = view.nodeDOM(pos); return dom instanceof HTMLElement && view.dom.contains(dom) ? dom : null; }
+  catch { return null; }
 }
 
 function setFocusMeta(editor: Editor, view: EditorView, value: TocFocusState) {
-  if (!editor.isDestroyed && !view.isDestroyed) {
-    view.dispatch(view.state.tr.setMeta(tocFocusPluginKey, value).setMeta('addToHistory', false));
+  if (editor.isDestroyed || view.isDestroyed) return;
+  const saved = !editor.isEditable
+    ? [...view.dom.querySelectorAll<HTMLElement>(TOGGLE_WRAP)].map((el) => ({ el, open: el.classList.contains('deft-toggle-open') }))
+    : null;
+  view.dispatch(view.state.tr.setMeta(tocFocusPluginKey, value).setMeta('addToHistory', false));
+  if (!saved || editor.isEditable || view.isDestroyed) return;
+  for (const { el, open } of saved) {
+    if (el.isConnected && el.classList.contains('deft-toggle-open') !== open) el.querySelector<HTMLButtonElement>(':scope > button')?.click();
   }
 }
 
@@ -138,11 +142,11 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
 
     activeFocusCleanup.get(view)?.();
     const beforeDom = safeNodeDom(view, row.pos);
-    if (!beforeDom) return;
-    const prevTabIndex = beforeDom.getAttribute('tabindex');
+    if (!beforeDom || isHeadingHiddenInDom(beforeDom, view.dom)) { setToggleRev((r) => r + 1); return; }
+    if (beforeDom.hasAttribute('tabindex')) { beforeDom.focus({ preventScroll: true }); return; }
     setFocusMeta(editor, view, { pos: row.pos, node: row.node });
     const target = safeNodeDom(view, row.pos);
-    if (!target) { setFocusMeta(editor, view, null); if (prevTabIndex !== null) beforeDom.setAttribute('tabindex', prevTabIndex); return; }
+    if (!target || isHeadingHiddenInDom(target, view.dom)) { setFocusMeta(editor, view, null); if (target) setToggleRev((r) => r + 1); return; }
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
@@ -151,19 +155,18 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
       if (activeFocusCleanup.get(view) === cleanup) activeFocusCleanup.delete(view);
       if (ownCleanupRef.current === cleanup) ownCleanupRef.current = null;
       setFocusMeta(editor, view, null);
-      if (prevTabIndex !== null) target.setAttribute('tabindex', prevTabIndex);
     };
     activeFocusCleanup.set(view, cleanup);
     ownCleanupRef.current = cleanup;
     target.addEventListener('blur', cleanup, { once: true });
     target.focus({ preventScroll: true });
+    if (view.dom.ownerDocument.activeElement !== target) cleanup();
   }, [docSnapshot, editor]);
 
   const view = activeView(editor);
   const rows = scanAllHeadings(docSnapshot).filter((row) => {
-    if (!view || editor.state.doc !== docSnapshot) return row.persistedOpen;
-    const dom = safeNodeDom(view, row.pos);
-    return dom ? !isHeadingHiddenInDom(dom, view.dom) : row.persistedOpen;
+    const dom = view && editor.state.doc === docSnapshot ? safeNodeDom(view, row.pos) : null;
+    return dom ? !isHeadingHiddenInDom(dom, view!.dom) : row.persistedOpen;
   });
   const blockId = typeof node.attrs.id === 'string' && node.attrs.id ? node.attrs.id : undefined;
 
@@ -220,9 +223,7 @@ export const TableOfContentsWithView = TableOfContents.extend({
   },
   addNodeView() {
     const render = ReactNodeViewRenderer(TableOfContentsView, {
-      stopEvent: ({ event }) => event.target instanceof Element
-        && Boolean(event.target.closest('[data-toc-nav] button'))
-        && !event.type.startsWith('drag') && event.type !== 'drop',
+      stopEvent: ({ event }) => event.target instanceof Element && Boolean(event.target.closest('[data-toc-nav] button')) && !event.type.startsWith('drag') && event.type !== 'drop',
     });
     return (props) => ((props.editor as { contentComponent?: unknown }).contentComponent ? render(props) : undefined as never);
   },

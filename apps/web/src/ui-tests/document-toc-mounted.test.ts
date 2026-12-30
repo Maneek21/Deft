@@ -74,6 +74,8 @@ before(async () => {
         import { useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import * as Y from 'yjs';
+        import { Plugin, PluginKey } from '@tiptap/pm/state';
+        import { Decoration, DecorationSet } from '@tiptap/pm/view';
         import { prosemirrorJSONToYDoc, updateYFragment, yDocToProsemirrorJSON, yUndoPluginKey } from '@tiptap/y-tiptap';
         import { getDocumentSchema } from '@deft/doc-schema/extensions';
         import { DocumentEditor, DocumentReadOnly } from './src/components/documents/document-editor';
@@ -246,6 +248,26 @@ before(async () => {
           if (!window.editor || window.editor.isDestroyed) return;
           yUndoPluginKey.getState(window.editor.state)?.undoManager?.stopCapturing();
         };
+        window.registerHeadingTabIndexPlugin = (blockId, tabIndex = '0') => {
+          if (!window.editor || window.editor.isDestroyed) return;
+          const key = new PluginKey('testHeadingTabIndex:' + blockId);
+          window.editor.registerPlugin(new Plugin({
+            key,
+            props: {
+              decorations(state) {
+                const decos = [];
+                state.doc.descendants((node, pos) => {
+                  if (node.type.name === 'heading' && node.attrs.id === blockId) {
+                    decos.push(Decoration.node(pos, pos + node.nodeSize, { tabindex: tabIndex }));
+                    return false;
+                  }
+                  return !node.isTextblock;
+                });
+                return DecorationSet.create(state.doc, decos);
+              },
+            },
+          }));
+        };
 
         window.readYDocJson = () => yDocToProsemirrorJSON(window.ydoc, 'default');
         window.applyPeerDoc = (nextDoc) => applyPeer(window.ydoc, nextDoc);
@@ -356,18 +378,18 @@ async function openPage(
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) {
       outgoingRequests.push(route.request().url());
-      return route.abort();
+      return withTimeout(route.abort(), CLEANUP_MS, 'route.abort').catch(() => {});
     }
     if (url.pathname === '/d/doc-1') {
       const html = appHtml({ theme, css }).replace('</body>', '<script type="module" src="/entry.js"></script></body>');
-      return route.fulfill({ contentType: 'text/html', body: html });
+      return withTimeout(route.fulfill({ contentType: 'text/html', body: html }), CLEANUP_MS, 'route.fulfill html').catch(() => {});
     }
     const body = files.get(path.basename(url.pathname));
     if (!body) {
       outgoingRequests.push(url.pathname);
-      return route.fulfill({ status: 404, body: '' });
+      return withTimeout(route.fulfill({ status: 404, body: '' }), CLEANUP_MS, 'route.fulfill 404').catch(() => {});
     }
-    return route.fulfill({ contentType: 'text/javascript', body }).catch(() => {});
+    return withTimeout(route.fulfill({ contentType: 'text/javascript', body }), CLEANUP_MS, 'route.fulfill script').catch(() => {});
   }), SETUP_MS, 'install route handler');
 
   await withTimeout(page.goto(`${ORIGIN}/d/doc-1${hash}`), BOUND_MS, 'goto harness page');
@@ -854,17 +876,29 @@ test('duplicate headings jump by position, ProseMirror-safe keyboard focus persi
   await focusEl(buttons.nth(0), 'blur h-first');
   assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), null);
 
-  // Pre-existing tabindex="0" is preserved on blur and on owning TOC unmount.
-  await evalBounded(page, () => { document.querySelector('[data-id="h-first"]')!.setAttribute('tabindex', '0'); });
+  // Independent ProseMirror decoration plugin sets tabindex="0"; TOC leaves it intact before, during focus, after blur, and after TOC unmount.
+  await evalBounded(page, () => { (window as any).registerHeadingTabIndexPlugin('h-first', '0'); });
+  await nextFrames(page);
+  assert.equal(
+    await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
+    '0',
+    'independent tabindex="0" decoration survives 2 frames before activation',
+  );
   await focusEl(buttons.nth(0), 'focus first button for pre-existing tabindex');
   await pressKey(page, 'Enter');
   await nextFrames(page);
   assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-first');
-  await focusEl(buttons.nth(1), 'blur h-first with pre-existing tabindex');
   assert.equal(
     await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
     '0',
-    'pre-existing tabindex="0" restored on blur',
+    'pre-existing tabindex="0" stays "0" during keyboard focus across 2 frames',
+  );
+  await focusEl(buttons.nth(1), 'blur h-first with pre-existing tabindex');
+  await nextFrames(page);
+  assert.equal(
+    await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
+    '0',
+    'pre-existing tabindex="0" remains "0" after blur',
   );
 
   // Stale snapshot click: doc mutates synchronously before React commits; click refreshes list without jumping.
@@ -887,12 +921,12 @@ test('duplicate headings jump by position, ProseMirror-safe keyboard focus persi
   assert.deepEqual(await allTexts(nav.locator('button')), ['Fresh title']);
   assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, 'stale click does not jump');
 
-  // Pre-existing tabindex="0" is also preserved when the owning TOC unmounts while the heading is focused.
-  await evalBounded(page, () => { document.querySelector('[data-id="h-first"]')!.setAttribute('tabindex', '0'); });
+  // Pre-existing tabindex="0" from the independent decoration also stays intact when the owning TOC unmounts.
   await focusEl(nav.locator('button').first(), 'focus Fresh title button');
   await pressKey(page, 'Enter');
   await nextFrames(page);
   assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-first');
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), '0');
   await evalBounded(page, () => (window as any).applyPeerDoc({
     type: 'doc',
     content: [
@@ -904,7 +938,7 @@ test('duplicate headings jump by position, ProseMirror-safe keyboard focus persi
   assert.equal(
     await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')),
     '0',
-    'pre-existing tabindex="0" restored on owning TOC unmount',
+    'pre-existing tabindex="0" remains "0" after owning TOC unmount',
   );
   assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
   assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
@@ -971,6 +1005,49 @@ test('stored read-only and paused readers update TOC on local toggle fold/reopen
     await click(closedBtn, `${mode}: open persisted-closed toggle`);
     await waitFor(nav.locator('button', { hasText: 'Inside closed toggle' }), undefined, `${mode}: closed toggle opened`);
     assert.deepEqual(await allTexts(nav.locator('button')), ['Top', 'Inside open toggle', 'Inside closed toggle']);
+
+    // Keyboard jumps (Enter and Space) to a heading inside a locally reopened toggle preserve disclosure state across focus & blur.
+    const readClosedToggle = () => evalBounded(page, () => {
+      const toggle = document.querySelectorAll<HTMLElement>('.deft-toggle')[1]!;
+      const btn = toggle.querySelector<HTMLButtonElement>(':scope > button')!;
+      const content = toggle.querySelector<HTMLElement>('.deft-toggle-content, [data-type="detailsContent"]')!;
+      const heading = document.querySelector<HTMLElement>('[data-id="h-closed"]')!;
+      return {
+        openClass: toggle.classList.contains('deft-toggle-open'),
+        contentHidden: content.hidden || content.hasAttribute('hidden'),
+        ariaExpanded: btn.getAttribute('aria-expanded'),
+        activeId: document.activeElement?.getAttribute('data-id') ?? null,
+        headingTabIndex: heading.getAttribute('tabindex'),
+      };
+    });
+    for (const key of ['Enter', 'Space'] as const) {
+      await focusEl(nav.getByRole('button', { name: 'Inside closed toggle' }), `${mode}: focus reopened heading row (${key})`);
+      await pressKey(page, key);
+      await nextFrames(page);
+      const focused = await readClosedToggle();
+      assert.equal(focused.openClass, true, `${mode} (${key}): toggle keeps .deft-toggle-open`);
+      assert.equal(focused.contentHidden, false, `${mode} (${key}): toggle content stays unhidden`);
+      assert.equal(focused.ariaExpanded, 'true', `${mode} (${key}): toggle keeps aria-expanded="true"`);
+      assert.equal(focused.activeId, 'h-closed', `${mode} (${key}): focus lands on reopened heading across 2 frames`);
+      assert.equal(focused.headingTabIndex, '-1', `${mode} (${key}): heading carries temporary tabindex="-1"`);
+
+      await focusEl(nav.getByRole('button', { name: 'Top' }), `${mode}: blur reopened heading (${key})`);
+      await nextFrames(page);
+      const blurred = await readClosedToggle();
+      assert.equal(blurred.headingTabIndex, null, `${mode} (${key}): blur removes temporary tabindex="-1"`);
+      assert.equal(blurred.openClass, true, `${mode} (${key}): toggle stays open after blur`);
+      assert.equal(blurred.contentHidden, false, `${mode} (${key}): content stays unhidden after blur`);
+      assert.equal(blurred.ariaExpanded, 'true', `${mode} (${key}): aria-expanded stays "true" after blur`);
+    }
+    if (mode === 'paused') {
+      assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0, 'reopened toggle keyboard jumps send zero Yjs writes');
+      assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0, 'reopened toggle keyboard jumps add zero undo entries');
+      assert.equal(
+        await evalBounded(page, () => (window as any).readYDocJson().content.find((n: any) => n.attrs?.id === 't-closed')?.attrs?.open),
+        false,
+        'persisted closed toggle attr remains false in Yjs doc',
+      );
+    }
 
     // Fold persisted-closed toggle back -> heading hides again.
     await click(closedBtn, `${mode}: re-fold persisted-closed toggle`);
