@@ -30,11 +30,18 @@ type DeleteHistory = {
   deletedAt: Map<string, number>;
 };
 
-type DeleteListener = (feed: string, id: string) => void;
+type FeedEvent =
+  | { kind: 'deleted'; id: string }
+  | { kind: 'access_lost'; error: LoadError };
+
+type FeedListener = (feed: string, event: FeedEvent) => void;
 
 const deleteHistories = new Map<string, DeleteHistory>();
-const deleteListeners = new Set<DeleteListener>();
+const feedListeners = new Set<FeedListener>();
 onSessionEnd(() => { deleteHistories.clear(); });
+
+const isAccessLostError = (error: unknown): boolean =>
+  isNoAccess(error) || (error instanceof LoadError && error.status === 401);
 
 function historyOf(feed: string): DeleteHistory {
   let history = deleteHistories.get(feed);
@@ -49,7 +56,12 @@ function recordDeleted(feed: string, scope: string | null, id: string): void {
   if (scope !== getActiveSessionCacheScope()) return;
   const history = historyOf(feed);
   history.deletedAt.set(id, ++history.clock);
-  for (const listener of deleteListeners) listener(feed, id);
+  for (const listener of feedListeners) listener(feed, { kind: 'deleted', id });
+}
+
+function recordAccessLost(feed: string, scope: string | null, error: LoadError): void {
+  if (scope !== getActiveSessionCacheScope()) return;
+  for (const listener of feedListeners) listener(feed, { kind: 'access_lost', error });
 }
 
 type RemindersTab = 'all' | 'snoozed';
@@ -129,11 +141,19 @@ export default function RemindersPage() {
   }, [feed]);
 
   useEffect(() => {
-    const onDeleted: DeleteListener = (deletedFeed, id) => {
-      if (deletedFeed === feed) setReminders((prev) => prev.filter((r) => r.id !== id));
+    const onFeedEvent: FeedListener = (eventFeed, event) => {
+      if (eventFeed !== feed) return;
+      if (event.kind === 'deleted') {
+        setReminders((prev) => prev.filter((r) => r.id !== event.id));
+        return;
+      }
+      requestSeq.current += 1;
+      setReminders([]);
+      setLoadError(event.error);
+      setLoading(false);
     };
-    deleteListeners.add(onDeleted);
-    return () => { deleteListeners.delete(onDeleted); };
+    feedListeners.add(onFeedEvent);
+    return () => { feedListeners.delete(onFeedEvent); };
   }, [feed]);
 
   const load = useCallback(async () => {
@@ -153,7 +173,7 @@ export default function RemindersPage() {
     } catch (error: unknown) {
       if (!mounted.current || seq !== requestSeq.current || prevFeed.current !== capturedFeed) return;
       if (capturedScope !== getActiveSessionCacheScope()) return;
-      if (isNoAccess(error)) setReminders([]);
+      if (isAccessLostError(error)) setReminders([]);
       setLoadError(error ?? true);
     } finally {
       if (mounted.current && seq === requestSeq.current && prevFeed.current === capturedFeed) setLoading(false);
@@ -229,12 +249,13 @@ export default function RemindersPage() {
         throw new DeleteRefused(PAUSED_WRITE_MESSAGE);
       }
       const accessError = response ? new LoadError(response.status, 'Reminders access lost') : null;
-      if (accessError && isNoAccess(accessError)) {
+      if (accessError && isAccessLostError(accessError)) {
         requestSeq.current += 1;
-        if (capturedScope === getActiveSessionCacheScope()) {
+        if (capturedScope === getActiveSessionCacheScope() && isNoAccess(accessError)) {
           void keepingRefusal(capturedFeed, REMINDERS_PATH, () => Promise.reject(accessError)).catch(() => {});
         }
-        if (mounted.current && prevFeed.current === capturedFeed) {
+        recordAccessLost(capturedFeed, capturedScope, accessError);
+        if (mounted.current && prevFeed.current === capturedFeed && capturedScope === getActiveSessionCacheScope()) {
           setReminders([]);
           setLoadError(accessError);
           setLoading(false);
@@ -243,15 +264,27 @@ export default function RemindersPage() {
       }
       // Its answer may have been lost on the way: the list knows whether it is still there. Only this one is judged by it;
       // another may have been deleted since it was asked for.
+      const startedAt = historyOf(capturedFeed).clock;
       const recoverySeq = ++requestSeq.current;
       const now = await readReminders(capturedFeed).catch((error: unknown) => {
-        if (mounted.current && prevFeed.current === capturedFeed && recoverySeq === requestSeq.current && isNoAccess(error)) {
+        if (mounted.current && prevFeed.current === capturedFeed && capturedScope === getActiveSessionCacheScope() && recoverySeq === requestSeq.current && isAccessLostError(error)) {
           setReminders([]);
           setLoadError(error);
           setLoading(false);
         }
         throw new DeleteUnknown();
       });
+      if (recoverySeq !== requestSeq.current) throw new DeleteUnknown();
+      if (capturedScope === getActiveSessionCacheScope()) {
+        listWorked(capturedFeed, REMINDERS_PATH);
+        const { deletedAt } = historyOf(capturedFeed);
+        const current = now.filter((item) => (deletedAt.get(item.id) ?? 0) <= startedAt);
+        if (mounted.current && prevFeed.current === capturedFeed) {
+          setReminders(current);
+          setLoadError(null);
+          setLoading(false);
+        }
+      }
       if (now.some((r) => r.id === id)) throw new Error('Reminder was not deleted');
     }
     recordDeleted(capturedFeed, capturedScope, id);
@@ -319,7 +352,7 @@ export default function RemindersPage() {
         <div id={LIST_ID} role="tabpanel" aria-labelledby={tabId(tab)} className="grid min-w-0 gap-6 px-4">
           {loading ? (
             <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
-          ) : isNoAccess(loadError) ? (
+          ) : isAccessLostError(loadError) ? (
             <Callout tone="error">{"You don't have access to these reminders."}</Callout>
           ) : loadError ? (
             <Callout tone="error" action={(
