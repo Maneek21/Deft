@@ -1,5 +1,6 @@
 import { logNumber } from '../lib/log-metadata.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -17,6 +18,10 @@ import { sendInstallPing } from '../lib/telemetry/install-ping.js';
 import { startNewAccountLook } from '../lib/user-appearance.js';
 
 export const inviteRoutes = new Hono();
+inviteRoutes.use('*', bodyLimit({
+  maxSize: 64 * 1024,
+  onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413),
+}));
 
 type InvitePayload = {
   user_id: string;
