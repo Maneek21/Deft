@@ -341,7 +341,10 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     }
     const chat = async (...people: string[]) => (await propose([], 'dm', { people, by: member })).room;
     const { rows: [{ id: first }] } = await q('SELECT id FROM agent_employees WHERE user_id = $1 AND org_id = $2', [agentUser, fx.orgId]);
-    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, room, by.map((agent_employee_id) => ({ agent_employee_id, user_id: agent_employee_id ? agentUser : member })));
+    // The member asked: Defty in the chat, or an agent with the message it cites.
+    const own = (room: string, ...by: Array<string | null>) => isOwnChat(db, fx.orgId, { space_id: room, user_id: by[0] ? member : deftyId },
+      by.map((agent_employee_id) => ({ agent_employee_id, user_id: agent_employee_id ? agentUser : member, source: 'chat', params: {} })));
+    const unasked = (room: string) => isOwnChat(db, fx.orgId, { space_id: room, user_id: member }, [{ agent_employee_id: second, user_id: deftyId, source: 'defty_capture', params: { source_user_id: member } }]);
     const withAgent = await chat(member, agentUser);
     assert.equal(await own(withAgent, first, first), true, 'the agent proposed all of it');
     assert.equal(await own(withAgent, first, null), false, 'Defty proposed one of them');
@@ -349,7 +352,11 @@ test('a direct chat of two people, or with an agent that proposed nothing, is no
     assert.equal(await own(await chat(member, guest, deftyId), null), false, 'two people and Defty');
     assert.equal(await own(await chat(member), null), true, 'nobody else is in it');
     assert.equal(await own(await chat(guest, deftyId), null), false, 'the one who asked has left');
+    assert.equal(await own(await chat(guest, agentUser), first), false, 'the one who asked the agent has left');
     assert.equal(await own(await chat(guest), first), false, 'the agent that proposed it was never in it');
+    assert.equal(await unasked(await chat(member, deftyId)), true, 'Defty proposed it of what the member wrote');
+    assert.equal(await unasked(await chat(member)), true, 'and nobody else is in it');
+    assert.equal(await unasked(await chat(guest, deftyId)), false, 'the one who wrote it has left');
     // Two agents can share one account: the other one reads it too, while it works.
     await q(`INSERT INTO agent_employees(id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
       VALUES($1, $2, $3, 'Second', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`, [second, fx.orgId, agentUser, `second-${run}`, owner]);

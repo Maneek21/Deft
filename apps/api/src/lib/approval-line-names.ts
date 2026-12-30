@@ -1,5 +1,6 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
+import { captureSourceUserId } from './agent-action-requester.js';
 import type { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { projectUpdatesVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -24,11 +25,13 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
 
 /**
  * Whether the conversation is one person's own, so that nobody else reads the
- * line: with Defty, or with the agent that proposed all of `actions`. Told by
- * who is in it, and whoever asked still is. Who wrote the message doesn't tell:
- * Defty also makes proposals of what one person writes to another.
+ * line: with Defty, or with the agent that proposed all of `actions`, and that
+ * person asked for all of them. An agent's proposal is asked for by who wrote
+ * the message it cites, and one that Defty makes unasked by who wrote what it
+ * is about. Either is kept under the account that made it.
  */
-export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, spaceId: string, actions: ReadonlyArray<{ user_id: string; agent_employee_id: string | null }>): Promise<boolean> {
+export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, message: { space_id: string; user_id: string },
+  actions: ReadonlyArray<{ user_id: string; agent_employee_id: string | null; source: string | null; params: unknown }>): Promise<boolean> {
   const members = await tx.select({
     id: users.id,
     person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
@@ -36,9 +39,10 @@ export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, sp
     // An agent reads through its employees, which can share one account.
     employees: sql<string[]>`ARRAY(SELECT reader.id FROM agent_employees reader
       WHERE reader.user_id = ${users.id} AND reader.org_id = ${orgId} AND reader.is_active AND NOT reader.is_deleted)`,
-  }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, spaceId));
-  return members.filter((member) => member.person).length === 1
-    && actions.every((row) => members.some((member) => member.id === row.user_id))
+  }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, message.space_id));
+  const people = members.filter((member) => member.person).map((member) => member.id);
+  const asker = (row: (typeof actions)[number]) => captureSourceUserId(row) ?? (row.agent_employee_id && !people.includes(row.user_id) ? message.user_id : row.user_id);
+  return people.length === 1 && actions.every((row) => asker(row) === people[0])
     && members.every((member) => member.person || member.defty || member.employees.every((id) => actions.every((row) => row.agent_employee_id === id)));
 }
 
