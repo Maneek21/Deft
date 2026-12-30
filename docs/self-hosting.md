@@ -1477,15 +1477,23 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 
 **Going back to 171.** Tried with a small workspace, back and forward again:
 nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
-take these steps first, on 172:
+take these steps first, on 172. They are the same from 173 or newer, and back to
+any 171:
 
 1. Turn **Personal agents** off and pause the ones that are connected. Don't
    pause other agents for this: 171.6 drops webhook calls to an agent that is
    paused or at its daily limit. If calls already wait for such an agent,
-   resume it or raise its limit first; the query in step 3 does not show them.
+   resume it or raise its limit first; the query in step 5 does not show them.
 2. Turn off the task rules made for one project. On 171.6 they work in every
    project.
-3. Choose a moment when nobody works, and leave 172 running for a minute. Then
+3. Delete the workspace's own templates in **Settings → Task templates**. 171
+   has only the built-in ones. Copy what you want to keep first.
+4. From 174 or newer: 171 doesn't know the filter **Next 30 days** and can't
+   show its list of apps with it. Pick another filter in the saved views that
+   use it. Then delete the apps that use it; of the starters these are Client
+   work, Event planner and Vendor tracker. **Bring back** returns them for 30
+   days.
+5. Choose a moment when nobody works, and leave 172 running for a minute. Then
    run this on Deft's database. It must show no rows, or the notices of the
    last messages are lost (the messages themselves are safe):
 
@@ -1497,9 +1505,21 @@ take these steps first, on 172:
    GROUP BY 1, 2;
    ```
 
-4. Stop 172, make a backup, and start 171.6 on the same database. Don't run its
-   `db:upgrade`; it refuses a newer database. `/health` then shows a newer
-   `schema_applied` than `schema_head`, which is right here.
+6. Stop 172 and make a backup. Then put away the notices 171 doesn't know,
+   about sign-offs, project updates and app reminders:
+
+   ```sql
+   UPDATE notifications SET metadata = metadata || '{"document_id": "way-back"}'
+   WHERE jsonb_typeof(metadata) = 'object' AND NOT metadata ? 'document_id'
+     AND metadata ?| ARRAY['sign_off_id', 'project_update_id', 'named_app_id'];
+   UPDATE attention_items SET metadata = metadata || '{"document_id": "way-back"}'
+   WHERE jsonb_typeof(metadata) = 'object' AND NOT metadata ? 'document_id'
+     AND metadata ?| ARRAY['sign_off_id', 'project_update_id', 'named_app_id'];
+   ```
+
+7. Start 171.6 on the same database. Don't run its `db:upgrade`; it refuses a
+   newer database. `/health` then shows a newer `schema_applied` than
+   `schema_head`, which is right here.
 
 Until you are on 172 again:
 
@@ -1514,8 +1534,17 @@ Until you are on 172 again:
   in the document.
 - Keys and webhooks that ended stay ended.
 
-To go forward again, run 172's `pnpm db:upgrade` and start it. Check the
-reminders of events that were moved meanwhile.
+To go forward again, stop 171.6, run 172's `pnpm db:upgrade`, bring the notices
+back, and start 172:
+
+```sql
+UPDATE notifications SET metadata = metadata - 'document_id'
+WHERE metadata->>'document_id' = 'way-back';
+UPDATE attention_items SET metadata = metadata - 'document_id'
+WHERE metadata->>'document_id' = 'way-back';
+```
+
+Check the reminders of events that were moved meanwhile.
 
 ### Moving from 170 to 171
 
