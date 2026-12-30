@@ -3,15 +3,18 @@
  * work it still holds for them stops: queued and running requests are
  * cancelled and proposals waiting for a decision are closed. The rule that
  * decides is `askerAuthoritySql` (lib/agent-channel-authority.ts), which also
- * refuses the agent meanwhile. Giving access back does not bring any of it
- * back. A paused agent keeps its queue.
+ * refuses the agent meanwhile. Pending steps of plans given to an outside
+ * agent follow `actionPlanRoomsReadableSql` (lib/plan-room-access.ts) in the
+ * same pass. Giving access back does not bring any of it back. A paused agent
+ * keeps its queue.
  *
  * Where it runs, as lib/lost-room-action-cancellation.ts does for Defty:
  * - inside the transaction that ends the access (an agent's access settings, a
  *   team, a room, the workspace, a person made a guest), bounded to one batch
  *   with any overflow handed immediately to the sweep job;
  * - in the attention maintenance sweep, every 15 minutes, for every other way
- *   access is lost (a task made private, a document no longer shared);
+ *   access is lost (a task made private, a document no longer shared, a public
+ *   room archived or made private);
  * - after a workspace turned personal agents off, for everything they have
  *   waiting (cancelPersonalAgentWork), in batches of their own.
  *
@@ -40,6 +43,7 @@ import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancella
 import { actionRequesterIdSql, bindRequesterSql, boundRequester } from './agent-action-requester.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
+import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -86,7 +90,7 @@ const stoppedEventSql = (scope: Scope, overrides?: SQL, precomputedCteAlias?: st
   sql`not ${askerAuthorityRowSql('agent_channel_events', overrides && { overrides }, precomputedCteAlias)}`,
 )!;
 
-/** Pending rows of an outside agent. Defty's own follow lib/lost-room-action-cancellation.ts. */
+/** Pending message and delivery rows of an outside agent. Defty's own follow lib/lost-room-action-cancellation.ts; outside agents' plan steps follow stoppedPlanStepSql. */
 const pendingEmployeeActionSql = (scope: Scope) => and(
   eq(agentActions.approval_status, 'pending'),
   scope.orgId ? eq(agentActions.org_id, scope.orgId) : undefined,
@@ -105,6 +109,17 @@ const stoppedActionSql = (scope: Scope, overrides?: SQL) => and(
       and origin.id = ${agentActions.channel_event_id}
       and (origin.source_id = ${scope.commentId} or origin.kind = 'approval.resolved'))` : undefined,
   sql`not ${actionAskerAuthoritySql('agent_actions', overrides && { overrides })}`,
+)!;
+
+/** Pending plan steps of an outside agent whose creator lost access to the plan or its rooms. */
+const stoppedPlanStepSql = (scope: Scope) => and(
+  eq(agentActions.approval_status, 'pending'),
+  scope.orgId ? eq(agentActions.org_id, scope.orgId) : undefined,
+  scope.employeeId ? eq(agentActions.agent_employee_id, scope.employeeId) : undefined,
+  isNotNull(agentActions.agent_employee_id),
+  isNotNull(agentActions.plan_id),
+  notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS),
+  sql`(case when not ${canonicalDeftyActionSql()} then not ${actionPlanRoomsReadableSql()} else false end)`,
 )!;
 
 /**
@@ -357,7 +372,7 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
               WHERE open_act.org_id = ${agentEmployees.org_id}
                 AND open_act.agent_employee_id = ${agentEmployees.id}
                 AND open_act.approval_status = 'pending'
-                AND (open_act.channel_event_id IS NOT NULL OR open_act.message_id IS NOT NULL OR open_act.action = 'document_edit'))`,
+                AND (open_act.channel_event_id IS NOT NULL OR open_act.message_id IS NOT NULL OR open_act.plan_id IS NOT NULL OR open_act.action = 'document_edit'))`,
           ),
         ));
   if (agents.length === 0) return;
@@ -497,7 +512,11 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
       )).limit(1)).length > 0
     : !scope.employeeId && !scope.commentId);
   const actionFilter = ended ? and(openWorkOf(scope.orgId, ended).actions, switchedOff ? notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS) : undefined)
-    : checkReviewers ? or(stoppedActionSql(scope), withoutReviewerSql(scope.orgId)) : stoppedActionSql(scope);
+    : or(
+        stoppedActionSql(scope),
+        'commentId' in scope && scope.commentId ? undefined : stoppedPlanStepSql(scope),
+        checkReviewers ? withoutReviewerSql(scope.orgId) : undefined,
+      );
 
   await waitNoLonger();
   const waitingEventsRes = scope.employeeId && !scope.takeover
@@ -724,6 +743,7 @@ export async function sweepStoppedAgentWork(scope?: { orgId?: string }): Promise
     for (const rows of [
       await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
       await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
+      await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(stoppedPlanStepSql({})).limit(100),
       await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(withoutReviewerSql()).limit(100),
       await db.selectDistinct({ org_id: agentEmployees.org_id }).from(agentEmployees).where(switchedOffWithWorkSql()).limit(100),
     ]) for (const row of rows) orgIds.add(row.org_id);
