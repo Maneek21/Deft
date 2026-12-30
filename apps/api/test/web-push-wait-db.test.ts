@@ -184,6 +184,53 @@ test('an alert can leave for an hour after it is due, including after quiet hour
   }
 });
 
+test('an old message keeps its unread entry but only a push queued on time can leave after quiet hours', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  const id = await message();
+  await q("UPDATE messages SET created_at = now() - interval '26 hours' WHERE id=$1", [id]);
+  const queue = async () => (await waitFor({ kind: 'mention', source_type: 'message', source_id: id })).delivery;
+  const late = await queue();
+  const before = sends.length;
+  assert.deepEqual(await sendAttentionDelivery(late.id), { skipped: true, reason: 'too_old' });
+  assert.equal(sends.length, before);
+  const entry = await q('SELECT state FROM attention_items WHERE id=$1', [late.attention_item_id]);
+  assert.equal(entry.rows[0].state, 'open_unseen');
+
+  const held = await queue();
+  await q("UPDATE attention_deliveries SET created_at = now() - interval '26 hours', next_attempt_at = now() WHERE id=$1", [held.id]);
+  assert.deepEqual(await sendAttentionDelivery(held.id), { sent: 1, failed: 0 });
+});
+
+test('a slow alert job and a late push share the same hour', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  const id = await message();
+  await q("UPDATE messages SET created_at = now() - interval '70 minutes' WHERE id=$1", [id]);
+  const { delivery } = await waitFor({ kind: 'mention', source_type: 'message', source_id: id });
+  await q(`UPDATE attention_deliveries SET created_at = now() - interval '30 minutes',
+    next_attempt_at = now() - interval '30 minutes' WHERE id=$1`, [delivery.id]);
+  assert.deepEqual(await sendAttentionDelivery(delivery.id), { skipped: true, reason: 'too_old' });
+});
+
+test('an old room alert uses its own message even when the Inbox shows a newer one', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery, scheduleAttentionDeliveries } = await import('../src/lib/web-push.js');
+  const { roomAlertId, roomEntryKey, roomNoticeId } = await import('../src/lib/room-notice-ids.js');
+  const earlier = await message();
+  await q("UPDATE messages SET created_at = now() - interval '5 days' WHERE id=$1", [earlier]);
+  const latest = await message('And Friday?');
+  const entry = await item({ kind: 'message', source_type: 'message', source_id: latest });
+  const notice = roomNoticeId(room, ids.ben);
+  entry.dedupe_key = roomEntryKey(room);
+  entry.metadata = { legacy_notification_id: notice, space_id: room, unseen_from: entry.version };
+  await q('UPDATE attention_items SET dedupe_key=$2, metadata=$3 WHERE id=$1', [entry.id, entry.dedupe_key, entry.metadata]);
+  await scheduleAttentionDeliveries([entry], { roomMessageId: earlier });
+  const before = sends.length;
+  assert.deepEqual(await sendAttentionDelivery(roomAlertId(notice, earlier)), { skipped: true, reason: 'too_old' });
+  assert.equal(sends.length, before);
+});
+
 test('a mention read before its alert leaves sends nothing', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
