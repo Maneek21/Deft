@@ -51,6 +51,8 @@ export type CurrentSheetState = {
   colCount: number;
   populatedCellCount: number;
   fromLive: boolean;
+  /** `computed` was worked out by this read, not taken from what is stored. */
+  calculated: boolean;
   /** The workspace's, which TODAY() and NOW() are read in. */
   timeZone: string;
 };
@@ -130,6 +132,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: true,
+        calculated: true,
         timeZone: row.time_zone,
       };
     } catch {
@@ -158,6 +161,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: false,
+        calculated: true,
         timeZone: row.time_zone,
       };
     } catch {
@@ -169,9 +173,11 @@ export async function readCurrentSheet(
 
   const snapshot = row.snapshot_json as SheetSnapshotV1;
   let computed = row.computed_json as SheetComputedV1;
+  let calculated = false;
   if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile
     || computed.incomplete === 'time' || (computed.incomplete === undefined && mayBeCutOff(computed))) {
     computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+    calculated = true;
   }
 
   return {
@@ -179,6 +185,7 @@ export async function readCurrentSheet(
     revision: docRevision,
     snapshot,
     computed,
+    calculated,
     rowCount: row.row_count,
     colCount: row.col_count,
     populatedCellCount: row.populated_cell_count,

@@ -29,7 +29,6 @@ async function fixture(parent: 'message' | 'task' | 'staged' = 'message', grant:
   const org = randomUUID(), owner = randomUUID(), reader = randomUUID(), space = randomUUID(), message = randomUUID();
   await db.insert(s.orgs).values({ id: org, name: 'File download proof', slug: `file-${org}` });
   await db.insert(s.users).values([owner, reader].map(id => ({ id, name: 'File proof human', email: `${id}@example.test` })));
-  // Watching a task never admits a guest, so the watcher is a member: the watch alone opens the restricted task.
   const readerRole = parent === 'task' && grant === 'watcher' ? 'member' : 'guest';
   await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: readerRole }]);
   await db.insert(s.spaces).values({ id: space, org_id: org, name: 'Private parent', type: 'private', created_by: owner });
@@ -39,7 +38,8 @@ async function fixture(parent: 'message' | 'task' | 'staged' = 'message', grant:
   if (parent === 'task') {
     await db.insert(s.projects).values({ id: project, org_id: org, name: 'Restricted Task parent', prefix: 'FIL', lead_id: owner });
     await db.insert(s.tasks).values({ id: task, org_id: org, project_id: project, number: 1, title: 'Parent', created_by: owner, metadata: { visibility: 'restricted' } });
-    await db.insert(grant === 'watcher' ? s.taskWatchers : s.taskAssignees).values({ task_id: task, user_id: reader });
+    if (grant === 'watcher') await db.insert(s.taskWatchers).values({ task_id: task, user_id: reader });
+    await db.insert(s.taskAssignees).values({ task_id: task, user_id: reader });
   }
   const ownerWeb = await web.createWebSession({ id: owner, org_id: org, email: `${owner}@example.test` });
   const readerWeb = await web.createWebSession({ id: reader, org_id: org, email: `${reader}@example.test` });
@@ -91,14 +91,14 @@ test('File download rechecks Message parent after held real storage read without
   } finally { release(); await pending?.catch(() => {}); h.localFileStore.openVerified = open; await h.cleanup(); }
 });
 
-test('File download honors current Task watcher and assignee grants after storage waits', { skip: !safe }, async () => {
+test('File download checks co-assignment for a watching member and a guest after storage waits', { skip: !safe }, async () => {
   for (const grant of ['watcher', 'assignee'] as const) {
     const h = await fixture('task', grant);
     try {
       const allowed = await h.get(); assert.equal(allowed.status, 200); assert.equal(await allowed.text(), h.bytes);
       const response = await heldRead(h, async () => {
-        const path = grant === 'watcher' ? `/api/tasks/${h.task}/watch` : `/api/tasks/${h.task}/assignees/${h.reader}`;
-        const token = grant === 'watcher' ? h.readerWeb.accessToken : h.ownerWeb.accessToken;
+        const path = `/api/tasks/${h.task}/assignees/${h.reader}`;
+        const token = h.ownerWeb.accessToken;
         assert.equal((await fetch(`${base}${path}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } })).status, 200);
       });
       assert.equal(response.status, 404); assert.ok(!(await response.text()).includes(h.bytes));

@@ -1,10 +1,11 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { labelNamedSql } from '../guest-names.js';
 import { readableSpaceSql } from '../space-visibility.js';
-import { visibleTaskCondition } from '../task-visibility.js';
+import { visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
 import { projectAliasColumns, toldProjectDescriptionSql, visibleProjectSql } from '../project-visibility.js';
 import { col, type Dataset } from './datasets.js';
 import { unmovedLegacySourceSql } from './datasets-documents.js';
+import { personVisibleSql } from '../people-visibility-sql.js';
 import { exportPeopleViewer, memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
 
 const PRIVATE_ASSISTANT = 'deft.private_defty_message.v1';
@@ -125,12 +126,21 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
         AND ${exportableTask(ctx, col('export_task.id'))}
       ORDER BY export_task.project_id, export_task.number, export_task.id`,
   },
-  ...(['task_assignees', 'task_watchers'] as const).map((table): Dataset => ({
-    path: `data/${table}.jsonl`,
-    query: (ctx) => sql`SELECT link.task_id, link.user_id, link.created_at FROM ${sql.raw(table)} link
+  {
+    path: 'data/task_assignees.jsonl',
+    query: (ctx) => sql`SELECT link.task_id, link.user_id, link.created_at FROM task_assignees link
       WHERE ${exportableTask(ctx, col('link.task_id'))} AND ${workspaceAuthor(ctx, col('link.user_id'))} IS NOT NULL
       ORDER BY link.task_id, link.created_at, link.user_id`,
-  })),
+  },
+  {
+    // In a person's own export, the watchers the task's page lists: people they may see, who can open the task.
+    path: 'data/task_watchers.jsonl',
+    query: (ctx) => sql`SELECT link.task_id, link.user_id, link.created_at FROM task_watchers link
+      WHERE ${exportableTask(ctx, col('link.task_id'))} AND ${workspaceAuthor(ctx, col('link.user_id'))} IS NOT NULL
+        AND ${memberId(ctx) ? sql`${personVisibleSql(exportPeopleViewer(ctx)!, col('link.user_id'))} AND EXISTS (SELECT 1 FROM tasks
+          WHERE tasks.id = link.task_id AND ${visibleTaskSql(col('link.user_id'))})` : sql`true`}
+      ORDER BY link.task_id, link.created_at, link.user_id`,
+  },
   {
     path: 'data/task_labels.jsonl',
     query: (ctx) => sql`SELECT link.task_id, link.label_id FROM task_labels link
