@@ -2,7 +2,8 @@
  * GET /api/dashboard after its two per-item loops became at most three statements and its reads started to overlap:
  * the same bytes as before (speed-dashboard-before.test.ts, the route as it was) on the same rows, for every kind of
  * viewer, with far fewer statements and no more rows. The clock of `Date` stands still for each pair of calls, so the
- * two answers agree in every byte, their time of answer too. Time per call is printed, not asserted.
+ * two answers agree in every byte, their time of answer too. Outside the loops, Home saves four statements for
+ * the task lists and a fifth when recent activity has rows. Time per call is printed, not asserted.
  *
  * Messages of one and the same time are the one case the route as it was gave no rule for. The rows compared above
  * have none; a test of their own has them.
@@ -386,14 +387,15 @@ type Answer = { text: string; statements: number; texts: string[] };
 /**
  * The chats' and projects' statements counted for themselves, so that statements left out elsewhere can hide none
  * among them: before, one per chat, one more per unread one and three per project; now three at most. Everything
- * else is sent as often as before, but for the four lists now drawn from My Work.
+ * else is sent as often as before except the four lists drawn from My Work and the task details joined to activity.
  */
 function assertLoops(was: Answer, is: Answer, size: { all: number; unread: number }, line: string) {
   const loops = (side: Answer) => side.texts.filter((text) => LOOP_STATEMENT.test(text)).length;
   const body = JSON.parse(was.text);
   assert.equal(loops(was), size.all + size.unread + 3 * body.projects.length, `the loops' statements before: ${line}`);
   assert.ok(loops(is) <= 3, `${loops(is)} statements for chats and projects: ${line}`);
-  assert.equal(is.statements - loops(is), was.statements - loops(was) - 4, `the other statements: ${line}`);
+  const saved = body.recent_activity.length > 0 ? 5 : 4;
+  assert.equal(is.statements - loops(is), was.statements - loops(was) - saved, `the other statements: ${line}`);
 }
 
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
@@ -741,7 +743,8 @@ const EMPTY_STATEMENTS = { noZone: [18, 14], zone: [16, 12] } as const;
 /**
  * What every compared fixture must show at the pool; the last test and the check after it share it.
  *
- * A viewer with nothing to read (the outsider, three zones, each measured twice) sends four statements fewer than
+ * An empty activity list already skipped the task details query. A viewer with nothing to read (the outsider,
+ * three zones, each measured twice) therefore sends exactly four statements fewer than
  * before, the four lists of their own tasks: 18 -> 14 with no zone asked for and 16 -> 12 with one, the zone sparing
  * the two lookups of the person's and the workspace's own. (Two of each count begin and end the snapshot the agent
  * actions are read on.) Both hold one connection. The time those four statements
