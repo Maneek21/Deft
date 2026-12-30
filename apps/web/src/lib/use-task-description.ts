@@ -96,7 +96,7 @@ export function useTaskDescription(options: Options) {
       reload: () => callbacks.current.reload(),
     };
     writing.view = view;
-    setSaveNotice(writing.saving ? 'Saving description…' : '');
+    setSaveNotice(writing.saving && writing.dirty && !writing.other ? 'Saving description…' : '');
     setOtherDescription(writing.other);
     showDescription(writing.html);
     return () => {
@@ -301,7 +301,7 @@ export function useTaskDescription(options: Options) {
     if (choice === 'other') {
       writing.dirty = false;
       dropDescriptionDraft(descriptionDraftKey);
-      showDescription(taskDescriptionHtml(other.description));
+      showDescription(writing.html = taskDescriptionHtml(other.description));
       return;
     }
     const text = choice === 'both' ? combineDescriptions(base, descValue, other.description ?? '') : descValue;
@@ -323,7 +323,7 @@ export function useTaskDescription(options: Options) {
     writing.dirty = false;
     writing.recovery = null;
     dropDescriptionDraft(descriptionDraftKey);
-    showDescription(taskDescriptionHtml(latest.description));
+    showDescription(writing.html = taskDescriptionHtml(latest.description));
     setSaveNotice(writing.refusal);
   };
 

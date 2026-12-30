@@ -322,6 +322,7 @@ for (const choice of ['other', 'both', 'mine'] as const) {
     await fx.context.writing.queue;
     assert.deepEqual(sent.slice(1).map((body) => body.description), choice === 'other' ? [] : [choice === 'mine' ? '<p>Later words</p>' : '<p>Later words</p><p>Theirs</p>']);
     assert.equal(fx.context.writing.dirty, false);
+    assert.equal(fx.context.writing.html, { other: '<p>Theirs</p>', mine: '<p>Later words</p>', both: '<p>Later words</p><p>Theirs</p>' }[choice], 'what the task shows when it is opened again');
   });
 }
 

@@ -5502,6 +5502,32 @@ test('"Status saved." is said once, for the change that was not saved before', a
   assert.equal(await messages(page).getByText('Status saved.').count(), 0);
 });
 
+test('the version that was chosen stays when the task is closed and opened while another change is on its way', async (t) => {
+  const { page, errors } = await orderedServer(t);
+  await elsewhere(page, { description: '<p>Theirs.</p>' }, '');
+  const first = await catchNext(page, PATCH_T4);
+  await typeAtEnd(page, ' First.');
+  await first.caught();
+  const priority = await catchNext(page, PATCH_T4);
+  await pick(page, 'Priority', 'P3 — Low');
+  await typeAtEnd(page, ' Later.');
+  await page.waitForTimeout(950);
+  await first.release();
+  await priority.caught();
+  await otherVersion(page).getByRole('button', { name: 'Use the other version', exact: true }).click();
+  await backToT4(page);
+  assert.equal(await descriptionOf(page).textContent(), 'Theirs.');
+  assert.equal(await panelOf(page).getByText('Saving description…').count(), 0);
+  await typeAtEnd(page, ' And more.');
+  await page.waitForTimeout(950);
+  await priority.release();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Theirs. And more.</p>');
+  const texts: string[] = await page.evaluate(() => (window as any).__patches.map((one: any) => one.change.description).filter(Boolean));
+  assert.deepEqual([...new Set(texts.slice(1))], ['<p>Theirs. And more.</p>'], 'the words that were not chosen are not sent');
+  assert.deepEqual(errors, []);
+});
+
 test('a 502 HTML answer from a proxy on a task panel save tells the person and offers Try again', async (t) => {
   const { page, errors } = await orderedServer(t);
   const proxy502 = (on: boolean) => page.evaluate((down: boolean) => {
