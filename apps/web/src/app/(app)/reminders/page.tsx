@@ -18,10 +18,39 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { isNoAccess, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { isPausedRefusal, PAUSED_READ_MESSAGE, PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
+import { getActiveSessionCacheScope } from '@/lib/session-cache';
+import { onSessionEnd } from '@/lib/session-local-data';
 
 const TITLE_ID = 'reminders-title';
 const LIST_ID = 'reminders-list';
 const REMINDERS_PATH = '/api/reminders';
+
+type DeleteHistory = {
+  clock: number;
+  deletedAt: Map<string, number>;
+};
+
+type DeleteListener = (feed: string, id: string) => void;
+
+const deleteHistories = new Map<string, DeleteHistory>();
+const deleteListeners = new Set<DeleteListener>();
+onSessionEnd(() => { deleteHistories.clear(); });
+
+function historyOf(feed: string): DeleteHistory {
+  let history = deleteHistories.get(feed);
+  if (!history) {
+    history = { clock: 0, deletedAt: new Map() };
+    deleteHistories.set(feed, history);
+  }
+  return history;
+}
+
+function recordDeleted(feed: string, scope: string | null, id: string): void {
+  if (scope !== getActiveSessionCacheScope()) return;
+  const history = historyOf(feed);
+  history.deletedAt.set(id, ++history.clock);
+  for (const listener of deleteListeners) listener(feed, id);
+}
 
 type RemindersTab = 'all' | 'snoozed';
 
@@ -84,8 +113,6 @@ export default function RemindersPage() {
   const boxRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   const requestSeq = useRef(0);
-  const deleteClock = useRef(0);
-  const deletedAt = useRef<Map<string, number>>(new Map());
   const prevFeed = useRef(feed);
 
   useEffect(() => {
@@ -96,30 +123,42 @@ export default function RemindersPage() {
   useEffect(() => {
     if (prevFeed.current === feed) return;
     prevFeed.current = feed;
-    deletedAt.current.clear();
     setReminders([]);
     setLoadError(null);
     setLoading(true);
   }, [feed]);
 
+  useEffect(() => {
+    const onDeleted: DeleteListener = (deletedFeed, id) => {
+      if (deletedFeed === feed) setReminders((prev) => prev.filter((r) => r.id !== id));
+    };
+    deleteListeners.add(onDeleted);
+    return () => { deleteListeners.delete(onDeleted); };
+  }, [feed]);
+
   const load = useCallback(async () => {
+    const capturedFeed = feed;
+    const capturedScope = sessionCacheScope;
     const seq = ++requestSeq.current;
-    const startedAt = deleteClock.current;
+    const startedAt = historyOf(capturedFeed).clock;
     try {
-      const read = await readReminders(feed);
-      if (!mounted.current || seq !== requestSeq.current) return;
-      listWorked(feed, REMINDERS_PATH);
-      const current = read.filter((item) => (deletedAt.current.get(item.id) ?? 0) <= startedAt);
+      const read = await readReminders(capturedFeed);
+      if (!mounted.current || seq !== requestSeq.current || prevFeed.current !== capturedFeed) return;
+      if (capturedScope !== getActiveSessionCacheScope()) return;
+      listWorked(capturedFeed, REMINDERS_PATH);
+      const { deletedAt } = historyOf(capturedFeed);
+      const current = read.filter((item) => (deletedAt.get(item.id) ?? 0) <= startedAt);
       setReminders(current);
       setLoadError(null);
     } catch (error: unknown) {
-      if (!mounted.current || seq !== requestSeq.current) return;
+      if (!mounted.current || seq !== requestSeq.current || prevFeed.current !== capturedFeed) return;
+      if (capturedScope !== getActiveSessionCacheScope()) return;
       if (isNoAccess(error)) setReminders([]);
       setLoadError(error ?? true);
     } finally {
-      if (mounted.current && seq === requestSeq.current) setLoading(false);
+      if (mounted.current && seq === requestSeq.current && prevFeed.current === capturedFeed) setLoading(false);
     }
-  }, [feed]);
+  }, [feed, sessionCacheScope]);
 
   // Refresh on mount and whenever entering All or Snoozed (including browser Back/Forward).
   useEffect(() => { void load(); }, [load, tab]);
@@ -177,6 +216,8 @@ export default function RemindersPage() {
   };
 
   const handleDelete = async (id: string) => {
+    const capturedFeed = feed;
+    const capturedScope = sessionCacheScope;
     let response: Response | null = null;
     try {
       response = await api.delete(`/api/reminders/${id}`);
@@ -187,19 +228,33 @@ export default function RemindersPage() {
       if (response && await isPausedRefusal(response)) {
         throw new DeleteRefused(PAUSED_WRITE_MESSAGE);
       }
+      const accessError = response ? new LoadError(response.status, 'Reminders access lost') : null;
+      if (accessError && isNoAccess(accessError)) {
+        requestSeq.current += 1;
+        if (capturedScope === getActiveSessionCacheScope()) {
+          void keepingRefusal(capturedFeed, REMINDERS_PATH, () => Promise.reject(accessError)).catch(() => {});
+        }
+        if (mounted.current && prevFeed.current === capturedFeed) {
+          setReminders([]);
+          setLoadError(accessError);
+          setLoading(false);
+        }
+        throw new DeleteRefused('You no longer have access to these reminders.');
+      }
       // Its answer may have been lost on the way: the list knows whether it is still there. Only this one is judged by it;
       // another may have been deleted since it was asked for.
-      const now = await readReminders(feed).catch((error: unknown) => {
-        if (mounted.current && isNoAccess(error)) {
+      const recoverySeq = ++requestSeq.current;
+      const now = await readReminders(capturedFeed).catch((error: unknown) => {
+        if (mounted.current && prevFeed.current === capturedFeed && recoverySeq === requestSeq.current && isNoAccess(error)) {
           setReminders([]);
           setLoadError(error);
+          setLoading(false);
         }
         throw new DeleteUnknown();
       });
       if (now.some((r) => r.id === id)) throw new Error('Reminder was not deleted');
     }
-    deletedAt.current.set(id, ++deleteClock.current);
-    if (mounted.current) setReminders((prev) => prev.filter((r) => r.id !== id));
+    recordDeleted(capturedFeed, capturedScope, id);
   };
 
   const visibleReminders = tab === 'snoozed'

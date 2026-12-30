@@ -63,6 +63,7 @@ export function ReminderCard({ reminder, onDelete }: { reminder: Reminder; /** R
           <div className="mt-1 min-[728px]:mt-1.5">
             <Link
               href={messageHref}
+              prefetch={false}
               className="inline-flex items-center text-[13px] font-medium leading-4 underline-offset-2 hover:underline max-[720px]:min-h-11 max-[720px]:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               style={{ color: 'var(--primary)' }}
             >
