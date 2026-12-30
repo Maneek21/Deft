@@ -22,7 +22,7 @@ import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEvent
 import { api } from '@/lib/api';
 import { copyFromMessage, copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
-import { saveSubtaskStatus, SubtaskNotSaved, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { additionalAssigneeSummary, saveSubtaskStatus, SubtaskNotSaved, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
 import { changedMeanwhileText, mayBeSaved, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
@@ -3251,7 +3251,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   const isAgentProgress = a.action === 'agent_progress';
                   // A change of many adds or removes one label, and says nothing of the others.
                   const oneLabel = a.action === 'label_added' ? `added the label ${newLabel}` : a.action === 'label_removed' ? `removed the label ${oldLabel}` : null;
-                  const summary = oneLabel ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field);
+                  const summary = oneLabel ?? additionalAssigneeSummary(a.action, a.old_value, a.new_value, namedIds)
+                    ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field);
                   const fieldName = FIELD_NAMES[a.field];
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
                   return (

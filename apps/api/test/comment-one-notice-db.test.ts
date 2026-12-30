@@ -146,33 +146,33 @@ for (const native of ['true', 'false']) {
   });
 }
 
-test('a picked name that does not reach them leaves the plain one', { skip }, async () => {
+test('a subscriber outside the restricted task receives neither a picked nor a plain mention', { skip }, async () => {
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
-  // Watching a restricted task shows it to Sam; a picked name asks for more.
   await db.insert(taskWatchers).values({ task_id: f.restrictedId, user_id: f.samId });
   await comment(f.ownerId, `${tag(f.samId)} please check, @Sam`, f.restrictedId);
   const has = await sam();
-  assert.deepEqual(has.told, ['Jordan mentioned you in a comment on DEFT-43']);
-  assert.deepEqual(has.inbox.map(([title, lane, link]: string[]) => [title, lane, link]), [['Jordan mentioned you in a comment on DEFT-43', 'needs_you', '/tasks?task=DEFT-43']]);
-  assert.equal(await alerts(), 1);
+  assert.deepEqual(has.told, []);
+  assert.deepEqual(has.inbox, []);
+  assert.equal(await alerts(), 0);
 });
 
-for (const [how, plain, title] of [['picked from the list', '', 'Jordan commented on DEFT-43'], ['picked from the list and typed as plain text', ', @Sam', 'Jordan mentioned you in a comment on DEFT-43']] as const) {
-  test(`named by somebody who only watches a restricted task, ${how}: one notice`, { skip }, async () => {
+for (const [how, plain] of [['picked from the list', ''], ['picked from the list and typed as plain text', ', @Sam']] as const) {
+  test(`named by a viewer watching a restricted task, ${how}: one notice`, { skip }, async () => {
     process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
-    await db.update(tasks).set({ assignee_id: f.samId, created_by: f.samId }).where(eq(tasks.id, f.restrictedId));
+    await db.update(tasks).set({ assignee_id: f.samId, created_by: f.samId, metadata: { visibility: 'restricted', visible_user_ids: [f.ownerId] } }).where(eq(tasks.id, f.restrictedId));
     await db.update(projects).set({ lead_id: f.samId }).where(eq(projects.id, f.projectId));
     await db.insert(taskWatchers).values({ task_id: f.restrictedId, user_id: f.ownerId });
     try {
       await comment(f.ownerId, `${tag(f.samId)} please check${plain}`, f.restrictedId);
       const has = await sam();
+      const title = 'Jordan mentioned you in a comment on DEFT-43';
       assert.deepEqual(has.told, [title]);
-      assert.deepEqual(has.inbox.map(([named, lane]: string[]) => [named, lane]), [[title, plain ? 'needs_you' : 'updates']]);
+      assert.deepEqual(has.inbox.map(([named, lane]: string[]) => [named, lane]), [[title, 'needs_you']]);
       assert.equal(await alerts(), 1);
     } finally {
       await db.delete(taskWatchers).where(eq(taskWatchers.user_id, f.ownerId));
       await db.update(projects).set({ lead_id: f.ownerId }).where(eq(projects.id, f.projectId));
-      await db.update(tasks).set({ assignee_id: null, created_by: f.ownerId }).where(eq(tasks.id, f.restrictedId));
+      await db.update(tasks).set({ assignee_id: null, created_by: f.ownerId, metadata: { visibility: 'restricted' } }).where(eq(tasks.id, f.restrictedId));
     }
   });
 }

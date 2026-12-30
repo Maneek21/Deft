@@ -22,6 +22,19 @@ export async function saveSubtaskStatus(
   return saved.status;
 }
 
+export function additionalAssigneeSummary(
+  action: string | undefined,
+  oldValue: string | null,
+  newValue: string | null,
+  people: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  if (action !== 'added_an_assignee' && action !== 'removed_an_assignee') return null;
+  const added = action === 'added_an_assignee';
+  const id = added ? newValue : oldValue;
+  const name = people.find(person => person.id === id)?.name || 'someone else';
+  return `${added ? 'added' : 'removed'} ${name} as an additional assignee`;
+}
+
 export function taskActivitySummary(action: string | undefined, field: string | null | undefined): string | null {
   // An agent's comment names the comment, and a task made from a template the template: by id.
   if (field && action !== 'commented' && action !== 'created') return null;
