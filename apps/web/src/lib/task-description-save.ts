@@ -47,6 +47,19 @@ export async function saveTaskDescription(
   throw new Error('Description could not be saved. Try again.');
 }
 
+/** Whether two versions hold the same blocks, each the same number of times, and only the order differs. */
+export function onlyOrderDiffers(mine: string, other: string): boolean {
+  const left = taskDescriptionBlocks(mine), right = taskDescriptionBlocks(other);
+  if (left.length !== right.length || left.every((block, at) => block === right[at])) return false;
+  const counts = new Map<string, number>();
+  for (const block of left) counts.set(block, (counts.get(block) ?? 0) + 1);
+  return right.every((block) => {
+    const more = counts.get(block) ?? 0;
+    counts.set(block, more - 1);
+    return more > 0;
+  });
+}
+
 // Keep both versions in order, sharing the longest common subsequence of whole
 // blocks. Matching the first available blank line can duplicate everything before it.
 export function combineDescriptions(_base: string, mine: string, other: string): string {

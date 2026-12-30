@@ -2929,6 +2929,38 @@ for (const told of [true, false]) {
   });
 }
 
+for (const choice of ['Use mine', 'Use the other version']) {
+  test(`two versions with the same content in a different order offer the two orders, not both (${choice})`, async (t) => {
+    const theirs = '<p>Third</p><p>First</p><p>Second</p>';
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0]!, description: '<p>First</p><p>Second</p><p>Third</p>' }] });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await descriptionOf(page).getByText('Third', { exact: true }).waitFor();
+    await elsewhere(page, { description: theirs }, '');
+    await descriptionOf(page).focus();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    for (const [at, line] of ['Second', 'Third', 'First'].entries()) {
+      if (at) await page.keyboard.press('Enter');
+      await page.keyboard.insertText(line);
+    }
+    await otherVersion(page).getByText('Both have the same content, in a different order. Choose the order to keep.').waitFor();
+    assert.deepEqual(await otherVersion(page).getByRole('button').allTextContents(), ['Use mine', 'Use the other version']);
+    // One more word, and there is something to keep of both.
+    await page.keyboard.insertText(' more');
+    await otherVersion(page).getByRole('button', { name: 'Keep both', exact: true }).waitFor();
+    assert.equal(await otherVersion(page).getByText('in a different order').count(), 0);
+    for (let k = 0; k < ' more'.length; k += 1) await page.keyboard.press('Backspace');
+    await otherVersion(page).getByText('in a different order').waitFor();
+    await otherVersion(page).getByRole('button', { name: choice, exact: true }).click();
+    await otherVersion(page).waitFor({ state: 'detached' });
+    const kept = choice === 'Use mine' ? ['Second', 'Third', 'First'] : ['Third', 'First', 'Second'];
+    if (choice === 'Use mine') await panelOf(page).getByText('Description saved').waitFor();
+    assert.deepEqual(await descriptionOf(page).locator('p').allTextContents(), kept);
+    assert.equal(await onServer(page), kept.map((line) => `<p>${line}</p>`).join(''));
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('a description saved as plain text reads as it was written, and stays so when somebody edits it', async (t) => {
   const { page, errors } = await open(t, { at: AT_T4, keeps: true });
   await heading(page, 'Saddle stitch and trim').waitFor();
@@ -5468,6 +5500,44 @@ test('"Status saved." is said once, for the change that was not saved before', a
   await pick(page, 'Status', 'Done');
   await messages(page).getByText('Status “Done” was not saved.').waitFor();
   assert.equal(await messages(page).getByText('Status saved.').count(), 0);
+});
+
+test('a 502 HTML answer from a proxy on a task panel save tells the person and offers Try again', async (t) => {
+  const { page, errors } = await orderedServer(t);
+  const proxy502 = (on: boolean) => page.evaluate((down: boolean) => {
+    const w = window as any;
+    w.__proxy502 = down;
+    if (w.__proxyWrapped) return;
+    w.__proxyWrapped = true;
+    const before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (
+      w.__proxy502 && method === 'PATCH' && bare === '/api/tasks/t4'
+        ? new Response('<html><body>502 Bad Gateway</body></html>', { status: 502, headers: { 'Content-Type': 'text/html' } })
+        : before(method, bare, full)
+    );
+  }, on);
+
+  await proxy502(true);
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved. Check your connection and try again.').waitFor();
+  assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 1);
+  await proxy502(false);
+  await again(page);
+  await messages(page).getByText('was not saved').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).status, 'done');
+
+  await proxy502(true);
+  await writeTitle('Trim on press 3')(page);
+  await panelOf(page).getByText('This title is not saved. Check your connection and try again.').waitFor();
+  assert.equal(await panelOf(page).getByRole('button', { name: 'Try again' }).count(), 1);
+  await closeTask(page);
+  await messages(page).getByText('The title “Trim on press 3” was not saved. Check your connection and try again.').waitFor();
+  assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 1);
+  await proxy502(false);
+  await again(page);
+  await messages(page).getByText('was not saved').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'Trim on press 3');
+  assert.deepEqual(errors, []);
 });
 
 test('a column offers a new task only where one can start', async (t) => {

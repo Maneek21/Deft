@@ -11,7 +11,8 @@ import { startTaskChange } from './task-saves';
 import { onUnsavedAsked } from './unsaved-changes';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
-  combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
+  combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, onlyOrderDiffers, sameDescription, saveTaskDescription,
+  settleDescriptionDraft,
   type DescriptionSaveResult, type SavedDescription,
 } from './task-description-save';
 
@@ -29,7 +30,8 @@ const pendingWrites = new Map<string, ReturnType<typeof descriptionState>>();
 
 function descriptionState(session: string | null) {
   return {
-    session, key: '', title: '', revision: 0, dirty: false, view: null as OpenDescription | null, refusal: '', html: '',
+    /** `choices`: how often a version was chosen. What waited to be saved before that is not sent any more. */
+    session, key: '', title: '', revision: 0, choices: 0, dirty: false, view: null as OpenDescription | null, refusal: '', html: '',
     base: undefined as SavedDescription | undefined,
     other: null as SavedDescription | null,
     recovery: null as SavedDescription | null,
@@ -109,8 +111,8 @@ export function useTaskDescription(options: Options) {
   }, [writing]);
 
   const saveDescription = (html: string) => {
-    const revision = writing.revision;
-    const canSend = () => !writing.refusal && !writing.other && sameWriter(writing);
+    const { revision, choices } = writing;
+    const canSend = () => !writing.refusal && !writing.other && writing.choices === choices && sameWriter(writing);
     if (descriptionDraftKey) pendingWrites.set(descriptionDraftKey, writing);
     writing.saving++;
     // In its turn among the changes of this task. It names no thing, so a later one does not take its place.
@@ -168,6 +170,7 @@ export function useTaskDescription(options: Options) {
         }
         return;
       }
+      if (writing.choices !== choices) return;
       if (!writing.view) toast({ message: descriptionWaits(writing.key), tone: 'error' });
       else if (writing.revision === revision) writing.view.setSaveNotice('Description not saved. Try again before leaving.');
       throw error;
@@ -294,6 +297,7 @@ export function useTaskDescription(options: Options) {
     writing.recovery = null;
     offerOtherDescription(null);
     ++writing.revision;
+    ++writing.choices;
     if (choice === 'other') {
       writing.dirty = false;
       dropDescriptionDraft(descriptionDraftKey);
@@ -307,11 +311,14 @@ export function useTaskDescription(options: Options) {
     showDescription(text);
     void saveDescription(text).catch(() => {});
   };
+  /** Nothing to join: both have the same content, and only one order can stay. */
+  const onlyOrder = useMemo(() => otherDescription !== null && onlyOrderDiffers(descValue, otherDescription.description ?? ''), [otherDescription, descValue]);
   const discardDescription = () => {
     const latest = writing.recovery ?? writing.base;
     if (!latest) return;
     cancelDescriptionSave(writing);
     ++writing.revision;
+    ++writing.choices;
     writing.base = latest;
     writing.dirty = false;
     writing.recovery = null;
@@ -388,6 +395,6 @@ export function useTaskDescription(options: Options) {
     }
   };
   const unsavedDescription = () => writing.dirty && hasTaskDescription(writing.html) ? writing.html : '';
-  return { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
+  return { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, onlyOrder, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription };
 }

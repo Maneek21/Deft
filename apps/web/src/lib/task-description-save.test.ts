@@ -6,7 +6,9 @@ import ts from 'typescript';
 import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { setActiveSessionCacheScope } from './session-cache';
 import { hasSaved, startTaskChange, taskChangeSent, tasksRead } from './task-saves';
-import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
+import {
+  combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, onlyOrderDiffers, sameDescription, saveTaskDescription, settleDescriptionDraft,
+} from './task-description-save';
 
 // Somebody is signed in: without that no change of a task is sent.
 setActiveSessionCacheScope('test');
@@ -275,6 +277,53 @@ test('Keep both aligns a repeated divider and bounds work on large edits', () =>
   assert.equal(combineDescriptions('', mine, other),
     '<p>Mine</p><p></p><p>Theirs</p>' + middle + '<p></p><p>Last</p><p>End</p>');
 });
+
+test('two versions that differ only in the order of their blocks are told from all others', () => {
+  const html = (rows: Array<string | number>) => rows.map((row) => `<p>${row}</p>`).join('');
+  for (const [n, pad] of [[3, 0], [4, 0], [1200, 0], [3, 600]] as const) {
+    const rows = Array.from({ length: n }, (_, i) => i + 1);
+    const wrap = (list: number[]) => '<p>start</p>'.repeat(pad) + html(list) + '<p>end</p>'.repeat(pad);
+    assert.equal(onlyOrderDiffers(wrap([...rows.slice(1), rows[0]!]), wrap([rows.at(-1)!, ...rows.slice(0, -1)])), true, `n=${n} pad=${pad}`);
+  }
+  assert.equal(onlyOrderDiffers(html([1, 2, 1, 3]), html([3, 1, 1, 2])), true, 'a block that stands there twice');
+  assert.equal(onlyOrderDiffers('One\n\nTwo', html(['Two', 'One'])), true, 'plain text and formatted text');
+  for (const [mine, other] of [
+    [[1, 2, 3], [1, 2, 3]], [['A', 'B', 'B'], ['B', 'A', 'A']], [[2, 3, 1], [1, '2 changed', 3]], [[2, 3], [3, 1, 2]], [[1, 2, 3, 4], [3, 1, 2]], [[], [1]], [[], []],
+  ]) assert.equal(onlyOrderDiffers(html(mine!), html(other!)), false, JSON.stringify([mine, other]));
+});
+
+for (const choice of ['other', 'both', 'mine'] as const) {
+  test(`a save that waited behind another change is not sent after a version was chosen (${choice})`, async () => {
+    const sent: any[] = [];
+    const first = deferred<any>();
+    const fx = fixture({ patch: async (_path: string, body: any) => {
+      sent.push(body);
+      return sent.length === 1 ? first.promise : { ok: true, status: 200, json: async () => ({ id: 'A', description: body.description, updated_at: '2026-12-30T10:00:09.000Z' }) };
+    } });
+    Object.assign(fx.context, {
+      combineDescriptions, dropDescriptionDraft, keepDescriptionDraft, taskDescriptionHtml, taskDescriptionPreview: () => null, descriptionDraftKey: null,
+      showDescription: (html: string) => { fx.state.description = html; }, descValue: '<p>Later words</p>',
+    });
+    Object.assign(fx.context.writing, { base: { description: '<p>Initial</p>', updated_at: '2026-12-30T10:00:00.000Z' }, choices: 0, preview: null, other: null });
+    const save = fx.actual('saveDescription');
+    fx.context.saveDescription = save;
+    const before = save('<p>First words</p>');
+    const priority = startTaskChange('A', ['priority'], { change: { priority: 'p1' }, shown: { priority: 'p2' } });
+    const slow = deferred<any>();
+    void priority.send(() => slow.promise);
+    const waits = save('<p>Later words</p>');
+    first.resolve({ ok: false, status: 409, json: async () => ({ code: 'TASK_STALE', current_task: { description: '<p>Theirs</p>', updated_at: '2026-12-30T10:00:05.000Z' } }) });
+    await before;
+    assert.equal(fx.context.writing.other.description, '<p>Theirs</p>');
+    fx.actual('chooseDescription')(choice);
+    slow.resolve({});
+    priority.saved({ fields: { priority: 'p1' } });
+    await waits;
+    await fx.context.writing.queue;
+    assert.deepEqual(sent.slice(1).map((body) => body.description), choice === 'other' ? [] : [choice === 'mine' ? '<p>Later words</p>' : '<p>Later words</p><p>Theirs</p>']);
+    assert.equal(fx.context.writing.dirty, false);
+  });
+}
 
 test('a description save that settles without a mounted panel clears only its own revision', async () => {
   for (const editedAgain of [false, true]) {
