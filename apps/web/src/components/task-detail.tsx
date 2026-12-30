@@ -1247,7 +1247,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
-  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
+  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, onlyOrder, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription } = useTaskDescription({
     taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
     onGone: (response) => leaveIfGone.current(response),
@@ -2644,13 +2644,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
             {appSourceHref && <p className="mb-3 text-[13px] leading-5"><a href={appSourceHref} className="font-medium text-[var(--primary)] hover:underline">Open original source (requires access)</a></p>}
             {otherDescription && (
               <section aria-label="Another version of this description" className="mb-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-3 text-[13px] leading-5 text-[var(--on-surface)]">
-                <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
+                <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.{onlyOrder && ' Both have the same content, in a different order. Choose the order to keep.'}</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
                   {hasTaskDescription(otherDescription.description) ? <NativeMentionContent mode="task-description" html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
+                  {!onlyOrder && <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>}
                   <button type="button" onClick={() => chooseDescription('mine')} className="deft-btn deft-btn-secondary deft-btn-sm">Use mine</button>
                   <button type="button" onClick={() => chooseDescription('other')} className="deft-btn deft-btn-secondary deft-btn-sm">Use the other version</button>
                 </div>
