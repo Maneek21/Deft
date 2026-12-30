@@ -157,7 +157,8 @@ function completeShortRows(transactions: readonly Transaction[], before: EditorS
   const gaps = new Map<number | Fragment, { row: PmNode; count: number }>();
   shortRows(before.doc, (row, end, count) => {
     const mapped = mapping.mapResult(end, -1);
-    gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
+    // Where the row ended can lie in another row once its own end is deleted.
+    if (!mapped.deletedAcross) gaps.set(state.doc.resolve(mapped.pos).end(), { row, count });
     // Deleting a row can move another row by copying its content.
     if (mapped.deleted) gaps.set(row.content, { row, count });
   });

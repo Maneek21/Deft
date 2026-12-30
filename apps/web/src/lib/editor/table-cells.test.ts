@@ -143,6 +143,16 @@ test('deleting a column at the end of a short row keeps the rest of the row in i
   }));
 });
 
+test('deleting a short row with the start of the next row or cell leaves the rest under its headings', () => {
+  const inner = table([['X'], ['Y', 'Z']]);
+  const nested = stateOf([table([[{ type: 'tableCell', content: [inner] }, 'Col2'], ['P', 'Q']])]);
+  const selected = nested.apply(nested.tr.setSelection(TextSelection.create(nested.doc, placeOf(nested.doc, 'X'), placeOf(nested.doc, 'Col2') + 1)));
+  assert.deepEqual(rowsOf(selected.apply(selected.tr.deleteSelection()).doc), [['', 'ol2'], ['P', 'Q']]);
+
+  const one = stateOf([table([['X'], ['Name', 'Price', 'Date'], ['Pen', '10', 'Mon']])]);
+  assert.deepEqual(rowsOf(one.apply(one.tr.delete(2, placeOf(one.doc, 'Price') - 2)).doc), [['', 'Price', 'Date'], ['Pen', '10', 'Mon']]);
+});
+
 test('another person\'s edit that this editor turns into a link keeps a short row in its columns', () => {
   const state = stateOf([table([['Name'], ['Pen', '10', 'Mon']])]);
   const at = placeOf(state.doc, 'Mon') + 3;
