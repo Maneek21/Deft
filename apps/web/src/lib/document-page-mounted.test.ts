@@ -3448,11 +3448,22 @@ test('the bar of a table inside a table stands at the one its buttons work in, a
       doc.getXmlFragment('default').insert(0, [words('Before'), table([[words('A1')], [words('B1'), inner]], [[words('A2')], [words('B2')]]), words('After')].map(yElement));
       const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'After' });
       const left = () => JSON.stringify(yDocToJson(doc)).match(/"text":"[^"]*"/g)!.map((text) => text.slice(8, -1)).join();
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      if (name === 'Delete table') {
+        // From a table to the words after it: none of the buttons has a table to work in.
+        await tab.getByText('In 1', { exact: true }).click();
+        await bar.waitFor();
+        await tab.getByText('After', { exact: true }).click({ modifiers: ['Shift'] });
+        await tab.waitForFunction(() => {
+          const { selection } = (document.querySelector('.ProseMirror') as any).editor.state;
+          return selection.$anchor.parent.textContent === 'In 1' && selection.$head.parent.textContent === 'After';
+        }, undefined, { timeout: 3_000 });
+        await bar.waitFor({ state: 'detached', timeout: 3_000 });
+      }
       await tab.getByText('A1', { exact: true }).click();
       await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
       // All of the next cell is chosen: from its words to the end of the table in it.
       await tab.keyboard.press('Tab');
-      const bar = tab.getByRole('toolbar', { name: 'Table' });
       await tab.waitForFunction(() => {
         const [at, box] = [document.querySelector('.ProseMirror td table')!, document.querySelector('[role="toolbar"][aria-label="Table"]')!].map((el) => el.getBoundingClientRect());
         return Math.abs(box!.top - at!.bottom - 6) < 2 && Math.abs(box!.left - at!.left) < 2;

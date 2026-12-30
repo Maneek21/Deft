@@ -237,7 +237,7 @@ function tableElement(editor: Editor): HTMLElement | null {
  * text in the page, so Shift+Tab from the first cell reaches it.
  */
 export function TableBar({ editor }: { editor: Editor }) {
-  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive('table') });
+  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive('table') && tableRange(e.state.selection) !== null });
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
