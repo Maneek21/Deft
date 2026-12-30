@@ -1,6 +1,6 @@
 # Create a task through MCP
 
-For Deft v0.3.0-preview.177.
+For Deft v0.3.0-preview.178.
 
 ## Connection and scopes
 
