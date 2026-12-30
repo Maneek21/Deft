@@ -10,6 +10,7 @@ import pg from 'pg';
 import { agentActions } from '@deft/db/schema';
 import { contentVisibleActionIds, withContentVisible } from '../src/lib/action-content.js';
 import { reviewableActionSql } from '../src/lib/agent-action-review-gate.js';
+import { ensureActionApprovers } from '../src/lib/attention.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { actionContentVisibleSql } from '../src/lib/module-action-visibility.js';
 import { planningGrowth } from './fixtures/planning-growth.js';
@@ -38,7 +39,7 @@ const day = (n: number) => new Date(Date.UTC(2026, 9, 1) + n * 86_400_000).toISO
 /** `opened` was opened to the workspace on day 3. */
 const about = { nothing: 1, before: 1, since: 4, whole: 1 } as const;
 
-type Kind = { from: 'person' | 'capture' | 'agent'; asker: 'ana' | 'lea' | null; given: 'ada' | 'rob' | 'ben' | null; status: 'pending' | 'approved' | 'rejected'; page: keyof typeof about; room: keyof typeof rooms | null };
+type Kind = { from: 'person' | 'capture' | 'agent'; asker: 'ana' | 'lea' | null; given: 'ada' | 'rob' | 'ben' | 'otto' | null; status: 'pending' | 'approved' | 'rejected'; page: keyof typeof about; room: keyof typeof rooms | null };
 type Row = Kind & { id: string };
 const rows: Row[] = [];
 let client: pg.Client;
@@ -70,7 +71,7 @@ before(async () => {
   await q(`INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by,created_at) VALUES($1,$2,'update',$3,'{"changed_fields":["scope","space_id"],"version":4}'::jsonb,'system',$4)`,
     [randomUUID(), orgId, pages.opened, day(3)]);
   for (const from of ['person', 'capture', 'agent'] as const) for (const asker of from === 'agent' ? [null] as const : ['ana', 'lea'] as const) {
-    for (const given of [null, 'ada', 'rob', 'ben'] as const) for (const status of ['pending', 'approved', 'rejected'] as const) {
+    for (const given of [null, 'ada', 'rob', 'ben', 'otto'] as const) for (const status of ['pending', 'approved', 'rejected'] as const) {
       for (const page of Object.keys(about) as Array<keyof typeof about>) for (const room of from === 'capture' ? ['hall', 'desk', 'closed'] as const : [null, 'hall', 'desk', 'closed'] as const) {
         rows.push({ id: randomUUID(), from, asker, given, status, page, room });
       }
@@ -127,6 +128,28 @@ test('the check of its own tells each reader the same as the rule in one stateme
     assert.ok(expected.size > 0 && expected.size < rows.length, 'some are told and some are not');
   });
   assert.ok(decided.size > 0);
+});
+
+test('who decides an action is told all of it; outside its private room only who asked is told', { skip }, async () => {
+  let [decided, outside] = [0, 0];
+  // Lea left. An owner or admin who reads what waits for them is assigned what nobody else decides any more (ensureAttentionBackfillForUser).
+  const unassigned = rows.filter((row) => row.asker === 'lea' && row.status === 'pending' && row.room === null && !['ada', 'otto'].includes(row.given!)).map((row) => row.id);
+  const waitingForSomeone = await db.select().from(agentActions).where(inArray(agentActions.id, unassigned));
+  for (const action of waitingForSomeone) assert.deepEqual((await ensureActionApprovers(action)).sort(), [people.ada.id, people.olga.id, people.otto.id].sort());
+  assert.ok(waitingForSomeone.length > 0);
+  for (const name of names) {
+    const told = await contentVisibleActionIds(viewer(name), rows.map((row) => row.id));
+    const waiting = new Set((await db.select({ id: agentActions.id }).from(agentActions).where(and(eq(agentActions.org_id, orgId),
+      eq(agentActions.approval_status, 'pending'), reviewableActionSql(viewer(name))))).map((row) => row.id));
+    assert.deepEqual(rows.filter((row) => waiting.has(row.id) && !told.has(row.id)).map(label), [], `${name} decides`);
+    decided += waiting.size;
+    // What an outside agent did follows its own source, not the room of its message.
+    const closed = rows.filter((row) => row.from !== 'agent' && (row.room === 'desk' || row.room === 'closed') && row.asker !== name && !seated.includes(name));
+    assert.deepEqual(closed.filter((row) => told.has(row.id) || waiting.has(row.id)).map(label), [], `${name} is not in the room`);
+    outside += closed.filter((row) => row.given === name).length;
+  }
+  assert.ok(decided > 0 && outside > 0);
+  await q('DELETE FROM agent_action_approvers WHERE action_id = ANY($1::text[]) AND user_id = ANY($2::text[])', [unassigned, [people.ada.id, people.olga.id, people.otto.id]]);
 });
 
 test('who is told an action about a page, by name', { skip }, async () => {

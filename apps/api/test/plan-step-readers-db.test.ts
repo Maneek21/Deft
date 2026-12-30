@@ -4,11 +4,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
+import { agentActions } from '@deft/db/schema';
+import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { contentVisibleActionIds } from '../src/lib/action-content.js';
 import { executePlan } from '../src/lib/agent-plans.js';
-import { closeDb } from '../src/lib/db.js';
+import { syncApprovalToAttention } from '../src/lib/attention.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { agentPlanRoutes } from '../src/routes/agent-plans.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
@@ -84,17 +87,17 @@ after(async () => {
 const viewer = (name: Person) => ({ id: people[name].id, org_id: org, role: people[name].role });
 const words = 'Words of the step';
 
-async function step(kind: { by?: 'agent' | 'defty'; origin: Origin; status?: 'pending' | 'approved' | 'rejected'; asker?: 'mia' | 'lea' }): Promise<string> {
-  const { by = 'agent', origin, status = 'approved', asker = 'mia' } = kind;
+async function step(kind: { by?: 'agent' | 'defty'; origin: Origin; status?: 'pending' | 'approved' | 'rejected'; asker?: 'mia' | 'lea' | 'gina'; stored?: object; names?: object }): Promise<string> {
+  const { by = 'agent', origin, status = 'approved', asker = 'mia', stored, names } = kind;
   const [plan, id] = [randomUUID(), randomUUID()];
   const employee = by === 'agent' ? scout.employee : null;
   const { conversation, context } = origins[origin];
   await q(`INSERT INTO agent_plans(id,org_id,user_id,agent_employee_id,conversation_id,title,steps,status,current_step,context)
-    VALUES($1,$2,$3,$4,$5,'A plan','[]','paused',0,$6)`, [plan, org, people[asker].id, employee, conversation, JSON.stringify(context)]);
+    VALUES($1,$2,$3,$4,$5,'A plan','[]','paused',0,$6)`, [plan, org, people[asker].id, employee, conversation, JSON.stringify(stored ?? context)]);
   // The step's own row names the plan's conversation, never the message or the task the plan was made for.
   await q(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,conversation_id,source,plan_id,plan_step_id,action,params,approval_tier,approval_status,executed_at)
     VALUES($1,$2,$3,$4,$5,'plan',$6,'one','create_task',$7,'quick',$8,$9)`, [id, org, people[asker].id, employee, conversation, plan,
-    JSON.stringify({ title: words, resolved_project_id: project }), status, status === 'pending' ? null : new Date()]);
+    JSON.stringify({ title: words, resolved_project_id: project, ...names }), status, status === 'pending' ? null : new Date()]);
   return id;
 }
 const told = async (id: string) => {
@@ -199,4 +202,54 @@ test('every address that shows a step holds its words back alike', { skip }, asy
       assert.deepEqual(answers, [['olive', 200, false], ['una', 200, false], ['mia', 200, true], [allowed, 200, true]], path);
     }
   });
+});
+
+test('a waiting step is assigned to the owner and admins, and told to those of them who read its rooms', { skip }, async (t) => {
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.den, people.gina.id]);
+  for (const [by, asker] of [['agent', 'lea'], ['defty', 'lea'], ['defty', 'gina']] as const) await t.test(`${by}, asked by ${asker}`, async () => {
+    for (const origin of ['room', 'message'] as const) {
+      const id = await step({ by, origin, asker, status: 'pending', names: { task_id: task } });
+      const [action] = await db.select().from(agentActions).where(eq(agentActions.id, id));
+      await syncApprovalToAttention(action!, { deliver: false });
+      const { rows } = await q('SELECT user_id FROM agent_action_approvers WHERE action_id=$1', [id]);
+      assert.deepEqual(rows.map((row) => row.user_id).sort(), (['olive', 'una', 'adam', 'theo'] as const).map((name) => people[name].id).sort());
+      // Adam cannot open the task it names: he reads it as one of those who decide it.
+      const expected: Person[] = [...(by === 'defty' ? ['adam', 'mia'] as const : ['adam'] as const), ...(asker === 'gina' ? ['gina'] as const : [])];
+      assert.deepEqual(await told(id), expected, `${origin}, waiting`);
+      // The workspace's own list of members says who decides, not the role a session still carries.
+      for (const role of ['guest', undefined]) assert.ok((await contentVisibleActionIds({ ...viewer('adam'), role }, [id])).has(id), `${origin}, ${role}`);
+      await q("UPDATE agent_actions SET approval_status='rejected' WHERE id=$1", [id]);
+      assert.deepEqual(await told(id), expected, `${origin}, decided`);
+    }
+  });
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [rooms.den, people.gina.id]);
+});
+
+test('a step does not replace what its plan was made for', { skip }, async () => {
+  const write = { id: 'write', tool: 'create_task', description: 'Order', params: { title: words, resolved_project_id: project } };
+  for (const key of ['task_id', 'origin_task_id'] as const) for (const tool of ['read_document', 'create_task'] as const) {
+    const plan = randomUUID();
+    const context = { [key]: task, created_via: 'api' };
+    await q(`INSERT INTO agent_plans(id,org_id,user_id,title,steps,status,current_step,context) VALUES($1,$2,$3,'Garden',$4,'approved',0,$5)`,
+      [plan, org, people.mia.id, JSON.stringify([write, { id: key, tool, description: 'Next', params: {} }]), context]);
+    await executePlan(plan, org, people.mia.id);
+    const { rows: [after] } = await q('SELECT context, status FROM agent_plans WHERE id=$1', [plan]);
+    assert.equal(after.context[key], task, `${key}, ${tool}`);
+    const { rows } = await q('SELECT id FROM agent_actions WHERE plan_id=$1', [plan]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(await told(rows[0].id), ['theo', 'mia'], `${key}, ${tool}`);
+  }
+  for (const [key, value] of [['source_message_id', message], ['created_via', 'api']] as const) {
+    const plan = randomUUID();
+    await q(`INSERT INTO agent_plans(id,org_id,user_id,title,steps,status,current_step,context) VALUES($1,$2,$3,'Garden',$4,'approved',0,$5)`,
+      [plan, org, people.mia.id, JSON.stringify([{ id: key, tool: 'read_document', description: 'Next', params: {} }]), { source_message_id: message, created_via: 'api' }]);
+    await executePlan(plan, org, people.mia.id);
+    const { rows: [after] } = await q('SELECT context FROM agent_plans WHERE id=$1', [plan]);
+    assert.equal(after.context[key], value, key);
+  }
+  for (const by of ['agent', 'defty'] as const) {
+    for (const key of ['task_id', 'origin_task_id']) for (const value of [{ result: null }, [task], null, 7]) {
+      assert.deepEqual(await told(await step({ by, origin: 'task', stored: { [key]: value, created_via: 'api' } })), ['mia'], `${by}, ${key}, ${JSON.stringify(value)}`);
+    }
+  }
 });

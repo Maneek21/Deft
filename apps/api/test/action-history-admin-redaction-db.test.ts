@@ -2,8 +2,9 @@
  * D-003 (release 162): owners and admins still see that an agent action
  * happened (type, actor, time, status), but for an action whose source room
  * or target they cannot read its params, result, before/after state and error
- * are replaced by a neutral placeholder. The requester and an assigned
- * approver who reviews the action keep what they see today.
+ * are replaced by a neutral placeholder. The requester keeps what they see
+ * today; an assigned approver does while they read the rooms it came from,
+ * without which the approve and reject routes refuse them.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -189,10 +190,10 @@ test('admin as requester: keeps its own action in full even from a room it canno
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.own, 'own', 'owner reading the admin\'s action');
 });
 
-test('admin as assigned approver: keeps the content it needs to decide (approver rule precedes)', async (t) => {
+test('admin as assigned approver: keeps the content it needs to decide, in a room it reads', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const history = await request(ids.admin, '/api/agent', '/actions');
-  assertFull(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
+  assertRedacted(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
   assertFull(history, actions.approverPending, 'approverpending', 'assigned approver, pending');
   // The owner is a reviewer too but holds no assignment: redacted where it cannot read the room.
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.approverHidden, 'approverhidden', 'unassigned owner');
