@@ -28,7 +28,8 @@ export class McpRequestBodyError extends Error {
 /**
  * Count actual streamed bytes, including absent or dishonest Content-Length.
  * A refused request is still taken to its end, without keeping it, so that the
- * caller can read the answer on the same connection; the refusal comes after.
+ * caller can read the answer on the same connection. The answer stays the
+ * refusal, however the rest of the request ends.
  */
 export async function readMcpRequestJson(
   request: Request,
@@ -60,6 +61,7 @@ export async function readMcpRequestJson(
   const abort = () => { void reader.cancel().catch(() => undefined); };
   request.signal.addEventListener('abort', abort, { once: true });
   try {
+    request.signal.throwIfAborted();
     await askAbove(declaredBytes);
     while (true) {
       request.signal.throwIfAborted();
@@ -86,6 +88,8 @@ export async function readMcpRequestJson(
     } catch {
       throw new McpRequestBodyError(400, 'Invalid MCP JSON request');
     }
+  } catch (error) {
+    throw refusals[0] ?? error;
   } finally {
     request.signal.removeEventListener('abort', abort);
     reader.releaseLock();
