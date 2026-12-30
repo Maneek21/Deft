@@ -16,6 +16,7 @@ app.use('*', telemetryResponseCapture);
 app.use('/api/*', invalidJson);
 app.use('/api/*', async (c, next) => {
   c.header('Cache-Control', 'no-store');
+  c.header('Set-Cookie', 'seen=1', { append: true });
   await next();
 });
 app.post('/api/caught', async c => {
@@ -38,6 +39,10 @@ app.post('/api/retry', async c => {
 });
 app.post('/api/throw', async c => {
   await c.req.json().catch(() => ({}));
+  throw new Error('unrelated failure');
+});
+app.post('/api/attempt', async c => {
+  try { await c.req.json(); } catch { /* it goes on without a body */ }
   throw new Error('unrelated failure');
 });
 app.post('/api/return', async c => {
@@ -77,6 +82,7 @@ for (const [path, body] of [['caught', undefined], ['uncaught', '{'], ['retry', 
     });
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(response.headers.getSetCookie(), ['seen=1']);
     assert.equal(response.headers.has('X-Deft-Error-Reference'), false);
     assert.equal(log.mock.callCount(), 0);
     assert.deepEqual(bufferedEventsForTest(), []);
@@ -92,7 +98,7 @@ test('routes can recover or return their own error', async () => {
   assert.deepEqual(await custom.json(), { code: 'CUSTOM' });
 });
 
-for (const [path, body] of [['throw', undefined], ['return', '{'], ['fault', '{}']] as const) {
+for (const [path, body] of [['throw', undefined], ['attempt', '{'], ['return', '{'], ['fault', '{}']] as const) {
   test(`a server fault after a recovered or valid body is reported (${path})`, async t => {
     const log = t.mock.method(console, 'error', () => {});
     const response = await post(path, body);

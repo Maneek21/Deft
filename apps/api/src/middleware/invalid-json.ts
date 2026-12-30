@@ -1,25 +1,32 @@
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 
+const unreadable = new WeakSet<object>();
+/** True for the error of a request whose body is empty or is not JSON: no fault of the server (content-free-error-handler.ts). */
+export const isUnreadableBody = (error: Error): boolean => unreadable.has(error);
+export const unreadableBodyAnswer = (c: Context) => c.json({ error: 'The request has no readable content.', code: 'VALIDATION_ERROR' }, 400);
+
+/**
+ * A route that answers an unreadable body with a general 500 of its own answers
+ * 400 instead. One that goes on without the body (`c.req.json().catch(...)`),
+ * or meets another fault, keeps its answer.
+ */
 export const invalidJson: MiddlewareHandler = async (c, next) => {
   if (c.req.path.startsWith('/api/mcp/')) return next();
 
-  const getResponse = () => c.json({ error: 'The request has no readable content.', code: 'VALIDATION_ERROR' }, 400);
-  let unreadable = false;
+  let failed = false;
   const json = c.req.json.bind(c.req);
   c.req.json = <T>() => {
     let recovered = false;
     const read = json<T>().catch((error: unknown) => {
       if (error instanceof SyntaxError) {
-        Object.assign(error, { getResponse });
-        if (!recovered) unreadable = true;
+        unreadable.add(error);
+        if (!recovered) failed = true;
       }
       throw error;
     });
-
-    // A direct .catch supplies a fallback for this read. Plain await leaves
-    // the error to the route's general handler or Hono's getResponse path.
+    // `await` never calls .catch, so whoever does has a fallback for this read.
     const recover = read.catch.bind(read);
-    read.catch = onRejected => {
+    read.catch = (onRejected) => {
       if (onRejected) recovered = true;
       return recover(onRejected);
     };
@@ -27,5 +34,5 @@ export const invalidJson: MiddlewareHandler = async (c, next) => {
   };
 
   await next();
-  if (unreadable && c.res.status === 500) c.res = getResponse();
+  if (failed && !c.error && c.res.status === 500) c.res = unreadableBodyAnswer(c);
 };
