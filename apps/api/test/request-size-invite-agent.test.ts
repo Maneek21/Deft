@@ -16,6 +16,7 @@ const channelLimit = 1024 * 1024;
 const event = { event_id: 'event', claim_token: 'claim' };
 const cases = [
   ['/api/invites/preview', inviteLimit, {}, 400],
+  ['/api/invites/logo', inviteLimit, {}, 400],
   ['/api/invites/accept', inviteLimit, {}, 400],
   ['/api/agent-channel/v1/accept', channelLimit, event, 401],
   ['/api/agent-channel/v1/reconcile', channelLimit, { ...event, runtime_request_key: 'key' }, 401],
