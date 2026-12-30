@@ -17,9 +17,16 @@ export type CollabLimits = {
   unloadAfterMs: number;
 };
 
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export const COLLAB_LIMITS: CollabLimits = {
-  maxLoadedDocuments: 40,
-  memoryBudgetBytes: 104_857_600,
+  maxLoadedDocuments: positiveIntEnv('DEFT_COLLAB_MAX_LOADED_DOCUMENTS', 40),
+  memoryBudgetBytes: positiveIntEnv('DEFT_COLLAB_MEMORY_BUDGET_BYTES', 104_857_600),
   docWarnBytes: 1_048_576,
   docMaxBytes: 2_097_152,
   maxConnectionsPerDocument: 25,

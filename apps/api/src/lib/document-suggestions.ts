@@ -468,7 +468,7 @@ export async function proposeSheetEdit(tx: Tx, i: {
 
   const sheet = await readCurrentSheet(i.orgId, i.documentId, tx);
   if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId, sheet.timeZone);
+  const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId, sheet.timeZone, { baseComputed: sheet.computed });
   if (applied.changedKeys.length === 0) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit changes nothing');
 
   const [created] = await tx.insert(documentSuggestions).values({

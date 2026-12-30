@@ -375,27 +375,35 @@ type Notice =
  */
 async function tell(user: AuthUser, drive: DriveRow, recipients: readonly string[], notice: Notice): Promise<void> {
   const created: Array<{ id: string; org_id: string; user_id: string }> = [];
-  for (const recipient of recipients) {
-    try {
-      const notification = await createNotificationIfAllowed({
-        org_id: user.org_id,
-        user_id: recipient,
-        type: asStoredNotificationType('document_shared'),
-        title: notice.title,
-        body: notice.body,
-        link: `/drive/${drive.id}`,
-        metadata: notice.subtype === 'admin_change'
-          ? { subtype: 'admin_change', drive_id: drive.id, actor_id: user.id }
-          : {
-            subtype: 'drive_member', drive_id: drive.id, drive_name: drive.name, added_by: user.id, role: notice.role, added_via: notice.added_via,
-            ...(notice.added_via === 'space' && notice.space_id ? { added_via_space_id: notice.space_id } : {}),
-          },
-      });
-      if (notification) created.push(notification);
-    } catch {
-      console.error('[drives] a drive notification could not be created');
+  let next = 0;
+  const workers = Math.min(4, recipients.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= recipients.length) return;
+      const recipient = recipients[index]!;
+      try {
+        const notification = await createNotificationIfAllowed({
+          org_id: user.org_id,
+          user_id: recipient,
+          type: asStoredNotificationType('document_shared'),
+          title: notice.title,
+          body: notice.body,
+          link: `/drive/${drive.id}`,
+          metadata: notice.subtype === 'admin_change'
+            ? { subtype: 'admin_change', drive_id: drive.id, actor_id: user.id }
+            : {
+              subtype: 'drive_member', drive_id: drive.id, drive_name: drive.name, added_by: user.id, role: notice.role, added_via: notice.added_via,
+              ...(notice.added_via === 'space' && notice.space_id ? { added_via_space_id: notice.space_id } : {}),
+            },
+        });
+        if (notification) created.push(notification);
+      } catch {
+        console.error('[drives] a drive notification could not be created');
+      }
     }
-  }
+  }));
   try {
     await emitVisibleNotifications(created);
   } catch {

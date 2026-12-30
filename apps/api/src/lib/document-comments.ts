@@ -50,7 +50,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
 import { threadsWithoutTheirWords } from './comment-words.js';
 import { nullCharacterRefusal } from './null-character.js';
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -303,10 +303,15 @@ async function threadForWrite(tx: Tx, orgId: string, documentId: string, comment
 export async function listComments(userId: string, orgId: string, documentId: string, status: 'open' | 'resolved' | null): Promise<CommentView[]> {
   const { threads, replies, visible } = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'view');
-    const threads = await tx.select().from(documentComments).where(and(
+    const statusFilter = status === 'open'
+      ? isNull(documentComments.resolved_at)
+      : status === 'resolved'
+        ? isNotNull(documentComments.resolved_at)
+        : undefined;
+    const shown = await tx.select().from(documentComments).where(and(
       eq(documentComments.org_id, orgId), eq(documentComments.document_id, documentId), eq(documentComments.is_deleted, false),
+      statusFilter,
     )).orderBy(asc(documentComments.created_at), asc(documentComments.id));
-    const shown = threads.filter((thread) => status === null || (status === 'open') === (thread.resolved_at === null));
     const replies = shown.length === 0 ? [] : await tx.select().from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, orgId), inArray(documentCommentReplies.comment_id, shown.map((thread) => thread.id)),
       eq(documentCommentReplies.is_deleted, false),
@@ -334,15 +339,19 @@ export async function listComments(userId: string, orgId: string, documentId: st
   const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await liveBlockIds(orgId, documentId) : null;
   const wordless = blocks ? await threadsWithoutTheirWords(orgId, documentId, threads.filter((thread) => thread.block_id && blocks.has(thread.block_id))) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
+  const rawRepliesOf = new Map<string, typeof replies>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
     list.push({ id: reply.id, body_json: reply.body_json, author: person(reply.author_user_id), agent: person(reply.agent_user_id),
       created_at: reply.created_at, updated_at: reply.updated_at });
     repliesOf.set(reply.comment_id, list);
+    const rawList = rawRepliesOf.get(reply.comment_id) ?? [];
+    rawList.push(reply);
+    rawRepliesOf.set(reply.comment_id, rawList);
   }
   // What the reader asked themselves, thread by thread.
   const asked = new Map(threads.filter((thread) => thread.resolved_at === null).map((thread) => [thread.id, [...new Set(
-    [thread, ...replies.filter((reply) => reply.comment_id === thread.id)]
+    [thread, ...(rawRepliesOf.get(thread.id) ?? [])]
       .filter((row) => row.author_user_id === userId && row.agent_user_id === null)
       .flatMap((row) => mentionedPeople(row.body_text)))]]));
   const cannotOpen = await agentsThatCannotOpen(orgId, userId, documentId, [...asked.values()].flat());

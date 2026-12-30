@@ -180,8 +180,8 @@ function prepareChange(
     vector = Y.encodeStateVector(stored);
   });
   if (!expected) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
-  markSizeWarning(doc, encodedStateBytes(doc));
-  const beforeBytes = encodedStateBytes(doc);
+  const beforeInitial = encodedStateBytes(doc);
+  const beforeBytes = markSizeWarning(doc, beforeInitial) ? encodedStateBytes(doc) : beforeInitial;
   change(doc, before);
   let derived: ReturnType<typeof deriveSpreadsheetContent>;
   try {
@@ -191,8 +191,8 @@ function prepareChange(
     throw new SheetJobRefusal(409, 'INVALID_CONTENT', '');
   }
   finished(derived.computed, limits);
-  markSizeWarning(doc, encodedStateBytes(doc));
-  const state = Y.encodeStateAsUpdate(doc);
+  let state = Y.encodeStateAsUpdate(doc);
+  if (markSizeWarning(doc, state.byteLength)) state = Y.encodeStateAsUpdate(doc);
   if (!withinSizeCap(beforeBytes, state.byteLength)) throw new SheetJobRefusal(413, 'TOO_LARGE', '');
   const delta = Y.encodeStateAsUpdate(doc, vector);
   doc.destroy();

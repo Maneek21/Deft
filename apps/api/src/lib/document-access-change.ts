@@ -52,6 +52,12 @@ type AccessLossHook = (tx: Tx, c: DocumentAccessChange) => Promise<string[]>;
 
 const hooks: AccessLossHook[] = [];
 let generation = 0;
+const orgGenerations = new Map<string, number>();
+
+function bumpGeneration(orgId: string): void {
+  generation += 1;
+  orgGenerations.set(orgId, (orgGenerations.get(orgId) ?? 0) + 1);
+}
 
 /**
  * Only finishAccessLoss closes a barrier. One whose finish never comes (the
@@ -84,7 +90,7 @@ function openBarrier(change: DocumentAccessChange): Barrier {
     documentIds: change.documentIds ? new Set(change.documentIds) : null,
     userIds: change.userIds ? new Set(change.userIds) : null,
     timer: setTimeout(() => {
-      generation += 1;
+      bumpGeneration(change.orgId);
       barriers.delete(barrier);
     }, ACCESS_LOSS_BARRIER_TIMEOUT_MS),
   };
@@ -141,8 +147,13 @@ export async function applyAccessLossInTx(tx: Tx, change: DocumentAccessChange):
   await loadHookModules();
   const barrier = openBarrier(change);
   const cancelled = new Set<string>();
-  for (const hook of hooks) {
-    for (const id of await hook(tx, change)) cancelled.add(id);
+  try {
+    for (const hook of hooks) {
+      for (const id of await hook(tx, change)) cancelled.add(id);
+    }
+  } catch (error) {
+    closeBarrier(barrier);
+    throw error;
   }
   const result = { cancelledActionIds: [...cancelled] };
   barrierOf.set(result, barrier);
@@ -154,15 +165,22 @@ export async function accessLossInTx(tx: Tx, change: DocumentAccessChange): Prom
   return { change, result: await applyAccessLossInTx(tx, change) };
 }
 
+/** Closes the barrier opened by applyAccessLossInTx when its transaction rolled back before commit. */
+export function cancelAccessLoss(r: { cancelledActionIds: string[] }): void {
+  closeBarrier(barrierOf.get(r));
+  barrierOf.delete(r);
+}
+
 /**
  * After the commit: bumps the access generation, emits the change, closes the
  * barrier applyAccessLossInTx opened for `r`, and finishes the cancellations.
  * Never throws.
  */
 export async function finishAccessLoss(change: DocumentAccessChange, r: { cancelledActionIds: string[] }): Promise<void> {
-  generation += 1;
+  bumpGeneration(change.orgId);
   emitDocumentAccessChanged(change);
   closeBarrier(barrierOf.get(r));
+  barrierOf.delete(r);
   for (const actionId of r.cancelledActionIds) {
     try {
       await resolveAttentionBySource({
@@ -177,6 +195,11 @@ export async function finishAccessLoss(change: DocumentAccessChange, r: { cancel
 /** The in-process access generation: it moves after every committed access loss. */
 export function currentAccessGeneration(): number {
   return generation;
+}
+
+/** The in-process access generation for one workspace: it moves only after access losses in that workspace. */
+export function currentOrgAccessGeneration(orgId: string): number {
+  return orgGenerations.get(orgId) ?? 0;
 }
 
 /** Registers a hook that runs inside every access loss's transaction (M6: suggestion cancellation). */

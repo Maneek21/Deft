@@ -42,10 +42,10 @@ import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-
 
 export const wikiRoutes = new Hono();
 
-/** A whole page for an answer, without the text before the last save: that one is in the history, for those who may read it. */
-const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
-/** The same for the export file, without the embedding: search makes it from the text, and nothing reads it from the file. */
-const { embedding: _embedding, ...exportColumns } = pageColumns;
+/** A whole page for an answer, without the text before the last save (in history) or its search embedding. */
+const { previous_content: _previousContent, embedding: _embedding, ...pageColumns } = getTableColumns(wikiPages);
+/** The same for the export file: search makes the embedding from the text, and nothing reads it from the file. */
+const exportColumns = pageColumns;
 
 // Helper: generate slug from title
 function slugify(title: string): string {
@@ -1265,7 +1265,7 @@ wikiRoutes.post('/', async (c) => {
       return created;
     };
     // A request sent again with its Idempotency-Key is answered with the page the first one made.
-    const { value: page } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
+    const { value: page } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content' | 'embedding'>>({
       orgId: user.org_id, userId: user.id, operation: 'wiki_page',
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data, create: createPage,
       replay: async (tx, id) => (await tx.select(pageColumns).from(wikiPages).where(and(

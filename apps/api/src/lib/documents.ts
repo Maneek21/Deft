@@ -74,7 +74,7 @@
 // own) and `parent_document_id` is null unless they can view the parent page.
 // The breadcrumb shows each run of ancestors they can't see as one "Shared
 // with you". A delete answers with only the ids the caller could view.
-import { and, asc, desc, eq, gte, inArray, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn, type PgInsertValue, type PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import {
@@ -218,9 +218,19 @@ async function liveFolderInDrive(reader: Reader, orgId: string, driveId: string,
   return Boolean(row);
 }
 
+const {
+  ydoc_state: _metaYdocState,
+  content_json: _metaContentJson,
+  content_text: _metaContentText,
+  search_vector: _metaSearchVector,
+  ...documentMetaColumns
+} = getTableColumns(documents);
+
+export type DocumentMetaRow = Pick<DocumentRow, keyof typeof documentMetaColumns>;
+
 /** The document row, locked FOR UPDATE: live (or, with `deleted`, in the trash) and still in `driveId`. */
-async function lockedDocument(tx: Tx, orgId: string, documentId: string, driveId: string, deleted = false): Promise<DocumentRow> {
-  const [document] = await tx.select().from(documents)
+async function lockedDocument(tx: Tx, orgId: string, documentId: string, driveId: string, deleted = false): Promise<DocumentMetaRow> {
+  const [document] = await tx.select(documentMetaColumns).from(documents)
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, deleted)))
     .for('update');
   if (!document) throw notFound();
@@ -242,7 +252,7 @@ async function requireDocumentRole(tx: Tx, actor: DriveActor, documentId: string
  * then the document. Also the first locks of an upload into a document
  * (routes/upload.ts).
  */
-export async function lockDocumentForEditInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
+export async function lockDocumentForEditInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentMetaRow> {
   const driveId = await liveDriveOf(tx, actor.org_id, documentId);
   if (!driveId) throw notFound();
   await lockActorInTx(tx, actor);
@@ -668,7 +678,7 @@ export type DocumentPatch = { title?: string; icon?: string | null; isTemplate?:
  * get back is what they wrote, whatever happens after the commit.
  */
 export async function updateDocument(input: { orgId: string; userId: string; documentId: string; patch: DocumentPatch }): Promise<{
-  document: DocumentRow; view: ViewerDocument;
+  document: DocumentMetaRow; view: ViewerDocument;
 }> {
   const { orgId, userId, patch } = input;
   requireStorableTitle(patch.title);
@@ -685,7 +695,7 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
     if (changed) {
       const now = new Date();
       const [updated] = await tx.update(documents).set({ ...set, last_edited_by: userId, last_edited_at: now, updated_at: now })
-        .where(eq(documents.id, document.id)).returning();
+        .where(eq(documents.id, document.id)).returning(documentMetaColumns);
       document = updated!;
     }
     return { document, view: await viewerDocumentInTx(tx, userId, orgId, document.id), changed };
@@ -803,7 +813,7 @@ export async function restoreDocument(input: { orgId: string; userId: string; do
     if (!current) throw notFound();
     await lockActorInTx(tx, actor);
     await lockDriveForEditInTx(tx, actor, current.drive_id, notFound());
-    const [document] = await tx.select().from(documents)
+    const [document] = await tx.select(documentMetaColumns).from(documents)
       .where(and(eq(documents.id, input.documentId), eq(documents.org_id, orgId))).for('update');
     if (!document) throw notFound();
     if (document.drive_id !== current.drive_id) throw changedMeanwhile();

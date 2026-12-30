@@ -416,6 +416,7 @@ export function applySheetOpsToSnapshot(
   ops: readonly SheetEditOp[],
   idSeed: string,
   timeZone?: string,
+  options?: { computeDisplay?: boolean; baseComputed?: SheetComputedV1 },
 ): AppliedSheetOpsResult {
   const next: SheetSnapshotV1 = {
     meta: { ...base.meta },
@@ -582,9 +583,17 @@ export function applySheetOpsToSnapshot(
     throw new SheetEditRefused('SHEET_LIMIT_EXCEEDED', err instanceof Error ? err.message : 'Spreadsheet limits exceeded');
   }
 
-  // Evaluate both base & proposed once for display strings in suggestion payloads.
-  const baseComputed = evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const nextComputed = evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const computeDisplay = options?.computeDisplay !== false;
+  let baseComputed: SheetComputedV1 | undefined = options?.baseComputed;
+  let nextComputed: SheetComputedV1 | undefined;
+  const getBaseComputed = (): SheetComputedV1 => {
+    baseComputed ??= evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+    return baseComputed;
+  };
+  const getNextComputed = (): SheetComputedV1 => {
+    nextComputed ??= evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+    return nextComputed;
+  };
 
   const baseRowIdx = new Map(base.rows.map((id, i) => [id, i]));
   const baseColIdx = new Map(base.cols.map((id, i) => [id, i]));
@@ -738,8 +747,8 @@ export function applySheetOpsToSnapshot(
       cellRef: formatA1Ref(rIdx, cIdx),
       beforeRaw: beforeRaw ?? null,
       afterRaw: afterRaw ?? null,
-      beforeDisplay: shownValue(baseComputed, ck),
-      afterDisplay: shownValue(nextComputed, ck),
+      beforeDisplay: computeDisplay ? shownValue(getBaseComputed(), ck) : '',
+      afterDisplay: computeDisplay ? shownValue(getNextComputed(), ck) : '',
       baseHash: cellHash(beforeRaw ?? null),
     };
   }
@@ -935,7 +944,7 @@ export async function applySheetEditDirect(i: {
       },
       mutate: (ydoc) => {
         const base = yDocToSnapshot(ydoc);
-        const applied = applySheetOpsToSnapshot(base, i.ops, i.actionId);
+        const applied = applySheetOpsToSnapshot(base, i.ops, i.actionId, undefined, { computeDisplay: false });
         if (applied.changedKeys.length === 0) {
           throw new SheetEditRefused('NOTHING_TO_APPLY', 'The requested operations made no changes to the spreadsheet');
         }

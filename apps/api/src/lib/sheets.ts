@@ -80,6 +80,48 @@ export async function readCurrentSheet(
 ): Promise<CurrentSheetState | null> {
   if (!sheetsEnabled()) return null;
 
+  const liveBytes = readLiveDocument(documentId, orgId);
+  if (liveBytes) {
+    const [meta] = await reader.select({
+      id: documents.id,
+      revision: documents.revision,
+      time_zone: orgs.timezone,
+    })
+      .from(documents)
+      .innerJoin(orgs, eq(orgs.id, documents.org_id))
+      .where(and(
+        eq(documents.id, documentId),
+        eq(documents.org_id, orgId),
+        eq(documents.is_deleted, false),
+        eq(documents.kind, 'spreadsheet'),
+      ))
+      .limit(1);
+
+    if (!meta) return null;
+
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, liveBytes);
+      const snapshot = yDocToSnapshot(doc);
+      const computed = evaluateSheet(snapshot, { now, timeZone: meta.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      return {
+        documentId: meta.id,
+        revision: Number(meta.revision),
+        snapshot,
+        computed,
+        rowCount: snapshot.rows.length,
+        colCount: snapshot.cols.length,
+        populatedCellCount: Object.keys(snapshot.cells).length,
+        fromLive: true,
+        timeZone: meta.time_zone,
+      };
+    } catch {
+      // Fall through to persisted state if live doc is transiently invalid.
+    } finally {
+      doc.destroy();
+    }
+  }
+
   const [row] = await reader.select({
     id: documents.id,
     kind: documents.kind,
@@ -114,30 +156,6 @@ export async function readCurrentSheet(
   if (!row) return null;
 
   const docRevision = Number(row.revision);
-  const liveBytes = readLiveDocument(documentId, orgId);
-  if (liveBytes) {
-    const doc = new Y.Doc();
-    try {
-      Y.applyUpdate(doc, liveBytes);
-      const snapshot = yDocToSnapshot(doc);
-      const computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-      return {
-        documentId: row.id,
-        revision: docRevision,
-        snapshot,
-        computed,
-        rowCount: snapshot.rows.length,
-        colCount: snapshot.cols.length,
-        populatedCellCount: Object.keys(snapshot.cells).length,
-        fromLive: true,
-        timeZone: row.time_zone,
-      };
-    } catch {
-      // Fall through to persisted state if live doc is transiently invalid.
-    } finally {
-      doc.destroy();
-    }
-  }
 
   // Stale derived cache (state-only collab store bumped revision without deriving):
   // decode ydoc_state and evaluate on demand without mutating revision.

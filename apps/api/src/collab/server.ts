@@ -169,7 +169,7 @@ import {
 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from '../lib/document-access.js';
-import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
+import { accessLossBarrierCovers, currentAccessGeneration, currentOrgAccessGeneration } from '../lib/document-access-change.js';
 import { onDocumentAccessChanged, type DocumentAccessChange } from '../lib/document-access-events.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { logId } from '../lib/log-metadata.js';
@@ -334,6 +334,7 @@ type DocSlot = DeriveSchedule & {
   loaded: boolean;
   loading: Promise<void> | null;
   unloading: boolean;
+  unloadingWaiters: Array<() => void>;
   /** Sockets holding a connection reservation (authenticating or connected). */
   connections: number;
   /** Non-socket writes in progress. */
@@ -701,9 +702,15 @@ function createCollabServer(): CollabServer {
     testState.peakReservedBytes = Math.max(testState.peakReservedBytes, memoryEstimate());
   };
 
+  function finishUnloading(slot: DocSlot): void {
+    slot.unloading = false;
+    const waiters = slot.unloadingWaiters.splice(0);
+    for (const wake of waiters) wake();
+  }
+
   function newSlot(documentId: string, estimateBytes: number): DocSlot {
     return {
-      documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
+      documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false, unloadingWaiters: [],
       connections: 0, writers: 0, estimateBytes, scratchBytes: 0, size: new SizeAccount(0), sheetCells: null, revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
       editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
@@ -861,11 +868,11 @@ function createCollabServer(): CollabServer {
   async function currentRole(entry: SocketEntry): Promise<{ role: DocRole | null; generation: number } | 'unchanged'> {
     const ctx = entry.ctx!;
     const documentId = entry.documentId!;
-    if (entry.accessGeneration === currentAccessGeneration() && !accessLossBarrierCovers(ctx.orgId, documentId, ctx.userId)) return 'unchanged';
+    if (entry.accessGeneration === currentOrgAccessGeneration(ctx.orgId) && !accessLossBarrierCovers(ctx.orgId, documentId, ctx.userId)) return 'unchanged';
     for (let attempt = 0; attempt < FENCE_ATTEMPTS; attempt += 1) {
-      const generation = currentAccessGeneration();
+      const generation = currentOrgAccessGeneration(ctx.orgId);
       const role = await documentRoleFor(ctx.userId, ctx.orgId, documentId);
-      if (generation === currentAccessGeneration()) return { role, generation };
+      if (generation === currentOrgAccessGeneration(ctx.orgId)) return { role, generation };
     }
     throw new Error('access kept changing');
   }
@@ -902,8 +909,8 @@ function createCollabServer(): CollabServer {
     } catch {
       derived = false;
     }
-    markSizeWarning(scratch, encodedStateBytes(scratch));
-    const bytes = encodedStateBytes(scratch);
+    const initialBytes = encodedStateBytes(scratch);
+    const bytes = markSizeWarning(scratch, initialBytes) ? encodedStateBytes(scratch) : initialBytes;
     const exact = derived && heldBackNothing(scratch);
     return { bytes, exact, bound: exact ? bytes : boundFor(scratch, bytes) };
   }
@@ -1043,8 +1050,8 @@ function createCollabServer(): CollabServer {
         const { populatedCells: afterCells } = validateSheetYDoc(withUpdate, { allowOverCellCap: true });
         if (!withinSheetCellCap(beforeCells, afterCells)) return dropFrame(entry, connection, 'tooLarge');
         sheet = holdsOrdinaryStructs(document) && holdsOrdinaryStructs(withUpdate) ? { cells: afterCells, decoded } : null;
-        markSizeWarning(withUpdate, encodedStateBytes(withUpdate));
-        const bytes = encodedStateBytes(withUpdate);
+        const initialBytes = encodedStateBytes(withUpdate);
+        const bytes = markSizeWarning(withUpdate, initialBytes) ? encodedStateBytes(withUpdate) : initialBytes;
         const exact = heldBackNothing(withUpdate);
         after = { bytes, exact, bound: exact ? bytes : boundFor(withUpdate, bytes) };
       } else {
@@ -1242,8 +1249,8 @@ function createCollabServer(): CollabServer {
       }
     }
     // Before a prepared change the live state stays what the change was made from: the change brings the warning itself.
-    if (mode !== 'state') markSizeWarning(document, encodedStateBytes(document));
-    const state = Y.encodeStateAsUpdate(document);
+    let state = Y.encodeStateAsUpdate(document);
+    if (mode !== 'state' && markSizeWarning(document, state.byteLength)) state = Y.encodeStateAsUpdate(document);
     // A measurement of the admissions applied so far. A derived store wrote
     // every block id back, so, unless Yjs holds something back, it encodes
     // the normalized state: exact. Any other store (the state alone, a derive
@@ -1376,9 +1383,12 @@ function createCollabServer(): CollabServer {
       }
       entry.documentId = documentId;
       const realtimeGeneration = captureRealtimeAccessGeneration();
-      const accessGeneration = currentAccessGeneration();
+      const globalGenBefore = currentAccessGeneration();
       try {
         const ctx = await authenticateCollab({ token: payload.token, documentName: payload.documentName });
+        const accessGeneration = currentAccessGeneration() === globalGenBefore
+          ? currentOrgAccessGeneration(ctx.orgId)
+          : currentOrgAccessGeneration(ctx.orgId) - 1;
         // Only someone who may open the document learns that there is no room for it. Its size is read when nobody
         // has it open, and room is made; a slot made meanwhile is joined.
         const estimateBytes = docs.has(documentId) ? 0 : storedEstimate(await readStoredSize(documentId, ctx.orgId));
@@ -1543,7 +1553,7 @@ function createCollabServer(): CollabServer {
         throw LOAD_REFUSED;
       }
       Object.assign(slot, {
-        orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
+        orgId, kind: 'document' as DocumentKind, unloading: false, unloadingWaiters: [], size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
         lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null,
         retryAttempt: 0, pendingMentionAt: undefined,
       });
@@ -1568,8 +1578,8 @@ function createCollabServer(): CollabServer {
         // A file image's `src` or stray content in stored state (stripFileImageSourcesAfter): corrected before anyone
         // syncs, and the derive below stores the cleaned state.
         const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : correctStrayContent(document, SYSTEM_ORIGIN) + removeFileImageSources(document, SYSTEM_ORIGIN);
-        markSizeWarning(document, encodedStateBytes(document));
-        const bytes = encodedStateBytes(document);
+        const initialBytes = encodedStateBytes(document);
+        const bytes = markSizeWarning(document, initialBytes) ? encodedStateBytes(document) : initialBytes;
         // Stored by a store of ydoc_state alone: derived straight away.
         const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
@@ -1623,7 +1633,7 @@ function createCollabServer(): CollabServer {
       // Hocuspocus can still keep it (a store scheduled meanwhile); then it stays loaded.
       setImmediate(() => {
         if (slot.unloading && hocuspocus.documents.get(slot.name) === payload.document) {
-          slot.unloading = false;
+          finishUnloading(slot);
           scheduleUnload(slot);
         }
       });
@@ -1636,7 +1646,7 @@ function createCollabServer(): CollabServer {
       // Someone reserved it while it unloaded: it loads again for them, and counts what it did.
       slot.estimateBytes = slotMemory(slot);
       slot.loaded = false;
-      slot.unloading = false;
+      finishUnloading(slot);
       clearSlotTimers(slot);
       if (slot.connections === 0 && slot.writers === 0 && docs.get(slot.documentId) === slot) docs.delete(slot.documentId);
     },
@@ -1726,7 +1736,7 @@ function createCollabServer(): CollabServer {
     }
     for (const group of groups.values()) {
       const { userId, orgId } = group[0]!.ctx!;
-      const generation = currentAccessGeneration();
+      const generation = currentOrgAccessGeneration(orgId);
       let role: DocRole | null;
       try {
         role = await documentRoleFor(userId, orgId, group[0]!.documentId!);
@@ -1735,7 +1745,7 @@ function createCollabServer(): CollabServer {
         for (const entry of group) closeEntry(entry, 'unauthenticated');
         continue;
       }
-      const settled = generation === currentAccessGeneration();
+      const settled = generation === currentOrgAccessGeneration(orgId);
       for (const entry of group) {
         if (entry.closed || !entry.ctx) continue;
         if (!role) closeEntry(entry, 'forbidden');
@@ -1853,8 +1863,8 @@ function createCollabServer(): CollabServer {
     }
     // Resolved after the derive wrote block ids back, so a block the write made has its id.
     const writeBlockIds = row.kind === 'spreadsheet' ? [] : Object.keys(resolveBlockCredits(writerBlocks, fragment));
-    markSizeWarning(doc, encodedStateBytes(doc));
-    const state = Y.encodeStateAsUpdate(doc);
+    let state = Y.encodeStateAsUpdate(doc);
+    if (markSizeWarning(doc, state.byteLength)) state = Y.encodeStateAsUpdate(doc);
     if (!withinSizeCap(beforeBytes, state.byteLength)) throw new DocumentWriteRefused('TOO_LARGE');
     const delta = Y.encodeStateAsUpdate(doc, vector);
     const bound = heldBackNothing(doc) ? state.byteLength : boundFor(doc, state.byteLength);
@@ -2046,7 +2056,9 @@ function createCollabServer(): CollabServer {
       if (destroying) throw new DocumentWriteRefused('BUSY');
       const slot = docs.get(i.documentId);
       if (slot?.unloading) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => {
+          slot.unloadingWaiters.push(resolve);
+        });
         continue;
       }
       if (slot?.loading) {
@@ -2059,11 +2071,12 @@ function createCollabServer(): CollabServer {
         // Loaded a moment ago; Hocuspocus is still putting it in its map. A
         // document that never gets there fails the write (and frees the lock).
         liveBy ??= Date.now() + collabTestSeams.liveDocumentWaitMs;
-        if (Date.now() >= liveBy) {
+        const remaining = liveBy - Date.now();
+        if (remaining <= 0) {
           console.error('[collab] a loaded document never became live; the write was refused');
           throw new DocumentWriteRefused('BUSY');
         }
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(2, remaining)));
         continue;
       }
       // A cold write holds the document in memory while it runs, and what the write adds from when it is measured.
@@ -2196,7 +2209,10 @@ function createCollabServer(): CollabServer {
     }
     // Nothing awaits from the last check to here, so nothing more is applied.
     for (const entry of [...sockets.values()]) closeEntry(entry, null);
-    for (const slot of docs.values()) clearSlotTimers(slot);
+    for (const slot of docs.values()) {
+      clearSlotTimers(slot);
+      finishUnloading(slot);
+    }
     for (const { server: httpServer, listener } of attached) httpServer.off('upgrade', listener);
     unsubscribeAccess();
     webSessionEvents.off('revoked', onRevoked);
@@ -2459,7 +2475,7 @@ export async function writeDocument(i: {
           agentAlsoChecked = i.actor.userId;
         }
       }
-      generation = currentAccessGeneration();
+      generation = currentOrgAccessGeneration(i.orgId);
       if (requiredRole !== null && !roleAtLeast(await documentRoleFor(checkedAs, i.orgId, i.documentId, tx), requiredRole)) {
         throw new DocumentWriteRefused('FORBIDDEN');
       }
@@ -2488,7 +2504,7 @@ export async function writeDocument(i: {
       await collabTestSeams.beforeWriteCommit?.(i.documentId);
       if (requiredRole === null) return;
       const covered = [...new Set([checkedAs, i.actor.userId])].some((userId) => accessLossBarrierCovers(i.orgId, i.documentId, userId));
-      if (covered || currentAccessGeneration() !== generation) {
+      if (covered || currentOrgAccessGeneration(i.orgId) !== generation) {
         if (!roleAtLeast(await documentRoleFor(checkedAs, i.orgId, i.documentId, tx), requiredRole)) throw new DocumentWriteRefused('FORBIDDEN');
         if (agentAlsoChecked !== null && !roleAtLeast(await documentRoleFor(agentAlsoChecked, i.orgId, i.documentId, tx), requiredRole)) {
           throw new DocumentWriteRefused('FORBIDDEN');
