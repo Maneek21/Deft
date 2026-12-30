@@ -26,7 +26,7 @@ This is a core release with no Hermes compatibility claim.
 ### Changed
 
 - **Watching a restricted task no longer opens it.** It is open to its maker, its assignee, additional assignees, the lead of its project and the people named on it. Watching is a subscription to its news. Nobody gets a notice about this, so see **Before you upgrade**.
-- **The content of an agent's request is shown to who asked, to those assigned to approve or reject it, and to people who read the rooms it came from.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
+- **The content of an agent's request is shown to who asked and to people who can read the rooms it came from, among them those assigned to approve or reject it.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
 - **After Deft was stopped for a while, old alerts stay away.** A chat message that is more than an hour old waits unread in the Inbox and sends no push. There is no reminder for an event that has ended. Defty doesn't answer a question that waited more than six hours: it says so and asks for it again if it is still needed.
 - **A half-typed task comment stays in the browser tab,** also after a reload, and only for the person who typed it. It goes when it is sent, when the box is emptied and when you log out.
 - **When two people changed the same task description and only the order differs, the box says so** and offers the two orders. "Keep both" is offered in all other cases as before.
@@ -42,7 +42,7 @@ This is a core release with no Hermes compatibility claim.
 - **"Add column" keeps every word under its heading** in a table whose rows have different numbers of cells.
 - After you chose a version of a task description, text that was still waiting is no longer sent over it.
 - Each manager gets one weekly digest in each workspace, also when Deft restarts while it is being sent.
-- Nothing lands in a room that was archived while the message was on its way. The answer says that the room is archived.
+- A message, a clip or an agent's answer no longer lands in a room that was archived while it was on its way. Forwarding a message there still works.
 
 ### For people who run or connect to Deft
 
@@ -56,6 +56,7 @@ This is a core release with no Hermes compatibility claim.
 ### Known limits
 
 - The known limits of 177 below still apply. The one of 178, "Add column" in a table with uneven rows, is repaired.
+- **A repeating event after a long stop:** if Deft was stopped for longer than one repeat and starts again after the reminder time of that day, there is no reminder for that day. The next one comes as usual.
 
 ## [0.3.0-preview.178] — 2026-12-31 (prerelease)
 
