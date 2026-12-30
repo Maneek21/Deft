@@ -35,8 +35,6 @@ export const PAUSED_INVITE_MESSAGE =
 
 /** Fired on window whenever the API or realtime refuses something as paused. */
 export const PAUSED_REFUSED_EVENT = 'deft:paused-refused';
-/** Fired on window once a paused workspace is confirmed open again for the same person. */
-export const PAUSED_REOPENED_EVENT = 'deft:paused-reopened';
 
 /**
  * Absent or not an object: not paused. An object is the API saying it is
@@ -51,18 +49,10 @@ export function parsePausedNotice(value: unknown): PausedNotice | null {
   return { reason: 'restore_review' };
 }
 
-function dispatchWindowEvent(type: string): void {
+export function reportPausedRefusal(): void {
   if (typeof window === 'undefined') return;
   const EventCtor = (window as { Event?: typeof Event }).Event ?? Event;
-  window.dispatchEvent(new EventCtor(type));
-}
-
-export function reportPausedRefusal(): void {
-  dispatchWindowEvent(PAUSED_REFUSED_EVENT);
-}
-
-export function reportPausedReopened(): void {
-  dispatchWindowEvent(PAUSED_REOPENED_EVENT);
+  window.dispatchEvent(new EventCtor(PAUSED_REFUSED_EVENT));
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);

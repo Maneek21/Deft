@@ -1,7 +1,8 @@
 /**
  * Paused start: the install comes up so an operator can look, but runs no
- * operational work and calls nothing outside. Authentication and private
- * onboarding bookkeeping are the documented local-write exceptions.
+ * operational work and calls nothing outside. Authentication, private
+ * onboarding bookkeeping and the audit entry of a drive file's download or
+ * preview are the documented local-write exceptions.
  * Used for a restored or upgraded install
  * before it is released. It applies to every install, hosted or not.
  *

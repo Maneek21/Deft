@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PauseCircle } from 'lucide-react';
 import { api, SIGN_IN_CHECK_TIMEOUT_MS } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { PAUSED_BANNER_TEXT, PAUSED_REFUSED_EVENT, REOPENED_BANNER_TEXT, reportPausedReopened, type PausedNotice } from '@/lib/paused-notice';
+import { PAUSED_BANNER_TEXT, PAUSED_REFUSED_EVENT, REOPENED_BANNER_TEXT, type PausedNotice } from '@/lib/paused-notice';
 
 /**
  * The persistent notice shown at the top of the app while the workspace is
@@ -43,19 +43,10 @@ export function PausedBannerHost() {
   const [pausedFor, setPausedFor] = useState<{ userId: string; orgId: string } | null>(null);
   const samePerson = pausedFor && pausedFor.userId === userId && pausedFor.orgId === orgId;
   const lastRecheck = useRef(-Infinity);
-  const announcedReopen = useRef(false);
 
   useEffect(() => {
-    if (paused && userId && orgId) {
-      setPausedFor({ userId, orgId });
-      announcedReopen.current = false;
-    } else if (!samePerson) {
-      setPausedFor(null);
-      announcedReopen.current = false;
-    } else if (!announcedReopen.current) {
-      announcedReopen.current = true;
-      reportPausedReopened();
-    }
+    if (paused && userId && orgId) setPausedFor({ userId, orgId });
+    else if (!samePerson) setPausedFor(null);
   }, [paused, userId, orgId, samePerson]);
 
   useEffect(() => {

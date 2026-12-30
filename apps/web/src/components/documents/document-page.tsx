@@ -73,7 +73,6 @@ import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
-import { PAUSED_REOPENED_EVENT } from '@/lib/paused-notice';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
@@ -175,32 +174,19 @@ function useCollab(scope: string | null, documentId: string | null, paused: bool
   const [tooLarge, setTooLarge] = useState(false);
   const onStatusRef = useRef(onStatus);
   const collabRef = useRef<Collab | null>(null);
-  const pausedRef = useRef(paused);
   const wasPausedRef = useRef(paused);
   useEffect(() => { onStatusRef.current = onStatus; });
   collabRef.current = collab;
-  pausedRef.current = paused;
 
-  const recoverFromPause = useCallback(() => {
-    const current = collabRef.current;
-    if (!current || current.session.status !== 'read_only') return;
-    if (!current.session.reopen()) {
-      setCollab(null);
-      setGeneration((value) => value + 1);
-    }
-  }, []);
-
+  // The workspace is open again: connect again, or start afresh when the last changes were refused.
   useEffect(() => {
     const wasPaused = wasPausedRef.current;
     wasPausedRef.current = paused;
-    if (wasPaused && !paused) recoverFromPause();
-  }, [paused, recoverFromPause]);
-
-  useEffect(() => {
-    const onReopened = () => { if (!pausedRef.current) recoverFromPause(); };
-    window.addEventListener(PAUSED_REOPENED_EVENT, onReopened);
-    return () => window.removeEventListener(PAUSED_REOPENED_EVENT, onReopened);
-  }, [recoverFromPause]);
+    const session = collabRef.current?.session;
+    if (!wasPaused || paused || session?.status !== 'read_only' || session.reopen()) return;
+    setCollab(null);
+    setGeneration((value) => value + 1);
+  }, [paused]);
 
   useEffect(() => {
     if (!documentId) return;
