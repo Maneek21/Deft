@@ -1622,11 +1622,15 @@ test('Reminders: a delayed recovery GET (403 or stale empty 200) is discarded af
   assert.deepEqual(server.errors, []);
 
   // Case 2: delayed successful recovery GET (missing s1) superseded by a newer tab refresh must not recordDeleted or hide s1.
-  const newerList = [
+  const initialList = [
     reminder('p1', 'Call hotel', 3_600_000, null),
     reminder('s1', 'Keep when newer refresh returns it', 3_600_000, 'm1'),
   ];
-  const superseded = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: newerList });
+  const newerList = [
+    ...initialList,
+    reminder('p-fresh', 'Fresh sentinel from All refresh', 7_200_000, null),
+  ];
+  const superseded = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initialList });
   await row(superseded.page, 's1').waitFor();
 
   let releaseStaleRecovery!: () => void;
@@ -1655,12 +1659,14 @@ test('Reminders: a delayed recovery GET (403 or stale empty 200) is discarded af
   const staleResponse = superseded.page.waitForResponse((r: any) => r.request() === staleRequest);
 
   await superseded.page.getByRole('tab', { name: 'All', exact: true }).click();
-  await row(superseded.page, 'p1').waitFor();
+  // Wait for the refresh-only sentinel so we know the newer tab GET settled before releasing recovery.
+  await row(superseded.page, 'p-fresh').waitFor();
   assert.equal(await row(superseded.page, 's1').count(), 1);
 
   releaseStaleRecovery();
   await waitSettled(superseded.page, '/api/reminders', beforeSupersededGets + 2, staleResponse);
   assert.equal(settledStaleRecovery, 1);
+  assert.equal(await row(superseded.page, 'p-fresh').count(), 1);
   assert.equal(await row(superseded.page, 'p1').count(), 1);
   assert.equal(await row(superseded.page, 's1').count(), 1, 'superseded recovery must not remove or overwrite rows from newer refresh');
 
@@ -1670,6 +1676,124 @@ test('Reminders: a delayed recovery GET (403 or stale empty 200) is discarded af
   await waitSettled(superseded.page, '/api/reminders', beforeSupersededGets + 3, snoozedResponse);
   assert.equal(await row(superseded.page, 's1').count(), 1);
   assert.deepEqual(superseded.server.errors, []);
+});
+
+test('Reminders: cross-mount recovery broadcasts 403 when latest and discards stale empty recovery after remount GET', async (t) => {
+  // (a) Remounted RemindersPage clears its rows when an earlier mount's recovery GET returns 403 as the latest request on the feed.
+  const latest403 = await open(t, {
+    width: 1280,
+    height: 800,
+    at: '/reminders?tab=snoozed',
+    reminderList: [
+      reminder('s1', 'Review the launch copy', 3_600_000, 'm1'),
+      reminder('s2', 'Follow up with venue', 7_200_000, 'm2'),
+    ],
+  });
+  await row(latest403.page, 's1').waitFor();
+  await row(latest403.page, 's2').waitFor();
+
+  let releaseAbortDelete!: () => void;
+  const abortDeleteGate = new Promise<void>((resolve) => { releaseAbortDelete = resolve; });
+  let latestGetCount = 0;
+  let settledRecovery403 = 0;
+  await latest403.page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE' && new URL(req.url()).pathname === '/api/reminders/s1') {
+      await abortDeleteGate;
+      return route.abort();
+    }
+    if (req.method() === 'GET') {
+      latestGetCount += 1;
+      if (latestGetCount === 1) return route.fallback();
+      settledRecovery403 += 1;
+      return route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }),
+      });
+    }
+    return route.fallback();
+  });
+
+  const deleteAsked = latest403.page.waitForRequest((r: any) => r.method() === 'DELETE' && new URL(r.url()).pathname === '/api/reminders/s1');
+  await button(row(latest403.page, 's1'), 'Delete reminder').click();
+  await deleteAsked;
+
+  await row(latest403.page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await latest403.page.getByText('Page /chat').waitFor();
+
+  const beforeRemountGets = await settledCount(latest403.page, '/api/reminders');
+  const remountResponse = latest403.page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await latest403.page.goBack();
+  await waitSettled(latest403.page, '/api/reminders', beforeRemountGets + 1, remountResponse);
+  await row(latest403.page, 's1').waitFor();
+
+  // Now the earlier mount's pending DELETE aborts and runs recovery GET as the newest request on the feed -> 403 wipes remounted page.
+  const beforeRecoveryGets = await settledCount(latest403.page, '/api/reminders');
+  const recovery403Response = latest403.page.waitForResponse((r: any) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  releaseAbortDelete();
+  await waitSettled(latest403.page, '/api/reminders', beforeRecoveryGets + 1, recovery403Response);
+  assert.equal(settledRecovery403, 1);
+  await latest403.page.getByText("You don't have access to these reminders.").waitFor();
+  assert.equal(await latest403.page.locator('[data-notification]').count(), 0);
+  assert.equal(await button(latest403.page, 'Try again').count(), 0);
+  assert.doesNotMatch(await latest403.page.evaluate(() => document.body.innerText), /Review the launch copy|Follow up with venue/);
+  assert.deepEqual(latest403.server.errors, []);
+
+  // (b) An older recovery GET returning [] after a remount's fresher GET does not delete the row returned on remount.
+  const initialCross = [
+    reminder('s1', 'Keep on remount', 3_600_000, 'm1'),
+    reminder('s2', 'Navigate via me', 7_200_000, 'm2'),
+  ];
+  const remountedList = [
+    ...initialCross,
+    reminder('s-remount', 'Fresh sentinel on remount', 10_800_000, 'm3'),
+  ];
+  const staleCross = await open(t, { width: 1280, height: 800, at: '/reminders?tab=snoozed', reminderList: initialCross });
+  await row(staleCross.page, 's1').waitFor();
+  await row(staleCross.page, 's2').waitFor();
+
+  let releaseOldRecovery!: () => void;
+  const oldRecoveryGate = new Promise<void>((resolve) => { releaseOldRecovery = resolve; });
+  let crossGetCount = 0;
+  let settledOldRecovery = 0;
+  await staleCross.page.route('**/api/reminders**', async (route: any) => {
+    const req = route.request();
+    if (req.method() === 'DELETE') return route.abort();
+    if (req.method() === 'GET') {
+      crossGetCount += 1;
+      if (crossGetCount === 1) {
+        await oldRecoveryGate;
+        settledOldRecovery += 1;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(remountedList) });
+    }
+    return route.fallback();
+  });
+
+  const beforeCrossGets = await settledCount(staleCross.page, '/api/reminders');
+  const oldRecoveryAsked = staleCross.page.waitForRequest((r: any) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/reminders');
+  await button(row(staleCross.page, 's1'), 'Delete reminder').click();
+  const oldRecoveryRequest = await oldRecoveryAsked;
+  const oldRecoveryResponse = staleCross.page.waitForResponse((r: any) => r.request() === oldRecoveryRequest);
+
+  await row(staleCross.page, 's2').getByRole('link', { name: 'Open message', exact: true }).click();
+  await staleCross.page.getByText('Page /chat').waitFor();
+
+  await staleCross.page.goBack();
+  await row(staleCross.page, 's-remount').waitFor();
+  assert.equal(await row(staleCross.page, 's1').count(), 1);
+
+  releaseOldRecovery();
+  await waitSettled(staleCross.page, '/api/reminders', beforeCrossGets + 2, oldRecoveryResponse);
+  assert.equal(settledOldRecovery, 1);
+  assert.equal(await row(staleCross.page, 's-remount').count(), 1);
+  assert.equal(await row(staleCross.page, 's1').count(), 1, 'older recovery GET must not erase rows returned by remount');
+
+  await refreshReminders(staleCross.page);
+  assert.equal(await row(staleCross.page, 's1').count(), 1, 'older recovery GET must not call recordDeleted for s1');
+  assert.deepEqual(staleCross.server.errors, []);
 });
 
 test('Reminders: navigating away while DELETE is pending keeps the deleted row suppressed against a stale GET after returning', async (t) => {
