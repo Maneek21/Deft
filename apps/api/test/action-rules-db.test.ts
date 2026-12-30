@@ -170,8 +170,14 @@ before(async () => {
         room && id(room), id('ann'), `${kind}:${id(source)}:employee:${id(agent)}`, at]);
     }
   }
-  await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id,created_at) VALUES($1,$4,$5,'p','[]',$6,$8),($2,$4,$5,'p','[]',$7,$8),($3,$4,$5,'p','[]',NULL,$9)",
-    [id('plan-launch'), id('plan-ops'), id('plan-none'), org, id('ann'), id('launch'), id('ops'), at, later]);
+  for (const [name, room, context] of [
+    ['plan-launch', 'launch', { task_id: id('task-restricted') }],
+    ['plan-ops', 'ops', { task_id: id('task-open') }],
+    ['plan-none', null, { origin_task_id: id('task-restricted') }],
+  ] as const) {
+    await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id,created_at,context) VALUES($1,$2,$3,'p','[]',$4,$5,$6)",
+      [id(name), org, id('ann'), room && id(room), room ? at : later, context]);
+  }
   await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'P',$3,$4),($5,$6,'P',$7,$8)", [id('project'), org, prefix, id('admin'), id('project-other'), otherOrg, otherPrefix, id('stranger')]);
   let number = 0;
   for (const [name, inOrg, project, by, metadata, deleted] of [

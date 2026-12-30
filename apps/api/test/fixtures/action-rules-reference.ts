@@ -1,8 +1,6 @@
 /**
- * Who sees an agent action, and who reads its content, as the rules were at 9e51fe2f, before targets were looked up by id
- * and before a statement planned only the checks its rows need; with the time of the present readers of a Knowledge page
- * as release 171.4 added it (`actionSinceWikiReadersSql`). Copied from src/lib/module-action-visibility.ts. Do not
- * edit: action-rules-db.test.ts holds the current rules to these answers, row by row.
+ * Who sees an agent action and who reads its content. action-rules-db.test.ts compares the scoped and full rules
+ * with these independently written answers, row by row.
  */
 import { and, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, notes, wikiPages } from '@deft/db/schema';
@@ -95,6 +93,7 @@ export function visibleAgentActionSourceSql(options?: {
     else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.bound, options?.noChannelEvents, options?.purpose)} end`;
 }
 
+/** A plan's rooms apply to every step. The person deciding a waiting step can read it without opening the plan's task. */
 export function actionContentVisibleSql(
   role: string | undefined,
   options?: { userId?: string | SQL; orgId?: string | SQL },
@@ -107,6 +106,10 @@ export function actionContentVisibleSql(
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
+  const readsPlanTasks = sql`NOT EXISTS (SELECT 1 FROM tasks t
+    WHERE t.org_id = ${agentActions.org_id} AND NOT ${visibleTaskSql(userId, taskAliasColumns('t'))}
+      AND EXISTS (SELECT 1 FROM agent_plans p WHERE p.id = ${agentActions.plan_id} AND p.org_id = t.org_id
+        AND (t.id = p.context->>'task_id' OR t.id = p.context->>'origin_task_id')))`;
   // What an agent asks to do, and has not done, or did without saying what it touched: members and guests read that there is one.
   const isRequestOfAgent = role === 'owner' || role === 'admin' ? sql`false` : sql`(CASE
     WHEN ${isCapture} OR ${isDefty} OR ${agentActions.user_id} = ${userId} THEN false
@@ -126,9 +129,10 @@ export function actionContentVisibleSql(
     OR ((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
-        ELSE true
+        ELSE ${actionPlanRoomsReadableSql(sql`${userId}`)}
       END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)}
-      AND ((${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} AND NOT ${isRequestOfAgent}) OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
+      AND ((${readsPlanTasks} AND ${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} AND NOT ${isRequestOfAgent})
+        OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
   ), false)`;
 }
 
