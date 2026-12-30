@@ -816,28 +816,8 @@ wikiRoutes.get('/doctor', async (c) => {
         sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
       ));
 
-    const noVisibleLinksOrCitations = and(
-      sql`NOT EXISTS (
-        SELECT 1 FROM wiki_links wl
-        WHERE wl.org_id = ${user.org_id}
-          AND (wl.source_page_id = ${wikiPages.id} OR wl.target_page_id = ${wikiPages.id})
-          AND wl.source_page_id IN (
-            SELECT id FROM wiki_pages
-            WHERE org_id = ${user.org_id}
-              AND is_deleted = false
-              AND ${visibleWikiPageCondition(user.id)}
-          )
-          AND wl.target_page_id IN (
-            SELECT id FROM wiki_pages
-            WHERE org_id = ${user.org_id}
-              AND is_deleted = false
-              AND ${visibleWikiPageCondition(user.id)}
-          )
-      )`,
-      sql`${visibleWikiCitationCountSql(user.id, user.org_id)} = 0`,
-    );
-
-    const orphaned = await db.select({
+    // Reuse the readable pages for both ends. OFFSET 0 keeps the lookup on each page's own links.
+    const readable = db.$with('wiki_pages').as(db.select({
       id: wikiPages.id,
       slug: wikiPages.slug,
       title: wikiPages.title,
@@ -845,15 +825,30 @@ wikiRoutes.get('/doctor', async (c) => {
       scope: wikiPages.scope,
       confidence: wikiPages.confidence,
       updated_at: wikiPages.updated_at,
-    })
-      .from(wikiPages)
-      .where(and(visiblePageBase, noVisibleLinksOrCitations))
-      .orderBy(desc(wikiPages.updated_at))
+    }).from(wikiPages).where(visiblePageBase));
+
+    const noVisibleLinksOrCitations = and(
+      sql`NOT EXISTS (
+        SELECT 1 FROM wiki_links wl
+        WHERE wl.org_id = ${user.org_id}
+          AND (
+            (wl.source_page_id = ${readable.id} AND wl.target_page_id IN (SELECT id FROM ${readable}))
+            OR (wl.target_page_id = ${readable.id} AND wl.source_page_id IN (SELECT id FROM ${readable}))
+          )
+        OFFSET 0
+      )`,
+      sql`${visibleWikiCitationCountSql(user.id, user.org_id)} = 0`,
+    );
+
+    const orphaned = await db.with(readable).select()
+      .from(readable)
+      .where(noVisibleLinksOrCitations)
+      .orderBy(desc(readable.updated_at))
       .limit(20);
 
-    const [orphanedCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(visiblePageBase, noVisibleLinksOrCitations));
+    const [orphanedCount] = await db.with(readable).select({ count: sql<number>`count(*)` })
+      .from(readable)
+      .where(noVisibleLinksOrCitations);
 
     const rawContradictions = await db.select({
       id: wikiOpsLog.id,
