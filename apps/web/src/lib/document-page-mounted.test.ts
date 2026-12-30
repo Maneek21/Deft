@@ -3462,7 +3462,11 @@ test('the bar of a table inside a table stands at the one its buttons work in, a
         await bar.waitFor({ state: 'detached', timeout: 3_000 });
       }
       await tab.getByText('A1', { exact: true }).click();
-      await tab.waitForFunction(() => (document.querySelector('.ProseMirror') as any).editor.isActive('table'));
+      // The cursor itself: the words chosen before, up to those after the table, count as in a table too.
+      await tab.waitForFunction(() => {
+        const { selection } = (document.querySelector('.ProseMirror') as any).editor.state;
+        return selection.empty && selection.$head.parent.textContent === 'A1';
+      });
       // All of the next cell is chosen: from its words to the end of the table in it.
       await tab.keyboard.press('Tab');
       await tab.waitForFunction(() => {
