@@ -73,6 +73,7 @@ import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
+import { PAUSED_REOPENED_EVENT } from '@/lib/paused-notice';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
@@ -168,12 +169,38 @@ type Collab = { session: Session; status: CollabStatus; everLive: boolean; readO
  * refusal throws the Y.Doc away and opens a fresh one from the server. With a
  * change the server hasn't confirmed, the connection outlives the page (lib/collab-session.ts).
  */
-function useCollab(scope: string | null, documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(scope: string | null, documentId: string | null, paused: boolean, onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
   const onStatusRef = useRef(onStatus);
+  const collabRef = useRef<Collab | null>(null);
+  const pausedRef = useRef(paused);
+  const wasPausedRef = useRef(paused);
   useEffect(() => { onStatusRef.current = onStatus; });
+  collabRef.current = collab;
+  pausedRef.current = paused;
+
+  const recoverFromPause = useCallback(() => {
+    const current = collabRef.current;
+    if (!current || current.session.status !== 'read_only') return;
+    if (!current.session.reopen()) {
+      setCollab(null);
+      setGeneration((value) => value + 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    const wasPaused = wasPausedRef.current;
+    wasPausedRef.current = paused;
+    if (wasPaused && !paused) recoverFromPause();
+  }, [paused, recoverFromPause]);
+
+  useEffect(() => {
+    const onReopened = () => { if (!pausedRef.current) recoverFromPause(); };
+    window.addEventListener(PAUSED_REOPENED_EVENT, onReopened);
+    return () => window.removeEventListener(PAUSED_REOPENED_EVENT, onReopened);
+  }, [recoverFromPause]);
 
   useEffect(() => {
     if (!documentId) return;
@@ -461,7 +488,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   blockId?: string | null;
 }) {
   const router = useRouter();
-  const { user, org, sessionCacheScope: scope } = useAuth();
+  const { user, org, paused, sessionCacheScope: scope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
@@ -497,7 +524,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, Boolean(paused), onStatus);
   useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
   // What is said when changes are lost after the page has closed names the document.
   useEffect(() => { if (collab && document) collab.session.title = document.title; }, [collab, document]);

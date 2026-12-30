@@ -36,6 +36,7 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
 import { hasWebSessionChanged, readStoredAccessToken, refreshAccessToken } from './api';
+import { reportPausedRefusal } from './paused-notice';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -281,6 +282,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     if (status === 'connecting') return report(status);
     stop();
     report(status);
+    if (status === 'read_only') reportPausedRefusal();
     if (RETRYING.has(status)) retryLater();
   });
 

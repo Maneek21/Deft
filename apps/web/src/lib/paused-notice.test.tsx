@@ -70,6 +70,9 @@ test('a visible paused page checks quietly and offers a reload to the same perso
     document.dispatchEvent(new win.Event('visibilitychange'));
   });
   const tick = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+  const reopened: string[] = [];
+  const { PAUSED_REOPENED_EVENT } = await import('./paused-notice');
+  win.addEventListener(PAUSED_REOPENED_EVENT, (event) => reopened.push(event.type));
   try {
     await show(true);
     await tick(50_000);
@@ -92,6 +95,7 @@ test('a visible paused page checks quietly and offers a reload to the same perso
     assert.equal(refreshUser.mock.callCount(), 1);
     await show(false);
     await show(false);
+    assert.deepEqual(reopened, [PAUSED_REOPENED_EVENT]);
     assert.match(document.querySelector('[role=status]')!.textContent!, /This workspace is open again\. Send or copy what you have typed, then reload the page\./);
     assert.equal(reload.mock.callCount(), 0);
     const button = document.querySelector('button')!;
@@ -108,6 +112,7 @@ test('a visible paused page checks quietly and offers a reload to the same perso
       await show(false);
       assert.equal(document.body.textContent, '');
     }
+    assert.equal(reopened.length, 1, 'another person or workspace does not trigger reopen');
   } finally {
     await act(async () => root.unmount());
     win.close();
