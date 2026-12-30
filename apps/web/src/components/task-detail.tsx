@@ -28,13 +28,12 @@ import { useTaskTitle } from '@/lib/use-task-title';
 import { changedMeanwhileText, mayBeSaved, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { PAUSED_WRITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
-import { dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft } from '@/lib/task-comment-draft';
+import { beginTaskCommentSend, fillTaskCommentBox, isTaskCommentSending, taskCommentDraftKey, waitForTaskCommentSend, writeTaskCommentDraft, type TaskCommentSend } from '@/lib/task-comment-draft';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent, type Editor, type EditorEvents } from '@tiptap/react';
 import { createDocument } from '@tiptap/core';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
-import { SentText } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
@@ -1054,8 +1053,15 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const commentIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const activeCommentSendRef = useRef<TaskCommentSend | null>(null);
   const panelOpen = useRef(true);
-  useEffect(() => { panelOpen.current = true; return () => { panelOpen.current = false; }; }, []);
+  useEffect(() => {
+    panelOpen.current = true;
+    return () => {
+      panelOpen.current = false;
+      activeCommentSendRef.current?.detach();
+    };
+  }, []);
   const commentIdentity = taskCommentIdentity(commentIdentityRef.current, taskId, sessionCacheScope);
   commentIdentityRef.current = commentIdentity;
   const [commentState, setCommentState] = useState<{ identity: TaskCommentIdentity | null; rows: Comment[]; status: 'loading' | 'loaded' | 'error' }>({ identity: null, rows: [], status: 'loading' });
@@ -1656,6 +1662,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (taskCommentsNeedRefresh(previous?.identity ?? null, previous?.tab ?? null, commentIdentity, activeTab)) loadComments();
   }, [activeTab, commentIdentity, loadComments]);
 
+  const loadCommentsRef = useRef(loadComments);
+  loadCommentsRef.current = loadComments;
+
   const commentHydratedRef = useRef<{ identity: TaskCommentIdentity | null; key: string | null; editor: typeof commentEditor }>({
     identity: null, key: null, editor: null,
   });
@@ -1666,24 +1675,35 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const editorReady = Boolean(commentEditor) && prev.editor !== commentEditor;
     if (!identityChanged && !keyChanged && !editorReady) return;
     commentHydratedRef.current = { identity: commentIdentity, key: commentDraftKey, editor: commentEditor };
+    const sending = isTaskCommentSending(commentDraftKey);
     if (identityChanged) {
-      setSubmittingComment(false);
+      activeCommentSendRef.current?.detach();
+      activeCommentSendRef.current = null;
+      setSubmittingComment(sending);
       setCommentProblem(null);
+    } else if (sending) {
+      setSubmittingComment(true);
     }
-    if (!commentEditor) {
+    if (!commentEditor || commentEditor.isDestroyed) {
       if (identityChanged) setNewComment('');
       return;
     }
-    const kept = readTaskCommentDraft(commentDraftKey);
-    if (kept) {
-      commentEditor.commands.setContent(kept, { emitUpdate: false });
-      setNewComment(commentEditor.getText());
-    } else if (identityChanged) {
-      commentEditor.commands.clearContent(false);
-      setNewComment('');
-    } else if (keyChanged && commentDraftKey && commentEditor.getText().trim()) {
-      writeTaskCommentDraft(commentDraftKey, commentEditor.getJSON(), commentEditor.getText());
-    }
+    if (!identityChanged && activeCommentSendRef.current) return;
+    setNewComment(fillTaskCommentBox(commentEditor, commentDraftKey, { clearIfEmpty: identityChanged }));
+    commentEditor.setEditable(!sending, false);
+  }, [commentIdentity, commentDraftKey, commentEditor]);
+
+  useEffect(() => {
+    if (!commentDraftKey || activeCommentSendRef.current?.key === commentDraftKey) return;
+    return waitForTaskCommentSend(commentDraftKey, {
+      currentKey: () => (panelOpen.current ? commentDraftKeyRef.current : null),
+      editor: () => (commentEditor && !commentEditor.isDestroyed ? commentEditor : null),
+      onBusy: setSubmittingComment,
+      onSettled: (text, { ok }) => {
+        setNewComment(text);
+        if (ok) void loadCommentsRef.current();
+      },
+    });
   }, [commentIdentity, commentDraftKey, commentEditor]);
 
   const commentWaits = commentProblem !== null && newComment.trim() !== '';
@@ -2002,13 +2022,21 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   const handleAddComment = async () => {
-    if (!commentEditor?.getText().trim() || submittingComment) return;
+    if (!commentEditor?.getText().trim() || submittingComment || isTaskCommentSending(commentDraftKeyRef.current)) return;
     const html = commentEditor.getHTML(), text = commentEditor.getText();
-    const sent = new SentText(commentEditor.state);
-    const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
-    commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;
     const submittedDraftKey = commentDraftKeyRef.current;
+    const send = beginTaskCommentSend(submittedDraftKey, commentEditor.state);
+    activeCommentSendRef.current = send;
+    const follow = ({ editor, transaction, appendedTransactions }: EditorEvents['transaction']) => {
+      if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
+        send.detach();
+        commentEditor.off('transaction', follow);
+        return;
+      }
+      send.see(editor.state, transaction, ...appendedTransactions);
+    };
+    commentEditor.on('transaction', follow);
     const session = api.getAccessToken();
     // Also when the panel closes before the answer.
     const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'comment' }] : []));
@@ -2043,9 +2071,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     } catch { /* no connection: not saved */ } finally {
       over();
       commentEditor.off('transaction', follow);
+      if (activeCommentSendRef.current === send) activeCommentSendRef.current = null;
     }
+    send.finish(!problem);
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
-      if (!problem) dropTaskCommentDraft(submittedDraftKey);
       if (problem && isSignedInStill(session)) {
         toastRef.current({
           message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${gone ? ` ${COMMENT_TASK_GONE}` : problem.retry ? '' : ` ${problem.text}`}`, tone: 'error',
@@ -2057,8 +2086,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     }
     if (!problem) {
       // What was typed while it was on its way stays.
-      commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
-      writeTaskCommentDraft(submittedDraftKey, commentEditor.getJSON(), commentEditor.getText());
+      commentEditor.view.dispatch(send.sent.remove(commentEditor.state.tr));
       void loadComments();
     }
     if (gone) leaveIfGone.current(gone);

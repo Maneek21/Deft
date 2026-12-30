@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
+import type { JSONContent } from '@tiptap/core';
+import { history, undo } from '@tiptap/pm/history';
+import { Schema } from '@tiptap/pm/model';
+import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
   chatDraftKey, clearAllChatDrafts, endChatDrafts, draftWaitsForItsPerson, keepOnlyChatDraftsFor, readChatDraft, writeChatDraft,
 } from './chat-drafts';
+import {
+  beginTaskCommentSend, dropTaskCommentDraft, fillTaskCommentBox, isTaskCommentSending,
+  onTaskCommentSent, pendingTaskCommentCount, readTaskCommentDraft, taskCommentDraftKey,
+  waitForTaskCommentSend, writeTaskCommentDraft, type TaskCommentEditor, type TaskCommentSend,
+} from './task-comment-draft';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
 class FakeStorage {
@@ -258,11 +267,117 @@ test('a full localStorage does not go on naming the person before', () => {
   assert.equal(shared.size, 0);
 });
 
-test('task comment drafts survive a refused send and reload, clear when sent or emptied, and stay private to one person', async () => {
-  const { readFileSync } = await import('node:fs');
-  const {
-    dropTaskCommentDraft, readTaskCommentDraft, taskCommentDraftKey, writeTaskCommentDraft,
-  } = await import('./task-comment-draft');
+const commentSchema = new Schema({
+  nodes: {
+    doc: { content: 'block+' },
+    paragraph: { group: 'block', content: 'text*' },
+    text: {},
+  },
+});
+
+/** Drives the task comment box helpers against a real ProseMirror state with undo history. */
+function createCommentBox() {
+  const emptyDoc = () => commentSchema.node('doc', null, [commentSchema.node('paragraph')]);
+  let state = EditorState.create({ doc: emptyDoc(), plugins: [history()] });
+  let editable = true;
+  let currentKey: string | null = null;
+  let activeSend: TaskCommentSend | null = null;
+  let stopWaiting = () => {};
+  let busy = false;
+  let reloaded = 0;
+
+  const editor: TaskCommentEditor = {
+    get state() { return state; },
+    getText: () => state.doc.textBetween(0, state.doc.content.size, '\n'),
+    getJSON: () => state.doc.toJSON(),
+    setEditable(next: boolean) { editable = next; },
+    commands: {
+      setContent(content: JSONContent) {
+        const nextDoc = commentSchema.nodeFromJSON(content);
+        const tr = state.tr.replaceWith(0, state.doc.content.size, nextDoc.content);
+        tr.setSelection(TextSelection.atEnd(tr.doc));
+        dispatch(tr, false);
+        return true;
+      },
+      clearContent() {
+        const tr = state.tr.replaceWith(0, state.doc.content.size, emptyDoc().content);
+        tr.setSelection(TextSelection.atEnd(tr.doc));
+        dispatch(tr, false);
+        return true;
+      },
+    },
+    view: {
+      updateState(next: EditorState) { state = next; },
+    },
+  };
+
+  function dispatch(tr: Transaction, emitUpdate = true) {
+    state = state.apply(tr);
+    activeSend?.see(state, tr);
+    if (emitUpdate && tr.docChanged) {
+      writeTaskCommentDraft(currentKey, editor.getJSON(), editor.getText());
+    }
+  }
+
+  return {
+    editor,
+    get text() { return editor.getText(); },
+    get editable() { return editable; },
+    get busy() { return busy; },
+    get reloaded() { return reloaded; },
+    type(more: string) {
+      assert.equal(editable, true, 'box must be editable to type');
+      const end = TextSelection.atEnd(state.doc).from;
+      dispatch(state.tr.insertText(more, end));
+    },
+    undo() {
+      return undo(state, (tr) => dispatch(tr));
+    },
+    open(key: string | null) {
+      stopWaiting();
+      stopWaiting = () => {};
+      activeSend?.detach();
+      activeSend = null;
+      currentKey = key;
+      const sending = isTaskCommentSending(key);
+      busy = sending;
+      fillTaskCommentBox(editor, key, { clearIfEmpty: true });
+      editor.setEditable(!sending, false);
+      stopWaiting = waitForTaskCommentSend(key, {
+        currentKey: () => currentKey,
+        editor: () => editor,
+        onBusy: (next) => { busy = next; },
+        onSettled: (_text, { ok }) => { if (ok) reloaded += 1; },
+      });
+    },
+    close() {
+      stopWaiting();
+      stopWaiting = () => {};
+      activeSend?.detach();
+      activeSend = null;
+      currentKey = null;
+    },
+    send() {
+      assert.equal(busy, false);
+      const send = beginTaskCommentSend(currentKey, state);
+      activeSend = send;
+      busy = true;
+      return (ok: boolean) => {
+        const stillSameVisit = activeSend === send;
+        if (stillSameVisit) activeSend = null;
+        send.finish(ok);
+        if (!stillSameVisit) return;
+        if (ok) {
+          dispatch(send.sent.remove(state.tr));
+          reloaded += 1;
+        }
+        busy = false;
+      };
+    },
+  };
+}
+
+test('task comment drafts survive a refused send and reload, clear when sent or emptied, and stay private to one person', () => {
   const key = taskCommentDraftKey(ME, 'task-42');
   assert.ok(key);
   assert.equal(taskCommentDraftKey(null, 'task-42'), null);
@@ -291,11 +406,175 @@ test('task comment drafts survive a refused send and reload, clear when sent or 
   writeTaskCommentDraft(key, doc('Private before sign-out'), 'Private before sign-out');
   clearAllChatDrafts();
   assert.equal(readTaskCommentDraft(key), null, 'dropped on sign-out');
+  assert.equal(pendingTaskCommentCount(), 0);
+});
 
-  // TaskDetail wires the comment editor to the same draft helpers.
-  const detailSource = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
-  assert.match(detailSource, /taskCommentDraftKey/);
-  assert.match(detailSource, /readTaskCommentDraft/);
-  assert.match(detailSource, /writeTaskCommentDraft/);
-  assert.match(detailSource, /dropTaskCommentDraft/);
+test('words typed while a task comment is on its way stay kept after leaving on success, and full words stay on refusal', () => {
+  const keyA = taskCommentDraftKey(ME, 'task-a')!;
+  const keyB = taskCommentDraftKey(ME, 'task-b')!;
+  const box = createCommentBox();
+
+  // Typed on while sending, left to another task, then success: only the added words stay kept.
+  box.open(keyA);
+  box.type('First');
+  const finishOk = box.send();
+  box.type(' second');
+  assert.deepEqual(readTaskCommentDraft(keyA), doc('First second'));
+  box.open(keyB);
+  box.type('Notes on B');
+  finishOk(true);
+  assert.deepEqual(readTaskCommentDraft(keyA), doc(' second'));
+  assert.deepEqual(readTaskCommentDraft(keyB), doc('Notes on B'));
+  assert.equal(pendingTaskCommentCount(), 0);
+
+  // Same flow, then refusal: the full words stay kept.
+  dropTaskCommentDraft(keyA);
+  box.open(keyA);
+  box.type('First');
+  const finishRefused = box.send();
+  box.type(' second');
+  box.open(keyB);
+  finishRefused(false);
+  assert.deepEqual(readTaskCommentDraft(keyA), doc('First second'));
+  assert.equal(pendingTaskCommentCount(), 0);
+});
+
+test('returning to a task while its comment is on its way locks the box until the answer updates storage and refills it', () => {
+  const keyA = taskCommentDraftKey(ME, 'task-a')!;
+  const keyB = taskCommentDraftKey(ME, 'task-b')!;
+  const box = createCommentBox();
+
+  // A -> send -> B -> A before the answer, then success.
+  box.open(keyA);
+  box.type('Ship it');
+  const finishA = box.send();
+  box.open(keyB);
+  assert.equal(box.text, '');
+  assert.equal(box.editable, true);
+  assert.equal(box.busy, false);
+
+  box.open(keyA);
+  assert.equal(box.text, 'Ship it');
+  assert.equal(box.editable, false);
+  assert.equal(box.busy, true);
+
+  // Storage is already written before any waiter runs.
+  let storedDuringWaiter: JSONContent | null | 'unset' = 'unset';
+  onTaskCommentSent(keyA, () => {
+    storedDuringWaiter = readTaskCommentDraft(keyA);
+  });
+
+  finishA(true);
+  assert.equal(storedDuringWaiter, null, 'storage updated before waiters run');
+  assert.equal(box.text, '');
+  assert.equal(box.editable, true);
+  assert.equal(box.busy, false);
+  assert.equal(box.reloaded, 1);
+  assert.equal(readTaskCommentDraft(keyA), null);
+  assert.equal(box.undo(), false, 'sent words cannot be undone back');
+  box.type('x');
+  assert.deepEqual(readTaskCommentDraft(keyA), doc('x'));
+  assert.equal(pendingTaskCommentCount(), 0);
+
+  // Panel closed and reopened before a refused answer: stays locked, then unlocks with full text and no comment reload.
+  dropTaskCommentDraft(keyA);
+  box.open(keyA);
+  box.type('Hold on');
+  const finishReopen = box.send();
+  box.type(' please');
+  box.close();
+  const reopened = createCommentBox();
+  reopened.open(keyA);
+  assert.equal(reopened.text, 'Hold on please');
+  assert.equal(reopened.editable, false);
+  assert.equal(reopened.busy, true);
+  finishReopen(false);
+  assert.equal(reopened.text, 'Hold on please');
+  assert.equal(reopened.editable, true);
+  assert.equal(reopened.busy, false);
+  assert.equal(reopened.reloaded, 0);
+  assert.deepEqual(readTaskCommentDraft(keyA), doc('Hold on please'));
+  assert.equal(pendingTaskCommentCount(), 0);
+
+  // A -> send -> B -> A -> B before the answer: B stays editable and untouched when A finishes.
+  dropTaskCommentDraft(keyA);
+  box.open(keyA);
+  box.type('On A');
+  const finishABAB = box.send();
+  box.open(keyB);
+  box.open(keyA);
+  assert.equal(box.editable, false);
+  box.open(keyB);
+  assert.equal(box.editable, true);
+  assert.equal(box.busy, false);
+  box.type('On B');
+  finishABAB(true);
+  assert.equal(box.text, 'On B');
+  assert.equal(readTaskCommentDraft(keyA), null);
+  assert.deepEqual(readTaskCommentDraft(keyB), doc('On B'));
+  assert.equal(pendingTaskCommentCount(), 0);
+});
+
+test('undo starts afresh after switching tasks or loading a kept draft', () => {
+  const keyA = taskCommentDraftKey(ME, 'task-a')!;
+  const keyB = taskCommentDraftKey(ME, 'task-b')!;
+  const box = createCommentBox();
+
+  box.open(keyA);
+  box.type('Words of task A');
+  assert.equal(box.text, 'Words of task A');
+
+  // Switch to task B (empty): undo must not bring back task A's words or write them under B.
+  box.open(keyB);
+  assert.equal(box.text, '');
+  assert.equal(box.undo(), false);
+  assert.equal(box.text, '');
+  assert.equal(readTaskCommentDraft(keyB), null);
+
+  // Switch back to task A (loads kept draft): undo starts afresh here too.
+  box.open(keyA);
+  assert.equal(box.text, 'Words of task A');
+  assert.equal(box.undo(), false);
+  assert.equal(box.text, 'Words of task A');
+
+  // Switch to task B when B already has its own draft: undo cannot cross back to A.
+  writeTaskCommentDraft(keyB, doc('Draft of B'), 'Draft of B');
+  box.open(keyB);
+  assert.equal(box.text, 'Draft of B');
+  assert.equal(box.undo(), false);
+  assert.equal(box.text, 'Draft of B');
+  assert.equal(pendingTaskCommentCount(), 0);
+});
+
+test('two comments sent one after the other each clear their own words and leave the in-flight map empty', () => {
+  const keyA = taskCommentDraftKey(ME, 'task-a')!;
+  const box = createCommentBox();
+
+  box.open(keyA);
+  box.type('One');
+  const finishFirst = box.send();
+  box.type(' Two');
+  assert.equal(pendingTaskCommentCount(), 1);
+  finishFirst(true);
+  assert.equal(box.text, ' Two');
+  assert.deepEqual(readTaskCommentDraft(keyA), doc(' Two'));
+  assert.equal(pendingTaskCommentCount(), 0);
+
+  const finishSecond = box.send();
+  assert.equal(pendingTaskCommentCount(), 1);
+  finishSecond(true);
+  assert.equal(box.text, '');
+  assert.equal(readTaskCommentDraft(keyA), null);
+  assert.equal(box.reloaded, 2);
+  assert.equal(pendingTaskCommentCount(), 0);
+
+  // A late success for another person after switching accounts does not write under their key.
+  box.open(keyA);
+  box.type('Before switch');
+  const finishLate = box.send();
+  box.type(' extra');
+  keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'user-2' });
+  finishLate(true);
+  assert.equal(readTaskCommentDraft(keyA), null);
+  assert.equal(pendingTaskCommentCount(), 0);
 });
