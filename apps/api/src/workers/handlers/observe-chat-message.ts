@@ -575,7 +575,10 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
     return;
   }
 
-  const classification = message.room_type && AI_SORTED_ROOM_TYPES.includes(message.room_type)
+  const skipAiClassification = namesAgent(message.content)
+    || looksLikeSocialChatter(message.content)
+    || looksLikeSocialTaskJoke(message.content);
+  const classification = message.room_type && AI_SORTED_ROOM_TYPES.includes(message.room_type) && !skipAiClassification
     ? await classifyMessage(message.content, orgId, await loadClassificationContext({
       orgId,
       spaceId: message.space_id,

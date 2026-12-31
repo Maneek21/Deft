@@ -67,6 +67,10 @@ export type CreateAgentMessageParams = {
    * with its status and none of the provider's words. Needs
    * `privateResponseBytes`. `contextTokens` is the window Ollama is given.
    */
+  /** Override Anthropic cache TTL for rare prompt shapes to avoid 2x 1h cache writes. */
+  cacheTtlOverride?: '5m';
+  /** Override Anthropic output_config.effort (currently 'low'). */
+  reasoningEffortOverride?: 'low';
   writing?: { contextTokens?: number };
 };
 
@@ -234,7 +238,8 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
   // an hour instead of five minutes: written at 2x instead of 1.25x the input
   // price, which pays from about one question in two hours. Entries kept longer
   // must come first, so both get it and the last message stays at five minutes.
-  const fixed: Anthropic.CacheControlEphemeral = p.tools.length > 0 && stable === p.stableSystem
+  const fixed: Anthropic.CacheControlEphemeral = p.cacheTtlOverride !== '5m'
+    && p.tools.length > 0 && stable === p.stableSystem
     && KEEPS_CACHE_FOR_AN_HOUR.test(p.resolved.model) && !isCustomAiProviderAddress('anthropic', anthropic.baseURL)
     ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
   const cachedSystem: Anthropic.TextBlockParam[] = [
@@ -245,6 +250,9 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     p.tools.length > 0
       ? [...p.tools.slice(0, -1), { ...p.tools[p.tools.length - 1]!, cache_control: fixed }]
       : p.tools;
+  const outputEffort = p.reasoningEffortOverride === 'low'
+    ? 'low'
+    : p.writing && p.resolved.reasoningEffort ? p.resolved.reasoningEffort as 'low' : undefined;
 
   const response = await anthropic.messages.create(
     {
@@ -253,7 +261,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       // Its thinking blocks come back in `content`; callers send them back
       // unchanged on the next turn of a tool loop.
       ...anthropicCallFields(p.resolved.model),
-      ...(p.writing && p.resolved.reasoningEffort ? { output_config: { effort: p.resolved.reasoningEffort as 'low' } } : {}),
+      ...(outputEffort ? { output_config: { effort: outputEffort } } : {}),
       max_tokens: p.maxTokens,
       system: cachedSystem,
       messages: p.tools.length > 0 ? withCachedEnd(p.messages) : p.messages,
@@ -349,10 +357,26 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
   if (!p.resolved.apiKey) throw new Error('openai API key not configured (org or env)');
   const baseURL = (p.resolved.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
 
+  const hasStableSplit = Boolean(p.stableSystem && p.system.startsWith(p.stableSystem));
+  const instructions = hasStableSplit ? p.stableSystem! : p.system;
+  const changingTail = hasStableSplit ? p.system.slice(p.stableSystem!.length).trim() : '';
+  const input = toResponsesInput(p.messages);
+  if (changingTail) {
+    const lastUserTextIndex = input.map((item) => item.role === 'user' && typeof item.content === 'string').lastIndexOf(true);
+    if (lastUserTextIndex >= 0) {
+      input[lastUserTextIndex] = {
+        ...input[lastUserTextIndex],
+        content: `${changingTail}\n\n${input[lastUserTextIndex].content}`,
+      };
+    } else {
+      input.push({ role: 'user', content: changingTail });
+    }
+  }
+
   const body: any = {
     model: p.resolved.model,
-    instructions: p.system,
-    input: toResponsesInput(p.messages),
+    instructions,
+    input,
     // Reasoning tokens count against this budget — keep headroom above the
     // caller's output target so tool-calling turns aren't starved.
     max_output_tokens: p.useExactOutputLimit || p.writing ? p.maxTokens : Math.max(p.maxTokens, 16384),

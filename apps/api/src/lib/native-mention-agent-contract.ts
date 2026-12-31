@@ -31,6 +31,46 @@ export const NATIVE_MENTION_AGENT_TOOL_SCHEMAS = [
     inputSchema: { type: 'object', properties: { caller_employee_slug: { type: 'string' }, attention_id: { type: 'string', minLength: 1 } }, required: ['attention_id'], additionalProperties: false } },
 ];
 
+/** Short hint returned on native_mentions_search results instead of repeating full guidance prose. */
+export const NATIVE_MENTION_SEARCH_USAGE_HINT = 'Pass each ref unchanged to native_mentions_resolve; copy exact token into writes.';
+
+/** Concise tool description for Defty's advertised tool list (full contract stays in system prompt). */
+export const NATIVE_MENTION_SEARCH_SHORT_DESCRIPTION = 'Find authorized people, agents, tasks and wikis (ONE name/title/task key per query; empty returns mixed catalog). Pass each returned ref unchanged to native_mentions_resolve and copy the exact token into governed writes; never invent IDs. Requires read:workspace plus read:tasks/read:wiki for those types.';
+
+/** Flattened single-object inputSchema for LLM advertisement; strict Zod validation still runs on the handler. */
+export const NATIVE_MENTION_RESOLVE_FLAT_INPUT_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    refs: {
+      type: 'array',
+      maxItems: 100,
+      description: 'Copy complete ref objects from native_mentions_search or authorized source references unchanged. Display task keys and wiki slugs are not resource IDs.',
+      items: {
+        type: 'object',
+        properties: {
+          schema_version: { type: 'string', enum: ['deft.resource_ref.v1', 'deft.resource_ref.v2'] },
+          provider: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', const: 'core' },
+              provider_instance_id: { type: 'string', enum: ['people', 'tasks', 'wiki_pages', 'documents'] },
+            },
+            required: ['kind', 'provider_instance_id'],
+            additionalProperties: false,
+          },
+          resource_type: { type: 'string', enum: ['person', 'task', 'wiki_page', 'document'] },
+          resource_id: { type: 'string' },
+        },
+        required: ['schema_version', 'provider', 'resource_type', 'resource_id'],
+        additionalProperties: false,
+      },
+    },
+    caller_employee_slug: { type: 'string' },
+  },
+  required: ['refs'],
+  additionalProperties: false,
+};
+
 /** An agent's own mentions, read and ticked off only by the agent itself, over its own connection (mcp-tools/mention-attention.ts). */
 export const AGENT_ATTENTION_TOOLS: ReadonlySet<string> = new Set(['mention_attention_list', 'mention_attention_acknowledge']);
 export const AGENT_ATTENTION_REFUSAL = 'An agent reads its own mentions itself, over its own connection.';

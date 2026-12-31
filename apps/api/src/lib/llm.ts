@@ -33,10 +33,10 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
-    classify: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
-    summarize: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
+    classify: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL, reasoning_effort: 'none' },
+    summarize: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL, reasoning_effort: 'none' },
     reason: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
-    extract: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
+    extract: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL, reasoning_effort: 'none' },
   },
   openrouter: {
     // Effort `none`: like GPT-4o and 4o mini before them (OpenAI retires both on
@@ -295,7 +295,10 @@ async function callAnthropic(
   }
 
   if (params.tools && params.tools.length > 0) {
-    createParams.tools = params.tools;
+    const lastIdx = params.tools.length - 1;
+    createParams.tools = params.tools.map((tool, index) =>
+      index === lastIdx ? { ...tool, cache_control: { type: 'ephemeral' } } : tool,
+    );
   }
 
   // The SDK's own timeout is per try, and covers neither the wait before the second one nor the answer's body.
@@ -340,7 +343,7 @@ async function callOpenAI(
       system: [params.system, ...params.messages.filter(m => m.role === 'system').map(m => m.content)].filter(Boolean).join('\n'),
       messages: params.messages.filter(m => m.role !== 'system') as any,
       tools: params.tools ?? [], maxTokens: params.maxTokens ?? 1024,
-      useExactOutputLimit,
+      useExactOutputLimit: useExactOutputLimit || config.reasoning_effort === 'none',
     });
     const toolCalls = result.content.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input }));
     return { text: result.content.filter(b => b.type === 'text').map(b => b.text).join('\n'),

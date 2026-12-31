@@ -175,6 +175,21 @@ type ConversationMessage = {
 
 type AgentToolExecutor = typeof executeToolCall;
 
+const AUTO_WIKI_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had',
+  'her', 'was', 'one', 'our', 'out', 'has', 'have', 'been', 'were', 'they',
+  'their', 'there', 'that', 'this', 'with', 'from', 'your', 'will', 'would',
+  'could', 'should', 'what', 'when', 'where', 'which', 'who', 'whom', 'whose',
+  'why', 'how', 'does', 'did', 'into', 'onto', 'upon', 'about', 'after',
+  'before', 'over', 'under', 'again', 'then', 'than', 'also', 'just', 'only',
+  'more', 'most', 'some', 'such', 'very', 'here', 'any', 'both', 'each',
+  'few', 'other', 'own', 'same', 'she', 'him', 'his', 'its', 'hello', 'hey',
+  'thanks', 'thank', 'please', 'okay', 'sure', 'yeah', 'yes', 'nope', 'cool',
+  'great', 'good', 'nice', 'morning', 'afternoon', 'evening', 'help', 'check',
+  'show', 'list', 'find', 'give', 'tell', 'make', 'take', 'need', 'want',
+  'next', 'summarize', 'summary', 'decision', 'defty', 'agent', 'deft',
+]);
+
 const MODULE_DISCOVERY_PREFETCH_LIMIT = 20;
 
 function compactModuleDiscovery(result: unknown, canRetry: boolean): {
@@ -623,49 +638,46 @@ export async function runAgentQuery(params: {
   const retrievalStartedAt = Date.now();
   try {
     const searchQuery = content.replace(/[^a-zA-Z0-9\s]/g, '').trim();
+    const terms = !noTools && searchQuery.length > 2
+      ? searchQuery
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((term) => term.length >= 3)
+          .filter((term) => !AUTO_WIKI_STOPWORDS.has(term))
+          .slice(0, 8)
+      : [];
     // A no-tools run reasons over the caller's prepared evidence only.
-    if (!noTools && searchQuery.length > 2) {
-      const terms = searchQuery
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((term) => term.length >= 3)
-        .filter((term) => !new Set([
-          'summarize', 'summary', 'what', 'when', 'where', 'next', 'check',
-          'please', 'about', 'with', 'that', 'this', 'decision',
-        ]).has(term))
-        .slice(0, 8);
-      const askerExactWikiRows = terms.length > 0
-        ? await db
-            .select({
-              id: wikiPages.id,
-              title: wikiPages.title,
-              slug: wikiPages.slug,
-              type: wikiPages.type,
-              tags: wikiPages.tags,
-              summary: wikiPages.summary,
-              content: wikiPages.content,
-              updated_at: wikiPages.updated_at,
-            })
-            .from(wikiPages)
-            .where(and(
-              eq(wikiPages.org_id, orgId),
-              eq(wikiPages.is_deleted, false),
-              // A03/B01: the exact-match shortcut answers with the asker's
-              // own wiki visibility (private user/space pages included).
-              visibleWikiPageCondition(userId, orgId),
-              emailKnowledgeAudienceCondition(orgId, userId, params.conversationId, agentEmployeeId),
-              or(...terms.map((term) => {
-                const pattern = `%${term}%`;
-                return sql`(
-                  lower(${wikiPages.title}) like ${pattern}
-                  or lower(${wikiPages.summary}) like ${pattern}
-                  or lower(${wikiPages.content}) like ${pattern}
-                )`;
-              })),
-            ))
-            .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
-            .limit(2)
-        : [];
+    if (!noTools && terms.length > 0) {
+      const askerExactWikiRows = await db
+        .select({
+          id: wikiPages.id,
+          title: wikiPages.title,
+          slug: wikiPages.slug,
+          type: wikiPages.type,
+          tags: wikiPages.tags,
+          summary: wikiPages.summary,
+          content: wikiPages.content,
+          updated_at: wikiPages.updated_at,
+        })
+        .from(wikiPages)
+        .where(and(
+          eq(wikiPages.org_id, orgId),
+          eq(wikiPages.is_deleted, false),
+          // A03/B01: the exact-match shortcut answers with the asker's
+          // own wiki visibility (private user/space pages included).
+          visibleWikiPageCondition(userId, orgId),
+          emailKnowledgeAudienceCondition(orgId, userId, params.conversationId, agentEmployeeId),
+          or(...terms.map((term) => {
+            const pattern = `%${term}%`;
+            return sql`(
+              lower(${wikiPages.title}) like ${pattern}
+              or lower(${wikiPages.summary}) like ${pattern}
+              or lower(${wikiPages.content}) like ${pattern}
+            )`;
+          })),
+        ))
+        .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
+        .limit(2);
       const retrievedPages = await retrieveContext({
         query: searchQuery,
         org_id: orgId,
@@ -879,6 +891,7 @@ export async function runAgentQuery(params: {
       resolved: reasonProvider,
       system: systemPrompt,
       stableSystem: stableSystemPrompt,
+      cacheTtlOverride: readOnlyRequest || decidedByNobody ? '5m' : undefined,
       messages: apiMessages,
       tools: requestedSourceGrounding
         ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name)

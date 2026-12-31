@@ -143,22 +143,36 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
   return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(straightApostrophes(plain));
 }
 
+const READ_QUESTION_LEAD = /^(?:(?:hey|hi|please|so|and)[, ]+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:what|which|when|where|why|how|did|has|have|is|are|show|list|find|give\s+me|summari[sz]e|explain)\b/i;
+
+function stripAdjectivalAndNominalWriteVerbs(plain: string): string {
+  return plain
+    .replace(/\bopen\s+(?:tasks?|todos?|tickets?|subtasks?|items?|issues?|bugs?|prs?|threads?|comments?|decisions?|dependencies|work|requests?|reminders?|notes?|questions?)\b/gi, ' ')
+    .replace(/\bhow\s+close\b/gi, ' ')
+    .replace(/\b(?:on|off)\s+track\b/gi, ' ')
+    .replace(/\btrack\s+record\b/gi, ' ')
+    .replace(/\b(?:the|a|an|this|that|these|those|my|our|your|their|its|any|no|latest|last|recent|weekly|daily|morning|quick|short|status|new|old|other|every|each)\s+(?:updates?|links?|labels?|comments?|records?|posts?|changes?)\b/gi, ' ');
+}
+
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
   if (isReadOnlyAgentRequest(plain)) return false;
-  // Asking who does something changes nothing, unless a later clause asks for a change.
-  if (WHO_QUESTION.test(straightApostrophes(plain)) && !LATER_WRITE.test(plain)) return false;
-  const asksForChange = new RegExp(`\\b(?:${WRITE_VERBS})\\b`, 'i').test(plain);
+  const normalized = straightApostrophes(plain);
+  // Asking who/what/which/etc. changes nothing, unless a later clause asks for a change.
+  if ((WHO_QUESTION.test(normalized) || READ_QUESTION_LEAD.test(normalized)) && !LATER_WRITE.test(normalized)) return false;
+  const verbText = stripAdjectivalAndNominalWriteVerbs(normalized);
+  const asksForChange = new RegExp(`\\b(?:${WRITE_VERBS})\\b`, 'i').test(verbText);
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
+    /\b[A-Z][A-Z0-9]{1,11}-\d+\b/.test(plain) ||
     /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain);
   if (!asksForChange || !namesWorkspaceObject) return false;
 
-  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain))) {
+  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(normalized)) {
     return false;
   }
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(straightApostrophes(plain));
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(normalized);
 }
 
 export function shouldCompileRuntimeWikiSuggestion(

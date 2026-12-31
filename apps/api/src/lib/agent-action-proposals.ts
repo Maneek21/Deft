@@ -19,7 +19,8 @@ import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, 
 import { visibleProjectSql } from './project-visibility.js';
 import { llm } from './llm.js';
 import { straightApostrophes, truncatePlainText } from './plain-text.js';
-import { ACTION_TOOLS, AGENT_TOOLS } from './agent-tools.js';
+import { ACTION_TOOLS, AGENT_TOOLS, APP_TOOL_NAMES } from './agent-tools.js';
+import { workspaceHasApps } from './workspace-apps.js';
 import { buildActionGraph, type ActionGraph } from './agent-action-graph.js';
 import { syncApprovalToAttention } from './attention.js';
 import { loadActionReviewers } from './agent-action-requester.js';
@@ -837,11 +838,18 @@ export function getActionCompilerTools() {
   ];
 }
 
-export function getActionCompilerToolsForPrompt(promptContent: string, allowedActionNames?: string[]) {
+export function getActionCompilerToolsForPrompt(
+  promptContent: string,
+  allowedActionNames?: string[],
+  options?: { hasApps?: boolean },
+) {
   const allowlist = allowedActionNames?.length ? new Set(allowedActionNames) : null;
-  const tools = allowlist
+  let tools = allowlist
     ? getActionCompilerTools().filter((tool) => allowlist.has(tool.name) || tool.name === CLARIFICATION_TOOL.name)
     : getActionCompilerTools();
+  if (options?.hasApps === false) {
+    tools = tools.filter((tool) => !APP_TOOL_NAMES.has(tool.name));
+  }
   if (/\b(?:remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?reminder)\b/i.test(promptContent)) {
     return tools.filter((tool) => tool.name === 'create_reminder' || tool.name === APP_REMINDER_ACTION);
   }
@@ -1005,6 +1013,8 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     .limit(1)
     .catch(() => []);
   const groundedReadFacts=collectCompilerReadFacts(params.successfulReadActions??[]);
+  const hasApps = groundedReadFacts.facts.some((fact) => fact.tool === 'module_record_get' || fact.tool === 'module_record_query')
+    || await workspaceHasApps(params.orgId);
   const result = await llm({
     task: 'extract',
     maxTokens: 1200,
@@ -1039,7 +1049,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       'For ambiguous channel names, ask a clarification instead of guessing.',
       'Return no actions for read-only questions.',
     ].join('\n'),
-    tools: getActionCompilerToolsForPrompt(params.promptContent, params.allowedActionNames),
+    tools: getActionCompilerToolsForPrompt(params.promptContent, params.allowedActionNames, { hasApps }),
     messages: [{
       role: 'user',
       content: buildUntrustedWorkspaceContext([JSON.stringify({

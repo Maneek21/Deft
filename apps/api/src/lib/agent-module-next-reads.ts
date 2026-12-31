@@ -586,6 +586,38 @@ export function createModuleNextReadsResolver(params: {
   };
 }
 
+function suggestionAlreadyExecuted(suggestion: SuggestedRead, reads: ContextRead[]): boolean {
+  return reads.some((read) => {
+    if (read.operation !== suggestion.tool) return false;
+    if (suggestion.tool === 'module_record_get') {
+      return read.input.record_id === suggestion.input.record_id;
+    }
+    if (suggestion.tool === 'module_record_incoming') {
+      return read.input.record_id === suggestion.input.record_id
+        && read.input.collection_key === suggestion.input.collection_key
+        && read.input.field_key === suggestion.input.field_key
+        && (read.input.cursor ?? null) === (suggestion.input.cursor ?? null);
+    }
+    if (suggestion.tool === 'module_record_task_links') {
+      return read.input.resource_id === suggestion.input.resource_id
+        && (read.input.offset ?? 0) === (suggestion.input.offset ?? 0);
+    }
+    return false;
+  });
+}
+
+function dedupeNextReadsWithContext(
+  nextReads: ModuleNextReads | null,
+  context: ModuleRelationshipContext | null,
+): (Omit<ModuleNextReads, 'boundary'> & { boundary?: string }) | null {
+  if (!nextReads || !context) return nextReads;
+  const { boundary: _duplicateBoundary, ...rest } = nextReads;
+  return {
+    ...rest,
+    suggestions: nextReads.suggestions.filter((suggestion) => !suggestionAlreadyExecuted(suggestion, context.reads)),
+  };
+}
+
 /** Exact native result formatter used by both reasoning loops. */
 export async function nativeAgentToolResult(params: {
   resolver: ModuleNextReadsResolver;
@@ -599,8 +631,9 @@ export async function nativeAgentToolResult(params: {
     params.resolver.expandSearch(params.operation, params.input, params.result),
   ]);
   const sources = dedupeSources([...params.sources, ...expanded.sources]);
+  const compactNextReads = dedupeNextReadsWithContext(nextReads, expanded.context);
   return {
-    content: agentToolResultContent(params.result, sources, nextReads, expanded.context, params.operation),
+    content: agentToolResultContent(params.result, sources, compactNextReads, expanded.context, params.operation),
     sources,
   };
 }

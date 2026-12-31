@@ -1,8 +1,7 @@
-import { NativeMentionSearchArgsSchema, NativeMentionResolveArgsSchema, NATIVE_MENTION_AGENT_GUIDANCE } from '../native-mention-agent-contract.js';
+import { NativeMentionSearchArgsSchema, NativeMentionResolveArgsSchema, NATIVE_MENTION_SEARCH_USAGE_HINT } from '../native-mention-agent-contract.js';
 import { searchAgentNativeMentions, resolveAgentNativeMentions } from '../native-mention-agent-reads.js';
 import { nativeMentionsEnabled } from '../native-mentions.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
-import { withoutRefusedTools } from './personal-access.js';
 import { errorResult, textResult, type ToolContext } from './types.js';
 
 async function caller(ctx: ToolContext) {
@@ -16,7 +15,7 @@ export async function agentNativeMentionsSearch(args: unknown, ctx: ToolContext)
   const actor = await caller(ctx);
   if (!actor) return errorResult('Native mentions require an active bound employee and read:workspace');
   if (!nativeMentionsEnabled()) return textResult({ enabled: false, items: [] });
-  return textResult({ enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query, ctx.token_id ? ctx.scopes : undefined), usage: ctx.room?.personal ? withoutRefusedTools(NATIVE_MENTION_AGENT_GUIDANCE) : NATIVE_MENTION_AGENT_GUIDANCE });
+  return textResult({ enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query, ctx.token_id ? ctx.scopes : undefined), usage: NATIVE_MENTION_SEARCH_USAGE_HINT });
 }
 export async function agentNativeMentionsResolve(args: unknown, ctx: ToolContext) {
   const parsed = NativeMentionResolveArgsSchema.safeParse(args);

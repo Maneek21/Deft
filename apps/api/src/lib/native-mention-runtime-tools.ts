@@ -3,7 +3,7 @@ import { agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { AGENT_ATTENTION_REFUSAL, NativeMentionSearchArgsSchema, NativeMentionResolveArgsSchema, NATIVE_MENTION_PERSON_GUIDANCE } from './native-mention-agent-contract.js';
+import { AGENT_ATTENTION_REFUSAL, NativeMentionSearchArgsSchema, NativeMentionResolveArgsSchema, NATIVE_MENTION_SEARCH_USAGE_HINT } from './native-mention-agent-contract.js';
 import { searchAgentNativeMentions, resolveAgentNativeMentions } from './native-mention-agent-reads.js';
 import { nativeMentionsEnabled, type NativeMentionProjection } from './native-mentions.js';
 import type { DeftyAudience } from './defty-audience.js';
@@ -26,7 +26,7 @@ export async function executeNativeMentionRuntimeTool(name: string, args: Record
     const parsed = NativeMentionSearchArgsSchema.safeParse(args);
     if (!parsed.success) return { error: 'Invalid native mention search' };
     if (!nativeMentionsEnabled()) return { enabled: false, items: [] };
-    return { enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query), usage: NATIVE_MENTION_PERSON_GUIDANCE };
+    return { enabled: true, items: await searchAgentNativeMentions(actor, parsed.data.query), usage: NATIVE_MENTION_SEARCH_USAGE_HINT };
   }
   if (name === 'native_mentions_resolve') {
     const parsed = NativeMentionResolveArgsSchema.safeParse(args);

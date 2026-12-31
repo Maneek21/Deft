@@ -519,6 +519,12 @@ async function classifyEpisode(episode: KnowledgeEpisode, orgId: string, already
   if (fallback.kind === 'social_ephemeral' || fallback.kind === 'task_only') {
     return fallback;
   }
+  if (fallback.kind === 'noise') {
+    const transcript = episodeText(episode);
+    if (!hasDomainWorkSignal(transcript) && !hasDurableSignal(transcript)) {
+      return fallback;
+    }
+  }
 
   if (!(await hasAnyAIProvider(orgId))) {
     return fallback;
@@ -528,6 +534,7 @@ async function classifyEpisode(episode: KnowledgeEpisode, orgId: string, already
     const orgConfig = await getOrgAIConfig(orgId);
     const response = await llm({
       task: 'classify',
+      orgId,
       system: `You classify settled workspace chat episodes for a knowledge wiki.
 
 Return JSON only with:

@@ -1,5 +1,10 @@
 import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from './app-reminder-action.js';
-import { NATIVE_MENTION_CONTENT_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import {
+  NATIVE_MENTION_CONTENT_GUIDANCE,
+  NATIVE_MENTION_PERSON_TOOL_SCHEMAS,
+  NATIVE_MENTION_RESOLVE_FLAT_INPUT_SCHEMA,
+  NATIVE_MENTION_SEARCH_SHORT_DESCRIPTION,
+} from './native-mention-agent-contract.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -13,6 +18,35 @@ import {
   APP_ACTION_OPERATION_JSON_SCHEMAS,
   APP_ACTION_OPERATION_NAMES,
 } from './app-action-operations.js';
+
+const STRIPPED_JSON_SCHEMA_KEYS = new Set(['pattern', 'minLength', 'maxLength', 'propertyNames']);
+const MAX_SAFE_INT_SCHEMA_BOUND = 9007199254740991;
+const MIN_SAFE_INT_SCHEMA_BOUND = -9007199254740991;
+
+function compactJsonSchemaNode(node: unknown, isPropertiesMap = false): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => compactJsonSchemaNode(item, false));
+  }
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (!isPropertiesMap) {
+      if (STRIPPED_JSON_SCHEMA_KEYS.has(key)) continue;
+      if (key === 'maximum' && value === MAX_SAFE_INT_SCHEMA_BOUND) continue;
+      if (key === 'minimum' && value === MIN_SAFE_INT_SCHEMA_BOUND) continue;
+    }
+    out[key] = compactJsonSchemaNode(value, !isPropertiesMap && key === 'properties');
+  }
+  return out;
+}
+
+/**
+ * Strip Zod regex/safe-integer bound noise from advertised LLM JSON schemas.
+ * Server-side Zod validation still enforces every constraint before execution.
+ */
+export function compactJsonSchemaForLlm<T>(schema: T): T {
+  return compactJsonSchemaNode(schema, false) as T;
+}
 
 const NATIVE_RESULT_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   capability_list:
@@ -32,9 +66,9 @@ function nativeDescription(name: string, description: string): string {
 function moduleOperationInputSchema(
   operation: ModuleOperationName,
 ): Anthropic.Tool['input_schema'] {
-  return getModuleOperationInputJsonSchema(operation, {
+  return compactJsonSchemaForLlm(getModuleOperationInputJsonSchema(operation, {
     require_write_idempotency: true,
-  }) as unknown as Anthropic.Tool['input_schema'];
+  })) as unknown as Anthropic.Tool['input_schema'];
 }
 
 /**
@@ -55,7 +89,7 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
   (name) => ({
     name,
     description: nativeDescription(name, APP_ACTION_OPERATION_DESCRIPTIONS[name]),
-    input_schema: APP_ACTION_OPERATION_JSON_SCHEMAS[name] as Anthropic.Tool['input_schema'],
+    input_schema: compactJsonSchemaForLlm(APP_ACTION_OPERATION_JSON_SCHEMAS[name]) as Anthropic.Tool['input_schema'],
   }),
 );
 
@@ -83,11 +117,15 @@ export const ASK_IN_DIRECT_MESSAGE_TOOL: Anthropic.Tool = {
 
 export const AGENT_TOOLS: Anthropic.Tool[] = [
   ...RUNTIME_WORKFLOW_TOOL_SCHEMAS.map(tool => ({ name: tool.name, description: tool.description,
-    input_schema: tool.inputSchema as Anthropic.Tool['input_schema'] })),
+    input_schema: compactJsonSchemaForLlm(tool.inputSchema) as Anthropic.Tool['input_schema'] })),
   {name:'app_runtime_action_request',description:'Request one declared Runtime action for a binding supplied in authorized context. The assigned owner must approve exact input before any external effect. Owner policy can deny requests; installation grants no autonomy. Never invent a binding or actor.',
     input_schema:{type:'object',additionalProperties:false,properties:{runtime_binding_id:{type:'string',format:'uuid'},idempotency_key:{type:'string',minLength:1,maxLength:80},input:{type:'object',additionalProperties:{anyOf:[{type:'string',maxLength:16384},{type:'number'},{type:'boolean'}]}}},required:['runtime_binding_id','idempotency_key','input']}},
   ...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map(tool => ({
-    name: tool.name, description: tool.description, input_schema: tool.inputSchema as Anthropic.Tool['input_schema'],
+    name: tool.name,
+    description: tool.name === 'native_mentions_search' ? NATIVE_MENTION_SEARCH_SHORT_DESCRIPTION : tool.description,
+    input_schema: compactJsonSchemaForLlm(
+      tool.name === 'native_mentions_resolve' ? NATIVE_MENTION_RESOLVE_FLAT_INPUT_SCHEMA : tool.inputSchema,
+    ) as Anthropic.Tool['input_schema'],
   })),
   {
     name: 'search_members',
@@ -1057,7 +1095,10 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   },
   ...MODULE_AGENT_TOOLS,
   ...APP_ACTION_AGENT_TOOLS,
-];
+].map((tool) => ({
+  ...tool,
+  input_schema: compactJsonSchemaForLlm(tool.input_schema) as Anthropic.Tool['input_schema'],
+}));
 
 /** Tool names that require user approval before execution */
 export const ACTION_TOOLS = new Set([
