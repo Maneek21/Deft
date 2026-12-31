@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { after, before, type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +7,8 @@ import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The emoji picker in a browser (170, Q07): it opens on emoji, sits against the button that opened it even when that
-// button is inside a clipped, transformed toolbar, and lists each symbol once.
+// button is inside a clipped, transformed toolbar, lists each symbol once, and lazily loads the English CLDR search
+// index when opened.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -43,8 +45,10 @@ createRoot(document.getElementById('root')).render(<Harness />);
 let browser: any;
 let css = '';
 let js = '';
+let cldrJson = '';
 before(async () => {
   css = await appStyles(['src/components/emoji-picker.tsx']);
+  cldrJson = readFileSync(path.join(web, 'public/emoji/cldr-en-v1.json'), 'utf8');
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -55,19 +59,50 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: TestContext) {
+type OpenOptions = {
+  onIndexRequest?: (route: any) => void | Promise<void>;
+};
+
+async function open(t: TestContext, options: OpenOptions = {}) {
   // No entrance animation: the boxes are measured where they stay.
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 }, reducedMotion: 'reduce' });
   t.after(() => context.close());
+  // tsx wraps named functions in this helper, including functions sent to page.evaluate / page.waitForFunction.
+  await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
-  await page.setContent(appHtml({ theme: 'light', css }));
+  page.setDefaultTimeout(10_000);
+  const indexRequests: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error: Error) => pageErrors.push(error.message));
+
+  await page.route('**/*', async (route: any) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/') {
+      return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
+    }
+    if (url.pathname === '/emoji/cldr-en-v1.json') {
+      indexRequests.push(url.pathname);
+      if (options.onIndexRequest) return options.onIndexRequest(route);
+      return route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+        body: cldrJson,
+      });
+    }
+    return route.fulfill({ status: 404, body: '' });
+  });
+
+  await page.goto('http://127.0.0.1/');
   await page.addScriptTag({ content: js });
   await page.locator('[data-ready]').waitFor();
-  return page;
+  return { page, indexRequests, pageErrors };
 }
 
 test('Q07: the picker opens on emoji, against the button, and not inside the clipped toolbar', async (t) => {
-  const page = await open(t);
+  const { page } = await open(t);
   await page.getByRole('button', { name: 'React' }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
@@ -85,22 +120,207 @@ test('Q07: the picker opens on emoji, against the button, and not inside the cli
 });
 
 test('Q07: searching rocket lists one rocket, and picking it works', async (t) => {
-  const page = await open(t);
+  const { page } = await open(t);
   await page.getByRole('button', { name: 'Emoji' }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.getByRole('textbox', { name: 'Search emoji' }).fill('rocket');
   const found = picker.locator('button:not([aria-label])');
-  assert.equal(await found.count(), 1);
-  assert.equal((await found.first().textContent())?.trim(), '🚀');
+  await found.first().waitFor();
+  const labels = (await found.allTextContents()).map((text: string) => text.trim());
+  assert.equal(labels[0], '🚀');
+  assert.equal(labels.filter((item: string) => item === '🚀').length, 1, 'rocket is listed once');
+  assert.equal(new Set(labels).size, labels.length, 'no duplicate emoji');
   await found.first().click();
   assert.equal((await page.locator('#picked').textContent())?.trim(), '🚀');
+});
+
+async function waitForFrames(page: any): Promise<void> {
+  await withTimeout(
+    page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    ),
+    'animation frames',
+    5_000,
+  );
+}
+
+async function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+test('the picker lazily fetches the CLDR index on open, resolves :fox:/:thumbsup:/+1/-1, and caches across reopens', async (t) => {
+  const { page, indexRequests, pageErrors } = await open(t);
+  // Zero network fetch while the picker stays closed.
+  await waitForFrames(page);
+  assert.equal(indexRequests.length, 0, 'no fetch before the picker opens');
+
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await picker.waitFor();
+  const search = picker.getByRole('textbox', { name: 'Search emoji' });
+
+  await search.fill(':fox:');
+  await page.waitForFunction(() => {
+    const buttons = [...document.querySelectorAll('[role="dialog"][aria-label="Emoji"] button:not([aria-label])')];
+    return buttons.length > 0 && buttons[0]?.textContent?.trim() === '🦊';
+  });
+  assert.deepEqual(indexRequests, ['/emoji/cldr-en-v1.json']);
+
+  for (const [query, expected] of [[':thumbsup:', '👍'], ['+1', '👍'], ['-1', '👎']] as const) {
+    await search.fill(query);
+    const first = (await picker.locator('button:not([aria-label])').first().textContent())?.trim();
+    assert.equal(first, expected, `query ${query} resolves ${expected} first`);
+  }
+
+  // Closing and reopening reuses the cached CLDR index without issuing another fetch.
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  await picker.waitFor();
+  await picker.getByRole('textbox', { name: 'Search emoji' }).fill(':fox:');
+  assert.equal((await picker.locator('button:not([aria-label])').first().textContent())?.trim(), '🦊');
+  await waitForFrames(page);
+  assert.equal(indexRequests.length, 1, 'cached index is reused on reopen');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('the picker falls back safely to built-in keywords when CLDR index fetch fails', async (t) => {
+  const { page, indexRequests, pageErrors } = await open(t, {
+    onIndexRequest: (route) => route.fulfill({ status: 500, body: 'server error' }),
+  });
+
+  const failResponse = page.waitForResponse(
+    (response: any) => new URL(response.url()).pathname === '/emoji/cldr-en-v1.json',
+    { timeout: 5_000 },
+  );
+
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await picker.waitFor();
+  const response = await failResponse;
+  assert.equal(response.status(), 500);
+  await waitForFrames(page);
+  const search = picker.getByRole('textbox', { name: 'Search emoji' });
+
+  await search.fill('coffee');
+  assert.equal((await picker.locator('button:not([aria-label])').first().textContent())?.trim(), '☕');
+  await search.fill(':fox:');
+  await picker.getByText('No emoji found').waitFor();
+  assert.equal(indexRequests.length, 1);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('closing the picker before CLDR fetch resolves causes no stale update or error', async (t) => {
+  const parsedCldr = JSON.parse(cldrJson) as {
+    schemaVersion: 1;
+    locale: string;
+    source: Record<string, string>;
+    entries: Array<{ emoji: string; name: string; aliases: string[]; keywords: string[] }>;
+  };
+  const staleCldrJson = JSON.stringify({
+    ...parsedCldr,
+    entries: parsedCldr.entries.map((entry) =>
+      entry.emoji === '🦊'
+        ? { emoji: '🦊', name: 'stale first attempt', aliases: ['stale_first_attempt'], keywords: ['stale'] }
+        : entry,
+    ),
+  });
+
+  let sawRequest!: () => void;
+  const requestArrived = new Promise<void>((resolve) => { sawRequest = resolve; });
+  let releaseFirst!: () => void;
+  const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  t.after(() => releaseFirst());
+  let markFirstRouteSettled!: () => void;
+  const firstRouteSettled = new Promise<void>((resolve) => { markFirstRouteSettled = resolve; });
+  let attempt = 0;
+
+  const { page, indexRequests, pageErrors } = await open(t, {
+    onIndexRequest: async (route) => {
+      attempt += 1;
+      if (attempt === 1) {
+        sawRequest();
+        await holdFirst;
+        try {
+          await route.fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: staleCldrJson,
+          }).catch(() => {});
+        } finally {
+          markFirstRouteSettled();
+        }
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: cldrJson,
+      });
+    },
+  });
+
+  const consoleErrors: string[] = [];
+  page.on('console', (msg: any) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await picker.waitFor();
+  await withTimeout(requestArrived, 'initial CLDR request', 5_000);
+
+  const firstRequestFailed = page.waitForEvent('requestfailed', {
+    predicate: (request: any) => new URL(request.url()).pathname === '/emoji/cldr-en-v1.json',
+    timeout: 5_000,
+  });
+
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await waitForFrames(page);
+
+  releaseFirst();
+  const [failedRequest] = await Promise.all([
+    firstRequestFailed,
+    withTimeout(firstRouteSettled, 'first CLDR route settlement', 5_000),
+  ]);
+  await waitForFrames(page);
+  assert.equal(new URL(failedRequest.url()).pathname, '/emoji/cldr-en-v1.json', 'first in-flight request was aborted');
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+
+  // Reopening fetches cleanly (attempt 2) and never reuses attempt 1's sentinel payload.
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  await picker.waitFor();
+  const search = picker.getByRole('textbox', { name: 'Search emoji' });
+  await search.fill(':fox:');
+  await page.waitForFunction(() => {
+    const buttons = [...document.querySelectorAll('[role="dialog"][aria-label="Emoji"] button:not([aria-label])')];
+    return buttons.length > 0 && buttons[0]?.textContent?.trim() === '🦊';
+  });
+  assert.equal(attempt, 2);
+  assert.equal(indexRequests.length, 2);
+  await search.fill('stale_first_attempt');
+  await picker.getByText('No emoji found').waitFor();
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
 });
 
 // Round 2: the picker has one height, so it stays against its button after a search and after a tab switch,
 // for both callers (the button's own wrapper, and the composer's Emoji button given as `anchorRef`).
 for (const [caller, name] of [['the toolbar React button', 'React'], ['the composer Emoji button', 'Emoji']] as const) {
   test(`the picker keeps its place after a search and a tab switch (${caller})`, async (t) => {
-    const page = await open(t);
+    const { page } = await open(t);
     const button = page.getByRole('button', { name, exact: true });
     await button.click();
     const picker = page.getByRole('dialog', { name: 'Emoji' });
@@ -135,7 +355,7 @@ for (const [caller, name] of [['the toolbar React button', 'React'], ['the compo
 }
 
 test('the picker follows its button when the window is resized', async (t) => {
-  const page = await open(t);
+  const { page } = await open(t);
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
