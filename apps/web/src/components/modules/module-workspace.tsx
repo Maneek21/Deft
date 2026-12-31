@@ -189,7 +189,11 @@ export function ModuleWorkspace() {
       setNotice(CELLS_PASTE_NOTICE);
     };
     window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('paste', onPaste);
+      // It speaks of a button that may be gone.
+      setNotice((shown) => (shown === CELLS_PASTE_NOTICE ? null : shown));
+    };
   }, [canImportCsv, creating]);
 
   useEffect(() => {

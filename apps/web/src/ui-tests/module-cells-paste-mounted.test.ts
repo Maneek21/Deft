@@ -174,6 +174,14 @@ test('pasting spreadsheet cells on a writable records page shows the CSV guidanc
   await dispatchPaste(page, 'Line one\nLine two');
   const notices3 = await statusNotices(page);
   assert.equal(notices3.length, 1, 'notice shows again for multi-line cells after clearing');
+
+  // The linked tasks of the app have no Import CSV: the sentence that names it goes with the list.
+  await page.evaluate(() => {
+    window.history.pushState(null, '', '?view=all&workspace=follow-ups');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await page.locator('main table').waitFor({ state: 'detached' });
+  assert.equal((await statusNotices(page)).length, 0, 'no word about Import CSV where it is not offered');
 });
 
 test('pasting in an input field, with a dialog open, one word, as a guest, or without Import CSV shows no notice', async (t) => {

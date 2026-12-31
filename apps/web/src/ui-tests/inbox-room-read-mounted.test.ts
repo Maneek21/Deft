@@ -23,7 +23,7 @@ export const useSearchParams = () => search;
 export const useParams = () => ({});`,
   'next/dynamic': 'export default function dynamic() { return () => null; }',
   'next/link': "import { createElement } from 'react'; export default function Link({ prefetch, children, ...rest }) { return createElement('a', rest, children); }",
-  '@/lib/api': `export const api = { get: (p) => fetch(p), post: (p, body) => fetch(p, { method: 'POST', body: JSON.stringify(body ?? {}) }) };`,
+  '@/lib/api': `export const storedAccount = () => null; export const api = { get: (p) => fetch(p), post: (p, body) => fetch(p, { method: 'POST', body: JSON.stringify(body ?? {}) }) };`,
   '@/lib/socket': `const listeners = new Map();
 const socket = { connected: true, on(e, f) { listeners.set(e, [...(listeners.get(e) ?? []), f]); }, off(e, f) { listeners.set(e, (listeners.get(e) ?? []).filter((one) => one !== f)); } };
 window.serverSends = (event, payload) => { for (const listener of listeners.get(event) ?? []) listener(payload); };

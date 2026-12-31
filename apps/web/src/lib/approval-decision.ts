@@ -11,7 +11,7 @@
 // which settles when a later read of it says how it ended.
 import type { AgentAction } from '@/components/agent-action-card';
 import { getAgentActionDisplayStatus, getAppRunReference, settledApprovalSnapshot } from '@/lib/agent-action-presentation';
-import { api } from '@/lib/api';
+import { api, storedAccount } from '@/lib/api';
 import { actionFromApproval } from '@/lib/approval-action';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 
@@ -282,6 +282,8 @@ export async function postApprovalDecision(
   payload?: Record<string, unknown>,
 ): Promise<{ response: Response | null; body: unknown; error?: unknown; scope: string | null; sessionChanged: boolean }> {
   const scope = getActiveSessionCacheScope();
+  // Another tab may have signed somebody else in, and this one not have heard of it yet.
+  const account = storedAccount();
   const url = `${path(id)}/${decision}`;
   const send = async () => {
     try {
@@ -300,7 +302,7 @@ export async function postApprovalDecision(
   if (attempt.response?.status === 503 && isRecord(attempt.body) && attempt.body.code === 'APPROVAL_BUSY') {
     const waitMs = approvalBusyWaitMs(attempt.response.headers.get('Retry-After'));
     await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
-    if (scope !== getActiveSessionCacheScope()) {
+    if (scope !== getActiveSessionCacheScope() || account !== storedAccount()) {
       return { ...attempt, scope, sessionChanged: true };
     }
     attempt = await send();

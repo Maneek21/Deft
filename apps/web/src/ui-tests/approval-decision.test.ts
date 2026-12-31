@@ -594,3 +594,39 @@ test('signing out or switching account while waiting cancels the retry so no sec
     assert.equal(calls.length, 1, `dashboard reject sends no retry when scope changes to ${String(nextScope)}`);
   }
 });
+
+test('another account signed in by another tab while waiting cancels the retry, a renewed sign-in of the same one does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = { window: Object.getOwnPropertyDescriptor(globalThis, 'window'), localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage') };
+  const stored = new Map<string, string>();
+  const signIn = (id: string, sid: string) => stored.set('deft-access-token', `h.${Buffer.from(JSON.stringify({ id, org_id: 'org', sid })).toString('base64url')}.s`);
+  const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { localStorage: storage, location: { href: 'https://deft.test/' } }) });
+  try {
+    for (const [next, sid, requests] of [['other', 's1', 1], ['u', 's2', 2]] as const) {
+      setActiveSessionCacheScope(`org:tabs-${next}:s:0`);
+      signIn('u', 's1');
+      let calls = 0;
+      globalThis.fetch = async (input) => {
+        if (!String(input).endsWith('/a1/approve')) throw new TypeError('network'); // error reports, and what earlier tests read again
+        calls += 1;
+        return calls === 1 ? busyResponse('2') : new Response(JSON.stringify(RAN));
+      };
+      const outcome = decideApproval('needs_you', waiting(), 'approve').then(() => null, (err: Error) => err);
+      await turns();
+      assert.equal(calls, 1);
+      signIn(next, sid);
+      t.mock.timers.tick(2_600);
+      const error = await outcome;
+      assert.equal(calls, requests);
+      if (requests === 1) assert.match(error?.message ?? '', /Someone else is signed in now/);
+      else assert.equal(error, null);
+    }
+  } finally {
+    for (const [name, was] of Object.entries(before)) {
+      if (was) Object.defineProperty(globalThis, name, was);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+});
