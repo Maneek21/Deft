@@ -389,7 +389,10 @@ test('W2a3-R4: editing a message delivers its metadata to each viewer by the aud
   const shownId = randomUUID();
   await client!.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata)
     SELECT $1, org_id, space_id, user_id, 'shown', metadata - 'hidden' FROM messages WHERE id = $2`, [shownId, toolResultId]);
-  t.after(() => client!.query('DELETE FROM messages WHERE id = $1', [shownId]));
+  t.after(async () => {
+    await client!.query('DELETE FROM message_versions WHERE message_id = $1', [shownId]);
+    await client!.query('DELETE FROM messages WHERE id = $1', [shownId]);
+  });
   const response = await hono.request(`/api/messages/${shownId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'edited' }) });
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(canaries(await response.text()), ['CANARY-RESULT'], 'the author keeps its own details');
