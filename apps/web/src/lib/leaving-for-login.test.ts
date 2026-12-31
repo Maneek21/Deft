@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import net from 'node:net';
+import test, { before } from 'node:test';
 import type { Socket } from 'socket.io-client';
 import * as apiModule from './api';
 import { api, sendFile, SessionRefreshUnavailableError } from './api';
 import { createDocumentProvider, type CollabStatus } from './collab-provider';
-import { disconnectSocket, prepareSocketForUse, reconnectAfterRefusal } from './socket';
+
+let socketModule!: typeof import('./socket');
+
+before(async () => {
+  // Bind and close an ephemeral localhost port so real socket.io-client tests hit a guaranteed-closed port.
+  const closedPort = await new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+  process.env.NEXT_PUBLIC_WS_URL = `http://127.0.0.1:${closedPort}`;
+  socketModule = await import('./socket');
+});
 
 const jwt = (who: string, sid: string, jti: string) =>
   `header.${btoa(JSON.stringify({ id: who, org_id: 'org-1', sid, jti }))}.signature`;
@@ -53,7 +70,7 @@ function installBrowser(t: test.TestContext, pathname = '/d/doc1') {
     local.setItem('deft-access-token', jwt('reset', 'reset', 'reset'));
     (apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.();
     api.clearTokens();
-    disconnectSocket();
+    socketModule?.disconnectSocket();
     for (const [name, desc] of originals) {
       if (desc) Object.defineProperty(globalThis, name, desc);
       else delete (globalThis as Record<string, unknown>)[name];
@@ -208,7 +225,7 @@ test('planned and new Socket.IO and live-document reconnects stay quiet while le
   collabSockets[0]!.open();
   await new Promise((r) => setTimeout(r, 15));
   // Schedule both planned timers (Socket.IO refusal backoff + collab 4429 retryLater) right before expiry.
-  reconnectAfterRefusal(fakeIoSocket, 'Workspace access changed; reconnect', () => true, 50);
+  socketModule.reconnectAfterRefusal(fakeIoSocket, 'Workspace access changed; reconnect', () => true, 50);
   collabSockets[0]!.serverClose(4429);
   assert.equal(collabSockets.length, 1);
 
@@ -218,9 +235,88 @@ test('planned and new Socket.IO and live-document reconnects stay quiet while le
   assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), true);
 
   // Neither the already-planned timers nor explicit calls start any new connection.
-  prepareSocketForUse(fakeIoSocket, docToken);
+  socketModule.prepareSocketForUse(fakeIoSocket, docToken);
   provider.retry();
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(socketConnects, 0, 'planned and new Socket.IO reconnects stay quiet');
   assert.equal(collabSockets.length, 1, 'planned and explicit live-document retries stay quiet');
+});
+
+test('a GET waiting for its second try after a network error stops once the page starts leaving for /login', async (t) => {
+  installBrowser(t, '/d/doc1');
+  const realFetch = globalThis.fetch;
+  let retryPathCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/documents/retry-target')) {
+      retryPathCalls += 1;
+      throw new TypeError('network down');
+    }
+    return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  t.mock.method(console, 'warn', () => {});
+
+  api.setTokens(jwt('ana', 's1', 'a1'), jwt('ana', 's1', 'r1'));
+  // Starts the GET, hits TypeError on attempt 0, and sleeps ~1s before attempt 1.
+  const waitingGet = api.get('/api/documents/retry-target');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(retryPathCalls, 1);
+
+  // Meanwhile another request triggers session expiry and starts leaving for /login.
+  await api.get('/api/documents/other');
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), true);
+
+  const response = await waitingGet;
+  assert.equal(response.status, 401);
+  assert.equal(retryPathCalls, 1, 'no second try after leaving for /login');
+});
+
+test('real Socket.IO manager stops reconnecting when leaving for /login and new sockets do not auto-connect', async (t) => {
+  installBrowser(t, '/d/doc1');
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  t.mock.method(console, 'warn', () => {});
+
+  const docToken = jwt('ana', 's1', 'a1');
+  api.setTokens(docToken, jwt('ana', 's1', 'r1'));
+  const sock = socketModule.getSocket(docToken);
+  sock.io.reconnectionDelay(40);
+  sock.io.reconnectionDelayMax(40);
+
+  let reconnectAttempts = 0;
+  let sawAttempt!: () => void;
+  const firstAttempt = new Promise<void>((resolve) => { sawAttempt = resolve; });
+  sock.io.on('reconnect_attempt', () => {
+    reconnectAttempts += 1;
+    if (reconnectAttempts === 1) sawAttempt();
+  });
+
+  await Promise.race([
+    firstAttempt,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out waiting for manager reconnect_attempt')), 2000)),
+  ]);
+  assert.ok(reconnectAttempts >= 1, 'manager is actively reconnecting before expiry');
+
+  // Expiry starts leaving for /login: the active socket must be disconnected so its manager stops scheduling.
+  await api.get('/api/documents/doc1');
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), true);
+  assert.equal(sock.active, false, 'present socket disconnected when leaving for /login');
+  const attemptsWhenLeft = reconnectAttempts;
+
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(reconnectAttempts, attemptsWhenLeft, 'manager plans no further reconnect attempts');
+
+  // Creating a fresh socket while leaving must not connect by itself.
+  socketModule.disconnectSocket();
+  const second = socketModule.getSocket(docToken);
+  second.io.reconnectionDelay(40);
+  second.io.reconnectionDelayMax(40);
+  let secondAttempts = 0;
+  second.io.on('reconnect_attempt', () => { secondAttempts += 1; });
+  second.on('connect_error', () => { secondAttempts += 1; });
+  assert.equal(second.active, false, 'socket created while leaving does not auto-connect');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(secondAttempts, 0, 'socket created while leaving starts no connection attempts');
 });

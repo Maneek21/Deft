@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { hasStoredSessionChanged, hasWebSessionChanged, isLeavingForLogin, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError, readStoredRefreshToken } from './api';
+import { hasStoredSessionChanged, hasWebSessionChanged, isLeavingForLogin, isSameWebSession, onLeavingForLogin, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError, readStoredRefreshToken } from './api';
 import { endBrowserPush } from './browser-push';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
@@ -9,6 +9,7 @@ const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
 let socket: Socket | null = null;
 // Whose connection it is: a token of the session it was opened for.
 let socketToken: string | null = null;
+onLeavingForLogin(() => { socket?.disconnect(); });
 let connectionListeners: Array<(connected: boolean) => void> = [];
 // Set when the server refused realtime because the workspace is paused. A
 // paused server refuses every attempt, so retrying is only noise until the
@@ -89,6 +90,7 @@ export function getSocket(token: string): Socket {
     reconnection: true,
     reconnectionDelay: 1000,
     reconnectionDelayMax: 10000,
+    autoConnect: !isLeavingForLogin(),
   });
   socket = createdSocket;
   socketToken = token;

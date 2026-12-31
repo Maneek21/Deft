@@ -19,15 +19,8 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/signup',
 ]);
 
-/**
- * After a session ends: remember where to come back to and load the sign-in
- * page. `session` is a token of the session that ended: the address is only
- * for that person. A request on the MCP authorization page belongs to the
- * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
- * without COOP (next.config.ts), so the client's pop-up keeps its opener.
- * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
- */
 let leavingForLogin = false;
+const leavingForLoginListeners = new Set<() => void>();
 
 /**
  * True once this page has started leaving for /login after a refused session,
@@ -43,9 +36,26 @@ export function isLeavingForLogin(): boolean {
   return true;
 }
 
+/** Hear when this page starts leaving for /login after a refused session. Returns how to stop. */
+export function onLeavingForLogin(listener: () => void): () => void {
+  leavingForLoginListeners.add(listener);
+  return () => { leavingForLoginListeners.delete(listener); };
+}
+
+/**
+ * After a session ends: remember where to come back to and load the sign-in
+ * page. `session` is a token of the session that ended: the address is only
+ * for that person. A request on the MCP authorization page belongs to the
+ * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
+ * without COOP (next.config.ts), so the client's pop-up keeps its opener.
+ * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
+ */
 function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefined {
   if (isLeavingForLogin()) return undefined;
   leavingForLogin = true;
+  for (const listener of leavingForLoginListeners) {
+    try { listener(); } catch { /* a listener must not block leaving for /login */ }
+  }
   const oauth = window.location.pathname === '/oauth/authorize';
   rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
   const leave = () => { window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1'; };
@@ -427,6 +437,9 @@ class ApiClient {
     const retries = !once && (method === 'GET' || method === 'HEAD') ? 2 : 0;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0 && !SESSION_REFRESH_EXEMPT_PATHS.has(path) && isLeavingForLogin()) {
+        return new Response(null, { status: 401 });
+      }
       try {
         if (!timeoutMs) return await fetch(`${API_URL}${path}`, options);
         const { signal, cleanup } = requestSignal(options.signal, timeoutMs);
@@ -500,7 +513,7 @@ class ApiClient {
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
     if (response.status === 401 && !signingIn) {
-      if (hasStoredSessionChanged(requestSessionAnchor)) return response;
+      if (hasStoredSessionChanged(requestSessionAnchor) || isLeavingForLogin()) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
       const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
