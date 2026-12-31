@@ -10,6 +10,24 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.18] — 2026-12-31 (prerelease)
+
+A small update for installations that stay on 171.17 for now. **If you already run preview.172 or later, do not install this version:** it is older. Its changes come to that line with preview.180.
+**If you invite guests, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.17 and 171.16 run on the same database.
+
+### Changed
+
+- **Importing a CSV into an app through Defty goes by the workspace role of the person who asks.** In a room that guests or agents read too, Defty asks for the app and its collection without listing them, and gives details in a direct message.
+- **When you set up projects and tasks from a file through Defty in such a room, the answer gives the number of tasks and projects.** If the plan can't be prepared, Defty says to ask in a direct message. What is prepared, and its approval, are the same as before.
+- **Putting a tag on a document, or taking it off, needs edit access to the document.** Tags on tasks, messages and clips work as before.
+- Reading a task through a connected assistant (`task_get`) returns its current comments only.
+
 ## [0.3.0-preview.171.17] — 2026-12-31 (prerelease)
 
 A small update for installations that stay on 171.16 for now. **If you already run preview.172 or later, do not install this version:** it is older. Take 179 instead.
