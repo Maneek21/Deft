@@ -312,18 +312,33 @@ export async function takeDueReminder<T>(
   return db.transaction(async (tx) => {
     const [reminder] = await tx.select().from(eventReminders).where(eq(eventReminders.id, id)).limit(1).for('update');
     if (!reminder?.remind_at || !reminder.event_start || reminder.remind_at.toISOString() !== remindAt) return null;
-    let date = await dueDate(tx, reminder) ?? await nextDate(tx, reminder, new Date());
-    if (date && date !== 'gone' && Date.now() >= reminderEnd(date)) date = await nextDate(tx, reminder, new Date(), undefined, date);
+    const now = new Date();
+    let date = await dueDate(tx, reminder) ?? await nextDate(tx, reminder, now);
+    if (date && date !== 'gone' && now.getTime() >= reminderEnd(date)) {
+      const running = await nextDate(tx, reminder, now, undefined, date);
+      // When catching up on a lead-time reminder (such as one day before a daily all-day event),
+      // prefer the next occurrence whose reminder is already due (or due today across a DST fallback)
+      // instead of speaking of an occurrence that already began.
+      const upcoming = reminder.minutes_before > 0
+        ? await nextDate(tx, reminder, now, new Date(date.stored.getTime() + 1))
+        : null;
+      const preferUpcoming = upcoming && upcoming !== 'gone' && (
+        upcoming.start.getTime() - reminder.minutes_before * MINUTE <= now.getTime()
+        || (upcoming.allDay && running && running !== 'gone'
+          && upcoming.stored.getTime() - reminder.minutes_before * MINUTE <= running.stored.getTime())
+      );
+      date = preferUpcoming ? upcoming : running;
+    }
     if (!date || date === 'gone') {
       await planNext(tx, reminder);
       return null;
     }
     // Compared with the time it was planned for as well: this clock can be a little behind the queue's.
-    if (date.start.getTime() - reminder.minutes_before * MINUTE > Math.max(Date.now(), reminder.remind_at.getTime())) {
+    if (date.start.getTime() - reminder.minutes_before * MINUTE > Math.max(now.getTime(), reminder.remind_at.getTime())) {
       await plan(tx, reminder, date);
       return null;
     }
-    const sent = Date.now() < reminderEnd(date) ? await send(tx, reminder, date) : null;
+    const sent = now.getTime() < reminderEnd(date) ? await send(tx, reminder, date) : null;
     await planNext(tx, reminder, date.stored);
     return sent;
   });
