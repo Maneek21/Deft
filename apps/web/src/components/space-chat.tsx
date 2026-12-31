@@ -2838,13 +2838,17 @@ const MessageRow = memo(function MessageRow({
             </button>
             {showQuickReactions && QUICK_REACTION_EMOJIS.map((emoji) => {
               const reacted = Boolean(userId && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(userId)));
+              const pending = pendingReactions.has(`${msg.id}:${emoji}`);
               return (
                 <button
-                  key={emoji} type="button" tabIndex={-1} disabled={pendingReactions.has(`${msg.id}:${emoji}`)}
-                  className="deft-icon-button h-8 w-8 text-[15px] leading-none"
+                  key={emoji} type="button" tabIndex={-1} aria-disabled={pending || undefined}
+                  className={`deft-icon-button h-8 w-8 text-[15px] leading-none${pending ? ' opacity-50 cursor-default' : ''}`}
                   style={reacted ? { background: 'var(--bg-active)' } : undefined}
                   aria-pressed={reacted} aria-label={`React with ${emoji}`} title={`React with ${emoji}`}
-                  onClick={() => { void toggleReaction(msg.id, emoji); }}
+                  onClick={() => {
+                    if (pending) return;
+                    void toggleReaction(msg.id, emoji);
+                  }}
                 >
                   {emoji}
                 </button>

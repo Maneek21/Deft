@@ -188,6 +188,9 @@ async function open(options: OpenOptions = {}) {
         if (method === 'GET' && url === '/api/messages/m1/thread') {
           return { body: { parent: m1, replies: [r1] } };
         }
+        if (method === 'GET' && url === '/api/messages/m2/thread') {
+          return { body: { parent: m2, replies: [] } };
+        }
         if (method === 'GET' && url === '/api/spaces/s1/pins') {
           return { body: [] };
         }
@@ -317,7 +320,7 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     await page.keyboard.press('ArrowLeft');
     assert.equal(await focusedLabel(page), 'Create task');
 
-    // Clicking 👍 disables only 👍 while in flight and blocks duplicate POSTs.
+    // Clicking 👍 marks only 👍 aria-disabled while in flight, blocks duplicate clicks/Enter, and preserves ArrowLeft/ArrowRight navigation.
     await page.evaluate(() => {
       (window as unknown as Record<string, unknown>).__reactionMode = 'hold';
     });
@@ -326,19 +329,33 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     const heart = toolbar.getByRole('button', { name: 'React with ❤️' });
     await thumbs.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
-    assert.equal(await thumbs.isDisabled(), true);
-    assert.equal(await heart.isDisabled(), false);
+    assert.equal(await thumbs.getAttribute('aria-disabled'), 'true');
+    assert.equal(await thumbs.evaluate((el: HTMLButtonElement) => el.disabled), false);
+    assert.equal(await heart.getAttribute('aria-disabled'), null);
 
-    // Force-clicking disabled 👍 fires no duplicate POST.
+    // Repeated click and keyboard Enter while pending make 0 extra HTTP requests, and arrows move cleanly past the pending shortcut.
     await thumbs.click({ force: true });
+    await thumbs.focus();
+    await page.keyboard.press('Enter');
     assert.equal((await reactionCalls(page)).length, 1);
+    assert.equal(await focusedLabel(page), 'React with 👍');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with ❤️');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await focusedLabel(page), 'React with 👍');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await focusedLabel(page), 'Create task');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with 👍');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focusedLabel(page), 'React with ❤️');
 
-    // Resolve with 500 failure -> existing error sentence appears and button re-enables.
+    // Resolve with 500 failure -> existing error sentence appears and aria-disabled clears.
     await resolveNextReaction(page, { status: 500, body: { error: 'Server failed' } });
     await page.getByText("Couldn't add your reaction. Try again.").waitFor();
     await page.waitForFunction(() => {
-      const btn = document.querySelector('[data-message-id="m1"] button[aria-label="React with 👍"]') as HTMLButtonElement | null;
-      return btn !== null && !btn.disabled;
+      const btn = document.querySelector('[data-message-id="m1"] button[aria-label="React with 👍"]');
+      return btn !== null && btn.getAttribute('aria-disabled') === null;
     });
 
     // Retry succeeds -> error toast clears, socket echoes 👍 1, clicking 👍 again sends DELETE.
@@ -361,13 +378,13 @@ test('desktop 1440x900: quick-reaction buttons sit after Create task and before 
     });
     await thumbs.click();
     await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
-    assert.equal(await thumbs.isDisabled(), true);
+    assert.equal(await thumbs.getAttribute('aria-disabled'), 'true');
     assert.equal(await chip.isDisabled(), true);
     await resolveNextReaction(page, { status: 500, body: { error: 'Server failed' } });
     await page.getByText("Couldn't remove your reaction. Try again.").waitFor();
     await page.waitForFunction(() => {
-      const btn = document.querySelector('[data-message-id="m1"] button[aria-label="React with 👍"]') as HTMLButtonElement | null;
-      return btn !== null && !btn.disabled;
+      const btn = document.querySelector('[data-message-id="m1"] button[aria-label="React with 👍"]');
+      return btn !== null && btn.getAttribute('aria-disabled') === null;
     });
 
     const calls = await reactionCalls(page);
@@ -544,6 +561,57 @@ test('thread panel: reply React menu and reaction chips (built-in and custom) di
       'DELETE /api/messages/r1/reactions/custom%3Ace-fox custom:ce-fox',
       'POST /api/messages/r1/reactions 😀',
     ]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test('thread panel: delayed failing reaction from an old thread does not show an error banner in a newly opened thread and still clears pending state', async () => {
+  const { page, errors, close } = await open({
+    width: 1440,
+    height: 900,
+    thread: true,
+    threadReplyReactions: [{ emoji: '👍', count: 1, users: ['u-priya'] }],
+  });
+  try {
+    const panel = page.locator('[data-side-panel]');
+    const reply = panel.locator('[data-thread-reply="r1"]');
+    await reply.waitFor();
+
+    await page.evaluate(() => {
+      (window as unknown as Record<string, unknown>).__reactionMode = 'hold';
+    });
+    const oldChip = reply.locator('button.deft-chip', { hasText: '👍' });
+    await oldChip.click();
+    await page.waitForFunction(() => ((window as unknown as { __pendingResolvers: unknown[] }).__pendingResolvers.length) === 1);
+    assert.equal(await oldChip.isDisabled(), true);
+
+    // Switch to another message's thread while the first thread's reaction request is still in flight.
+    const m2Row = page.locator('[data-message-id="m2"]');
+    await m2Row.hover();
+    await m2Row.getByRole('button', { name: 'Reply', exact: true }).click();
+    await panel.getByText('Ship it today').waitFor();
+    await reply.waitFor({ state: 'detached' });
+
+    // Old thread's request fails after switching -> no error banner in the newly opened thread.
+    await resolveNextReaction(page, { status: 500, body: { error: 'Server failed' } });
+    await page.evaluate(() => new Promise<void>((done) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          done();
+        });
+      });
+    }));
+    assert.equal(await panel.getByRole('alert').count(), 0);
+
+    // Switching back to the first thread confirms pending state was cleared in finally (chip is re-enabled).
+    const m1Row = page.locator('[data-message-id="m1"]');
+    await m1Row.hover();
+    await m1Row.getByRole('button', { name: 'Reply', exact: true }).click();
+    await reply.waitFor();
+    assert.equal(await reply.locator('button.deft-chip', { hasText: '👍' }).isDisabled(), false);
+    assert.equal(await panel.getByRole('alert').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await close();

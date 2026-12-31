@@ -1226,7 +1226,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
 
   const toggleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
-    const msg = msgId === messageId ? shownParent : replies.find((r) => r.id === msgId);
+    const threadParentId = messageId;
+    const msg = msgId === threadParentId ? shownParent : replies.find((r) => r.id === msgId);
     const key = `${msgId}:${emoji}`;
     if (!msg || pendingReactionsRef.current.has(key)) return;
     const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
@@ -1236,7 +1237,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       const { done, said, paused } = removing
         ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
         : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-      setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
+      if (activeMessageIdRef.current === threadParentId) {
+        setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
+      }
     } finally {
       pendingReactionsRef.current.delete(key);
       setPendingReactions(new Set(pendingReactionsRef.current));
