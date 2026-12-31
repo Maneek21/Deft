@@ -351,6 +351,7 @@ async function openPage(
     viewport?: { width: number; height: number };
     hasTouch?: boolean;
     hash?: string;
+    allowTaskViewApi?: boolean;
   } = {},
 ) {
   const {
@@ -358,6 +359,7 @@ async function openPage(
     viewport = { width: 1280, height: 800 },
     hasTouch = false,
     hash = '',
+    allowTaskViewApi = false,
   } = opts;
   const context = await withTimeout<any>(browser.newContext({ viewport, hasTouch, reducedMotion: 'reduce' }), SETUP_MS, 'newContext');
   t.after(() => withTimeout(context.close(), CLEANUP_MS, 'close context').catch(() => {}));
@@ -401,6 +403,20 @@ async function openPage(
     if (url.pathname === '/d/doc-1') {
       const html = appHtml({ theme, css }).replace('</body>', '<script type="module" src="/entry.js"></script></body>');
       return withTimeout(route.fulfill({ contentType: 'text/html', body: html }), CLEANUP_MS, 'route.fulfill html').catch(() => {});
+    }
+    if (allowTaskViewApi && url.pathname === '/api/task-views/rows') {
+      return withTimeout(
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: [] }) }),
+        CLEANUP_MS,
+        'route.fulfill task-view rows',
+      ).catch(() => {});
+    }
+    if (allowTaskViewApi && url.pathname === '/api/members') {
+      return withTimeout(
+        route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+        CLEANUP_MS,
+        'route.fulfill members',
+      ).catch(() => {});
     }
     const body = files.get(path.basename(url.pathname));
     if (!body) {
@@ -1854,3 +1870,367 @@ test('stale out-of-range row position falls back safely to PmNode lookup, hidden
   assert.deepEqual(outgoingRequests, []);
   assert.deepEqual(errors, []);
 });
+
+for (const slashSpec of [
+  {
+    id: 'toc',
+    query: '/toc',
+    nodeType: 'tableOfContents',
+    menuPattern: /Table of contents/,
+    blockSelector: '[data-toc-nav]',
+    allowTaskViewApi: false,
+  },
+  {
+    id: 'tasks',
+    query: '/tasks',
+    nodeType: 'taskView',
+    menuPattern: /^Tasks\b/,
+    blockSelector: '[data-task-view]',
+    allowTaskViewApi: true,
+  },
+] as const) {
+  test(`mounted /${slashSpec.id} places cursor in text line below across doc end, before paragraph, and toggle contexts with single undo`, async (t) => {
+    const { page, errors, outgoingRequests } = await openPage(t, {
+      allowTaskViewApi: slashSpec.allowTaskViewApi,
+    });
+
+    const nodeText = (node: { content?: Array<{ text?: string }> } | undefined): string =>
+      (node?.content ?? []).map((child) => child.text ?? '').join('');
+
+    // 1. At the end of the document: creates empty paragraph below, typing "abc" keeps block intact.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', attrs: { id: 'p-end' } }],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} end-of-doc mounted`);
+
+    await click(page.locator('.ProseMirror > p').first(), `${slashSpec.id} focus end-of-doc paragraph`);
+    await typeText(page, slashSpec.query);
+    const endMenuItem = page.locator('.deft-menu-surface').getByRole('button', { name: slashSpec.menuPattern });
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} end-of-doc menu`);
+    await pressKey(page, 'Enter');
+
+    const blockEl = page.locator(slashSpec.blockSelector);
+    await waitFor(blockEl, undefined, `${slashSpec.id} block inserted at end of doc`);
+    const endSelection = await evalBounded(page, () => {
+      const sel = (window as any).editor.state.selection;
+      return {
+        isNodeSelection: Boolean(sel.node),
+        parentType: sel.$from.parent.type.name,
+      };
+    });
+    assert.equal(endSelection.isNodeSelection, false, `${slashSpec.id} does not leave NodeSelection`);
+    assert.equal(endSelection.parentType, 'paragraph', `${slashSpec.id} cursor sits in created paragraph`);
+
+    await typeText(page, 'abc');
+    await withTimeout(
+      page.waitForFunction(
+        (expectedType: string) => {
+          const content = (window as any).readYDocJson().content ?? [];
+          const secondText = (content[1]?.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
+          return content.length === 2 && content[0]?.type === expectedType && secondText === 'abc';
+        },
+        slashSpec.nodeType,
+      ),
+      BOUND_MS,
+      `${slashSpec.id} typing abc below end-of-doc block`,
+    );
+    assert.equal(await countOf(blockEl), 1, `${slashSpec.id} block stays intact after typing abc`);
+
+    // 2. Single undo step at end of document removes both inserted block and created trailing paragraph cleanly.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', attrs: { id: 'p-undo' } }],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} undo doc mounted`);
+
+    await click(page.locator('.ProseMirror > p').first(), `${slashSpec.id} focus undo paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} undo menu`);
+    await evalBounded(page, () => {
+      (window as any).stopUndoCapture();
+    });
+    await pressKey(page, 'Enter');
+    await waitFor(blockEl, undefined, `${slashSpec.id} undo block inserted`);
+    const beforeUndoJson = await evalBounded(page, () => (window as any).readYDocJson());
+    assert.equal(beforeUndoJson.content.length, 2);
+    assert.equal(beforeUndoJson.content[0].type, slashSpec.nodeType);
+    assert.equal(beforeUndoJson.content[1].type, 'paragraph');
+
+    await pressKey(page, UNDO_KEY);
+    await waitFor(blockEl, { state: 'detached' }, `${slashSpec.id} removed on single undo`);
+    const afterUndoJson = await evalBounded(page, () => (window as any).readYDocJson());
+    assert.equal(afterUndoJson.content.length, 1, `${slashSpec.id} single undo leaves no trailing empty paragraph`);
+    assert.equal(afterUndoJson.content[0].type, 'paragraph');
+    assert.equal(nodeText(afterUndoJson.content[0]), slashSpec.query);
+
+    // 3. Before an existing paragraph: cursor moves into it without adding a blank line, typing works, single undo works.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', attrs: { id: 'p-before' } },
+            { type: 'paragraph', attrs: { id: 'p-after' }, content: [{ type: 'text', text: 'Existing' }] },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} before-para mounted`);
+
+    await click(page.locator('.ProseMirror > p').first(), `${slashSpec.id} focus first paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} before-para menu`);
+    await evalBounded(page, () => {
+      (window as any).stopUndoCapture();
+    });
+    await pressKey(page, 'Enter');
+    await waitFor(blockEl, undefined, `${slashSpec.id} block inserted before paragraph`);
+
+    const beforeParaJson = await evalBounded(page, () => (window as any).readYDocJson());
+    assert.equal(beforeParaJson.content.length, 2, `${slashSpec.id} inserts no extra blank line before existing paragraph`);
+    assert.equal(beforeParaJson.content[0].type, slashSpec.nodeType);
+    assert.equal(beforeParaJson.content[1].type, 'paragraph');
+    assert.equal(nodeText(beforeParaJson.content[1]), 'Existing');
+
+    await pressKey(page, UNDO_KEY);
+    await waitFor(blockEl, { state: 'detached' }, `${slashSpec.id} before-para removed on single undo`);
+    const afterBeforeParaUndo = await evalBounded(page, () => (window as any).readYDocJson());
+    assert.equal(afterBeforeParaUndo.content.length, 2);
+    assert.equal(nodeText(afterBeforeParaUndo.content[0]), slashSpec.query);
+    assert.equal(nodeText(afterBeforeParaUndo.content[1]), 'Existing');
+
+    // Re-insert before existing paragraph and type "abc" immediately.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', attrs: { id: 'p-before-type' } },
+            { type: 'paragraph', attrs: { id: 'p-after-type' }, content: [{ type: 'text', text: 'Existing' }] },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} before-para type mounted`);
+    await click(page.locator('.ProseMirror > p').first(), `${slashSpec.id} focus first paragraph for typing`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} before-para type menu`);
+    await pressKey(page, 'Enter');
+    await waitFor(blockEl, undefined, `${slashSpec.id} before-para type block`);
+    await typeText(page, 'abc');
+    await withTimeout(
+      page.waitForFunction(
+        (expectedType: string) => {
+          const content = (window as any).readYDocJson().content ?? [];
+          const secondText = (content[1]?.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
+          return content.length === 2 && content[0]?.type === expectedType && secondText === 'abcExisting';
+        },
+        slashSpec.nodeType,
+      ),
+      BOUND_MS,
+      `${slashSpec.id} typing abc into existing paragraph below`,
+    );
+
+    // 4. Inside an open toggle (detailsContent) at the end of the toggle.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            {
+              type: 'details',
+              attrs: { id: 'toggle-end', open: true },
+              content: [
+                { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+                {
+                  type: 'detailsContent',
+                  content: [{ type: 'paragraph', attrs: { id: 'p-toggle-end' } }],
+                },
+              ],
+            },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} toggle-end mounted`);
+    const toggleEndPara = page.locator('[data-type="detailsContent"] p').first();
+    await waitFor(toggleEndPara, undefined, `${slashSpec.id} toggle-end paragraph visible`);
+    await click(toggleEndPara, `${slashSpec.id} focus toggle-end paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} toggle-end menu`);
+    await evalBounded(page, () => {
+      (window as any).stopUndoCapture();
+    });
+    await pressKey(page, 'Enter');
+
+    const toggleBlock = page.locator(`[data-type="detailsContent"] ${slashSpec.blockSelector}`);
+    await waitFor(toggleBlock, undefined, `${slashSpec.id} block inserted at end of toggle`);
+    const toggleEndBeforeUndo = await evalBounded(page, () => (window as any).readYDocJson().content[0].content[1]);
+    assert.equal(toggleEndBeforeUndo.type, 'detailsContent');
+    assert.equal(toggleEndBeforeUndo.content.length, 2);
+    assert.equal(toggleEndBeforeUndo.content[0].type, slashSpec.nodeType);
+    assert.equal(toggleEndBeforeUndo.content[1].type, 'paragraph');
+
+    await pressKey(page, UNDO_KEY);
+    await waitFor(toggleBlock, { state: 'detached' }, `${slashSpec.id} toggle-end removed on single undo`);
+    const toggleEndAfterUndo = await evalBounded(page, () => (window as any).readYDocJson().content[0].content[1]);
+    assert.equal(toggleEndAfterUndo.content.length, 1);
+    assert.equal(nodeText(toggleEndAfterUndo.content[0]), slashSpec.query);
+
+    // Re-run at end of toggle and type "abc" into the created paragraph inside detailsContent.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            {
+              type: 'details',
+              attrs: { id: 'toggle-end-type', open: true },
+              content: [
+                { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+                {
+                  type: 'detailsContent',
+                  content: [{ type: 'paragraph', attrs: { id: 'p-toggle-end-type' } }],
+                },
+              ],
+            },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} toggle-end type mounted`);
+    await waitFor(toggleEndPara, undefined, `${slashSpec.id} toggle-end type paragraph visible`);
+    await click(toggleEndPara, `${slashSpec.id} focus toggle-end type paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} toggle-end type menu`);
+    await pressKey(page, 'Enter');
+    await waitFor(toggleBlock, undefined, `${slashSpec.id} toggle-end type block`);
+    await typeText(page, 'abc');
+    await withTimeout(
+      page.waitForFunction(
+        (expectedType: string) => {
+          const detailsContent = (window as any).readYDocJson().content?.[0]?.content?.[1];
+          const items = detailsContent?.content ?? [];
+          const secondText = (items[1]?.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
+          return items.length === 2 && items[0]?.type === expectedType && secondText === 'abc';
+        },
+        slashSpec.nodeType,
+      ),
+      BOUND_MS,
+      `${slashSpec.id} typing abc at end of toggle`,
+    );
+
+    // 5. Inside an open toggle (detailsContent) before a following paragraph.
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            {
+              type: 'details',
+              attrs: { id: 'toggle-before', open: true },
+              content: [
+                { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+                {
+                  type: 'detailsContent',
+                  content: [
+                    { type: 'paragraph', attrs: { id: 'p-toggle-1' } },
+                    { type: 'paragraph', attrs: { id: 'p-toggle-2' }, content: [{ type: 'text', text: 'Inside' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} toggle-before mounted`);
+    await waitFor(toggleEndPara, undefined, `${slashSpec.id} toggle-before paragraph visible`);
+    await click(toggleEndPara, `${slashSpec.id} focus toggle-before paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} toggle-before menu`);
+    await evalBounded(page, () => {
+      (window as any).stopUndoCapture();
+    });
+    await pressKey(page, 'Enter');
+    await waitFor(toggleBlock, undefined, `${slashSpec.id} toggle-before block`);
+
+    const toggleBeforeJson = await evalBounded(page, () => (window as any).readYDocJson().content[0].content[1]);
+    assert.equal(toggleBeforeJson.content.length, 2, `${slashSpec.id} inserts no extra blank line inside toggle`);
+    assert.equal(toggleBeforeJson.content[0].type, slashSpec.nodeType);
+    assert.equal(nodeText(toggleBeforeJson.content[1]), 'Inside');
+
+    await pressKey(page, UNDO_KEY);
+    await waitFor(toggleBlock, { state: 'detached' }, `${slashSpec.id} toggle-before removed on single undo`);
+    const toggleBeforeAfterUndo = await evalBounded(page, () => (window as any).readYDocJson().content[0].content[1]);
+    assert.equal(toggleBeforeAfterUndo.content.length, 2);
+    assert.equal(nodeText(toggleBeforeAfterUndo.content[0]), slashSpec.query);
+    assert.equal(nodeText(toggleBeforeAfterUndo.content[1]), 'Inside');
+
+    // Re-insert before paragraph inside toggle and type "abc".
+    await evalBounded(page, () => {
+      (window as any).mountLive({
+        initialDoc: {
+          type: 'doc',
+          content: [
+            {
+              type: 'details',
+              attrs: { id: 'toggle-before-type', open: true },
+              content: [
+                { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+                {
+                  type: 'detailsContent',
+                  content: [
+                    { type: 'paragraph', attrs: { id: 'p-toggle-t1' } },
+                    { type: 'paragraph', attrs: { id: 'p-toggle-t2' }, content: [{ type: 'text', text: 'Inside' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        editable: true,
+      });
+    });
+    await withTimeout(page.waitForFunction(() => Boolean((window as any).editor)), BOUND_MS, `${slashSpec.id} toggle-before type mounted`);
+    await waitFor(toggleEndPara, undefined, `${slashSpec.id} toggle-before type paragraph visible`);
+    await click(toggleEndPara, `${slashSpec.id} focus toggle-before type paragraph`);
+    await typeText(page, slashSpec.query);
+    await waitFor(endMenuItem, undefined, `${slashSpec.id} toggle-before type menu`);
+    await pressKey(page, 'Enter');
+    await waitFor(toggleBlock, undefined, `${slashSpec.id} toggle-before type block`);
+    await typeText(page, 'abc');
+    await withTimeout(
+      page.waitForFunction(
+        (expectedType: string) => {
+          const detailsContent = (window as any).readYDocJson().content?.[0]?.content?.[1];
+          const items = detailsContent?.content ?? [];
+          const secondText = (items[1]?.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
+          return items.length === 2 && items[0]?.type === expectedType && secondText === 'abcInside';
+        },
+        slashSpec.nodeType,
+      ),
+      BOUND_MS,
+      `${slashSpec.id} typing abc into existing paragraph inside toggle`,
+    );
+
+    assert.deepEqual(outgoingRequests, []);
+    assert.deepEqual(errors, []);
+  });
+}
