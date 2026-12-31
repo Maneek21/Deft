@@ -171,6 +171,33 @@ services:
       # hardened production deploys; containers still talk to each other on
       # the internal docker network.
       - '${DEFT_BIND_HOST:-127.0.0.1}:${DEFT_POSTGRES_PORT:-5432}:5432'
+    shm_size: 256m
+    command:
+      - postgres
+      - -c
+      - jit=${DEFT_PG_JIT:-off}
+      - -c
+      - random_page_cost=${DEFT_PG_RANDOM_PAGE_COST:-1.1}
+      - -c
+      - effective_io_concurrency=${DEFT_PG_EFFECTIVE_IO_CONCURRENCY:-200}
+      - -c
+      - shared_buffers=${DEFT_PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${DEFT_PG_EFFECTIVE_CACHE_SIZE:-1GB}
+      - -c
+      - work_mem=${DEFT_PG_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${DEFT_PG_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - max_connections=${DEFT_PG_MAX_CONNECTIONS:-40}
+      - -c
+      - min_wal_size=${DEFT_PG_MIN_WAL_SIZE:-256MB}
+      - -c
+      - max_wal_size=${DEFT_PG_MAX_WAL_SIZE:-2GB}
+      - -c
+      - autovacuum_vacuum_scale_factor=${DEFT_PG_AUTOVACUUM_VACUUM_SCALE_FACTOR:-0.05}
+      - -c
+      - autovacuum_analyze_scale_factor=${DEFT_PG_AUTOVACUUM_ANALYZE_SCALE_FACTOR:-0.02}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

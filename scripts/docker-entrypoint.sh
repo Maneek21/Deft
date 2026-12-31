@@ -66,12 +66,17 @@ fi
 # The image holds the API built into one file. Without that file the API starts from its
 # sources, which the image also holds compiled; the first import finds them for tsx.
 (cd /app/apps/api
+NODE_OPTIONS="--max-old-space-size=${DEFT_API_HEAP_MB:-640}${NODE_OPTIONS:+ $NODE_OPTIONS}"
+export NODE_OPTIONS
 if [ -f dist/server/server.mjs ]; then exec node dist/server/server.mjs; fi
 exec node --import /app/scripts/use-api-compile-cache.mjs --import tsx src/server.ts) &
 api_pid=$!
 
 # Keep idle connections open longer than a reverse proxy's (Caddy: 120 s), as the API does.
-(cd /app/apps/web && exec node node_modules/next/dist/bin/next start -p 3000 --keepAliveTimeout 125000) &
+(cd /app/apps/web
+NODE_OPTIONS="--max-old-space-size=${DEFT_WEB_HEAP_MB:-256}${NODE_OPTIONS:+ $NODE_OPTIONS}"
+export NODE_OPTIONS
+exec node node_modules/next/dist/bin/next start -p 3000 --keepAliveTimeout 125000) &
 web_pid=$!
 
 while :; do

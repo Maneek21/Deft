@@ -95,7 +95,36 @@ RUN pnpm --filter @deft/app-kit build \
 # modes the checkout had. What `next build` keeps in .next/cache is only read by
 # a later build, so it does not go into the image.
 
-# Stage 3: Production
+# Stage 3: Production dependencies only
+FROM ${NODE_IMAGE} AS prod-deps
+RUN corepack enable && corepack prepare pnpm@11.10.0 --activate
+WORKDIR /app
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY apps/web/package.json apps/web/
+COPY apps/api/package.json apps/api/
+COPY packages/app-kit/package.json packages/app-kit/
+COPY packages/db/package.json packages/db/
+COPY packages/doc-schema/package.json packages/doc-schema/
+COPY packages/sheet-schema/package.json packages/sheet-schema/
+COPY packages/shared/package.json packages/shared/
+COPY packages/mcp/package.json packages/mcp/
+COPY patches ./patches
+RUN --mount=type=cache,id=deft-pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm --fetch-timeout 300000 install --prod --frozen-lockfile
+
+# Stage 4: Strip dev node_modules, test suites, and server sourcemaps before the final
+# stage so they never enter an image layer. (Keep the stage name distinct from the
+# final stage so tests slicing on the runner stage header always match the final stage.)
+FROM ${NODE_IMAGE} AS pruned-assets
+COPY --from=builder /app/apps/api /app/apps/api
+COPY --from=builder /app/packages /app/packages
+RUN rm -rf /app/apps/api/node_modules \
+           /app/apps/api/test \
+           /app/apps/api/dist/server/*.map \
+           /app/packages/*/node_modules \
+           /app/packages/*/test
+
+# Stage 5: Production
 FROM ${NODE_IMAGE} AS runner
 ARG DEFT_RELEASE_VERSION=
 ARG VCS_REF=unknown
@@ -118,17 +147,24 @@ ENV DEFT_BUILD_SOURCE_URL=$SOURCE_URL
 ENV DEFT_RELEASE_VERSION=$DEFT_RELEASE_VERSION
 ENV DEFT_BUILD_COMMIT=$VCS_REF
 
-# Copy built artifacts
-COPY --from=builder /app/node_modules ./node_modules
+# Copy production dependencies
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/apps/web/node_modules ./apps/web/node_modules
+COPY --from=prod-deps /app/apps/api/node_modules ./apps/api/node_modules
+COPY --from=prod-deps /app/packages/app-kit/node_modules ./packages/app-kit/node_modules
+COPY --from=prod-deps /app/packages/db/node_modules ./packages/db/node_modules
+COPY --from=prod-deps /app/packages/doc-schema/node_modules ./packages/doc-schema/node_modules
+COPY --from=prod-deps /app/packages/sheet-schema/node_modules ./packages/sheet-schema/node_modules
+COPY --from=prod-deps /app/packages/mcp/node_modules ./packages/mcp/node_modules
+COPY --from=prod-deps /app/packages/shared/node_modules ./packages/shared/node_modules
+
+# Copy built artifacts (without dev node_modules, tests, or server sourcemaps)
 COPY --from=builder /app/apps/web/.next ./apps/web/.next
 COPY --from=builder /app/apps/web/public ./apps/web/public
 COPY --from=builder /app/apps/web/package.json ./apps/web/
 COPY --from=builder /app/apps/web/next.config.ts ./apps/web/
-# pnpm puts the apps/web-scoped binary symlinks (including .bin/next) here;
-# without this, `pnpm exec next start` can't resolve the next CLI.
-COPY --from=builder /app/apps/web/node_modules ./apps/web/node_modules
-COPY --from=builder /app/apps/api ./apps/api
-COPY --from=builder /app/packages ./packages
+COPY --from=pruned-assets /app/apps/api ./apps/api
+COPY --from=pruned-assets /app/packages ./packages
 COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/release ./release
 COPY --from=builder /app/modules ./modules
@@ -138,6 +174,12 @@ COPY --from=builder /app/pnpm-lock.yaml ./
 COPY --from=builder /app/LICENSE ./
 COPY --from=builder /app/NOTICE ./
 COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
+
+# Root maintenance scripts (selfhost:doctor, selfhost:smoke, test:product-browser:seed)
+# invoke `tsx` from /app. Reuse @deft/db's production tsx without installing root devDeps.
+RUN mkdir -p /app/node_modules/.bin \
+    && ln -sf ../packages/db/node_modules/tsx /app/node_modules/tsx \
+    && ln -sf ../../packages/db/node_modules/.bin/tsx /app/node_modules/.bin/tsx
 
 # Compile the API's sources once, for a start without the built file. This runs in the
 # last stage because tsx keeps results per file path and per TypeScript settings.

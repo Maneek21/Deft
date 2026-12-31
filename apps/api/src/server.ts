@@ -30,6 +30,41 @@ setFatalErrorReporter(async (error) => {
   await flushErrorTelemetryBeforeExit(2_000);
 });
 
+// Tune Node 22's built-in undici global HTTP dispatcher for pooled outbound
+// keep-alive without adding an extra npm dependency. Guarded defensively so a
+// future Node runtime change to internal dispatcher storage cannot crash boot.
+const UNDICI_GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+const HTTP_DISPATCHER_KEEP_ALIVE_TIMEOUT_MS = 30_000;
+const HTTP_DISPATCHER_CONNECTIONS = 64;
+
+function configureGlobalHttpDispatcher(): void {
+  try {
+    const store = globalThis as Record<PropertyKey, unknown>;
+    if (!store[UNDICI_GLOBAL_DISPATCHER] && typeof Response === 'function') {
+      new Response();
+    }
+    const current = store[UNDICI_GLOBAL_DISPATCHER];
+    if (
+      current
+      && typeof current === 'object'
+      && typeof (current as { constructor?: unknown }).constructor === 'function'
+      && (current as { constructor: { name?: string } }).constructor.name === 'Agent'
+    ) {
+      const AgentCtor = (current as {
+        constructor: new (options: { keepAliveTimeout: number; connections: number }) => unknown;
+      }).constructor;
+      store[UNDICI_GLOBAL_DISPATCHER] = new AgentCtor({
+        keepAliveTimeout: HTTP_DISPATCHER_KEEP_ALIVE_TIMEOUT_MS,
+        connections: HTTP_DISPATCHER_CONNECTIONS,
+      });
+    }
+  } catch {
+    // Non-fatal: fall back to Node's default global HTTP dispatcher.
+  }
+}
+
+configureGlobalHttpDispatcher();
+
 // Prefer Railway/Fly's PORT env, then API_PORT, then local default.
 const port = parseInt(process.env.PORT || process.env.API_PORT || '3001');
 let shuttingDown = false;

@@ -228,9 +228,6 @@ importers:
       '@hocuspocus/provider':
         specifier: 4.9.0
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
-      '@tailwindcss/postcss':
-        specifier: ^4.3.3
-        version: 4.3.3
       '@tanstack/react-virtual':
         specifier: 3.14.28
         version: 3.14.28(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -309,12 +306,6 @@ importers:
       '@tiptap/y-tiptap':
         specifier: 3.3.1
         version: 3.3.1(patch_hash=0f02b215acb220b5a1dbd6e7cf9a43ef54e3993fc958b5dae31a62ac41ecc687)(prosemirror-model@1.25.12)(prosemirror-state@1.4.4)(prosemirror-view@1.42.8)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
-      '@types/react-resizable':
-        specifier: ^4.0.0
-        version: 4.0.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@types/turndown':
-        specifier: ^5.0.6
-        version: 5.0.6
       d3-drag:
         specifier: ^3.0.0
         version: 3.0.0
@@ -342,9 +333,6 @@ importers:
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
-      postcss:
-        specifier: ^8.5.23
-        version: 8.5.31
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -375,9 +363,6 @@ importers:
       swr:
         specifier: ^2.5.1
         version: 2.5.1(react@19.3.1)
-      tailwindcss:
-        specifier: ^4.3.3
-        version: 4.3.3
       tippy.js:
         specifier: ^6.3.7
         version: 6.3.7
@@ -394,6 +379,9 @@ importers:
       '@eslint/compat':
         specifier: 2.1.1
         version: 2.1.1(eslint@10.13.0(jiti@2.7.0))
+      '@tailwindcss/postcss':
+        specifier: ^4.3.3
+        version: 4.3.3
       '@types/d3-drag':
         specifier: ^3.0.7
         version: 3.0.7
@@ -418,15 +406,27 @@ importers:
       '@types/react-dom':
         specifier: ^19.3.0
         version: 19.3.0(@types/react@19.3.0)
+      '@types/react-resizable':
+        specifier: ^4.0.0
+        version: 4.0.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/simple-peer':
         specifier: ^9.11.9
         version: 9.11.9
+      '@types/turndown':
+        specifier: ^5.0.6
+        version: 5.0.6
       eslint:
         specifier: ^10.13.0
         version: 10.13.0(jiti@2.7.0)
       eslint-config-next:
         specifier: 16.4.6
         version: 16.4.6(@typescript-eslint/parser@8.70.1(eslint@10.13.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.13.0(jiti@2.7.0))(typescript@6.0.3)
+      postcss:
+        specifier: ^8.5.23
+        version: 8.5.31
+      tailwindcss:
+        specifier: ^4.3.3
+        version: 4.3.3
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -460,12 +460,18 @@ importers:
       dotenv:
         specifier: ^18.0.9
         version: 18.0.9
+      drizzle-kit:
+        specifier: ^0.31.11
+        version: 0.31.11
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(patch_hash=ed2f34347992d596032ff89ce4fbab6463a175cad60e16d25e3ac8bd9043b157)(@neondatabase/serverless@1.2.0)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
     devDependencies:
       '@types/bcryptjs':
         specifier: ^3.0.0
@@ -473,12 +479,6 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
-      drizzle-kit:
-        specifier: ^0.31.11
-        version: 0.31.11
-      tsx:
-        specifier: ^4.23.15
-        version: 4.23.15
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -4701,8 +4701,7 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@img/colour@1.1.0':
-    optional: true
+  '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.35.5':
     optionalDependencies:
@@ -7917,7 +7916,6 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 26.6.5
-    optional: true
 
   shebang-command@2.0.0:
     dependencies:
