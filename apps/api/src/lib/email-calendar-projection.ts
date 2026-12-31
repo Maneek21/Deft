@@ -69,13 +69,14 @@ export function projectEmailCalendarEvents<T extends Row>(rows:readonly T[],from
 export async function readEmailCalendarOccurrences(database:Pick<NodePgDatabase,'select'>,input:{org_id:string;owner_user_id:string;from:Date;to:Date}){
  // The last day of the window, and one more for the time zone of an invitation.
  const lastDay=new Date(input.to.getTime()+DAY).toISOString().slice(0,10).replaceAll('-','');
+ const invitation=sql`${events.metadata}->'email_invitation'`;
  const rows=await database.select({id:events.id,title:events.title,body:events.body,url:events.url,event_type:events.event_type,timestamp:events.timestamp,metadata:events.metadata,source:events.source}).from(events)
   .where(and(eq(events.org_id,input.org_id),eq(events.user_id,input.owner_user_id),eq(events.source,'native'),eq(events.event_type,'calendar_event'),
-   sql`${events.metadata}->'email_invitation'->>'schema_version' = 'deft.email_calendar_event.v1'`,
+   sql`${invitation}->>'schema_version' = 'deft.email_calendar_event.v1'`,
    // A date of a series that was moved to after the window still takes its old day out of it.
-   or(lte(events.timestamp,input.to),sql`left(${events.metadata} #>> '{email_invitation,recurrence_id,value}',8) <= ${lastDay}`)))
+   or(lte(events.timestamp,input.to),sql`left(${invitation} #>> '{recurrence_id,value}',8) <= ${lastDay}`)))
   // Repeating series first, whenever they began, then the latest dates.
-  .orderBy(sql`${events.metadata} #>> '{email_invitation,rrule}' IS NULL`,desc(events.timestamp),events.id)
+  .orderBy(sql`${invitation}->>'rrule' IS NULL`,desc(events.timestamp),events.id)
   .limit(MAX_ROWS);
  return projectEmailCalendarEvents(rows,input.from,input.to);
 }
