@@ -66,13 +66,20 @@ export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   }
 }
 
+/** The task-visibility check in this workspace. Needs `projects` joined on `tasks.project_id`. */
+export function taskVisibilityConditions(user: { id: string; org_id: string }): SQL[] {
+  return [
+    eq(tasks.org_id, user.org_id),
+    visibleTaskCondition(user.id, user.org_id),
+  ];
+}
+
 /** The tasks of the workspace this person may see. Needs `projects` joined on `tasks.project_id`. */
 export function shownTaskConditions(user: { id: string; org_id: string }): SQL[] {
   return [
-    eq(tasks.org_id, user.org_id),
+    ...taskVisibilityConditions(user),
     eq(tasks.is_deleted, false),
     eq(tasks.is_template, false),
-    visibleTaskCondition(user.id, user.org_id),
   ];
 }
 
