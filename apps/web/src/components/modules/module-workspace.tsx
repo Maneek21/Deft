@@ -15,7 +15,7 @@ import { ModuleCollectionNav } from '@/components/modules/module-collection-nav'
 import { ModuleRecordExplorer } from '@/components/modules/module-record-explorer';
 import { ModuleRecordSummary } from '@/components/modules/module-record-summary';
 import { ModuleSelectionCreate } from '@/components/modules/module-selection-create';
-import { ModuleImportDialog } from '@/components/modules/module-import-dialog';
+import { hasModuleCsvImport, ModuleImportDialog } from '@/components/modules/module-import-dialog';
 import { ModuleDuplicateReview } from '@/components/modules/module-duplicate-review';
 import { ModuleArchiveDialog } from '@/components/modules/module-archive-dialog';
 import { ModuleRecordFormDialog } from '@/components/modules/module-record-form';
@@ -69,6 +69,22 @@ import {
 import { useAppNavigation } from '@/hooks/use-apps';
 import { moduleListControlsHref, moduleSearchHref, moduleSearchValue, reconcileModuleSearch, type ModuleSearchBuffer } from '@/lib/module-search-buffer';
 import { MODULE_SETTINGS_HREF } from '@/lib/module-navigation';
+
+const CELLS_PASTE_NOTICE = "Cells can't be pasted here. Save them as a CSV file and use Import CSV.";
+
+function isEditableTarget(node: EventTarget | null): boolean {
+  if (!(node instanceof Element)) return false;
+  const element = node instanceof HTMLElement ? node : node.parentElement;
+  if (!element) return false;
+  if (element.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+  return element.isContentEditable;
+}
+
+function looksLikeSpreadsheetCells(text: string): boolean {
+  if (!text.trim()) return false;
+  const trimmed = text.replace(/\r?\n$/, '');
+  return trimmed.includes('\t') || /[\r\n]/.test(trimmed);
+}
 
 export function ModuleWorkspace() {
   const params = useParams<{ slug: string; collectionKey?: string }>();
@@ -158,7 +174,23 @@ export function ModuleWorkspace() {
 
   const canManage = user?.role === 'owner' || user?.role === 'admin';
   const canWrite = Boolean(installedModule?.enabled && user && user.role !== 'guest');
+  const canImportCsv = Boolean(canWrite && !showFollowUps && collection && view && hasModuleCsvImport(collection));
   const hasActiveQuery = Boolean(search.trim() || filters.length > 0 || sort || activeSavedView);
+
+  useEffect(() => {
+    if (!canImportCsv) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (creating) return;
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]')) return;
+      const plain = event.clipboardData?.getData('text/plain') ?? '';
+      if (!looksLikeSpreadsheetCells(plain)) return;
+      setActionError(null);
+      setNotice(CELLS_PASTE_NOTICE);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [canImportCsv, creating]);
 
   useEffect(() => {
     if (showFollowUps || !installedModule || !collection || !resolvedViewKey) return;

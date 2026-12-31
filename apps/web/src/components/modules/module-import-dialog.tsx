@@ -13,6 +13,10 @@ type Preview = { preview_digest: string; new_count: number; skipped_count: numbe
   rows: { index: number; state: string; issues: string[]; matches: { id: string; label: string; archived: boolean }[] }[] };
 type ImportInput = { collection_key: string; match_field: string; expected_manifest_digest: string | null; rows: Record<string, unknown>[] };
 
+export function hasModuleCsvImport(collection: ModuleCollection): boolean {
+  return collection.fields.some((field) => ['text', 'email', 'phone'].includes(field.type));
+}
+
 export function ModuleImportDialog({ installedModule, collection }: { installedModule: ModuleInstallation; collection: ModuleCollection }) {
   const [open, setOpen] = useState(false), [headers, setHeaders] = useState<string[]>([]), [rows, setRows] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<string[]>([]);
