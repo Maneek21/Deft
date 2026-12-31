@@ -261,30 +261,34 @@ before(async () => {
 });
 
 after(async () => {
-  await c.query('UPDATE users SET agent_employee_id = NULL WHERE id = $1', [agentUser]).catch(() => undefined);
-  for (const statement of [
-    `DELETE FROM job_queue WHERE org_id = ANY($1::text[]) OR data->>'orgId' = ANY($1::text[])`,
-    'DELETE FROM native_create_requests WHERE org_id = ANY($1::text[])',
-    'DELETE FROM mcp_idempotency_keys WHERE org_id = ANY($1::text[])',
-    'DELETE FROM task_imports WHERE org_id = ANY($1::text[])',
-    'DELETE FROM audit_log WHERE org_id = ANY($1::text[])',
-    'DELETE FROM task_activity WHERE org_id = ANY($1::text[])',
-    'DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))',
-    'DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))',
-    'DELETE FROM tasks WHERE org_id = ANY($1::text[])',
-    'DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))',
-    'DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))',
-    'DELETE FROM spaces WHERE org_id = ANY($1::text[])',
-    'DELETE FROM agent_employees WHERE org_id = ANY($1::text[])',
-    'DELETE FROM projects WHERE org_id = ANY($1::text[])',
-    'DELETE FROM org_members WHERE org_id = ANY($1::text[])',
-    'DELETE FROM orgs WHERE id = ANY($1::text[])',
-  ]) {
-    await c.query(statement, [[org, otherOrg]]).catch(() => undefined);
+  try {
+    await c.query('UPDATE users SET agent_employee_id = NULL WHERE id = $1', [agentUser]);
+    for (const statement of [
+      `DELETE FROM job_queue WHERE org_id = ANY($1::text[]) OR data->>'orgId' = ANY($1::text[])`,
+      'DELETE FROM native_create_requests WHERE org_id = ANY($1::text[])',
+      'DELETE FROM task_imports WHERE org_id = ANY($1::text[])',
+      'DELETE FROM audit_log WHERE org_id = ANY($1::text[])',
+      'DELETE FROM notifications WHERE org_id = ANY($1::text[])',
+      'DELETE FROM task_activity WHERE org_id = ANY($1::text[])',
+      'DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))',
+      'DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))',
+      'DELETE FROM tasks WHERE org_id = ANY($1::text[])',
+      'DELETE FROM messages WHERE org_id = ANY($1::text[])',
+      'DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))',
+      'DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))',
+      'DELETE FROM spaces WHERE org_id = ANY($1::text[])',
+      'DELETE FROM agent_employees WHERE org_id = ANY($1::text[])',
+      'DELETE FROM projects WHERE org_id = ANY($1::text[])',
+      'DELETE FROM org_members WHERE org_id = ANY($1::text[])',
+      'DELETE FROM orgs WHERE id = ANY($1::text[])',
+    ]) {
+      await c.query(statement, [[org, otherOrg]]);
+    }
+    await c.query('DELETE FROM users WHERE id = ANY($1::text[])', [[owner, member, colleague, guest, outsider, agentUser]]);
+  } finally {
+    await c.end();
+    await closeDb();
   }
-  await c.query('DELETE FROM users WHERE id = ANY($1::text[])', [[owner, member, colleague, guest, outsider, agentUser]]).catch(() => undefined);
-  await c.end();
-  await closeDb();
 });
 
 test('PATCH rejects direct self-parent and reciprocal 2-hop cycles without partial writes or history', { timeout: 30_000 }, async () => {
@@ -517,6 +521,39 @@ test('recurrence drops corrupt inherited parent while preserving restrictions, k
   assert.equal(copies[0]!.parent_task_id, null);
   assert.equal(copies[0]!.metadata?.visibility, 'restricted');
   assert.deepEqual([...(copies[0]!.metadata?.visible_user_ids ?? [])].sort(), [owner, colleague].sort());
+
+  // Corrupt parent + restricted task assigned to a personal agent left out as assignee:
+  // clone drops corrupt parent and assignee while keeping the personal agent in visible_user_ids.
+  await c.query(`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = $1`, [agentEmployee]);
+  try {
+    const personalCorrupt = await seedTask('Restricted Personal Agent Corrupt Weekly', {
+      createdBy: owner,
+      assigneeId: agentUser,
+      status: 'in_progress',
+      recurrence: 'weekly',
+      dueDate: '2027-05-01T00:00:00.000Z',
+      parentTaskId: loopA,
+      metadata: { visibility: 'restricted', visible_user_ids: [colleague] },
+    });
+    const closedByColleague = await req('PATCH', `/api/tasks/${personalCorrupt}`, { status: 'done' }, { user: colleague, role: 'member' });
+    assert.equal(closedByColleague.status, 200, closedByColleague.raw);
+    const personalCopies = (await c.query(
+      'SELECT id, parent_task_id, assignee_id, metadata FROM tasks WHERE recurrence_source_id = $1 AND is_deleted = false',
+      [personalCorrupt],
+    )).rows as Array<{
+      id: string;
+      parent_task_id: string | null;
+      assignee_id: string | null;
+      metadata: { visibility?: string; visible_user_ids?: string[] } | null;
+    }>;
+    assert.equal(personalCopies.length, 1);
+    assert.equal(personalCopies[0]!.parent_task_id, null);
+    assert.equal(personalCopies[0]!.assignee_id, null);
+    assert.equal(personalCopies[0]!.metadata?.visibility, 'restricted');
+    assert.deepEqual([...(personalCopies[0]!.metadata?.visible_user_ids ?? [])].sort(), [owner, colleague, agentUser].sort());
+  } finally {
+    await c.query('UPDATE agent_employees SET runtime_kind = DEFAULT WHERE id = $1', [agentEmployee]);
+  }
 
   // Valid parent is inherited, and closing works even while another connection holds task-parent:<org>.
   const validParent = await seedTask('Rec Valid Parent');

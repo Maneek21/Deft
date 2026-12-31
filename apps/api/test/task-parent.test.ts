@@ -8,6 +8,7 @@ import {
   hasValidTaskParentAncestry,
   INVALID_TASK_PARENT,
   InvalidTaskParentError,
+  invalidTaskParentAncestryColumnSql,
   lockTaskParentHierarchy,
   normalizeTaskParentId,
   TaskParentNotFoundError,
@@ -108,6 +109,18 @@ test('hasValidTaskParentAncestry emits unbounded distinct UNION walk scoped by o
 
   const empty = fakeExecutor([]);
   assert.equal(await hasValidTaskParentAncestry(empty.executor, { orgId: 'org-1', parentTaskId: 'p-1' }), false);
+});
+
+test('invalidTaskParentAncestryColumnSql uses distinct UNION within org_id with no outer refs in recursive term', () => {
+  const stmt = dialect.sqlToQuery(invalidTaskParentAncestryColumnSql);
+  assert.match(stmt.sql, /NULLIF\(BTRIM\(/i);
+  assert.match(stmt.sql, /WITH RECURSIVE ancestry AS/i);
+  assert.match(stmt.sql, /\bUNION\b/i);
+  assert.doesNotMatch(stmt.sql, /\bUNION\s+ALL\b/i);
+  assert.match(stmt.sql, /ON up\.id = a\.parent_task_id AND up\.org_id = a\.org_id/i);
+  assert.doesNotMatch(stmt.sql, /is_deleted/i);
+  assert.doesNotMatch(stmt.sql, /visibility/i);
+  assert.deepEqual(stmt.params, []);
 });
 
 test('bulkTaskUpdateSchema excludes parent_task_id updates', () => {

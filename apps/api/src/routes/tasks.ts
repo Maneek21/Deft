@@ -2127,6 +2127,7 @@ async function createTaskForProject(
         orgId,
         userId,
         parentTaskId,
+        assigneeId,
       });
     }
     const created = await createNativeTask(tx, { ...data, metadata: createMetadata, org_id: orgId, project_id: projectId, user_id: userId, assignee_id: assigneeId, parent_task_id: parentTaskId });
@@ -2255,9 +2256,6 @@ taskRoutes.post('/', async (c) => {
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
       }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
-      }
       throw err;
     }
   } catch (err) {
@@ -2296,9 +2294,6 @@ taskRoutes.post('/project/:projectId', async (c) => {
       }
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
-      }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
       throw err;
     }
@@ -2644,12 +2639,13 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         return null;
       }
       const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
-      const lockedRows = await tx.select()
+      const lockQuery = tx.select()
         .from(tasks)
-        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-        .orderBy(tasks.id)
-        .for('no key update');
+        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
+      // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+      const lockedRows = lockIds.length > 1
+        ? await lockQuery.orderBy(tasks.id).for('no key update')
+        : await lockQuery.for('no key update');
       const lockedTask = lockedRows.find((row) => row.id === taskId);
       if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
         taskDeleted = true;

@@ -1,5 +1,5 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { orgMembers, tasks } from '@deft/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { orgMembers, tasks, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { ProjectDeletedError, taskLinkRefusal } from './deleted-project.js';
 import { NativeCreateError } from './native-create.js';
@@ -82,6 +82,28 @@ export async function hasValidTaskParentAncestry(
   return row?.has_root === true && row?.hits_child === false;
 }
 
+/**
+ * Correlated boolean column expression for locked task reads: true only when
+ * `tasks.parent_task_id` is non-blank and its same-org upward ancestry fails to
+ * reach a `NULL` root (distinct `UNION`, no visibility or `is_deleted` filter).
+ */
+export const invalidTaskParentAncestryColumnSql = sql<boolean>`
+  NULLIF(BTRIM(${tasks.parent_task_id}), '') IS NOT NULL AND NOT COALESCE((
+    WITH RECURSIVE ancestry AS (
+      SELECT p.id, p.parent_task_id, p.org_id
+      FROM ${tasks} p
+      WHERE p.id = NULLIF(BTRIM(${tasks.parent_task_id}), '')
+        AND p.org_id = ${tasks.org_id}
+      UNION
+      SELECT up.id, up.parent_task_id, up.org_id
+      FROM ${tasks} up
+      INNER JOIN ancestry a ON up.id = a.parent_task_id AND up.org_id = a.org_id
+    )
+    SELECT COALESCE(BOOL_OR(parent_task_id IS NULL), false)
+    FROM ancestry
+  ), false)
+`;
+
 export async function assertValidTaskParent(
   executor: TaskParentSqlExecutor,
   input: { orgId: string; parentTaskId: string; childTaskId?: string | null },
@@ -92,14 +114,22 @@ export async function assertValidTaskParent(
 }
 
 /**
- * Holds account, workspace parent hierarchy, and live same-org parent row in
+ * Holds account(s), workspace parent hierarchy, and live same-org parent row in
  * canonical lock order, re-checks direct authorization, then validates ancestry.
  */
 export async function holdAndValidateTaskParentForCreate(
   tx: TaskParentTx,
-  input: { orgId: string; userId: string; parentTaskId: string },
+  input: { orgId: string; userId: string; parentTaskId: string; assigneeId?: string | null },
 ): Promise<void> {
-  await holdAccount(tx, input.userId);
+  if (input.assigneeId && input.assigneeId !== input.userId) {
+    const accountIds = [input.userId, input.assigneeId].sort();
+    await tx.select({ id: users.id }).from(users)
+      .where(inArray(users.id, accountIds))
+      .orderBy(users.id)
+      .for('key share');
+  } else {
+    await holdAccount(tx, input.userId);
+  }
   await lockTaskParentHierarchy(tx, input.orgId);
   await tx.select({ id: tasks.id })
     .from(tasks)

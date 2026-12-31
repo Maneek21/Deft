@@ -6,7 +6,7 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
-import { hasValidTaskParentAncestry, normalizeTaskParentId } from './task-parent.js';
+import { invalidTaskParentAncestryColumnSql, normalizeTaskParentId } from './task-parent.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -80,6 +80,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       .select({
         ...getTableColumns(tasks),
         assignee_left: sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers} seat WHERE seat.org_id = tasks.org_id AND seat.user_id = tasks.assignee_id AND NOT seat.is_active)`,
+        parent_ancestry_invalid: invalidTaskParentAncestryColumnSql,
       })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
@@ -129,14 +130,8 @@ export async function spawnNextRecurringTaskIfNeeded(
     // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
     const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
-    // Validate inherited parent ancestry on the existing tx without taking the hierarchy lock after locking source.
     const inheritedParentId = normalizeTaskParentId(recurringTask.parent_task_id);
-    const parentTaskId = inheritedParentId && await hasValidTaskParentAncestry(tx, {
-      orgId: recurringTask.org_id,
-      parentTaskId: inheritedParentId,
-    })
-      ? inheritedParentId
-      : null;
+    const parentTaskId = inheritedParentId && !recurringTask.parent_ancestry_invalid ? inheritedParentId : null;
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,

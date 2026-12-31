@@ -837,6 +837,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
           orgId: user.org_id,
           userId: user.id,
           parentTaskId,
+          assigneeId,
         });
       }
       const taskNumber = await reserveNextTaskNumber({
