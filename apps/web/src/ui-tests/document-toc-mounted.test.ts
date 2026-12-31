@@ -892,6 +892,37 @@ test('duplicate headings jump by position, ProseMirror-safe keyboard focus persi
   await focusEl(buttons.nth(0), 'blur h-first');
   assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), null);
 
+  // Held Enter does not focus or decorate the heading until keyup.
+  await focusEl(buttons.nth(1), 'focus second button for held Enter');
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter)');
+  await nextFrames(page);
+  const whileEnterHeld = await evalBounded(page, () => ({
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+  }));
+  assert.notEqual(whileEnterHeld.activeId, 'h-second', 'held Enter does not focus heading before keyup');
+  assert.equal(whileEnterHeld.secondTabIndex, null, 'held Enter does not set tabindex before keyup');
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter)');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-second');
+  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex')), '-1');
+
+  // Blurring the TOC button while Enter is held cancels the jump on keyup.
+  await focusEl(buttons.nth(1), 'focus second button for cancelled Enter');
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) before blur');
+  await focusEl(buttons.nth(0), 'move focus to first button before Enter keyup');
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) after blur');
+  await nextFrames(page);
+  const afterCancelledEnter = await evalBounded(page, () => ({
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    firstTabIndex: document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex'),
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+  }));
+  assert.notEqual(afterCancelledEnter.activeId, 'h-second');
+  assert.notEqual(afterCancelledEnter.activeId, 'h-first');
+  assert.equal(afterCancelledEnter.firstTabIndex, null);
+  assert.equal(afterCancelledEnter.secondTabIndex, null);
+
   // Independent ProseMirror decoration plugin sets tabindex="0"; TOC leaves it intact before, during focus, after blur, and after TOC unmount.
   await evalBounded(page, () => { (window as any).registerHeadingTabIndexPlugin('h-first', '0'); });
   await nextFrames(page);

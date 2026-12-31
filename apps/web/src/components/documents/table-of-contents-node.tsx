@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -99,6 +99,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
   const [, setToggleRev] = useState(0);
   const docSnapshotRef = useRef<PmNode>(docSnapshot);
   const ownCleanupRef = useRef<(() => void) | null>(null);
+  const pendingEnterRef = useRef<number | null>(null);
 
   const scheduleOwnCleanup = useCallback(() => { if (ownCleanupRef.current) queueMicrotask(ownCleanupRef.current); }, []);
   useEffect(() => scheduleOwnCleanup, [scheduleOwnCleanup]);
@@ -127,7 +128,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
     return () => observer.disconnect();
   }, [editor]);
 
-  const onJump = useCallback((row: TocHeading, event: MouseEvent<HTMLButtonElement>) => {
+  const onJump = useCallback((row: TocHeading, keyboard: boolean) => {
     if (editor.isDestroyed) return;
     const currentDoc = editor.state.doc;
     if (currentDoc !== docSnapshot || currentDoc.nodeAt(row.pos) !== row.node) {
@@ -138,8 +139,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
     if (!view || !dom) return;
     if (isHeadingHiddenInDom(dom, view.dom)) { setToggleRev((rev) => rev + 1); return; }
     dom.scrollIntoView?.({ behavior: 'auto', block: 'center' });
-    if (event.detail !== 0) return;
-
+    if (!keyboard) return;
     activeFocusCleanup.get(view)?.();
     const beforeDom = safeNodeDom(view, row.pos);
     if (!beforeDom || isHeadingHiddenInDom(beforeDom, view.dom)) { setToggleRev((r) => r + 1); return; }
@@ -182,7 +182,10 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
               <li key={row.pos} className="[&&]:my-0! [&&]:p-0!">
                 <button
                   type="button"
-                  onClick={(event) => onJump(row, event)}
+                  onClick={(event) => { pendingEnterRef.current = null; onJump(row, event.detail === 0); }}
+                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!event.repeat) pendingEnterRef.current = row.pos; } }}
+                  onKeyUp={(event) => { if (event.key === 'Enter' && pendingEnterRef.current === row.pos) { pendingEnterRef.current = null; event.preventDefault(); onJump(row, true); } }}
+                  onBlur={() => { if (pendingEnterRef.current === row.pos) pendingEnterRef.current = null; }}
                   style={{ paddingLeft: `${(row.level - 1) * 16}px` }}
                   className="group flex min-h-[32px] w-full min-w-0 cursor-pointer items-center rounded-[var(--radius-sm)] py-1.5 text-left text-[14px] leading-5 text-[var(--primary)] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary-container)] max-[720px]:min-h-[44px] pointer-coarse:min-h-[44px]"
                 >
