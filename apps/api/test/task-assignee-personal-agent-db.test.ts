@@ -206,3 +206,45 @@ test('human connector task_update removes a non-personal additional assignee whe
   assert.equal(await primaryOf(sharedAgentTask), ember.userId);
   assert.deepEqual(await extrasOf(sharedAgentTask), [], 'promoted shared agent must not remain in task_assignees');
 });
+
+test('employee MCP task_update removes a non-personal additional assignee when promoting them to primary', options, async () => {
+  const mcpTask = await ws.task(dana, { assigneeId: dana });
+  assert.equal((await as(dana, 'POST', `/api/tasks/${mcpTask}/assignees`, { user_id: bob })).status, 200);
+  assert.deepEqual(await extrasOf(mcpTask), [bob]);
+
+  const res = await executeTaskUpdate({ task_id: mcpTask, patch: { assignee_id: bob } }, agentCtx(ember));
+  assert.ok(!res.isError, textOf(res));
+  assert.equal(await primaryOf(mcpTask), bob);
+  assert.deepEqual(await extrasOf(mcpTask), [], 'promoted human must not remain in task_assignees after employee MCP update');
+});
+
+test('workflow assign_to rule removes a non-personal additional assignee when promoting them to primary', options, async () => {
+  const wfTask = await ws.task(dana, { assigneeId: dana });
+  assert.equal((await as(dana, 'POST', `/api/tasks/${wfTask}/assignees`, { user_id: bob })).status, 200);
+  assert.deepEqual(await extrasOf(wfTask), [bob]);
+
+  const ruleId = randomUUID();
+  await ws.run(sql`INSERT INTO workflow_rules(id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by, is_active)
+    VALUES (${ruleId}, ${ws.orgId}, 'Assign Bob', 'task.status_changed', '{}'::jsonb, 'assign_to', ${JSON.stringify({ user_id: bob })}::jsonb, ${dana}, true)`);
+  await handleWorkflowExecute({
+    id: randomUUID(),
+    name: 'workflow-execute',
+    orgId: ws.orgId,
+    data: { workflow_id: ruleId, org_id: ws.orgId, task_id: wfTask, actor_user_id: dana },
+  } as any);
+
+  assert.equal(await primaryOf(wfTask), bob);
+  assert.deepEqual(await extrasOf(wfTask), [], 'promoted human must not remain in task_assignees after workflow assign_to');
+});
+
+test('member removal handover removes a non-personal additional assignee when promoting them to primary', options, async () => {
+  const departingMember = await ws.person('Departing Normal', 'member');
+  const handoverTask = await ws.task(dana, { assigneeId: departingMember });
+  assert.equal((await as(dana, 'POST', `/api/tasks/${handoverTask}/assignees`, { user_id: bob })).status, 200);
+  assert.deepEqual(await extrasOf(handoverTask), [bob]);
+
+  const remRes = await as(dana, 'DELETE', `/api/members/${departingMember}`, { replacement_user_id: bob });
+  assert.equal(remRes.status, 200, JSON.stringify(remRes.body));
+  assert.equal(await primaryOf(handoverTask), bob);
+  assert.deepEqual(await extrasOf(handoverTask), [], 'promoted human must not remain in task_assignees after member handover');
+});
