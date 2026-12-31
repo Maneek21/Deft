@@ -84,6 +84,7 @@ fake('lib/transcription.js', { transcribe: async (path: string) => {
 fake('lib/llm.js', { llm: async () => ({ text: '' }) });
 fake('lib/org-ai-config.js', { getOrgAIConfig: async () => null });
 fake('lib/org-membership.js', { getActiveOrgMembership: async () => ({ id: 'membership', role: 'member' }) });
+fake('lib/people-visibility.js', { peopleViewer: async (orgId: string, userId: string) => ({ orgId, userId, guest: false }) });
 fake('lib/agent-message-run-details.js', { emitCurrentMessageToSpaceViewers: async () => undefined });
 fake('lib/queues.js', { enqueue: async () => undefined, QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' } });
 fake('socket.js', { getIO: () => null });
@@ -102,7 +103,13 @@ app.route('/api/clips', clipRoutes);
 app.route('/api/emoji', emojiRoutes);
 app.route('/api/files/emoji', emojiFileRoutes);
 
-const GIF = Buffer.from('474946383961', 'hex');
+const GIF = Buffer.from([
+  0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+  0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, // 1x1 logical screen, no GCT
+  0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // 1x1 image descriptor, no LCT
+  0x02, 0x02, 0x4c, 0x01, 0x00, // LZW minimum code size + sub-block + terminator
+  0x3b, // trailer
+]);
 const SECRET = 'GIF89a SECRET';
 
 beforeEach(async () => {

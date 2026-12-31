@@ -1,0 +1,362 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  MAX_EMOJI_DECODED_PIXELS,
+  MAX_EMOJI_DIMENSION,
+  MAX_EMOJI_FRAMES,
+  detectEmojiImage,
+  detectRasterImage,
+  inspectEmojiImage,
+} from '../src/lib/emoji-image.js';
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function pngChunk(type: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length, 0);
+  header.write(type, 4, 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  return Buffer.concat([header, payload, crc]);
+}
+
+function makePng(
+  width: number,
+  height: number,
+  extraChunks: Buffer[] = [],
+  includeIend = true,
+): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const parts = [PNG_SIG, pngChunk('IHDR', ihdr), ...extraChunks];
+  if (includeIend) parts.push(pngChunk('IEND', Buffer.alloc(0)));
+  return Buffer.concat(parts);
+}
+
+function makeApng(
+  width: number,
+  height: number,
+  acTLFrames: number,
+  fcTLSpecs: Array<{ width: number; height: number }>,
+): Buffer {
+  const acTL = Buffer.alloc(8);
+  acTL.writeUInt32BE(acTLFrames, 0);
+  acTL.writeUInt32BE(0, 4);
+  const chunks: Buffer[] = [pngChunk('acTL', acTL)];
+  fcTLSpecs.forEach((spec, idx) => {
+    const fcTL = Buffer.alloc(26);
+    fcTL.writeUInt32BE(idx, 0);
+    fcTL.writeUInt32BE(spec.width, 4);
+    fcTL.writeUInt32BE(spec.height, 8);
+    chunks.push(pngChunk('fcTL', fcTL));
+  });
+  return makePng(width, height, chunks);
+}
+
+function makeJpeg(
+  width: number,
+  height: number,
+  options: { sofMarker?: number; extraPrefix?: Buffer } = {},
+): Buffer {
+  const sofMarker = options.sofMarker ?? 0xc0;
+  const app0 = Buffer.from([
+    0xff, 0xe0, 0x00, 0x10,
+    0x4a, 0x46, 0x49, 0x46, 0x00,
+    0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+  ]);
+  const sof = Buffer.alloc(13);
+  sof[0] = 0xff;
+  sof[1] = sofMarker;
+  sof.writeUInt16BE(11, 2);
+  sof[4] = 8; // precision
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof[9] = 1; // components
+  sof[10] = 1;
+  sof[11] = 0x11;
+  sof[12] = 0;
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    options.extraPrefix ?? app0,
+    sof,
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
+function makeGif(
+  width: number,
+  height: number,
+  options: {
+    version?: 'GIF87a' | 'GIF89a';
+    gctSizeCode?: number;
+    frames?: Array<{ width: number; height: number; lctSizeCode?: number }>;
+    includeExtensions?: boolean;
+    includeTrailer?: boolean;
+  } = {},
+): Buffer {
+  const version = options.version ?? 'GIF89a';
+  const frames = options.frames ?? [{ width: Math.max(1, width), height: Math.max(1, height) }];
+  const parts: Buffer[] = [];
+
+  const header = Buffer.alloc(13);
+  header.write(version, 0, 6, 'latin1');
+  header.writeUInt16LE(width, 6);
+  header.writeUInt16LE(height, 8);
+  if (options.gctSizeCode !== undefined) {
+    header[10] = 0x80 | (options.gctSizeCode & 0x07);
+    parts.push(header, Buffer.alloc(3 * (1 << ((options.gctSizeCode & 0x07) + 1))));
+  } else {
+    parts.push(header);
+  }
+
+  if (options.includeExtensions) {
+    // Application extension (NETSCAPE2.0) + Graphic Control Extension
+    parts.push(
+      Buffer.from([0x21, 0xff, 0x0b, ...Buffer.from('NETSCAPE2.0', 'latin1'), 0x03, 0x01, 0x00, 0x00, 0x00]),
+    );
+  }
+
+  for (const frame of frames) {
+    if (options.includeExtensions) {
+      parts.push(Buffer.from([0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x00]));
+    }
+    const desc = Buffer.alloc(10);
+    desc[0] = 0x2c;
+    desc.writeUInt16LE(frame.width, 5);
+    desc.writeUInt16LE(frame.height, 7);
+    if (frame.lctSizeCode !== undefined) {
+      desc[9] = 0x80 | (frame.lctSizeCode & 0x07);
+      parts.push(desc, Buffer.alloc(3 * (1 << ((frame.lctSizeCode & 0x07) + 1))));
+    } else {
+      parts.push(desc);
+    }
+    parts.push(Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00]));
+  }
+
+  if (options.includeTrailer !== false) {
+    parts.push(Buffer.from([0x3b]));
+  }
+  return Buffer.concat(parts);
+}
+
+function writeU24LE(buf: Buffer, offset: number, value: number): void {
+  buf[offset] = value & 0xff;
+  buf[offset + 1] = (value >> 8) & 0xff;
+  buf[offset + 2] = (value >> 16) & 0xff;
+}
+
+function makeWebpChunk(tag: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.write(tag, 0, 4, 'latin1');
+  header.writeUInt32LE(payload.length, 4);
+  return payload.length % 2 === 1
+    ? Buffer.concat([header, payload, Buffer.from([0])])
+    : Buffer.concat([header, payload]);
+}
+
+function wrapRiffWebp(chunks: Buffer[]): Buffer {
+  const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), ...chunks]);
+  const riff = Buffer.alloc(8);
+  riff.write('RIFF', 0, 4, 'latin1');
+  riff.writeUInt32LE(body.length, 4);
+  return Buffer.concat([riff, body]);
+}
+
+function makeWebpVp8(width: number, height: number): Buffer {
+  const payload = Buffer.alloc(10);
+  payload[0] = 0x10; // keyframe (bit 0 === 0)
+  payload[3] = 0x9d;
+  payload[4] = 0x01;
+  payload[5] = 0x2a;
+  payload.writeUInt16LE(width & 0x3fff, 6);
+  payload.writeUInt16LE(height & 0x3fff, 8);
+  return wrapRiffWebp([makeWebpChunk('VP8 ', payload)]);
+}
+
+function makeWebpVp8l(width: number, height: number): Buffer {
+  const payload = Buffer.alloc(5);
+  payload[0] = 0x2f;
+  const packed = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+  payload.writeUInt32LE(packed >>> 0, 1);
+  return wrapRiffWebp([makeWebpChunk('VP8L', payload)]);
+}
+
+function makeWebpVp8x(
+  width: number,
+  height: number,
+  options: { animated?: boolean; frames?: Array<{ width: number; height: number }> } = {},
+): Buffer {
+  const vp8x = Buffer.alloc(10);
+  vp8x[0] = options.animated ? 0x02 : 0x00;
+  writeU24LE(vp8x, 4, width - 1);
+  writeU24LE(vp8x, 7, height - 1);
+  const chunks: Buffer[] = [makeWebpChunk('VP8X', vp8x)];
+  for (const frame of options.frames ?? []) {
+    const anmf = Buffer.alloc(16);
+    writeU24LE(anmf, 6, frame.width - 1);
+    writeU24LE(anmf, 9, frame.height - 1);
+    chunks.push(makeWebpChunk('ANMF', anmf));
+  }
+  return wrapRiffWebp(chunks);
+}
+
+test('accepts 1x1 and 1024x1024 static images across PNG, JPEG, GIF, and all WebP variants', () => {
+  assert.equal(MAX_EMOJI_DIMENSION, 1024);
+  assert.equal(MAX_EMOJI_FRAMES, 128);
+  assert.equal(MAX_EMOJI_DECODED_PIXELS, 4_194_304);
+
+  const cases: Array<[string, Buffer, string, string, number, number]> = [
+    ['png 1x1', makePng(1, 1), 'png', 'image/png', 1, 1],
+    ['png 1024x1024', makePng(1024, 1024), 'png', 'image/png', 1024, 1024],
+    ['jpeg 1x1', makeJpeg(1, 1), 'jpg', 'image/jpeg', 1, 1],
+    ['jpeg 1024x1024 progressive', makeJpeg(1024, 1024, { sofMarker: 0xc2 }), 'jpg', 'image/jpeg', 1024, 1024],
+    ['gif87a 1x1', makeGif(1, 1, { version: 'GIF87a' }), 'gif', 'image/gif', 1, 1],
+    ['gif89a 1024x1024 with tables+ext', makeGif(1024, 1024, { gctSizeCode: 2, includeExtensions: true, frames: [{ width: 1024, height: 1024, lctSizeCode: 1 }] }), 'gif', 'image/gif', 1024, 1024],
+    ['webp vp8 1x1', makeWebpVp8(1, 1), 'webp', 'image/webp', 1, 1],
+    ['webp vp8 1024x1024', makeWebpVp8(1024, 1024), 'webp', 'image/webp', 1024, 1024],
+    ['webp vp8l 1x1', makeWebpVp8l(1, 1), 'webp', 'image/webp', 1, 1],
+    ['webp vp8l 1024x1024', makeWebpVp8l(1024, 1024), 'webp', 'image/webp', 1024, 1024],
+    ['webp vp8x 1x1', makeWebpVp8x(1, 1), 'webp', 'image/webp', 1, 1],
+    ['webp vp8x 1024x1024', makeWebpVp8x(1024, 1024), 'webp', 'image/webp', 1024, 1024],
+  ];
+
+  for (const [label, buf, ext, contentType, width, height] of cases) {
+    assert.deepEqual(
+      inspectEmojiImage(buf),
+      { ok: true, extension: ext, contentType, width, height, frames: 1 },
+      label,
+    );
+    assert.deepEqual(
+      detectEmojiImage(buf),
+      { extension: ext, contentType, width, height, frames: 1 },
+      label,
+    );
+  }
+});
+
+test('refuses oversized and zero dimensions across PNG, JPEG, GIF, and all WebP variants', () => {
+  const oversized: Array<[string, Buffer]> = [
+    ['png 1025x16', makePng(1025, 16)],
+    ['png 16x1025', makePng(16, 1025)],
+    ['png 20000x20000', makePng(20_000, 20_000)],
+    ['jpeg 1025x16', makeJpeg(1025, 16)],
+    ['jpeg 16x1025', makeJpeg(16, 1025)],
+    ['jpeg 20000x20000', makeJpeg(20_000, 20_000)],
+    ['gif 1025x16', makeGif(1025, 16, { frames: [{ width: 16, height: 16 }] })],
+    ['gif 16x1025', makeGif(16, 1025, { frames: [{ width: 16, height: 16 }] })],
+    ['gif 20000x20000', makeGif(20_000, 20_000, { frames: [{ width: 16, height: 16 }] })],
+    ['gif oversized frame descriptor', makeGif(64, 64, { frames: [{ width: 1025, height: 16 }] })],
+    ['webp vp8 1025x16', makeWebpVp8(1025, 16)],
+    ['webp vp8 16x1025', makeWebpVp8(16, 1025)],
+    ['webp vp8 16383x16383', makeWebpVp8(16_383, 16_383)],
+    ['webp vp8l 1025x16', makeWebpVp8l(1025, 16)],
+    ['webp vp8l 16x1025', makeWebpVp8l(16, 1025)],
+    ['webp vp8l 16384x16384', makeWebpVp8l(16_384, 16_384)],
+    ['webp vp8x 1025x16', makeWebpVp8x(1025, 16)],
+    ['webp vp8x 16x1025', makeWebpVp8x(16, 1025)],
+    ['webp vp8x 20000x20000', makeWebpVp8x(20_000, 20_000)],
+    ['webp anmf oversized frame', makeWebpVp8x(64, 64, { animated: true, frames: [{ width: 1025, height: 16 }] })],
+    ['apng fctl oversized frame', makeApng(64, 64, 1, [{ width: 1025, height: 16 }])],
+  ];
+
+  for (const [label, buf] of oversized) {
+    assert.deepEqual(inspectEmojiImage(buf), { ok: false, reason: 'dimensions' }, label);
+    assert.equal(detectEmojiImage(buf), null, label);
+  }
+
+  const zeroDim: Array<[string, Buffer]> = [
+    ['png 0x16', makePng(0, 16)],
+    ['png 16x0', makePng(16, 0)],
+    ['jpeg 0x16', makeJpeg(0, 16)],
+    ['jpeg 16x0', makeJpeg(16, 0)],
+    ['gif 0x16', makeGif(0, 16, { frames: [{ width: 16, height: 16 }] })],
+    ['gif frame 0x16', makeGif(16, 16, { frames: [{ width: 0, height: 16 }] })],
+    ['webp vp8 0x16', makeWebpVp8(0, 16)],
+    ['apng fctl 0x16', makeApng(16, 16, 1, [{ width: 0, height: 16 }])],
+  ];
+
+  for (const [label, buf] of zeroDim) {
+    const result = inspectEmojiImage(buf);
+    assert.equal(result.ok, false, label);
+    if (!result.ok) {
+      assert.ok(result.reason === 'format' || result.reason === 'dimensions', `${label}: ${result.reason}`);
+    }
+    assert.equal(detectEmojiImage(buf), null, label);
+  }
+});
+
+test('enforces animation frame count and decoded pixel budget across GIF, APNG, and animated WebP', () => {
+  const allowed: Array<[string, Buffer, number]> = [
+    ['gif 64x64x24', makeGif(64, 64, { includeExtensions: true, frames: Array.from({ length: 24 }, () => ({ width: 64, height: 64 })) }), 24],
+    ['gif 1024x1024x4', makeGif(1024, 1024, { frames: Array.from({ length: 4 }, () => ({ width: 1024, height: 1024 })) }), 4],
+    ['gif 128x128x128', makeGif(128, 128, { frames: Array.from({ length: 128 }, () => ({ width: 128, height: 128 })) }), 128],
+    ['apng 64x64x24', makeApng(64, 64, 24, Array.from({ length: 24 }, () => ({ width: 64, height: 64 }))), 24],
+    ['apng 256x256x64', makeApng(256, 256, 64, Array.from({ length: 64 }, () => ({ width: 256, height: 256 }))), 64],
+    ['webp 64x64x24', makeWebpVp8x(64, 64, { animated: true, frames: Array.from({ length: 24 }, () => ({ width: 64, height: 64 })) }), 24],
+    ['webp 1024x1024x4', makeWebpVp8x(1024, 1024, { animated: true, frames: Array.from({ length: 4 }, () => ({ width: 1024, height: 1024 })) }), 4],
+  ];
+
+  for (const [label, buf, expectedFrames] of allowed) {
+    const inspected = inspectEmojiImage(buf);
+    assert.equal(inspected.ok, true, label);
+    if (inspected.ok) {
+      assert.equal(inspected.frames, expectedFrames, label);
+    }
+  }
+
+  const refusedFrames: Array<[string, Buffer]> = [
+    ['gif 129 frames', makeGif(16, 16, { frames: Array.from({ length: 129 }, () => ({ width: 16, height: 16 })) })],
+    ['gif 1024x1024x10 pixel bomb', makeGif(1024, 1024, { frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
+    ['gif 1024x1024x5 pixel budget exceeded', makeGif(1024, 1024, { frames: Array.from({ length: 5 }, () => ({ width: 1024, height: 1024 })) })],
+    ['apng acTL 129 frames', makeApng(16, 16, 129, [{ width: 16, height: 16 }])],
+    ['apng fcTL 129 frames', makeApng(16, 16, 2, Array.from({ length: 129 }, () => ({ width: 16, height: 16 })))],
+    ['apng 1024x1024x10 pixel bomb', makeApng(1024, 1024, 10, Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })))],
+    ['webp 129 ANMF frames', makeWebpVp8x(16, 16, { animated: true, frames: Array.from({ length: 129 }, () => ({ width: 16, height: 16 })) })],
+    ['webp 1024x1024x10 pixel bomb', makeWebpVp8x(1024, 1024, { animated: true, frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
+    ['gif mismatched canvas 16x16 with 1024x1024x5 frames', makeGif(16, 16, { frames: Array.from({ length: 5 }, () => ({ width: 1024, height: 1024 })) })],
+  ];
+
+  for (const [label, buf] of refusedFrames) {
+    assert.deepEqual(inspectEmojiImage(buf), { ok: false, reason: 'frames' }, label);
+    assert.equal(detectEmojiImage(buf), null, label);
+  }
+});
+
+test('refuses truncated, malformed, and non-raster payloads with format reason', () => {
+  const malformed: Array<[string, Buffer]> = [
+    ['empty', Buffer.alloc(0)],
+    ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')],
+    ['html', Buffer.from('<html><script>alert(1)</script></html>')],
+    ['png signature only', PNG_SIG],
+    ['png truncated IHDR', makePng(16, 16).subarray(0, 20)],
+    ['png truncated trailing chunk', Buffer.concat([makePng(16, 16, [], false), Buffer.from([0x00, 0x00, 0x00, 0x20, 0x49, 0x44, 0x41, 0x54])])],
+    ['apng acTL num_frames=0', makeApng(16, 16, 0, [])],
+    ['jpeg header only', Buffer.from('ffd8ffe0', 'hex')],
+    ['jpeg SOS before SOF', Buffer.from([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])],
+    ['jpeg truncated segment', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x40, 0x01, 0x02])],
+    ['gif header only', Buffer.from('GIF89a', 'latin1')],
+    ['gif missing image descriptor', makeGif(16, 16, { frames: [] })],
+    ['gif missing trailer', makeGif(16, 16, { includeTrailer: false })],
+    ['gif truncated GCT', makeGif(16, 16, { gctSizeCode: 7 }).subarray(0, 20)],
+    ['webp header only', Buffer.from('RIFF\x0c\x00\x00\x00WEBPVP8 ', 'latin1')],
+    ['webp vp8 bad sync code', (() => { const b = makeWebpVp8(16, 16); b[23] = 0x00; return b; })()],
+    ['webp vp8l bad signature byte', (() => { const b = makeWebpVp8l(16, 16); b[20] = 0x00; return b; })()],
+    ['webp vp8x animated with 0 ANMF chunks', makeWebpVp8x(16, 16, { animated: true, frames: [] })],
+    ['webp vp8x truncated riff', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16 }] }).subarray(0, 40)],
+  ];
+
+  for (const [label, buf] of malformed) {
+    assert.deepEqual(inspectEmojiImage(buf), { ok: false, reason: 'format' }, label);
+    assert.equal(detectEmojiImage(buf), null, label);
+  }
+});
+
+test('detectRasterImage preserves signature-only detection for non-emoji upload callers', () => {
+  assert.deepEqual(detectRasterImage(PNG_SIG), { extension: 'png', contentType: 'image/png' });
+  assert.deepEqual(detectRasterImage(Buffer.from('ffd8ffe0', 'hex')), { extension: 'jpg', contentType: 'image/jpeg' });
+  assert.deepEqual(detectRasterImage(Buffer.from('GIF89a', 'latin1')), { extension: 'gif', contentType: 'image/gif' });
+  assert.deepEqual(detectRasterImage(Buffer.from('RIFF\x20\x00\x00\x00WEBPVP8 ', 'latin1')), { extension: 'webp', contentType: 'image/webp' });
+  assert.equal(detectRasterImage(Buffer.from('<svg/>')), null);
+});

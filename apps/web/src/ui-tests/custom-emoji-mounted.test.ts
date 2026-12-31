@@ -2618,3 +2618,90 @@ for (const [label, viewport, isPhone] of [
     assert.deepEqual(pageErrors, []);
   });
 }
+
+test('404 on custom emoji file shows neutral fallback without name and immediately revalidates catalog to clear cached blobs and names', async (t) => {
+  let catalog = [FOX_ITEM, PARROT_ITEM];
+  let catalogCalls = 0;
+  let parrotStatus = 404;
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        catalogCalls += 1;
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+          body: JSON.stringify(catalog),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      if (url.pathname === PARROT_ITEM.image_url) {
+        return route.fulfill({
+          status: parrotStatus,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+          body: JSON.stringify({ error: 'Emoji not found', code: 'NOT_FOUND' }),
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // Member loads :party_fox: first while active.
+  const foxImg = page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const foxSrc = await foxImg.getAttribute('src');
+  assert.ok(foxSrc?.startsWith('blob:'));
+  assert.equal(catalogCalls, 1);
+
+  // Server demotes member while the room stays open: GET /api/emoji now returns [] and uncached file returns 404.
+  catalog = [];
+  parrotStatus = 404;
+
+  const revalidateRes = page.waitForResponse(
+    (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    (window as any).__harness.setReactions([
+      { emoji: 'custom:ce-fox', count: 1, users: ['u-member'] },
+      { emoji: 'custom:ce-parrot', count: 1, users: ['u-other'] },
+    ]);
+  });
+  await revalidateRes;
+
+  // Both reactions render neutral Unavailable emoji fallback with no custom emoji names anywhere in the DOM.
+  await page.locator('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').waitFor();
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+
+  // Previously cached sibling blob URL is revoked immediately (0ms clock advance).
+  await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), foxSrc);
+
+  const domTextAndAttrs = await evalBounded(page, () => {
+    const row = document.querySelector('[data-testid="reaction-row"]');
+    return {
+      text: row?.textContent ?? '',
+      html: row?.innerHTML ?? '',
+    };
+  });
+  assert.equal(domTextAndAttrs.text.includes('party_fox'), false);
+  assert.equal(domTextAndAttrs.html.includes('party_fox'), false);
+  assert.equal(domTextAndAttrs.text.includes('own_parrot'), false);
+  assert.equal(domTextAndAttrs.html.includes('own_parrot'), false);
+
+  // No revalidation loop after the empty catalog settles.
+  await waitForFrames(page);
+  assert.equal(catalogCalls, 2);
+  assert.deepEqual(pageErrors, []);
+});

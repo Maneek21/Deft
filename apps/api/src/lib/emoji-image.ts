@@ -1,15 +1,484 @@
-/** Raster image signatures shared by uploads and legacy-file delivery. */
-export function detectEmojiImage(data: Buffer): { extension: string; contentType: string } | null {
-  if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
+export const MAX_EMOJI_DIMENSION = 1024;
+export const MAX_EMOJI_FRAMES = 128;
+export const MAX_EMOJI_DECODED_PIXELS = 4_194_304;
+
+const MAX_PNG_CHUNKS = 4096;
+const MAX_JPEG_SEGMENTS = 512;
+const MAX_GIF_BLOCKS = 4096;
+const MAX_GIF_SUB_BLOCKS = 131_072;
+const MAX_WEBP_CHUNKS = 4096;
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export type RasterImageSignature = {
+  extension: 'png' | 'jpg' | 'gif' | 'webp';
+  contentType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+};
+
+export type EmojiImageFailureReason = 'format' | 'dimensions' | 'frames';
+
+export type EmojiImageInspection =
+  | (RasterImageSignature & {
+      ok: true;
+      width: number;
+      height: number;
+      frames: number;
+    })
+  | {
+      ok: false;
+      reason: EmojiImageFailureReason;
+    };
+
+export type DetectedEmojiImage = RasterImageSignature & {
+  width: number;
+  height: number;
+  frames: number;
+};
+
+function readU24LE(data: Buffer, offset: number): number {
+  return data[offset]! | (data[offset + 1]! << 8) | (data[offset + 2]! << 16);
+}
+
+function validateSideDimensions(width: number, height: number): EmojiImageFailureReason | null {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    return 'format';
+  }
+  if (width > MAX_EMOJI_DIMENSION || height > MAX_EMOJI_DIMENSION) {
+    return 'dimensions';
+  }
+  return null;
+}
+
+function exceedsFrameBudget(width: number, height: number, frames: number): boolean {
+  return frames > MAX_EMOJI_FRAMES || width * height * frames > MAX_EMOJI_DECODED_PIXELS;
+}
+
+function inspectPngImage(data: Buffer): EmojiImageInspection {
+  // 8-byte PNG signature + 4-byte length + 4-byte "IHDR" + 13-byte payload + 4-byte CRC = 33 bytes
+  if (data.length < 33 || !data.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return { ok: false, reason: 'format' };
+  }
+  const ihdrLen = data.readUInt32BE(8);
+  if (ihdrLen !== 13 || data.toString('latin1', 12, 16) !== 'IHDR') {
+    return { ok: false, reason: 'format' };
+  }
+  const width = data.readUInt32BE(16);
+  const height = data.readUInt32BE(20);
+  const dimError = validateSideDimensions(width, height);
+  if (dimError) {
+    return { ok: false, reason: dimError };
+  }
+
+  let offset = 33;
+  let acTLFrames = 0;
+  let sawAcTL = false;
+  let fcTLCount = 0;
+  let maxFrameW = width;
+  let maxFrameH = height;
+  let sawIend = false;
+
+  for (let chunks = 0; chunks < MAX_PNG_CHUNKS && offset < data.length; chunks += 1) {
+    if (offset + 12 > data.length) {
+      return { ok: false, reason: 'format' };
+    }
+    const chunkLen = data.readUInt32BE(offset);
+    if (chunkLen > 0x7fffffff || chunkLen > data.length - offset - 12) {
+      return { ok: false, reason: 'format' };
+    }
+    const chunkType = data.toString('latin1', offset + 4, offset + 8);
+    const payloadOffset = offset + 8;
+
+    if (chunkType === 'acTL') {
+      if (chunkLen !== 8 || sawAcTL) {
+        return { ok: false, reason: 'format' };
+      }
+      sawAcTL = true;
+      const numFrames = data.readUInt32BE(payloadOffset);
+      if (numFrames < 1) {
+        return { ok: false, reason: 'format' };
+      }
+      acTLFrames = numFrames;
+      if (exceedsFrameBudget(maxFrameW, maxFrameH, Math.max(acTLFrames, fcTLCount))) {
+        return { ok: false, reason: 'frames' };
+      }
+    } else if (chunkType === 'fcTL') {
+      if (chunkLen !== 26) {
+        return { ok: false, reason: 'format' };
+      }
+      const frameW = data.readUInt32BE(payloadOffset + 4);
+      const frameH = data.readUInt32BE(payloadOffset + 8);
+      const frameDimError = validateSideDimensions(frameW, frameH);
+      if (frameDimError) {
+        return { ok: false, reason: frameDimError };
+      }
+      fcTLCount += 1;
+      if (frameW > maxFrameW) maxFrameW = frameW;
+      if (frameH > maxFrameH) maxFrameH = frameH;
+      if (exceedsFrameBudget(maxFrameW, maxFrameH, Math.max(acTLFrames, fcTLCount))) {
+        return { ok: false, reason: 'frames' };
+      }
+    } else if (chunkType === 'IEND') {
+      if (chunkLen !== 0) {
+        return { ok: false, reason: 'format' };
+      }
+      sawIend = true;
+      break;
+    }
+
+    offset += 12 + chunkLen;
+  }
+
+  if (offset < data.length && !sawIend) {
+    return { ok: false, reason: 'format' };
+  }
+
+  const frames = Math.max(1, acTLFrames, fcTLCount);
+  if (exceedsFrameBudget(maxFrameW, maxFrameH, frames)) {
+    return { ok: false, reason: 'frames' };
+  }
+  return { ok: true, extension: 'png', contentType: 'image/png', width, height, frames };
+}
+
+function inspectJpegImage(data: Buffer): EmojiImageInspection {
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) {
+    return { ok: false, reason: 'format' };
+  }
+  let offset = 2;
+  for (let steps = 0; steps < MAX_JPEG_SEGMENTS && offset < data.length; steps += 1) {
+    let fill = 0;
+    while (offset < data.length && data[offset] === 0xff && fill < 64) {
+      offset += 1;
+      fill += 1;
+    }
+    if (fill === 0 || offset >= data.length || data[offset] === 0xff) {
+      return { ok: false, reason: 'format' };
+    }
+    const marker = data[offset]!;
+    offset += 1;
+
+    if (marker === 0x00 || marker === 0xd9 || marker === 0xda) {
+      return { ok: false, reason: 'format' };
+    }
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      continue;
+    }
+    if (offset + 2 > data.length) {
+      return { ok: false, reason: 'format' };
+    }
+    const segmentLength = data.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > data.length) {
+      return { ok: false, reason: 'format' };
+    }
+
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3)
+      || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb)
+      || (marker >= 0xcd && marker <= 0xcf);
+    if (isSof) {
+      if (segmentLength < 7 || offset + 7 > data.length) {
+        return { ok: false, reason: 'format' };
+      }
+      const height = data.readUInt16BE(offset + 3);
+      const width = data.readUInt16BE(offset + 5);
+      const dimError = validateSideDimensions(width, height);
+      if (dimError) {
+        return { ok: false, reason: dimError };
+      }
+      return { ok: true, extension: 'jpg', contentType: 'image/jpeg', width, height, frames: 1 };
+    }
+
+    offset += segmentLength;
+  }
+  return { ok: false, reason: 'format' };
+}
+
+function skipGifSubBlocks(data: Buffer, startOffset: number): number | null {
+  let offset = startOffset;
+  for (let i = 0; i < MAX_GIF_SUB_BLOCKS; i += 1) {
+    if (offset >= data.length) {
+      return null;
+    }
+    const subBlockSize = data[offset]!;
+    offset += 1;
+    if (subBlockSize === 0) {
+      return offset;
+    }
+    if (offset + subBlockSize > data.length) {
+      return null;
+    }
+    offset += subBlockSize;
+  }
+  return null;
+}
+
+function inspectGifImage(data: Buffer): EmojiImageInspection {
+  if (data.length < 13) {
+    return { ok: false, reason: 'format' };
+  }
+  const header = data.toString('latin1', 0, 6);
+  if (header !== 'GIF87a' && header !== 'GIF89a') {
+    return { ok: false, reason: 'format' };
+  }
+  const width = data.readUInt16LE(6);
+  const height = data.readUInt16LE(8);
+  const dimError = validateSideDimensions(width, height);
+  if (dimError) {
+    return { ok: false, reason: dimError };
+  }
+
+  let offset = 13;
+  const packed = data[10]!;
+  if ((packed & 0x80) !== 0) {
+    offset += 3 * (1 << ((packed & 0x07) + 1));
+    if (offset > data.length) {
+      return { ok: false, reason: 'format' };
+    }
+  }
+
+  let frames = 0;
+  let maxFrameW = width;
+  let maxFrameH = height;
+  let sawTrailer = false;
+
+  for (let blocks = 0; blocks < MAX_GIF_BLOCKS && offset < data.length; blocks += 1) {
+    const introducer = data[offset]!;
+    offset += 1;
+
+    if (introducer === 0x3b) {
+      sawTrailer = true;
+      break;
+    }
+    if (introducer === 0x21) {
+      if (offset >= data.length) {
+        return { ok: false, reason: 'format' };
+      }
+      offset += 1; // Extension label
+      const nextOffset = skipGifSubBlocks(data, offset);
+      if (nextOffset === null) {
+        return { ok: false, reason: 'format' };
+      }
+      offset = nextOffset;
+      continue;
+    }
+    if (introducer === 0x2c) {
+      if (offset + 9 > data.length) {
+        return { ok: false, reason: 'format' };
+      }
+      const frameW = data.readUInt16LE(offset + 4);
+      const frameH = data.readUInt16LE(offset + 6);
+      const imgPacked = data[offset + 8]!;
+      offset += 9;
+
+      const frameDimError = validateSideDimensions(frameW, frameH);
+      if (frameDimError) {
+        return { ok: false, reason: frameDimError };
+      }
+      frames += 1;
+      if (frameW > maxFrameW) maxFrameW = frameW;
+      if (frameH > maxFrameH) maxFrameH = frameH;
+      if (exceedsFrameBudget(maxFrameW, maxFrameH, frames)) {
+        return { ok: false, reason: 'frames' };
+      }
+
+      if ((imgPacked & 0x80) !== 0) {
+        offset += 3 * (1 << ((imgPacked & 0x07) + 1));
+        if (offset > data.length) {
+          return { ok: false, reason: 'format' };
+        }
+      }
+      if (offset >= data.length) {
+        return { ok: false, reason: 'format' };
+      }
+      offset += 1; // LZW minimum code size
+      const nextOffset = skipGifSubBlocks(data, offset);
+      if (nextOffset === null) {
+        return { ok: false, reason: 'format' };
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    return { ok: false, reason: 'format' };
+  }
+
+  if (!sawTrailer || frames < 1) {
+    return { ok: false, reason: 'format' };
+  }
+  return { ok: true, extension: 'gif', contentType: 'image/gif', width, height, frames };
+}
+
+function inspectWebpImage(data: Buffer): EmojiImageInspection {
+  if (
+    data.length < 20
+    || data.toString('latin1', 0, 4) !== 'RIFF'
+    || data.toString('latin1', 8, 12) !== 'WEBP'
+  ) {
+    return { ok: false, reason: 'format' };
+  }
+  const riffSize = data.readUInt32LE(4);
+  if (riffSize < 12 || 8 + riffSize > data.length) {
+    return { ok: false, reason: 'format' };
+  }
+  const riffEnd = 8 + riffSize;
+  const chunkTag = data.toString('latin1', 12, 16);
+  const chunkSize = data.readUInt32LE(16);
+  if (20 + chunkSize > riffEnd) {
+    return { ok: false, reason: 'format' };
+  }
+
+  if (chunkTag === 'VP8 ') {
+    if (
+      chunkSize < 10
+      || riffEnd < 30
+      || (data[20]! & 0x01) !== 0
+      || data[23] !== 0x9d
+      || data[24] !== 0x01
+      || data[25] !== 0x2a
+    ) {
+      return { ok: false, reason: 'format' };
+    }
+    const width = data.readUInt16LE(26) & 0x3fff;
+    const height = data.readUInt16LE(28) & 0x3fff;
+    const dimError = validateSideDimensions(width, height);
+    if (dimError) {
+      return { ok: false, reason: dimError };
+    }
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames: 1 };
+  }
+
+  if (chunkTag === 'VP8L') {
+    if (chunkSize < 5 || riffEnd < 25 || data[20] !== 0x2f) {
+      return { ok: false, reason: 'format' };
+    }
+    const b0 = data[21]!;
+    const b1 = data[22]!;
+    const b2 = data[23]!;
+    const b3 = data[24]!;
+    const width = 1 + (b0 | ((b1 & 0x3f) << 8));
+    const height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
+    const dimError = validateSideDimensions(width, height);
+    if (dimError) {
+      return { ok: false, reason: dimError };
+    }
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames: 1 };
+  }
+
+  if (chunkTag === 'VP8X') {
+    if (chunkSize < 10 || riffEnd < 30) {
+      return { ok: false, reason: 'format' };
+    }
+    const isAnimated = (data[20]! & 0x02) !== 0;
+    const width = 1 + readU24LE(data, 24);
+    const height = 1 + readU24LE(data, 27);
+    const dimError = validateSideDimensions(width, height);
+    if (dimError) {
+      return { ok: false, reason: dimError };
+    }
+
+    let offset = 20 + chunkSize + (chunkSize & 1);
+    let anmfCount = 0;
+    let maxFrameW = width;
+    let maxFrameH = height;
+
+    for (let chunks = 0; chunks < MAX_WEBP_CHUNKS && offset < riffEnd; chunks += 1) {
+      if (offset + 8 > riffEnd) {
+        return { ok: false, reason: 'format' };
+      }
+      const subTag = data.toString('latin1', offset, offset + 4);
+      const subSize = data.readUInt32LE(offset + 4);
+      const subPayload = offset + 8;
+      if (subPayload + subSize > riffEnd) {
+        return { ok: false, reason: 'format' };
+      }
+
+      if (subTag === 'ANMF') {
+        if (subSize < 16) {
+          return { ok: false, reason: 'format' };
+        }
+        const frameW = 1 + readU24LE(data, subPayload + 6);
+        const frameH = 1 + readU24LE(data, subPayload + 9);
+        const frameDimError = validateSideDimensions(frameW, frameH);
+        if (frameDimError) {
+          return { ok: false, reason: frameDimError };
+        }
+        anmfCount += 1;
+        if (frameW > maxFrameW) maxFrameW = frameW;
+        if (frameH > maxFrameH) maxFrameH = frameH;
+        if (exceedsFrameBudget(maxFrameW, maxFrameH, anmfCount)) {
+          return { ok: false, reason: 'frames' };
+        }
+      }
+
+      offset = subPayload + subSize + (subSize & 1);
+    }
+
+    if (offset < riffEnd) {
+      return { ok: false, reason: 'format' };
+    }
+    if (isAnimated && anmfCount < 1) {
+      return { ok: false, reason: 'format' };
+    }
+
+    const frames = Math.max(1, anmfCount);
+    if (exceedsFrameBudget(maxFrameW, maxFrameH, frames)) {
+      return { ok: false, reason: 'frames' };
+    }
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames };
+  }
+
+  return { ok: false, reason: 'format' };
+}
+
+/** Raster image magic-byte signatures shared across upload validators. */
+export function detectRasterImage(data: Buffer): RasterImageSignature | null {
+  if (data.length >= 8 && data.subarray(0, 8).equals(PNG_SIGNATURE))
     return { extension: 'png', contentType: 'image/png' };
-  if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255)
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)
     return { extension: 'jpg', contentType: 'image/jpeg' };
-  if (data.length >= 6 && ['GIF87a', 'GIF89a'].includes(data.toString('latin1', 0, 6)))
+  if (data.length >= 6 && (data.toString('latin1', 0, 6) === 'GIF87a' || data.toString('latin1', 0, 6) === 'GIF89a'))
     return { extension: 'gif', contentType: 'image/gif' };
-  if (data.length >= 16 && data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP'
-    && ['VP8 ', 'VP8L', 'VP8X'].includes(data.toString('latin1', 12, 16)))
+  if (
+    data.length >= 16
+    && data.toString('latin1', 0, 4) === 'RIFF'
+    && data.toString('latin1', 8, 12) === 'WEBP'
+    && ['VP8 ', 'VP8L', 'VP8X'].includes(data.toString('latin1', 12, 16))
+  )
     return { extension: 'webp', contentType: 'image/webp' };
   return null;
+}
+
+/** Inspect custom emoji binary headers for format, dimensions, and animation frame limits. */
+export function inspectEmojiImage(data: Buffer): EmojiImageInspection {
+  const sig = detectRasterImage(data);
+  if (!sig) {
+    return { ok: false, reason: 'format' };
+  }
+  switch (sig.extension) {
+    case 'png':
+      return inspectPngImage(data);
+    case 'jpg':
+      return inspectJpegImage(data);
+    case 'gif':
+      return inspectGifImage(data);
+    case 'webp':
+      return inspectWebpImage(data);
+  }
+}
+
+/** Validated custom emoji image metadata shared by uploads and file delivery. */
+export function detectEmojiImage(data: Buffer): DetectedEmojiImage | null {
+  const inspected = inspectEmojiImage(data);
+  if (!inspected.ok) {
+    return null;
+  }
+  return {
+    extension: inspected.extension,
+    contentType: inspected.contentType,
+    width: inspected.width,
+    height: inspected.height,
+    frames: inspected.frames,
+  };
 }
 
 /** Only a single legacy UUID filename stored by Deft can identify a disk file. */

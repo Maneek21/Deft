@@ -4,9 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { getActiveSessionCacheScope, sessionSWRKey, sessionSWRScope } from '@/lib/session-cache';
+import {
+  getActiveSessionCacheScope,
+  onActiveSessionRoleChange,
+  sessionSWRKey,
+  sessionSWRScope,
+} from '@/lib/session-cache';
 import {
   clearCustomEmojiImages,
+  onCustomEmojiNotFound,
   pruneCustomEmojiImages,
   revokeCustomEmojiImage,
 } from '@/components/custom-emoji';
@@ -285,6 +291,34 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
   }, [isActiveNonGuest, key, sessionCacheScope, data]);
 
   const items = isActiveNonGuest && key && Array.isArray(data) ? data : EMPTY_ITEMS;
+  const itemsRef = useRef<CustomEmojiItem[]>(items);
+  itemsRef.current = items;
+
+  useEffect(() => {
+    if (!sessionCacheScope) {
+      return;
+    }
+    return onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+      if (scope === sessionCacheScope && !isActiveNonGuestRole(nextRole)) {
+        void mutate(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
+      }
+    });
+  }, [sessionCacheScope, mutate]);
+
+  useEffect(() => {
+    if (!sessionCacheScope || !isActiveNonGuest || !key) {
+      return;
+    }
+    return onCustomEmojiNotFound((scope, imageUrl) => {
+      if (scope !== sessionCacheScope) {
+        return;
+      }
+      if (!itemsRef.current.some((item) => item.image_url === imageUrl)) {
+        return;
+      }
+      void mutate().catch(() => undefined);
+    });
+  }, [sessionCacheScope, isActiveNonGuest, key, mutate]);
   const byId = useMemo<ReadonlyMap<string, CustomEmojiItem>>(
     () => (items.length === 0 ? EMPTY_MAP : new Map(items.map((item) => [item.id, item]))),
     [items],

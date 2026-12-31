@@ -5,10 +5,82 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
 
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function pngChunk(type: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length, 0);
+  header.write(type, 4, 4, 'latin1');
+  return Buffer.concat([header, payload, Buffer.alloc(4)]);
+}
+
+function makePng(width: number, height: number, extraPayloadBytes = 0): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const chunks = [PNG_SIG, pngChunk('IHDR', ihdr)];
+  if (extraPayloadBytes > 0) {
+    chunks.push(pngChunk('IDAT', Buffer.alloc(extraPayloadBytes)));
+  }
+  chunks.push(pngChunk('IEND', Buffer.alloc(0)));
+  return Buffer.concat(chunks);
+}
+
+function makeJpeg(width: number, height: number): Buffer {
+  const sof = Buffer.alloc(13);
+  sof[0] = 0xff;
+  sof[1] = 0xc0;
+  sof.writeUInt16BE(11, 2);
+  sof[4] = 8;
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof[9] = 1;
+  sof[10] = 1;
+  sof[11] = 0x11;
+  sof[12] = 0;
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]);
+}
+
+function makeGif(width: number, height: number, frameCount = 1): Buffer {
+  const header = Buffer.alloc(13);
+  header.write('GIF89a', 0, 6, 'latin1');
+  header.writeUInt16LE(width, 6);
+  header.writeUInt16LE(height, 8);
+  const parts: Buffer[] = [header];
+  for (let i = 0; i < frameCount; i += 1) {
+    const desc = Buffer.alloc(10);
+    desc[0] = 0x2c;
+    desc.writeUInt16LE(width, 5);
+    desc.writeUInt16LE(height, 7);
+    parts.push(desc, Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00]));
+  }
+  parts.push(Buffer.from([0x3b]));
+  return Buffer.concat(parts);
+}
+
+function makeWebp(width: number, height: number): Buffer {
+  const vp8x = Buffer.alloc(10);
+  vp8x[4] = (width - 1) & 0xff;
+  vp8x[5] = ((width - 1) >> 8) & 0xff;
+  vp8x[6] = ((width - 1) >> 16) & 0xff;
+  vp8x[7] = (height - 1) & 0xff;
+  vp8x[8] = ((height - 1) >> 8) & 0xff;
+  vp8x[9] = ((height - 1) >> 16) & 0xff;
+  const chunkHeader = Buffer.alloc(8);
+  chunkHeader.write('VP8X', 0, 4, 'latin1');
+  chunkHeader.writeUInt32LE(vp8x.length, 4);
+  const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), chunkHeader, vp8x]);
+  const riff = Buffer.alloc(8);
+  riff.write('RIFF', 0, 4, 'latin1');
+  riff.writeUInt32LE(body.length, 4);
+  return Buffer.concat([riff, body]);
+}
+
 // Route tests use a disposable disk directory and an in-memory Drizzle seam.
-test('emoji upload and delivery enforce raster bytes and workspace membership', async t => {
+test('emoji upload and delivery enforce raster bytes, dimensions, and workspace membership', async t => {
   const dir = join(process.cwd(), 'uploads', 'emoji');
-  // Where emoji were kept before they moved next to every other file (169).
   const previousDir = join(process.cwd(), '..', '..', 'uploads', 'emoji');
   await mkdir(dir, { recursive: true });
   await mkdir(previousDir, { recursive: true });
@@ -41,6 +113,8 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     member: 'member',
     creator: 'member',
     'other-member': 'member',
+    demoted: 'member',
+    guest: 'guest',
     admin: 'admin',
     owner: 'owner',
   };
@@ -48,6 +122,12 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     getActiveOrgMembership: async (_orgId: string, userId: string) => {
       const role = rolesByUser[userId];
       return role ? { id: `membership-${userId}`, role } : null;
+    },
+  } });
+  mock.module(new URL('../src/lib/people-visibility.js', import.meta.url).href, { namedExports: {
+    peopleViewer: async (orgId: string, userId: string) => {
+      const role = rolesByUser[userId];
+      return { orgId, userId, guest: !role || role === 'guest' };
     },
   } });
   const { emojiRoutes, emojiFileRoutes } = await import('../src/routes/emoji.js');
@@ -64,14 +144,20 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     const body = new FormData(); body.set('name', name); body.set('file', new Blob([new Uint8Array(bytes)], { type: 'text/html' }), filename);
     return app.request('/api/emoji', { method: 'POST', body, headers: { 'test-org': 'one', 'test-user': user } });
   };
-  for (const [type, hex] of [['png', '89504e470d0a1a0a'], ['jpeg', 'ffd8ffe0'], ['gif', '474946383961'], ['webp', '524946460c0000005745425056503820']]) {
-    const bytes = Buffer.from(hex!, 'hex');
-    const response = await upload(bytes, type!); assert.equal(response.status, 201);
+
+  const validPng = makePng(16, 16);
+  const validJpeg = makeJpeg(16, 16);
+  const validGif = makeGif(16, 16);
+  const validWebp = makeWebp(16, 16);
+
+  for (const [type, bytes] of [['png', validPng], ['jpeg', validJpeg], ['gif', validGif], ['webp', validWebp]] as const) {
+    const response = await upload(bytes, type); assert.equal(response.status, 201);
     const row = await response.json() as any;
     ownedFiles.add(row.image_url.split('/').at(-1));
     const image = await app.request(row.image_url, { headers: { 'test-org': 'one' } });
     assert.equal(image.status, 200); assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
     assert.equal(image.headers.get('content-type'), `image/${type}`);
+    assert.equal(image.headers.get('cache-control'), 'private, no-store');
     assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(image.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     assert.match(image.headers.get('content-disposition')!, /^inline; filename="emoji\.(png|jpg|gif|webp)"$/);
@@ -83,6 +169,80 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     assert.equal((await app.request(`/api/emoji/${row.id}`, { method: 'DELETE', headers: { 'test-org': 'one' } })).status, 200);
     await assert.rejects(readFile(join(dir, filename)));
   }
+
+  // Guest role enforcement and live role demotion on GET /api/emoji and GET /api/files/emoji/:filename.
+  const roleRes = await upload(validPng, 'role_check', 'role.png', 'creator');
+  assert.equal(roleRes.status, 201);
+  const roleRow = await roleRes.json() as any;
+  ownedFiles.add(roleRow.image_url.split('/').at(-1));
+
+  const guestList = await app.request('/api/emoji', { headers: { 'test-org': 'one', 'test-user': 'guest' } });
+  assert.equal(guestList.status, 200);
+  assert.equal(guestList.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await guestList.json(), []);
+
+  const guestFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'guest' } });
+  assert.equal(guestFile.status, 404);
+  assert.equal(guestFile.headers.get('cache-control'), 'private, no-store');
+
+  const memberFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'member' } });
+  assert.equal(memberFile.status, 200);
+  assert.equal(memberFile.headers.get('cache-control'), 'private, no-store');
+
+  const beforeDemoteFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'demoted' } });
+  assert.equal(beforeDemoteFile.status, 200);
+  assert.equal(beforeDemoteFile.headers.get('cache-control'), 'private, no-store');
+
+  rolesByUser.demoted = 'guest';
+  const afterDemoteFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'demoted' } });
+  assert.equal(afterDemoteFile.status, 404);
+  assert.equal(afterDemoteFile.headers.get('cache-control'), 'private, no-store');
+
+  const afterDemoteList = await app.request('/api/emoji', { headers: { 'test-org': 'one', 'test-user': 'demoted' } });
+  assert.equal(afterDemoteList.status, 200);
+  assert.equal(afterDemoteList.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await afterDemoteList.json(), []);
+
+  assert.equal((await app.request(`/api/emoji/${roleRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
+
+  // Dimension limits (1024x1024 passes; 1025x16 and 20000x20000 fail for PNG/JPEG/GIF/WebP) and animated frame bombs fail.
+  const maxDimRes = await upload(makePng(1024, 1024), 'max_1024', 'max.png', 'creator');
+  assert.equal(maxDimRes.status, 201);
+  const maxDimRow = await maxDimRes.json() as any;
+  ownedFiles.add(maxDimRow.image_url.split('/').at(-1));
+  assert.equal((await app.request(maxDimRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'member' } })).status, 200);
+  assert.equal((await app.request(`/api/emoji/${maxDimRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
+
+  const oversizedUploads: Array<[string, Buffer, string]> = [
+    ['png_1025', makePng(1025, 16), 'big.png'],
+    ['png_20k', makePng(20_000, 20_000), 'huge.png'],
+    ['jpg_1025', makeJpeg(1025, 16), 'big.jpg'],
+    ['jpg_20k', makeJpeg(20_000, 20_000), 'huge.jpg'],
+    ['gif_1025', makeGif(1025, 16), 'big.gif'],
+    ['gif_20k', makeGif(20_000, 20_000), 'huge.gif'],
+    ['webp_1025', makeWebp(1025, 16), 'big.webp'],
+    ['webp_20k', makeWebp(20_000, 20_000), 'huge.webp'],
+    ['gif_bomb', makeGif(1024, 1024, 10), 'bomb.gif'],
+  ];
+  for (const [name, bytes, fileName] of oversizedUploads) {
+    const before = await readdir(dir);
+    const res = await upload(bytes, name, fileName, 'creator');
+    assert.equal(res.status, 400, name);
+    assert.equal(((await res.json()) as any).code, 'VALIDATION_ERROR', name);
+    assert.equal(rows.length, 0, name);
+    assert.deepEqual(await readdir(dir), before, name);
+  }
+
+  // Pre-existing stored oversized PNG is refused at delivery time with 404 and private, no-store.
+  const storedOversized = `${randomUUID()}.png`;
+  ownedFiles.add(storedOversized);
+  await writeFile(join(dir, storedOversized), makePng(20_000, 20_000));
+  rows.push({ id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${storedOversized}`, uploaded_by: 'creator' });
+  const storedOversizedRes = await app.request(`/api/files/emoji/${storedOversized}`, { headers: { 'test-org': 'one', 'test-user': 'member' } });
+  assert.equal(storedOversizedRes.status, 404);
+  assert.equal(storedOversizedRes.headers.get('cache-control'), 'private, no-store');
+  rows.length = 0;
+
   for (const [body, filename] of [['<html><script>alert(1)</script></html>', 'x.html'], ['<svg onload="alert(1)"/>', 'x.svg'], ['<html>bad</html>', 'x.png']]) {
     const before = await readdir(dir);
     assert.equal((await upload(Buffer.from(body!), 'invalid', filename)).status, 400);
@@ -92,7 +252,7 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   assert.deepEqual([...new Set(reserved)], [dir]);
   const beforeFull = await readdir(dir);
   storageFull = true;
-  const refused = await upload(Buffer.from('474946383961', 'hex'), 'full');
+  const refused = await upload(validGif, 'full');
   storageFull = false;
   assert.equal(refused.status, 413);
   assert.equal(((await refused.json()) as any).code, 'STORAGE_FULL');
@@ -100,14 +260,13 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
 
   // An emoji saved before the move still shows, for its own workspace only, and deleting it removes its file.
   const earlier = `${randomUUID()}.gif`;
-  const earlierBytes = Buffer.from('474946383961', 'hex');
   ownedFiles.add(earlier);
-  await writeFile(join(previousDir, earlier), earlierBytes);
+  await writeFile(join(previousDir, earlier), validGif);
   const earlierRow = { id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${earlier}`, uploaded_by: 'member' };
   rows.push(earlierRow);
   const shown = await app.request(earlierRow.image_url, { headers: { 'test-org': 'one' } });
   assert.equal(shown.status, 200);
-  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), earlierBytes);
+  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), validGif);
   assert.equal((await app.request(earlierRow.image_url, { headers: { 'test-org': 'two' } })).status, 404);
   assert.equal((await app.request(`/api/emoji/${earlierRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one' } })).status, 200);
   await assert.rejects(readFile(join(previousDir, earlier)), { code: 'ENOENT' });
@@ -118,20 +277,19 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   await writeFile(join(dir, filename), '<html>legacy</html>');
   rows.push({ id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${filename}` });
   assert.equal((await app.request(rows[0].image_url, { headers: { 'test-org': 'one' } })).status, 404);
-  await writeFile(join(dir, filename), Buffer.from('474946383961', 'hex'));
+  await writeFile(join(dir, filename), validGif);
   assert.equal((await app.request(rows[0].image_url, { headers: { 'test-org': 'one' } })).headers.get('content-type'), 'image/gif');
   rows.push({ id: randomUUID(), org_id: 'one', image_url: '/api/files/emoji/..%2Foutside.png' });
   assert.equal((await app.request(rows[1].image_url, { headers: { 'test-org': 'one' } })).status, 404);
   rows.length = 0;
 
   // Duplicate org+name returns 409 NAME_TAKEN without writing a second file.
-  const pngHeader = Buffer.from('89504e470d0a1a0a', 'hex');
-  const firstDup = await upload(pngHeader, 'dup_fox', 'fox.png', 'creator');
+  const firstDup = await upload(validPng, 'dup_fox', 'fox.png', 'creator');
   assert.equal(firstDup.status, 201);
   const dupRow = await firstDup.json() as any;
   ownedFiles.add(dupRow.image_url.split('/').at(-1));
   const filesBeforeDup = await readdir(dir);
-  const secondDup = await upload(pngHeader, 'dup_fox', 'fox.png', 'creator');
+  const secondDup = await upload(validPng, 'dup_fox', 'fox.png', 'creator');
   assert.equal(secondDup.status, 409);
   assert.equal(((await secondDup.json()) as any).code, 'NAME_TAKEN');
   assert.deepEqual(await readdir(dir), filesBeforeDup);
@@ -149,7 +307,7 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   assert.equal(deletedFileRes.headers.get('cache-control'), 'private, no-store');
 
   for (const moderator of ['admin', 'owner'] as const) {
-    const uploaded = await upload(pngHeader, `mod_${moderator}`, 'fox.png', 'creator');
+    const uploaded = await upload(validPng, `mod_${moderator}`, 'fox.png', 'creator');
     assert.equal(uploaded.status, 201);
     const modRow = await uploaded.json() as any;
     ownedFiles.add(modRow.image_url.split('/').at(-1));
@@ -161,8 +319,8 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   }
 
   // Exact 256 KiB boundary: 262,144 bytes passes; 262,145 bytes returns 400 FILE_TOO_LARGE.
-  const exactMax = Buffer.alloc(262_144);
-  pngHeader.copy(exactMax, 0);
+  const exactMax = makePng(16, 16, 262_144 - 57);
+  assert.equal(exactMax.length, 262_144);
   const maxOkRes = await upload(exactMax, 'exact_256k', 'max.png', 'creator');
   assert.equal(maxOkRes.status, 201);
   const maxRow = await maxOkRes.json() as any;
@@ -172,8 +330,8 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
   assert.equal(maxRead.headers.get('cache-control'), 'private, no-store');
   assert.equal((await app.request(`/api/emoji/${maxRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
 
-  const overMax = Buffer.alloc(262_145);
-  pngHeader.copy(overMax, 0);
+  const overMax = makePng(16, 16, 262_145 - 57);
+  assert.equal(overMax.length, 262_145);
   const filesBeforeOver = await readdir(dir);
   const overRes = await upload(overMax, 'over_256k', 'over.png', 'creator');
   assert.equal(overRes.status, 400);
