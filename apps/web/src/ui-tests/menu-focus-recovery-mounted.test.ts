@@ -186,3 +186,35 @@ test('AppMenu does not move focus when focus is in a field inside the menu or ou
 
   assert.deepEqual(errors, []);
 });
+
+test('AppMenu keeps tracking the focused entry across window blur and recovers focus if that entry is removed while blurred', async (t) => {
+  const { page, errors } = await openHarness(t, false);
+  await page.getByRole('button', { name: 'Open status menu' }).click();
+  await page.getByRole('menu', { name: 'Task status' }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Alpha');
+
+  await page.keyboard.press('End');
+  assert.equal((await activeInfo(page)).text, 'Gamma');
+
+  // Window blur fires focusout/blur on the focused menuitem while document.activeElement stays on it.
+  await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    active?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+    active?.dispatchEvent(new FocusEvent('blur', { bubbles: false, relatedTarget: null }));
+    window.dispatchEvent(new FocusEvent('blur'));
+  });
+  assert.equal((await activeInfo(page)).text, 'Gamma');
+
+  // While the window is blurred, Gamma is removed from the menu.
+  await setEntries(page, [{ label: 'Alpha' }, { label: 'Beta' }]);
+
+  // When the window regains focus, focus is in the menu on the nearest enabled entry (Beta).
+  await page.evaluate(() => {
+    window.dispatchEvent(new FocusEvent('focus'));
+  });
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Beta');
+  await page.keyboard.press('ArrowUp');
+  assert.equal((await activeInfo(page)).text, 'Alpha');
+
+  assert.deepEqual(errors, []);
+});

@@ -943,6 +943,7 @@ export function AppMenu({
           }}
           onBlur={(event) => {
             if (focusedItemRef.current?.element !== event.currentTarget) return;
+            if (document.activeElement === event.currentTarget) return;
             if (event.relatedTarget === null && (!event.currentTarget.isConnected || event.currentTarget.disabled)) return;
             focusedItemRef.current = null;
           }}
