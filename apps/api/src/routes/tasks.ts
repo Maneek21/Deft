@@ -55,7 +55,7 @@ import {
   withTaskAssignmentRevision,
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
-import { holdAccount, tasksStillOpen } from '../lib/task-held.js';
+import { holdAccount, holdAccounts, tasksStillOpen } from '../lib/task-held.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
@@ -78,7 +78,7 @@ import { bulkUpdateTasks, BulkTaskUpdateError, orderedBulkTaskUpdateSchema } fro
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { changeOrderSchema, orderedThings, taskChangeOrder, withoutThings } from '../lib/task-change-order.js';
 import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, heldThings, unexpectedTaskValues } from '../lib/task-expected.js';
-import { restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
 import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
@@ -2722,7 +2722,11 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      await holdAccountsForTaskParent(tx, user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null);
+      // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
+      const recurrenceAssigneeId = statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && existingTask.recurrence
+        ? existingTask.assignee_id
+        : null;
+      await holdAccounts(tx, [user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null, recurrenceAssigneeId]);
       if (parentRequested) {
         await lockTaskParentHierarchy(tx, user.org_id);
       }

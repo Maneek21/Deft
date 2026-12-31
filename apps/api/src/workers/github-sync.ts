@@ -15,6 +15,7 @@ import { decrypt } from '../lib/encryption.js';
 import { logId } from '../lib/log-metadata.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { holdAccounts } from '../lib/task-held.js';
 import { emitOrgTaskEvent } from '../socket.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
@@ -112,6 +113,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         status: tasks.status,
         prefix: projects.prefix,
         project_id: tasks.project_id,
+        assignee_id: tasks.assignee_id,
         created_by: tasks.created_by,
         metadata: tasks.metadata,
         recurrence: tasks.recurrence,
@@ -137,6 +139,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       const oldStatus = task.status;
 
       const closed = await db.transaction(async (tx) => {
+        await holdAccounts(tx, [actorUserId]);
         // Guard against races by scoping the UPDATE on the old status too.
         const updated = await tx
           .update(tasks)
@@ -174,7 +177,11 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       try {
         // The account above only signs the change. GitHub does not say who in the
         // workspace merged it, so it counts for the person whose connection it is.
-        const next = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+        // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
+        const next = await db.transaction(async (tx) => {
+          await holdAccounts(tx, [actorUserId, task.assignee_id, task.created_by]);
+          return spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } }, tx);
+        });
         if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: task.project_id });
       } catch {
         // This task stays closed, and the pull request's other tasks still close.

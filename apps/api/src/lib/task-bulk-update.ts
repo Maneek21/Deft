@@ -254,7 +254,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let endTurn: (() => void) | undefined;
   let assigneeRefused = false;
   await db.transaction(async (tx) => {
-    await holdAccounts(tx, [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null]);
+    // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
+    const recurrenceAssignees = isRecurrenceTerminalStatus(updates.status)
+      ? targetTasks.filter((task) => task.recurrence).map((task) => task.assignee_id)
+      : [];
+    await holdAccounts(tx, [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null, ...recurrenceAssignees]);
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting

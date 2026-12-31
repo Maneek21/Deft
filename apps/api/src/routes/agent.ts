@@ -1,4 +1,4 @@
-import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -2217,6 +2217,18 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   }
 
+  const preBeforeState = action.before_state as Record<string, any> | null;
+  const preResult = action.result as Record<string, any> | null;
+  const preStatusTaskId = targetKind === 'update_task_status' && isRecurrenceTerminalStatus(preBeforeState?.status)
+    ? (typeof preBeforeState?.task_id === 'string' ? preBeforeState.task_id : typeof preResult?.task_id === 'string' ? preResult.task_id : null)
+    : null;
+  const [preRecurringTask] = preStatusTaskId
+    ? await db.select({ assignee_id: tasks.assignee_id, recurrence: tasks.recurrence })
+      .from(tasks)
+      .where(and(eq(tasks.id, preStatusTaskId), eq(tasks.org_id, user.org_id)))
+      .limit(1)
+    : [];
+
   // The undone_at stamp, the checks, the reversal and the audit entry commit
   // together. The stamp is a conditional claim, so two undos cannot both run,
   // and it holds the action's row: the checks read that row, not the one read
@@ -2251,15 +2263,17 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
       const undoKind = undoable.kind;
       const beforeState = claimed.before_state as Record<string, any> | null;
       const afterState = claimed.after_state as Record<string, any> | null;
-      if (undoKind === 'assign_task') {
-        const oldAssigneeId = typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
-          ? beforeState.assignee_id
-          : null;
-        const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
-          ? beforeState.removed_additional_assignee_id
-          : null;
-        await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId]);
-      }
+      const oldAssigneeId = undoKind === 'assign_task' && typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
+        ? beforeState.assignee_id
+        : null;
+      const restoredAdditionalAssigneeId = undoKind === 'assign_task' && typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+        ? beforeState.removed_additional_assignee_id
+        : null;
+      // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
+      const recurrenceAssigneeId = undoKind === 'update_task_status' && isRecurrenceTerminalStatus(beforeState?.status) && preRecurringTask?.recurrence
+        ? preRecurringTask.assignee_id
+        : null;
+      await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId, recurrenceAssigneeId]);
       const check = await checkUndo(tx, undoKind, claimed, true);
       // Asked again with everything held: this person may have been removed, got another role, or lost the task, while the undo waited.
       const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
