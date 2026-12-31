@@ -1032,3 +1032,46 @@ test('rollback releases the hierarchy lock and another workspace proceeds concur
     await blocker.end();
   }
 });
+
+test('PATCH setting both parent_task_id and a distinct assignee locks assignee account before task-parent advisory lock', { timeout: 30_000 }, async () => {
+  const parent = await seedTask('Assignee Lock Parent');
+  const child = await seedTask('Assignee Lock Child');
+  const accountHolder = await connect();
+  const probe = await connect();
+  try {
+    const { rows: [{ pid }] } = await accountHolder.query('SELECT pg_backend_pid() AS pid');
+    await accountHolder.query('BEGIN');
+    await accountHolder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [colleague]);
+
+    const moving = req(
+      'PATCH',
+      `/api/tasks/${child}`,
+      { parent_task_id: parent, assignee_id: colleague },
+      { user: member, role: 'member' },
+    );
+    await waitForBlockedBy(Number(pid), 1);
+
+    // While PATCH is blocked on the assignee's users row, task-parent:<org> is not held yet.
+    await probe.query('BEGIN');
+    const { rows: [{ acquired }] } = await probe.query(
+      'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired',
+      [`task-parent:${org}`],
+    );
+    await probe.query('ROLLBACK');
+    assert.equal(acquired, true);
+
+    await accountHolder.query('COMMIT');
+    const res = await moving;
+    assert.equal(res.status, 200, res.raw);
+    const updated = (await c.query('SELECT parent_task_id, assignee_id FROM tasks WHERE id = $1', [child])).rows[0] as {
+      parent_task_id: string | null;
+      assignee_id: string | null;
+    };
+    assert.deepEqual(updated, { parent_task_id: parent, assignee_id: colleague });
+  } finally {
+    await probe.query('ROLLBACK').catch(() => undefined);
+    await accountHolder.query('ROLLBACK').catch(() => undefined);
+    await probe.end();
+    await accountHolder.end();
+  }
+});

@@ -2619,10 +2619,12 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string'
-        ? updateData.assignee_id
-        : null;
-      await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
+      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null;
+      if (lockParentAssigneeId) {
+        await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
+      } else {
+        await holdAccount(tx, user.id);
+      }
       if (parentRequested) {
         await lockTaskParentHierarchy(tx, user.org_id);
       }
