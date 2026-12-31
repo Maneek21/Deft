@@ -799,3 +799,30 @@ test('undo names kept tasks under the asker rights, repeats identically, handles
   assert.equal(bigUndone.body.import.undone.kept_tasks[0].title, 'Kept 1');
   assert.equal(bigUndone.body.import.undone.kept_tasks[49].title, 'Kept 50');
 });
+
+test('somebody removed from the workspace while their undo waits is told no title', async () => {
+  const done = (await bring(P.member, 'Title\nQuiet harbour')).body.import;
+  await q(`UPDATE tasks SET updated_at = updated_at + interval '1 second' WHERE project_id = $1 AND is_deleted = false`, [project]);
+  assert.deepEqual((await undo(P.member, done.id)).body.import.undone.kept_tasks.map((t: { title: string }) => t.title), ['Quiet harbour']);
+  const holder = new pg.Client({ connectionString: DATABASE_URL });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM task_imports WHERE id = $1 FOR UPDATE', [done.id]);
+    const asking = undo(P.member, done.id);
+    let blocked = false;
+    for (let tries = 0; tries < 100 && !blocked; tries += 1) {
+      blocked = (await q('SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid]))[0].n > 0;
+      if (!blocked) await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(blocked, true, 'the undo waits for the import');
+    await holder.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.member]);
+    await holder.query('COMMIT');
+    assert.equal(JSON.stringify((await asking).body).includes('Quiet harbour'), false);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, P.member]);
+  }
+});

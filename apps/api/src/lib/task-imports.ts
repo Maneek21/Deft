@@ -370,13 +370,17 @@ const importView = (row: TaskImportRow, project: { id: string; name: string; pre
   undone: row.undone_at ? { removed: row.removed_count!, kept: row.kept_count!, kept_tasks: keptTasks } : null,
 });
 
-/** The kept tasks of an undone import that this person may see now, capped at MAX_KEPT_TASKS. */
+/**
+ * The kept tasks of an undone import that this person may see now, capped at MAX_KEPT_TASKS. The membership is asked
+ * here again: they may have been removed while the undo waited.
+ */
 async function visibleKeptTasks(reader: Reader, actor: Actor, row: TaskImportRow): Promise<KeptTask[]> {
   const keptIds = row.made.filter((task) => task.kept).map((task) => task.id);
   if (keptIds.length === 0) return [];
   const rows = await reader.select({ prefix: projects.prefix, number: tasks.number, title: tasks.title })
     .from(tasks)
     .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+    .innerJoin(orgMembers, activeOrgMembershipWhere(actor.orgId, actor.userId))
     .where(and(
       eq(tasks.org_id, actor.orgId),
       inArray(tasks.id, keptIds),
