@@ -947,21 +947,22 @@ test('a body of only a byte order mark is not empty: a bodyless route refuses it
 
 test('deleting or moving a sub-page out of a drive tells viewers of both pages that the parent updated, with ids only', async (t) => {
   if (!fx) return t.skip(SKIP);
-  const { agentUser, guest, member, member2 } = fx.people;
+  const { admin, agentUser, guest, member, member2 } = fx.people;
   const drive = await privateDrive(member, 'Source drive');
   await fx.addDriveMember(drive, { user: member2 }, 'view');
   const otherDrive = await privateDrive(member, 'Destination drive');
+  await fx.addDriveMember(otherDrive, { user: admin }, 'view');
   const parent = await fx.insertDocument({ driveId: drive, title: 'Parent page' });
   const deletedSub = await fx.insertDocument({ driveId: drive, parentDocumentId: parent, title: 'Secret deleted sub-page' });
   const movedSub = await fx.insertDocument({ driveId: drive, parentDocumentId: parent, title: 'Secret moved sub-page' });
   // Guest can view the parent only, not the sub-pages created before the share.
   await fx.share(parent, { user: guest }, 'view');
-  const harness = await socketHarness(fx.orgId, [member, member2, guest, agentUser]);
+  const harness = await socketHarness(fx.orgId, [member, member2, admin, guest, agentUser]);
   try {
     const flush = async (mark: number) => {
       getIO()!.to(`org:${fx!.orgId}`).emit('workspace:updated', { id: `mark-${mark}` });
       await waitFor(
-        () => [member, member2, guest, agentUser].every((id) => harness.received(id, 'workspace:updated').length >= mark),
+        () => [member, member2, admin, guest, agentUser].every((id) => harness.received(id, 'workspace:updated').length >= mark),
         `flush ${mark}`,
       );
     };
@@ -971,6 +972,7 @@ test('deleting or moving a sub-page out of a drive tells viewers of both pages t
     const parentEvent = { id: parent, drive_id: drive };
     assert.deepEqual(harness.updates(member), [parentEvent]);
     assert.deepEqual(harness.updates(member2), [parentEvent]);
+    assert.deepEqual(harness.updates(admin), [], 'destination-drive viewer hears nothing on delete in source drive');
     assert.deepEqual(harness.updates(guest), [], 'someone who could not view the deleted sub-page hears nothing');
     assert.deepEqual(harness.updates(agentUser), [], 'someone outside the drive hears nothing');
     for (const update of harness.updates(member2)) {
@@ -979,6 +981,9 @@ test('deleting or moving a sub-page out of a drive tells viewers of both pages t
 
     await call(member, 'POST', `/api/documents/${movedSub}/move`, { drive_id: otherDrive }, 200);
     await flush(2);
+    const movedEvent = { id: movedSub, drive_id: otherDrive };
+    assert.deepEqual(harness.updates(admin), [movedEvent], 'destination-drive viewer gets the moved page own event');
+    assert.deepEqual(Object.keys(harness.updates(admin)[0]!).sort(), ['drive_id', 'id'], 'ids only, no title');
     assert.deepEqual(harness.updates(member2), [parentEvent, parentEvent], 'source-drive viewer hears parent updated, not destination drive');
     assert.deepEqual(harness.updates(guest), [], 'someone who could not view the moved sub-page hears nothing');
     assert.deepEqual(harness.updates(agentUser), [], 'outsider still hears nothing');
