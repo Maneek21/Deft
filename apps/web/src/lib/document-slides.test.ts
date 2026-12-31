@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JSONContent } from '@tiptap/core';
-import { documentSlides } from './document-slides';
+import { documentSlides, MAX_TABLE_COLS, MAX_TABLE_ROWS } from './document-slides';
 
 const text = (value: string, marks?: JSONContent['marks']): JSONContent => ({
   type: 'text',
@@ -15,7 +15,7 @@ const heading = (level: number, value: string): JSONContent => ({
   content: [text(value)],
 });
 
-test('three-slide fixture splits on H1, H2, and divider and stops at task views and tables', () => {
+test('three-slide fixture splits on H1, H2, and divider, projects tables, and stops at task views', () => {
   const doc: JSONContent = {
     type: 'doc',
     content: [
@@ -52,8 +52,8 @@ test('three-slide fixture splits on H1, H2, and divider and stops at task views 
           {
             type: 'tableRow',
             content: [
-              { type: 'tableHeader', content: [paragraph(text('Confidential column'))] },
-              { type: 'tableCell', content: [paragraph(text('Confidential row value'))] },
+              { type: 'tableHeader', content: [paragraph(text('Area'))] },
+              { type: 'tableCell', content: [paragraph(text('Ready'))] },
             ],
           },
         ],
@@ -84,12 +84,20 @@ test('three-slide fixture splits on H1, H2, and divider and stops at task views 
   assert.deepEqual(slides[2], {
     title: 'Launch review',
     blocks: [
-      { kind: 'placeholder', label: 'Table', note: 'Exit to view in the document.' },
+      {
+        kind: 'table',
+        rows: [{
+          cells: [
+            { header: true, runs: [{ kind: 'text', text: 'Area' }] },
+            { header: false, runs: [{ kind: 'text', text: 'Ready' }] },
+          ],
+        }],
+      },
     ],
   });
 
   const serialized = JSON.stringify(slides);
-  for (const leaked of ['proj-secret-42', 'user-secret-7', 'lbl-secret-1', 'blk-tv-99', 'blk-tbl-1', 'Confidential column', 'Confidential row value']) {
+  for (const leaked of ['proj-secret-42', 'user-secret-7', 'lbl-secret-1', 'blk-tv-99', 'blk-tbl-1']) {
     assert.equal(serialized.includes(leaked), false, `must not leak ${leaked}`);
   }
 });
@@ -181,7 +189,7 @@ test('H3, nested headings, and literal dashes in text or code never split slides
   assert.equal(code?.kind === 'code' ? code.text : '', 'a: 1\n---\nb: 2');
 });
 
-test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and toggle summaries while redacting IDs, URLs, media, and unknown atoms', () => {
+test('preserves breaks, lists, checkboxes, quotes, inline code, link text, pictures, and toggle bodies while redacting URLs, embeds, media, and unknown atoms', () => {
   const doc: JSONContent = {
     type: 'doc',
     content: [
@@ -228,18 +236,18 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
         type: 'details',
         attrs: { open: true },
         content: [
-          { type: 'detailsSummary', content: [text('Summary only')] },
+          { type: 'detailsSummary', content: [text('Summary heading')] },
           {
             type: 'detailsContent',
             content: [
-              heading(1, 'Hidden heading inside toggle'),
-              paragraph(text('Hidden toggle body secret-toggle-999')),
+              heading(1, 'Nested heading inside toggle'),
+              paragraph(text('Toggle body details')),
             ],
           },
         ],
       },
       { type: 'tableOfContents', attrs: { id: 'toc-secret-111' } },
-      { type: 'image', attrs: { fileId: 'file-secret-222', src: 'https://cdn.secret/img.png', alt: 'secret-alt.png', title: 'secret-title' } },
+      { type: 'image', attrs: { fileId: 'file-222', src: 'https://cdn.secret/img.png', alt: 'Architecture diagram', title: 'secret-title' } },
       { type: 'image', attrs: { src: 'deft-embed:figma/design/SecretFigmaKey123456789012', alt: 'Secret board name' } },
       { type: 'video', attrs: { src: 'https://video.secret/clip.mp4' } },
       { type: 'customWidget', attrs: { id: 'widget-secret-000', url: 'https://widget.secret' } },
@@ -293,10 +301,14 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
   });
   assert.deepEqual(blocks[5], {
     kind: 'toggle',
-    runs: [{ kind: 'text', text: 'Summary only' }],
+    runs: [{ kind: 'text', text: 'Summary heading' }],
+    blocks: [
+      { kind: 'subheading', runs: [{ kind: 'text', text: 'Nested heading inside toggle' }] },
+      { kind: 'paragraph', runs: [{ kind: 'text', text: 'Toggle body details' }] },
+    ],
   });
   assert.deepEqual(blocks.slice(6), [
-    { kind: 'placeholder', label: 'Image' },
+    { kind: 'image', fileId: 'file-222', src: null, alt: 'Architecture diagram', caption: 'Architecture diagram' },
     { kind: 'placeholder', label: 'Embed' },
     { kind: 'placeholder', label: 'Media' },
     { kind: 'placeholder', label: 'Embedded item' },
@@ -306,8 +318,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
   for (const forbidden of [
     'secret.example', 'token=abc',
     'legacy-id-444', 'Private Name', 'inline-atom-333', 'inline.secret',
-    'Hidden heading inside toggle', 'secret-toggle-999', 'toc-secret-111',
-    'file-secret-222', 'cdn.secret', 'secret-alt.png', 'secret-title',
+    'toc-secret-111', 'cdn.secret', 'secret-title',
     'SecretFigmaKey123456789012', 'Secret board name', 'video.secret', 'widget-secret-000', 'widget.secret',
   ]) {
     assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
@@ -374,4 +385,447 @@ test('ordered lists preserve valid starts up to 2147483647 and keep numbering ac
       { value: 4, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Fourth' }] }] },
     ],
   });
+});
+
+test('projects pictures strictly by fileId or https src while rejecting unsafe schemes and preserving embed/media placeholders', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Pictures'),
+      { type: 'image', attrs: { fileId: '  file-abc  ', src: 'https://ignored.example/x.png', alt: '  Chart  ' } },
+      { type: 'image', attrs: { fileId: 'file-cap', alt: 'Chart alt', caption: 'Explicit caption text' } },
+      { type: 'image', attrs: { fileId: '   ', src: 'https://ignored-ws.example/x.png', alt: 'Secret ws alt', caption: 'Secret ws caption' } },
+      { type: 'image', attrs: { fileId: '', src: 'https://images.example/empty-fileid.png', alt: 'Empty fileId fallback' } },
+      { type: 'image', attrs: { fileId: 'file-no-alt', alt: '   ' } },
+      { type: 'image', attrs: { src: 'https://images.example/photo.png', alt: 'Photo' } },
+      { type: 'image', attrs: { src: '\u00A0https://images.example/nbsp.png', alt: 'Secret nbsp alt' } },
+      { type: 'image', attrs: { src: '\u2003https://images.example/em.png', alt: 'Secret em alt' } },
+      { type: 'image', attrs: { src: 'https://images.example/ctl\n.png', alt: 'Secret ctl alt' } },
+      { type: 'image', attrs: { src: 'https://images.example/c1\u0085.png', alt: 'Secret c1 alt' } },
+      { type: 'image', attrs: { src: 'http://insecure.example/a.png', alt: 'Secret http alt' } },
+      { type: 'image', attrs: { src: 'javascript:alert(1)', alt: 'Secret js alt' } },
+      { type: 'image', attrs: { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Secret data alt' } },
+      { type: 'image', attrs: { src: '/api/files/relative-secret', alt: 'Secret relative alt' } },
+      { type: 'image', attrs: { src: '//proto-relative.example/a.png', alt: 'Secret proto alt' } },
+      { type: 'image', attrs: { src: 'deft-embed:youtube/dQw4w9WgXcQ', alt: 'Secret video title' } },
+      { type: 'image', attrs: { src: '  DEFT-EMBED:malformed', alt: 'Secret malformed embed' } },
+      { type: 'video', attrs: { src: 'https://video.example/a.mp4' } },
+      { type: 'audio', attrs: { src: 'https://audio.example/a.mp3' } },
+      { type: 'file', attrs: { src: 'https://file.example/a.pdf' } },
+      { type: 'iframe', attrs: { src: 'https://frame.example/embed' } },
+      { type: 'embed', attrs: { src: 'https://embed.example/x' } },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    { kind: 'image', fileId: '  file-abc  ', src: null, alt: 'Chart', caption: 'Chart' },
+    { kind: 'image', fileId: 'file-cap', src: null, alt: 'Chart alt', caption: 'Explicit caption text' },
+    { kind: 'image', fileId: '   ', src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: 'https://images.example/empty-fileid.png', alt: 'Empty fileId fallback', caption: 'Empty fileId fallback' },
+    { kind: 'image', fileId: 'file-no-alt', src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: 'https://images.example/photo.png', alt: 'Photo', caption: 'Photo' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'placeholder', label: 'Embed' },
+    { kind: 'placeholder', label: 'Embed' },
+    { kind: 'placeholder', label: 'Media' },
+    { kind: 'placeholder', label: 'Media' },
+    { kind: 'placeholder', label: 'Media' },
+    { kind: 'placeholder', label: 'Media' },
+    { kind: 'placeholder', label: 'Embed' },
+  ]);
+
+  const serialized = JSON.stringify(slides);
+  for (const forbidden of [
+    'ignored.example', 'ignored-ws.example', 'Secret ws alt', 'Secret ws caption', 'Secret nbsp alt', 'Secret em alt',
+    'Secret ctl alt', 'Secret c1 alt', 'nbsp.png', 'em.png',
+    'insecure.example', 'Secret http alt', 'javascript:', 'Secret js alt',
+    'data:image', 'Secret data alt', 'relative-secret', 'Secret relative alt',
+    'proto-relative.example', 'Secret proto alt', 'dQw4w9WgXcQ', 'Secret video title',
+    'Secret malformed embed', 'video.example', 'audio.example', 'file.example', 'frame.example', 'embed.example',
+  ]) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
+});
+
+test('projects tables with multi-paragraph cells, mentions, and bounded row/column truncation', () => {
+  const manyRows = Array.from({ length: MAX_TABLE_ROWS + 3 }, (_, r) => ({
+    type: 'tableRow',
+    content: Array.from({ length: MAX_TABLE_COLS + 2 }, (_, c) => ({
+      type: r === 0 ? 'tableHeader' : 'tableCell',
+      content: [paragraph(text(`R${r}C${c}`))],
+    })),
+  }));
+
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Tables'),
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [paragraph(text('Owner'))] },
+              { type: 'tableHeader', content: [paragraph(text('Notes'))] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              {
+                type: 'tableCell',
+                content: [paragraph({ type: 'nativeMention', attrs: { kind: 'person', id: 'u-ana', label: 'Ignored Cell Name' } })],
+              },
+              {
+                type: 'tableCell',
+                content: [
+                  paragraph(text('Line one')),
+                  paragraph(text('   ')),
+                  paragraph(text('Run '), text('pnpm test', [{ type: 'code' }])),
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { type: 'table', content: manyRows },
+      {
+        type: 'table',
+        content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [paragraph(text('   '))] }] }],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  const blocks = slides[0]!.blocks;
+  assert.equal(blocks.length, 2, 'empty table omitted');
+  assert.deepEqual(blocks[0], {
+    kind: 'table',
+    rows: [
+      {
+        cells: [
+          { header: true, runs: [{ kind: 'text', text: 'Owner' }] },
+          { header: true, runs: [{ kind: 'text', text: 'Notes' }] },
+        ],
+      },
+      {
+        cells: [
+          { header: false, runs: [{ kind: 'mention', of: 'person', id: 'u-ana' }] },
+          {
+            header: false,
+            runs: [
+              { kind: 'text', text: 'Line one' },
+              { kind: 'break' },
+              { kind: 'text', text: 'Run ' },
+              { kind: 'code', text: 'pnpm test' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const oversized = blocks[1];
+  assert.equal(oversized?.kind, 'table');
+  if (oversized?.kind === 'table') {
+    assert.equal(oversized.truncated, true);
+    assert.equal(oversized.rows.length, MAX_TABLE_ROWS);
+    assert.equal(oversized.rows[0]!.cells.length, MAX_TABLE_COLS);
+    assert.equal(oversized.rows[MAX_TABLE_ROWS - 1]!.cells.length, MAX_TABLE_COLS);
+  }
+  assert.equal(JSON.stringify(slides).includes('Ignored Cell Name'), false);
+});
+
+test('preserves detailsContent in fold-out sections including closed toggles, summary-only toggles, mentions, empty summaries, and standalone detailsContent', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Toggles'),
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('Closed summary')] },
+          {
+            type: 'detailsContent',
+            content: [
+              paragraph(text('Body for '), { type: 'nativeMention', attrs: { kind: 'task', id: 'task-1' } }),
+              {
+                type: 'bulletList',
+                content: [{ type: 'listItem', content: [paragraph(text('Nested item'))] }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('Summary only')] },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('   ')] },
+          { type: 'detailsContent', content: [paragraph(text('Content without summary'))] },
+        ],
+      },
+      {
+        type: 'detailsContent',
+        content: [paragraph(text('Standalone fold-out text'))],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    {
+      kind: 'toggle',
+      runs: [{ kind: 'text', text: 'Closed summary' }],
+      blocks: [
+        {
+          kind: 'paragraph',
+          runs: [
+            { kind: 'text', text: 'Body for ' },
+            { kind: 'mention', of: 'task', id: 'task-1' },
+          ],
+        },
+        {
+          kind: 'list',
+          style: 'bullet',
+          items: [{ blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Nested item' }] }] }],
+        },
+      ],
+    },
+    { kind: 'toggle', runs: [{ kind: 'text', text: 'Summary only' }] },
+    { kind: 'paragraph', runs: [{ kind: 'text', text: 'Content without summary' }] },
+    { kind: 'paragraph', runs: [{ kind: 'text', text: 'Standalone fold-out text' }] },
+  ]);
+});
+
+test('tables preserve colspan/rowspan, clamp spans to 20x10, project images inside cells, and keep truncation notice when visible slice is empty', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Spans and cell images'),
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', attrs: { colspan: 2 }, content: [paragraph(text('Metrics'))] },
+              { type: 'tableHeader', attrs: { rowspan: 2 }, content: [paragraph(text('Status'))] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', attrs: { colspan: 0, rowspan: -1 }, content: [paragraph(text('Metric'))] },
+              { type: 'tableHeader', attrs: { colspan: 1.5 }, content: [paragraph(text('Visual'))] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [paragraph(text('Latency'))] },
+              {
+                type: 'tableCell',
+                content: [
+                  { type: 'image', attrs: { fileId: 'f-cell-img', alt: 'Latency sparkline' } },
+                  { type: 'image', attrs: { src: 'deft-embed:figma/design/SecretCellKey1234567890123', alt: 'Secret cell board' } },
+                  { type: 'video', attrs: { src: 'https://cell-video.example/clip.mp4' } },
+                ],
+              },
+              { type: 'tableCell', content: [paragraph(text('Green'))] },
+            ],
+          },
+        ],
+      },
+      // Span clamping at column 10 and row 20
+      {
+        type: 'table',
+        content: Array.from({ length: MAX_TABLE_ROWS + 2 }, (_, r) => ({
+          type: 'tableRow',
+          content: r === 0
+            ? [
+              { type: 'tableHeader', attrs: { colspan: 8 }, content: [paragraph(text('Wide'))] },
+              { type: 'tableHeader', attrs: { colspan: 5 }, content: [paragraph(text('Clamped col'))] },
+            ]
+            : r === MAX_TABLE_ROWS - 2
+              ? [{ type: 'tableCell', attrs: { rowspan: 5 }, content: [paragraph(text('Clamped row'))] }]
+              : [{ type: 'tableCell', content: [paragraph(text(`R${r}`))] }],
+        })),
+      },
+      // Image-only table is not dropped as empty
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'image', attrs: { src: 'https://images.example/cell-only.png', alt: 'Icon' } }] },
+            ],
+          },
+        ],
+      },
+      // Truncated table whose populated cells are only outside 20x10 rows
+      {
+        type: 'table',
+        content: Array.from({ length: MAX_TABLE_ROWS + 2 }, (_, r) => ({
+          type: 'tableRow',
+          content: [{ type: 'tableCell', content: [paragraph(text(r < MAX_TABLE_ROWS ? '   ' : 'Row 21 data'))] }],
+        })),
+      },
+      // Truncated table whose populated cells are only outside 20x10 columns
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: Array.from({ length: MAX_TABLE_COLS + 2 }, (_, c) => ({
+            type: 'tableCell',
+            content: [paragraph(text(c < MAX_TABLE_COLS ? '   ' : 'Col 11 data'))],
+          })),
+        }],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  const blocks = slides[0]!.blocks;
+  assert.equal(blocks.length, 5);
+
+  assert.deepEqual(blocks[0], {
+    kind: 'table',
+    rows: [
+      {
+        cells: [
+          { header: true, runs: [{ kind: 'text', text: 'Metrics' }], colSpan: 2 },
+          { header: true, runs: [{ kind: 'text', text: 'Status' }], rowSpan: 2 },
+        ],
+      },
+      {
+        cells: [
+          { header: true, runs: [{ kind: 'text', text: 'Metric' }] },
+          { header: true, runs: [{ kind: 'text', text: 'Visual' }] },
+        ],
+      },
+      {
+        cells: [
+          { header: false, runs: [{ kind: 'text', text: 'Latency' }] },
+          {
+            header: false,
+            runs: [
+              { kind: 'text', text: 'Embed' },
+              { kind: 'break' },
+              { kind: 'text', text: 'Media' },
+            ],
+            images: [{ kind: 'image', fileId: 'f-cell-img', src: null, alt: 'Latency sparkline', caption: 'Latency sparkline' }],
+          },
+          { header: false, runs: [{ kind: 'text', text: 'Green' }] },
+        ],
+      },
+    ],
+  });
+
+  const clamped = blocks[1];
+  assert.equal(clamped?.kind, 'table');
+  if (clamped?.kind === 'table') {
+    assert.equal(clamped.truncated, true);
+    assert.equal(clamped.rows.length, MAX_TABLE_ROWS);
+    assert.equal(clamped.rows[0]!.cells[0]!.colSpan, 8);
+    assert.equal(clamped.rows[0]!.cells[1]!.colSpan, 2);
+    assert.equal(clamped.rows[MAX_TABLE_ROWS - 2]!.cells[0]!.rowSpan, 2);
+  }
+
+  assert.deepEqual(blocks[2], {
+    kind: 'table',
+    rows: [{
+      cells: [{
+        header: false,
+        runs: [],
+        images: [{ kind: 'image', fileId: null, src: 'https://images.example/cell-only.png', alt: 'Icon', caption: 'Icon' }],
+      }],
+    }],
+  });
+
+  assert.deepEqual(blocks[3], {
+    kind: 'placeholder',
+    label: 'Table',
+    note: 'Showing part of the table — exit to view the full table.',
+  });
+  assert.deepEqual(blocks[4], {
+    kind: 'placeholder',
+    label: 'Table',
+    note: 'Showing part of the table — exit to view the full table.',
+  });
+
+  const serialized = JSON.stringify(slides);
+  for (const forbidden of ['SecretCellKey1234567890123', 'Secret cell board', 'cell-video.example']) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
+});
+
+test('handles extreme table cell node counts without RangeError and enforces recursion depth cap across quotes and fold-outs', () => {
+  const manyTextNodes: JSONContent[] = Array.from({ length: 150_000 }, () => text('a'));
+  let deepQuote: JSONContent = paragraph(text('Too deep quote'));
+  for (let i = 0; i < 22; i += 1) {
+    deepQuote = { type: 'blockquote', content: [deepQuote] };
+  }
+  let deepToggle: JSONContent = paragraph(text('Too deep toggle'));
+  for (let i = 0; i < 22; i += 1) {
+    deepToggle = {
+      type: 'details',
+      content: [
+        { type: 'detailsSummary', content: [text(`Level ${i}`)] },
+        { type: 'detailsContent', content: [deepToggle] },
+      ],
+    };
+  }
+  let boundaryQuote: JSONContent = paragraph(text('Within cap'));
+  for (let i = 0; i < 14; i += 1) {
+    boundaryQuote = { type: 'blockquote', content: [boundaryQuote] };
+  }
+
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Limits'),
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: manyTextNodes }] }],
+        }],
+      },
+      deepQuote,
+      deepToggle,
+      boundaryQuote,
+    ],
+  };
+
+  const slides = documentSlides('Limits', doc);
+  const blocks = slides[0]!.blocks;
+  assert.equal(blocks.length, 3, 'deeply nested content beyond depth cap is omitted cleanly');
+  assert.equal(blocks[0]?.kind, 'table');
+  if (blocks[0]?.kind === 'table') {
+    assert.equal(blocks[0].rows[0]!.cells[0]!.runs.length, 150_000);
+  }
+  const serialized = JSON.stringify(slides);
+  assert.equal(serialized.includes('Too deep quote'), false, 'quote content beyond depth 16 is omitted');
+  assert.equal(serialized.includes('Too deep toggle'), false, 'toggle content beyond depth 16 is omitted');
+  assert.equal(serialized.includes('Within cap'), true, 'content within depth 16 is preserved');
 });
