@@ -7,6 +7,7 @@ import { agentActions, agentEmployees, messageObservations, messages, spaces, us
 import { getApprovalTier } from '../lib/agent-approval.js';
 import { ensureDeftyEmployee } from '../lib/ensure-defty-membership.js';
 import { contentVisibleActionIds } from '../lib/action-content.js';
+import { withAgentsTold } from '../lib/agent-action-people.js';
 import { actionSinceWikiReadersSql, canonicalDeftyActionSql, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../lib/agent-channel-authority.js';
 import { readFrozenTarget, TARGET_KEY } from '../lib/wiki-proposal-target.js';
@@ -70,11 +71,12 @@ type ProjectedRow = {
 
 /**
  * An intent repeats the title and params of its action, so it is told to who
- * is told what the action holds (`contentVisibleActionIds`).
+ * is told what the action holds (`contentVisibleActionIds`), and names its
+ * agent to who is told of it (`withAgentsTold`).
  */
 async function projectWorkIntents<T extends ProjectedRow>(user: AuthedUser, rows: T[]) {
   const told = await contentVisibleActionIds(user, rows.flatMap((row) => row.visible_actions));
-  return rows.map((row) => projectWorkIntent(row, row.visible_actions.some((id) => told.has(id))));
+  return (await withAgentsTold(user, rows)).map((row) => projectWorkIntent(row, row.visible_actions.some((id) => told.has(id))));
 }
 
 function projectWorkIntent<T extends ProjectedRow>(row: T, told: boolean) {

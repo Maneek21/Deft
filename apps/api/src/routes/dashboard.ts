@@ -347,6 +347,8 @@ dashboardRoutes.get('/', async (c) => {
             // Where a capture came from, for its link below. Of any other action these are part of its content.
             source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
             source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
+            // Which agent it is, for `listWithContent`.
+            agent_employee_id: agentActions.agent_employee_id,
             employee_name: agentEmployees.name,
             employee_slug: agentEmployees.slug,
           })
@@ -356,7 +358,7 @@ dashboardRoutes.get('/', async (c) => {
             .orderBy(desc(agentActions.created_at), desc(agentActions.id))
             .limit(12),
         }));
-        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, ...row }) => redactActionContent(row)), answers));
         return shown;
       },
       recentDecisions: async () => {

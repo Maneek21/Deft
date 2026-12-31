@@ -1105,6 +1105,24 @@ test('the action log lists an action whose title is kept as its size only', asyn
   assert.doesNotMatch(page.text(), /\[object|content_/);
 });
 
+test('the action log says who asked, also where the server does not say which agent it was', async () => {
+  const action = (id: string, facts: object) => ({ id, action: 'create_task', params: { title: `Task ${id}` }, approval_status: 'approved', created_at: '2026-12-01T00:00:00Z', user_id: 'u-me', ...facts });
+  const page = await show('app/(app)/settings/agent/page.tsx', {
+    api: (_method, at) => at === '/api/agent-employees' ? { body: [agent('e1', 'Forge')] } : at === '/api/agent/actions' ? { body: [
+      action('a1', { agent_employee_id: 'e1', proposer: 'employee' }),
+      action('a2', { agent_employee_id: null, proposer: 'employee' }),
+      action('a3', { agent_employee_id: 'e-defty', proposer: 'defty' }),
+      action('a4', { agent_employee_id: null, proposer: 'defty' }),
+      action('a5', { agent_employee_id: null, proposer: 'user', requested_by_name: 'Nadia' }),
+      action('a6', { agent_employee_id: 'e-gone', proposer: 'employee' }),
+    ] } : undefined,
+  });
+  await page.until('the log and the agents', () => page.text().includes('Task a6') && page.text().includes('Forge'));
+  await settle();
+  const asked = (id: string) => page.all('span').find((element) => element.textContent === `Task ${id}`)?.parentElement?.firstElementChild?.textContent;
+  assert.deepEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map(asked), ['Forge', 'Connected agent', 'Defty', 'Defty', 'Nadia', 'Connected agent']);
+});
+
 test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape first and gives the focus back', async () => {
   const turn = { id: 'n1', trigger_kind: 'mention', space_id: null, input_messages_json: [], tool_calls_json: [], raw_reply_text: 'Done', latency_ms: 12, model_name: null, tokens_in: 1, tokens_out: 1, result: 'success', error: null, created_at: '2026-12-01T00:00:00Z' };
   const page = await show('app/(app)/settings/agent/page.tsx', {
