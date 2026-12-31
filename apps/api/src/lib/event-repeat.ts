@@ -100,7 +100,7 @@ function rule(event: EventTimes) {
   return { repeat, zone, firstDay, day, near, within, startOn, skipped: new Set(repeat.skipped) };
 }
 
-function lengthOf(event: EventTimes): number | null {
+export function lengthOf(event: EventTimes): number | null {
   const end = Date.parse(String(record(event.metadata).end ?? ''));
   return Number.isNaN(end) ? null : end - event.timestamp.getTime();
 }

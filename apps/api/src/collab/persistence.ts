@@ -47,7 +47,7 @@ import {
 import { UNSTORED_STATE_FACTOR } from './limits.js';
 import { SYSTEM_ORIGIN } from './size-warning.js';
 
-export { hasSizeWarning, markSizeWarning, SIZE_WARNING_BYTES, SYSTEM_ORIGIN } from './size-warning.js';
+export { encodeStateWithSizeWarning, hasSizeWarning, markSizeWarning, SIZE_WARNING_BYTES, SYSTEM_ORIGIN } from './size-warning.js';
 
 export type JSONContent = Parameters<typeof jsonToText>[0];
 

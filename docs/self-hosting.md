@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.176`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.178`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.176` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.178` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.176
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.178
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -270,6 +270,11 @@ supplemental SQL files for search indexes and safe metadata backfills that
 Drizzle cannot fully express. `db:seed` seeds Defty, internal agent/tool bundles,
 task templates, and first-party employee templates. It is idempotent and does not
 insert demo users.
+
+Start from an empty database with no added extension other than `vector`, on the
+Postgres image pinned in `docker-compose.yml`. Any other version of Postgres or
+pgvector is refused for a new installation. Add other extensions, such as
+`pg_stat_statements`, after the installation.
 
 ### 4. Verify
 
@@ -891,9 +896,9 @@ work. The setting is read once, when the API process starts. While paused:
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
-  servers, the App Runtime, web push or any web address. If you set up a call relay, Deft
-  can still ask Cloudflare for relay credentials;
-- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`.
+  servers, the App Runtime, call relays, web push or any web address;
+- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`. With `billing`,
+  guests read only that the workspace is paused.
 
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
 API; with Compose, recreate the app with `up -d deft`, because a plain `restart` does
@@ -1458,8 +1463,8 @@ configuration backups for recovery.
 Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
-`schema_head` and `schema_applied`. If you go straight to 174 or newer, it reports that
-release, and `0.3.0-preview.174.2` for both.
+`schema_head` and `schema_applied`. If you go straight to a newer one, it reports that
+release, and `0.3.0-preview.179` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that
@@ -1496,9 +1501,8 @@ shows `"paused": true`.
 
 People can then sign in, read chats, tasks, documents, sheets, Knowledge and the
 lists in apps, and open and download files. Until you start normally again,
-these don't work: Notifications, the list of people (direct chats show
-"Unknown"), links for people without an account, calendar feeds, live updates,
-and everything agents and Defty do.
+these don't work: Notifications, links for people without an account, calendar
+feeds, live updates, and everything agents and Defty do.
 
 To start normally again, take the two lines out and recreate the app the same
 way. Check that `/health` shows `"paused": false`. Pages that are still open say

@@ -43,6 +43,8 @@ type KnowledgeEntry = {
   space_id?: string | null;
 };
 
+const NOT_DELETED = 'The entry could not be deleted.';
+
 const FILTERS: { value: string; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'decision', label: 'Decisions' },
@@ -78,7 +80,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [deleteFailedId, setDeleteFailedId] = useState<string | null>(null);
+  const [deleteFailed, setDeleteFailed] = useState<{ id: string; text: string } | null>(null);
   const [entryToDelete, setEntryToDelete] = useState<KnowledgeEntry | null>(null);
   // Only the newest load counts.
   const request = useRef(0);
@@ -149,17 +151,21 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     setEntryToDelete(null);
     if (deleting.current.has(id)) return;
     deleting.current.add(id);
-    setDeleteFailedId(null);
+    setDeleteFailed(null);
+    let text = NOT_DELETED;
     try {
       const res = await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
-      if (!res.ok) throw new Error('refused');
+      if (!res.ok) {
+        text = await refusalWords(res, text);
+        throw new Error('refused');
+      }
       setEntries(prev => prev.filter(e => e.id !== id));
       if (expandedId === id) setExpandedId(null);
       // A read begun before the delete may still bring the page: only a new one counts.
       void loadRef.current();
     } catch {
       deleting.current.delete(id);
-      setDeleteFailedId(id);
+      setDeleteFailed({ id, text });
     }
   };
 
@@ -244,7 +250,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onCancelEdit={() => setEditingId(null)}
                 onSaved={() => { setEditingId(null); reread(); }}
                 onDelete={() => { if (!deleting.current.has(entry.id)) setEntryToDelete(entry); }}
-                deleteFailed={deleteFailedId === entry.id}
+                deleteFailed={deleteFailed?.id === entry.id ? deleteFailed.text : null}
                 spaceId={spaceId}
               />
             ))}
@@ -357,7 +363,7 @@ function EntryCard({
   onCancelEdit: () => void;
   onSaved: () => void;
   onDelete: () => void;
-  deleteFailed: boolean;
+  deleteFailed: string | null;
   spaceId: string;
 }) {
   const kind = wikiTypeVisual(entry.type);
@@ -435,7 +441,7 @@ function EntryCard({
               <ExternalLink size={11} aria-hidden="true" /> View in Wiki
             </a>
           </div>
-          {deleteFailed && <p role="alert" className="mt-1 text-[12px]" style={{ color: 'var(--error)' }}>The entry could not be deleted.</p>}
+          {deleteFailed && <p role="alert" className="mt-1 text-[12px]" style={{ color: 'var(--error)' }}>{deleteFailed}</p>}
         </div>
       )}
 

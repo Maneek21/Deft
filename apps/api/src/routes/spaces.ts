@@ -6,6 +6,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { directChatPersonToldSql, namedOthersSql } from '../lib/direct-chat-people.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
@@ -24,7 +25,8 @@ import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
 import { chatFolderTree, linkChatFolder, unlinkChatFolder } from '../lib/chat-folder-links.js';
-import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
+import { ensureWorkspaceDriveOnRead, hasWorkspaceDrive } from '../lib/drives.js';
+import { isPausedStart } from '../lib/paused-start.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -69,9 +71,10 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  *
  * With `allowed`, it is asked under the person's lock, which a change of their
  * role takes too; when it says no, nothing is removed and the answer is null.
+ * Like the other changes of access, it runs again when it was the victim of a deadlock.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string, allowed?: (tx: Pick<typeof db, 'select'>) => Promise<boolean>) {
-  const done = await db.transaction(async (tx) => {
+  const done = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     if (allowed && !(await allowed(tx))) return null;
@@ -89,7 +92,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     const change = { orgId, spaceId, userIds: [userId, ...ownAgents] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
     return { removed, closedActions, documentLoss, stoppedWork };
-  });
+  }));
   if (!done) return null;
   const { removed, closedActions, documentLoss, stoppedWork } = done;
   // Receipts and attention items (never throws; the sweep repairs a failure).
@@ -559,13 +562,13 @@ spaceRoutes.get('/:id/documents', async (c) => {
     const read = () => db.transaction(async (tx) => {
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
       // A first page in a workspace whose Workspace drive isn't made yet (nothing has asked for the drive
-      // list): `can_link` must count it, so it is made and the page read again.
-      if (cursor === null && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
+      // list): `can_link` must count it, so it is made and the page read again. While paused, writes nothing.
+      if (cursor === null && !isPausedStart() && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
       return spaceDocuments(tx, user.id, user.org_id, spaceId, cursor);
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
     let listed = await read();
     if (listed === 'no_workspace_drive') {
-      await ensureWorkspaceDrive(user.org_id);
+      await ensureWorkspaceDriveOnRead(user.org_id);
       listed = await read();
     }
     if (!listed || listed === 'no_workspace_drive') return c.json(NOT_A_MEMBER, 403);

@@ -203,6 +203,8 @@ mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
 mock.module(new URL('../src/lib/queues.ts', import.meta.url).href, {
   namedExports: {
     QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs', SCHEDULED_JOBS: 'scheduled-jobs' },
+    EXPIRED_QUESTION: 'expired',
+    JobTimeoutError: class JobTimeoutError extends Error {},
     RetryLaterJobError: class RetryLaterJobError extends Error {
       constructor(message: string, readonly delayMs: number) {
         super(message);
@@ -211,6 +213,11 @@ mock.module(new URL('../src/lib/queues.ts', import.meta.url).href, {
     jobPriorityRank: () => 0,
     enqueue: async (queue: string, name: string, data: unknown, opts?: unknown) => {
       state.enqueuedJobs.push({ queue, name, data, opts });
+    },
+    enqueueMany: async (queue: string, name: string, jobs: Array<{ data: unknown; delay?: unknown; orgId?: unknown; dedupeKey?: unknown }>, opts?: Record<string, unknown>) => {
+      for (const job of jobs) {
+        state.enqueuedJobs.push({ queue, name, data: job.data, opts: { ...opts, delay: job.delay, orgId: job.orgId, dedupeKey: job.dedupeKey } });
+      }
     },
     enqueueOrRearmFailed: async (queue: string, name: string, data: unknown, opts?: unknown) => {
       state.enqueuedJobs.push({ queue, name, data, opts });

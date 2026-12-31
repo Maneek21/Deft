@@ -379,6 +379,40 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
   assert.match(readOnlyScopedHtml, /Only workspace owners and admins can change who can use this agent\./);
 });
 
+test('AccessPresetSection distinguishes a refused people list from an empty list', () => {
+  const refusedHtml = renderToStaticMarkup(
+    createElement(AccessPresetSection, {
+      employeeName: 'Ops Helper',
+      canManage: true,
+      accessProfile: SCOPED_PRIVATE_PROFILE,
+      preset: 'private',
+      selectedTeamIds: new Set<string>(),
+      selectedUserIds: new Set<string>(),
+      teams: [],
+      members: [],
+      membersLoadError: 'This is not available while the workspace is paused.',
+      preview: null,
+    }),
+  );
+  assert.doesNotMatch(refusedHtml, /No active workspace people available\./);
+  assert.match(refusedHtml, /This is not available while the workspace is paused\./);
+
+  const emptyHtml = renderToStaticMarkup(
+    createElement(AccessPresetSection, {
+      employeeName: 'Ops Helper',
+      canManage: true,
+      accessProfile: SCOPED_PRIVATE_PROFILE,
+      preset: 'private',
+      selectedTeamIds: new Set<string>(),
+      selectedUserIds: new Set<string>(),
+      teams: [],
+      members: [],
+      preview: null,
+    }),
+  );
+  assert.match(emptyHtml, /No active workspace people available\./);
+});
+
 const accessSectionPath = resolve(here, '..', 'components', 'agent-access-preset-section.tsx');
 
 test('static hygiene: access page and preset section use zero raw Tailwind colors, zero hex literals, zero browser dialogs, and wire /access-preset', () => {

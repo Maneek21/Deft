@@ -36,6 +36,12 @@ test('no expression looks ahead or back', () => {
   assert.doesNotMatch(compile('order flour').sql, /\(\?<?[=!]/);
 });
 
+test('top-level pre code blocks are treated as HTML without lookaround', () => {
+  const { sql } = compile('bake_bread');
+  assert.ok(sql.includes('<\\/?(?:[a-z]|pre)[\\s>]'), sql);
+  assert.doesNotMatch(sql, /\(\?<?[=!]/);
+});
+
 test('no words find nothing', () => {
   for (const query of ['', '  ', '\u00a0\n']) assert.equal(compile(query).sql, 'false');
 });

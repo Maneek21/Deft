@@ -179,12 +179,12 @@ test('admin: records naming an unknown reference, a restricted task or a private
       assert.equal(found.includes(canary), false, `${path}: ${canary}`);
     }
   }
-  const watcher = randomUUID();
-  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.admin]);
+  const assignment = randomUUID();
+  await client!.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [assignment, restrictedTask, ids.admin]);
   try {
     assert.ok(canaries(await asViewer(ids.admin, `/${employeeId}/activity`)).includes('CANARY-TASK-RECORD'), 'readable once the admin can see the task');
   } finally {
-    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+    await client!.query('DELETE FROM task_assignees WHERE id=$1', [assignment]);
   }
 });
 
@@ -204,12 +204,12 @@ test('admin: an assistance Inbox item about a task it cannot see is not served',
     return text;
   };
   assert.equal((await read()).includes('CANARY-ASSIST-BODY'), false);
-  const watcher = randomUUID();
-  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.admin]);
+  const assignment = randomUUID();
+  await client!.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [assignment, restrictedTask, ids.admin]);
   try {
     assert.equal((await read()).includes('CANARY-ASSIST-BODY'), true, 'served while the admin can see the task');
   } finally {
-    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+    await client!.query('DELETE FROM task_assignees WHERE id=$1', [assignment]);
   }
 });
 
@@ -230,15 +230,15 @@ test('task read: a milestone also tied to a private-room turn keeps its text fro
     assert.equal(response.status, 200, text);
     return text;
   };
-  const watcher = randomUUID();
-  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.owner]);
+  const assignment = randomUUID();
+  await client!.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [assignment, restrictedTask, ids.owner]);
   try {
     const ownerView = await readTask(ids.owner);
     assert.equal(ownerView.includes('CANARY-MILESTONE-TURN'), false, 'an owner who reads the task but not the turn\'s room');
     assert.equal(JSON.parse(ownerView).agent_progress.details_hidden, true, 'and is told the text is hidden');
     assert.equal((await readTask(ids.insider)).includes('CANARY-MILESTONE-TURN'), true, 'a reader of the task and the room');
   } finally {
-    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+    await client!.query('DELETE FROM task_assignees WHERE id=$1', [assignment]);
   }
 });
 

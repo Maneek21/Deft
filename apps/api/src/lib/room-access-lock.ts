@@ -17,9 +17,11 @@
  * A change to a room itself (archiving it ends unjoined reading of a public
  * room) does not take this lock: it updates the room's row, which every claim
  * locks FOR SHARE before its claiming statement (see below), and closes the
- * actions it orphans in its own transaction. Deleting an agent employee
- * deactivates an agent's membership; agent employees' actions follow their
- * own source rule, not this one.
+ * Defty actions it orphans in its own transaction (an outside agent's plan
+ * steps close in the sweep). Deleting an agent employee deactivates an agent's
+ * membership; an outside agent's non-plan actions follow their own source
+ * rule, not this one (its plan steps still follow their creator's room-access
+ * lock and rooms).
  */
 import { sql } from 'drizzle-orm';
 import type { db } from './db.js';

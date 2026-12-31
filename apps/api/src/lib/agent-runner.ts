@@ -1,5 +1,5 @@
 import { logNumber } from './log-metadata.js';
-import { NATIVE_MENTION_PERSON_GUIDANCE, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { NATIVE_MENTION_PERSON_GUIDANCE } from './native-mention-agent-contract.js';
 import { nativeMentionsEnabled } from './native-mentions.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
@@ -605,7 +605,7 @@ export async function runAgentQuery(params: {
   if (noTools) {
     systemPrompt += '\nNo tools are available in this run, including any named above. Answer from the supplied evidence and do not request a tool call.';
   } else {
-    if (offersAll(...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map((tool) => tool.name))) systemPrompt += '\n\n' + NATIVE_MENTION_PERSON_GUIDANCE;
+    if (offersAll('native_mentions_search')) systemPrompt += '\n\n' + NATIVE_MENTION_PERSON_GUIDANCE;
     systemPrompt += '\nTool responses include result and sources; a search result that carries its own url is not repeated in sources. Use the exact local URLs in url or sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
     if (offersAll('module_schema_get', 'module_record_incoming', 'module_record_latest_related')) {
       systemPrompt += ' Inspect the module schema, use module_record_incoming for incoming relations and module_record_latest_related for declared latest summaries.';

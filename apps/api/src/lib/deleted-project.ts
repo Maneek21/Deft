@@ -1,5 +1,6 @@
 import { and, eq, exists, inArray } from 'drizzle-orm';
 import { projects, tasks } from '@deft/db/schema';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { NativeCreateError } from './native-create.js';
 import { visibleProjectSql } from './project-visibility.js';
@@ -43,8 +44,13 @@ export function writableTaskCondition() {
 }
 
 /** The other end of a parent or dependency link must be visible and writable too. */
-export async function taskLinkRefusal(taskId: string, orgId: string, userId: string) {
-  const [target] = await db.select({ deleted: projects.is_deleted }).from(tasks)
+export async function taskLinkRefusal(
+  taskId: string,
+  orgId: string,
+  userId: string,
+  executor: Pick<CoreDatabaseTransaction, 'select'> = db,
+) {
+  const [target] = await executor.select({ deleted: projects.is_deleted }).from(tasks)
     .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(tasks.org_id, projects.org_id)))
     .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), visibleTaskCondition(userId)))
     .limit(1);

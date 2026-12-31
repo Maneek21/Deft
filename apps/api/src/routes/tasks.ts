@@ -1,4 +1,5 @@
-import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
+import { personalEmployeeSql } from '../lib/agent-personal-program.js';
+import { ADDED_AN_ASSIGNEE, REMOVED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -17,7 +18,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, toldTaskActivityValueSql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -31,6 +32,7 @@ import { conversationText } from '../lib/conversation-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
+import { assertValidTaskParent, holdAccountsForTaskParent, holdAndValidateTaskParentForCreate, lockTaskParentHierarchy, normalizeTaskParentId, TaskParentNotFoundError } from '../lib/task-parent.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -259,17 +261,6 @@ async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: 
 async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string, deletedToo = false) {
   return (await getVisibleTaskWithProject(taskId, orgId, userId, deletedToo))?.task ?? null;
 }
-
-/**
- * The restriction a copy of `task` (a duplicate, the next occurrence) keeps:
- * its own named viewers plus the original's creator, co-assignees and the
- * watchers who may see it, whom the copy does not carry over, so it reaches
- * the same people and no one else (lib/task-visibility.ts: watching is not a
- * grant for a guest, so a guest watcher who may not see the original is not
- * named on the copy). Undefined for a task that is not restricted.
- */
-// restrictionForCopy is shared via lib/task-recurrence-service.ts so REST,
-// MCP, reviewed agent writes, and bulk updates clone recurring tasks identically.
 
 /**
  * Task 6.4 — the people the plain `@name` mentions in a free-form HTML/text
@@ -605,6 +596,7 @@ taskRoutes.patch('/bulk', async (c) => {
 async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ deleted: string[]; lost: string[] }> {
   const { gone, kept, lost } = await db.transaction(async (tx) => {
     await holdAccount(tx, userId);
+    await lockTaskParentHierarchy(tx, orgId);
     // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
     const held = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(or(inArray(tasks.id, asked), inArray(tasks.parent_task_id, asked)), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
@@ -1007,6 +999,7 @@ taskRoutes.get('/:id/watchers', async (c) => {
     const taskId = c.req.param('id');
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+    const viewer = await peopleViewer(user.org_id, user.id);
     const watchers = await db.select({
       id: taskWatchers.id,
       user_id: taskWatchers.user_id,
@@ -1016,7 +1009,12 @@ taskRoutes.get('/:id/watchers', async (c) => {
       created_at: taskWatchers.created_at,
     }).from(taskWatchers)
       .innerJoin(users, eq(taskWatchers.user_id, users.id))
-      .where(eq(taskWatchers.task_id, taskId));
+      .innerJoin(tasks, eq(tasks.id, taskWatchers.task_id))
+      .where(and(
+        eq(tasks.org_id, user.org_id), eq(tasks.id, taskId), eq(tasks.is_deleted, false),
+        personVisibleSql(viewer, taskWatchers.user_id),
+        visibleTaskSql(taskWatchers.user_id),
+      ));
     return c.json({ watchers });
   } catch (err) {
     console.error('Failed to fetch watchers:');
@@ -1029,9 +1027,7 @@ taskRoutes.post('/:id/watch', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    // Watching names the watcher on the task, which lets them read it
-    // (lib/task-visibility.ts), so only a task the caller can already read may
-    // be watched; any other answers like an unknown task.
+    // A person may subscribe while they can read the task.
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
     await db.insert(taskWatchers).values({
@@ -1065,8 +1061,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    const { user_id } = await c.req.json();
-    if (!user_id) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
+    const parsed = z.object({ user_id: z.string().regex(/\S/) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
+    const { user_id } = parsed.data;
 
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
@@ -1086,7 +1083,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     const [agent] = await db.select({
       id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
-      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, personal: personalEmployeeSql(),
     }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
@@ -1102,8 +1099,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
-      if (!agent) return;
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
+      if (!added.length && !agent?.personal) return;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
@@ -1129,9 +1126,17 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
-    const deleted = await db.delete(taskAssignees)
-      .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
-      .returning({ id: taskAssignees.id });
+    const deleted = await db.transaction(async (tx) => {
+      const removed = await tx.delete(taskAssignees)
+        .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
+        .returning({ id: taskAssignees.id });
+      if (removed.length) {
+        await tx.insert(taskActivity).values({
+          org_id: user.org_id, task_id: taskId, user_id: user.id, action: REMOVED_AN_ASSIGNEE, old_value: userId,
+        });
+      }
+      return removed;
+    });
     if (deleted.length === 0) {
       return c.json({ error: 'Assignee not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1816,20 +1821,26 @@ taskRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const viewer = await peopleViewer(user.org_id, user.id);
+    // Hand-over lines name the agent twice: as the value and as its employee.
+    const keptValue = toldTaskActivityValueSql(taskActivity.new_value, { hidden: sql`NULL` }, viewer);
+    const actingAgent = <T extends typeof taskActivity.acting_agent_employee_id | typeof agentEmployees.name>(column: T) => (viewer.guest
+      ? sql<string | null>`CASE WHEN ${taskActivity.action} IN ('agent_handoff_queued', 'agent_progress') AND ${keptValue} IS DISTINCT FROM ${taskActivity.new_value} THEN NULL ELSE ${column} END`
+      : column);
     const result = await db.select({
       id: taskActivity.id,
       task_id: taskActivity.task_id,
       user_id: taskActivity.user_id,
       action: taskActivity.action,
       field: taskActivity.field,
-      old_value: taskActivity.old_value,
-      new_value: taskActivity.new_value,
+      old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
+      new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
       created_at: taskActivity.created_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
       user_kind: users.kind,
-      acting_agent_employee_id: taskActivity.acting_agent_employee_id,
-      agent_employee_name: agentEmployees.name,
+      acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
+      agent_employee_name: actingAgent(agentEmployees.name),
     })
       .from(taskActivity)
       .leftJoin(users, eq(taskActivity.user_id, users.id))
@@ -2094,10 +2105,11 @@ async function createTaskForProject(
     throw Object.assign(new Error('Invalid source message'), { code: 'INVALID_SOURCE_MESSAGE' });
   }
 
-  if (data.parent_task_id) {
-    const refusal = await taskLinkRefusal(data.parent_task_id, orgId, userId);
+  const parentTaskId = normalizeTaskParentId(data.parent_task_id);
+  if (parentTaskId) {
+    const refusal = await taskLinkRefusal(parentTaskId, orgId, userId);
     if (refusal?.status === 409) throw new ProjectDeletedError();
-    if (refusal) throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
+    if (refusal) throw new TaskParentNotFoundError();
   }
 
   const initialAssignmentRevisionId = assigneeId ? crypto.randomUUID() : null;
@@ -2110,7 +2122,15 @@ async function createTaskForProject(
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
     replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
-    const created = await createNativeTask(tx,{...data,metadata:createMetadata,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    if (parentTaskId) {
+      await holdAndValidateTaskParentForCreate(tx, {
+        orgId,
+        userId,
+        parentTaskId,
+        assigneeId,
+      });
+    }
+    const created = await createNativeTask(tx, { ...data, metadata: createMetadata, org_id: orgId, project_id: projectId, user_id: userId, assignee_id: assigneeId, parent_task_id: parentTaskId });
     // A person tagged in the new task's description is told without a separate action.
     if (typeof created.description === 'string') {
       await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
@@ -2164,7 +2184,7 @@ async function createTaskForProject(
   }
 
   // Enqueue duplicate detection job (skip for subtasks)
-  if (!data.parent_task_id) {
+  if (!parentTaskId) {
     try {
       await enqueue(QUEUE_NAMES.AGENT_JOBS, 'duplicate-detect', {
         taskId: task!.id,
@@ -2229,14 +2249,12 @@ taskRoutes.post('/', async (c) => {
         ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
       }, 201);
     } catch (err: any) {
+      if (err instanceof NativeCreateError) throw err;
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
       }
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
-      }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
       throw err;
     }
@@ -2270,14 +2288,12 @@ taskRoutes.post('/project/:projectId', async (c) => {
         ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
       }, 201);
     } catch (err: any) {
+      if (err instanceof NativeCreateError) throw err;
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
       }
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
-      }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
       throw err;
     }
@@ -2518,21 +2534,17 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // Until the write works out the place.
     if (afterTaskId !== undefined) updateData.sort_order = existingTask.sort_order;
 
-    if (parsed.data.parent_task_id !== undefined) {
-      const newParent = parsed.data.parent_task_id || null;
-      if (newParent) {
-        const refusal = await taskLinkRefusal(newParent, user.org_id, user.id);
+    const parentRequested = parsed.data.parent_task_id !== undefined;
+    const requestedParentId = parentRequested ? normalizeTaskParentId(parsed.data.parent_task_id) : null;
+    if (parentRequested) {
+      if (requestedParentId) {
+        const refusal = await taskLinkRefusal(requestedParentId, user.org_id, user.id);
         if (refusal) return c.json(refusal.body, refusal.status);
       }
       const previous = existingTask.parent_task_id;
-      const oldLink = previous && previous !== newParent ? await taskLinkRefusal(previous, user.org_id, user.id) : null;
+      const oldLink = previous && previous !== requestedParentId ? await taskLinkRefusal(previous, user.org_id, user.id) : null;
       if (oldLink?.status === 409) return c.json(oldLink.body, oldLink.status);
-      // Clearing a parent looks the same whether it is absent, gone or hidden.
-      updateData.parent_task_id = newParent;
-      const visibleParent = oldLink ? null : previous;
-      if (visibleParent !== newParent) {
-        activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: visibleParent, new_value: newParent });
-      }
+      updateData.parent_task_id = requestedParentId;
     }
 
     if (parsed.data.recurrence !== undefined) {
@@ -2607,9 +2619,17 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      await holdAccount(tx, user.id);
+      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null;
+      if (lockParentAssigneeId) {
+        await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
+      } else {
+        await holdAccount(tx, user.id);
+      }
+      if (parentRequested) {
+        await lockTaskParentHierarchy(tx, user.org_id);
+      }
       const column: typeof existingTask.status = updateData.status ?? existingTask.status;
-      const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
+      const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
         orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
       });
       // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
@@ -2623,11 +2643,15 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         taskDeleted = !await stillTheirs();
         return null;
       }
-      const [lockedTask] = await tx.select()
+      const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
+      const lockQuery = tx.select()
         .from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-        .for('no key update');
+        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
+      // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+      const lockedRows = lockIds.length > 1
+        ? await lockQuery.orderBy(tasks.id).for('no key update')
+        : await lockQuery.for('no key update');
+      const lockedTask = lockedRows.find((row) => row.id === taskId);
       if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
         taskDeleted = true;
         return null;
@@ -2662,8 +2686,27 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
           if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
         }
       }
+      if (parentRequested) {
+        if (requestedParentId) {
+          const refusal = await taskLinkRefusal(requestedParentId, user.org_id, user.id, tx);
+          if (refusal?.status === 409) throw new ProjectDeletedError();
+          if (refusal) throw new TaskParentNotFoundError();
+          await assertValidTaskParent(tx, { orgId: user.org_id, parentTaskId: requestedParentId, childTaskId: taskId });
+        }
+        const previousParentId = lockedTask.parent_task_id;
+        const oldLink = previousParentId && previousParentId !== requestedParentId
+          ? await taskLinkRefusal(previousParentId, user.org_id, user.id, tx)
+          : null;
+        if (oldLink?.status === 409) throw new ProjectDeletedError();
+        // Clearing a parent looks the same whether it is absent, gone or hidden.
+        const visibleParent = oldLink ? null : previousParentId;
+        if (visibleParent !== requestedParentId) {
+          activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: visibleParent, new_value: requestedParentId });
+        }
+      }
       // Moved to another column meanwhile, or a subtask, which has no place on the board.
-      if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
+      const nextParentId = parentRequested ? requestedParentId : lockedTask.parent_task_id;
+      if (afterTaskId !== undefined && (!placed || (updateData.status ?? lockedTask.status) !== column || nextParentId)) return null;
       if (statusRequestedChange) {
         if (updateData.status === lockedTask.status) {
           delete updateData.status;
@@ -2939,6 +2982,9 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
+    if (err instanceof NativeCreateError) {
+      return c.json({ error: err.message, code: err.code }, err.status);
+    }
     console.error('Failed to update task:');
     return c.json({ error: 'Failed to update task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3002,7 +3048,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         orgId: user.org_id,
         executor: tx,
       });
-      const [copy] = await tx.insert(tasks).values({
+      let [copy] = await tx.insert(tasks).values({
         org_id: user.org_id,
         project_id: original.project_id,
         number: taskNumber,
@@ -3017,6 +3063,21 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         sort_order: newTaskPlaceSql(user.org_id, original.project_id),
         metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
       }).returning();
+
+      // Someone else's personal agent is left out as assignee, so name it as a viewer on a restricted copy.
+      // Asked of the original as it is now: not one that has left the workspace, or no longer has the task.
+      const [leftOut] = restriction && original.assignee_id && !copy!.assignee_id
+        ? await tx.select({ user_id: orgMembers.user_id }).from(orgMembers)
+          .innerJoin(tasks, and(eq(tasks.id, original.id), eq(tasks.assignee_id, orgMembers.user_id)))
+          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, original.assignee_id), eq(orgMembers.is_active, true)))
+          .limit(1)
+        : [];
+      if (leftOut) {
+        [copy] = await tx.update(tasks)
+          .set({ metadata: taskRestrictionMetadata(restriction, [leftOut.user_id]) })
+          .where(and(eq(tasks.id, copy!.id), eq(tasks.org_id, user.org_id)))
+          .returning();
+      }
 
       // Copy labels
       if (originalLabels.length > 0) {
@@ -3453,12 +3514,12 @@ taskRoutes.get('/:id/subtree', async (c) => {
     const result = await db.execute(sql`
       WITH RECURSIVE subtree AS (
         SELECT id, title, status, priority, parent_task_id, 0 as depth
-        FROM tasks WHERE parent_task_id = ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
+        FROM tasks WHERE parent_task_id = ${taskId} AND id <> ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
         UNION ALL
         SELECT t.id, t.title, t.status, t.priority, t.parent_task_id, s.depth + 1
         FROM tasks t
         JOIN subtree s ON t.parent_task_id = s.id
-        WHERE t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5
+        WHERE t.id <> ${taskId} AND t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5
       )
       SELECT subtree.* FROM subtree
       JOIN tasks subtree_task ON subtree_task.id = subtree.id

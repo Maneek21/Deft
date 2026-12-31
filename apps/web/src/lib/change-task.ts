@@ -1,6 +1,6 @@
 import { api } from '@/lib/api';
 import { isSignedInStill } from './session-writer';
-import { sendTaskChange, type TaskChangeAnswer } from './task-change';
+import { mayBeSaved, sendTaskChange, type TaskChangeAnswer } from './task-change';
 import { startTaskChange, thingsOf, type ExpectedValues } from './task-saves';
 
 type Values = Record<string, unknown>;
@@ -24,7 +24,7 @@ export async function changeShownTask(id: string, change: Values, shown: Values 
     return;
   }
   if (!answer.ok && !answer.unchanged) {
-    const told = own.failed(answer.status === 0 || answer.status >= 500);
+    const told = own.failed(mayBeSaved(answer));
     return ended(told && !answer.outdated ? { refusal: answer } : {});
   }
   const row = answer.ok ? answer.data as Values : undefined;

@@ -47,7 +47,7 @@ function fake(name: string, namedExports: Record<string, unknown>) {
 }
 fake('db', { db });
 fake('env', { env: { VAPID_PUBLIC_KEY: 'fake', VAPID_PRIVATE_KEY: 'fake', VAPID_SUBJECT: 'fake' } });
-fake('queues', { enqueue: assert.fail, QUEUE_NAMES: {} });
+fake('queues', { enqueue: assert.fail, enqueueMany: assert.fail, QUEUE_NAMES: {} });
 fake('paused-start', { assertNotPaused() {} });
 fake('attention', {
   filterVisibleAttentionItems: () => [item],

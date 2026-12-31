@@ -46,7 +46,7 @@ test('Q07: the emoji picker draws on the page, opens on a category with emoji an
   const picker = read('components/emoji-picker.tsx');
   assert.match(picker, /createPortal\(picker, document\.body\)/, 'not inside a toolbar that clips or moves it');
   assert.match(picker, /firstFilledCategory\(categories\)/);
-  assert.match(picker, /searchEmoji\(search, categories\)/);
+  assert.match(picker, /searchEmoji\(search, categories, 50, searchIndex\)/);
   assert.doesNotMatch(picker, /EMOJI_DATA\['Frequent'\]!\.emoji =/, 'the shared list is not rewritten on each render');
   assert.doesNotMatch(picker, /rect\.top - PICKER_HEIGHT/, 'its own height, not the largest it could be');
 });

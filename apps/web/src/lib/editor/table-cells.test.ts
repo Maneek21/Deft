@@ -4,7 +4,7 @@ import { Editor, type JSONContent } from '@tiptap/core';
 import { history, undo } from '@tiptap/pm/history';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
-import { addRowAfter, deleteColumn, deleteRow } from '@tiptap/pm/tables';
+import { addColumnAfter, addColumnBefore, addRowAfter, deleteColumn, deleteRow } from '@tiptap/pm/tables';
 import { prosemirrorJSONToYDoc, ySyncPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema/extensions';
 import { createDocumentExtensions } from './document-extensions';
@@ -135,6 +135,46 @@ test('deleting several blocks above a table keeps its short row in its columns',
   assert.equal(rowsOf(selected.apply(selected.tr.deleteSelection()).doc)[0]![0], 'Name');
 });
 
+test('adding a column keeps short rows under their headings', () => {
+  const grid = [['A', 'B', 'C'], ['D', 'E', 'F', 'G'], ['H'], ['I', 'J', 'K']];
+  for (const [command, word, headings, nested] of [
+    [addColumnAfter, 'K', false, false],
+    [addColumnBefore, 'G', true, false],
+    [addColumnAfter, 'F', true, true],
+  ] as const) {
+    const inner = table(grid, headings);
+    const state = stateOf([nested ? table([[{ type: 'tableCell', content: [inner] }]]) : inner]);
+    const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, word))));
+    assert.ok(command(selected, (tr) => {
+      const rows = rowsOf(selected.apply(tr).doc);
+      for (const expected of [
+        ['A', 'B', 'C', '', ''], ['D', 'E', 'F', '', 'G'], ['H', '', '', '', ''], ['I', 'J', 'K', '', ''],
+      ]) {
+        assert.deepEqual(rows.find((cells) => cells.includes(expected[0]!)), expected);
+      }
+    }));
+  }
+});
+
+test('a row without cells moves no words in the rows above it', () => {
+  for (const [grid, rowGone] of [
+    [[['A', 'B', 'C'], ['D', 'E'], [], ['G', 'H', 'I']], false],
+    [[['A', 'B', 'C'], ['G', 'H', 'I'], ['D', 'E'], [], []], true],
+  ] as const) {
+    const state = stateOf([table(grid.map((cells) => [...cells]))]);
+    const tr = state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'), placeOf(state.doc, 'C') + 1));
+    if (rowGone) {
+      let last = 0;
+      state.doc.descendants((node, at) => { if (node.type.name === 'tableRow') last = at; });
+      tr.delete(last, last + 2);
+    }
+    tr.replaceSelectionWith(state.schema.text('x'), true);
+    const rows = rowsOf(state.apply(tr).doc);
+    assert.deepEqual(rows.filter((cells) => cells[0]), [['A', 'x', ''], ...(rowGone ? [['G', 'H', 'I'], ['D', 'E', '']] : [['D', 'E', ''], ['G', 'H', 'I']])]);
+    assert.equal(rows.length, 4);
+  }
+});
+
 test('deleting a column at the end of a short row keeps the rest of the row in its columns', () => {
   const state = stateOf([table([['A', 'B'], ['C', 'D', 'E']])]);
   const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'B'))));
@@ -186,4 +226,19 @@ test('deleting from above an even table leaves the remaining headings over their
     const selected = state.apply(state.tr.setSelection(selection));
     assert.deepEqual(rowsOf(selected.apply(selected.tr.deleteSelection()).doc), [expected, ['Pen', '10', 'Mon']]);
   }
+});
+
+test('typing over cells below a short row keeps the full row in its columns', () => {
+  for (const middle of [['G', 'H'], ['G'], []]) {
+    const state = stateOf([table([['A', 'B', 'C'], middle, ['D', 'E', 'F']])]);
+    const selected = state.apply(state.tr.setSelection(TextSelection.create(state.doc, placeOf(state.doc, 'E'), placeOf(state.doc, 'F') + 1)));
+    const rows = rowsOf(selected.apply(selected.tr.insertText('x')).doc);
+    assert.deepEqual(rows, [['A', 'B', 'C'], ['G', 'H', ''].map((word) => (middle.includes(word) ? word : '')), ['D', 'x', '']]);
+  }
+});
+
+test('deleting a row without cells and the next row\'s first cell keeps the rest in its columns', () => {
+  const state = stateOf([table([[], ['Name', 'Price', 'Date'], ['Pen', '10', 'Mon']])]);
+  const edited = state.apply(state.tr.delete(2, placeOf(state.doc, 'Price') - 2));
+  assert.deepEqual(rowsOf(edited.doc), [['', 'Price', 'Date'], ['Pen', '10', 'Mon']]);
 });

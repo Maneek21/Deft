@@ -101,9 +101,9 @@ const waiting = async (): Promise<Job[]> => (await q(`SELECT data, to_char(run_a
 const due = async () => (await waiting()).map((job) => job.data.remindAt);
 const notices = async () => (await q(`SELECT user_id, title, body, link FROM notifications WHERE org_id = $1 AND type = 'reminder' ORDER BY created_at, id`, [fx.orgId])).rows;
 /** Runs the job that waits, at the time it waits for, as the worker does. */
-async function fire(job?: Job): Promise<void> {
+async function fire(job?: Job, now?: number): Promise<void> {
   const next = job ?? (await waiting())[0]!;
-  mock.timers.enable({ apis: ['Date'], now: Date.parse(next.data.remindAt) + 1_000 });
+  mock.timers.enable({ apis: ['Date'], now: now ?? Date.parse(next.data.remindAt) + 1_000 });
   await q(`UPDATE job_queue SET status = 'running' WHERE org_id = $1 AND data->>'remindAt' = $2 AND status = 'pending'`, [fx.orgId, next.data.remindAt]);
   await eventReminderFireHandler({ data: next.data } as never);
   await q(`UPDATE job_queue SET status = 'completed' WHERE org_id = $1 AND status = 'running'`, [fx.orgId]);
@@ -160,6 +160,222 @@ test('it arrives with calendar notices off too: the person asked for this one', 
   } finally {
     await q('UPDATE users SET notification_preferences = DEFAULT WHERE id = $1', [member]);
   }
+});
+
+test('a late reminder skips an ended occurrence and the series continues', opts, async () => {
+  const { member } = fx.people;
+  await remind(member, await create(daily()), 0);
+  await fire(undefined, at(5).getTime() + HOUR);
+  assert.deepEqual(await notices(), []);
+  assert.deepEqual(await due(), [at(6).toISOString()]);
+  await fire(undefined, at(6).getTime() + HOUR - 1);
+  assert.equal((await notices()).length, 1);
+});
+
+test('an event without an end is still reminded of when it starts, for an hour', opts, async () => {
+  const { member } = fx.people;
+  for (const [late, count] of [[1_000, 1], [HOUR, 1]] as const) {
+    const event = await create();
+    await q(`UPDATE events SET metadata = metadata - 'end' WHERE id = $1`, [event]);
+    await remind(member, event, 0);
+    await fire(undefined, base.getTime() + late);
+    assert.equal((await notices()).length, count);
+  }
+});
+
+test('an all-day reminder expires at the next midnight where the person is', opts, async () => {
+  const { member } = fx.people;
+  await zoneOf(member, 'Asia/Tokyo');
+  const day = wholeDay();
+  const midnightAfter = day.getTime() + DAY - 9 * HOUR;
+  await remind(member, await allDay(day), 0);
+  await fire(undefined, midnightAfter);
+  assert.deepEqual([await notices(), await due()], [[], []]);
+  await remind(member, await allDay(day), 0);
+  await fire(undefined, midnightAfter - 1);
+  assert.equal((await notices()).length, 1);
+});
+
+test('after missed occurrences, a daily event reminds once for a running date and waits for the next', opts, async () => {
+  const { member } = fx.people;
+  await remind(member, await create(daily()), 10);
+  const [job] = await waiting();
+  const now = at(2).getTime() + 15 * MINUTE;
+  await fire(job, now);
+  const day2 = at(2).toISOString().slice(0, 10);
+  assert.deepEqual((await notices()).map((row) => row.link), [`/calendar?view=day&date=${day2}`]);
+  assert.deepEqual(await due(), [new Date(at(3).getTime() - 10 * MINUTE).toISOString()]);
+  // Running the same job data again sends nothing more.
+  mock.timers.enable({ apis: ['Date'], now });
+  await eventReminderFireHandler({ data: job!.data } as never);
+  mock.timers.reset();
+  assert.equal((await notices()).length, 1);
+  assert.deepEqual(await due(), [new Date(at(3).getTime() - 10 * MINUTE).toISOString()]);
+});
+
+test('after missed occurrences, a daily event starting within the lead window reminds once for it', opts, async () => {
+  const { member } = fx.people;
+  await remind(member, await create(daily()), 10);
+  await fire(undefined, at(2).getTime() - 5 * MINUTE);
+  const day2 = at(2).toISOString().slice(0, 10);
+  assert.deepEqual((await notices()).map((row) => row.link), [`/calendar?view=day&date=${day2}`]);
+  assert.deepEqual(await due(), [new Date(at(3).getTime() - 10 * MINUTE).toISOString()]);
+});
+
+test('after missed occurrences, a daily event whose next reminder time has not arrived waits for it', opts, async () => {
+  const { member } = fx.people;
+  await remind(member, await create(daily()), 10);
+  await fire(undefined, at(2).getTime() - 30 * MINUTE);
+  assert.deepEqual(await notices(), []);
+  assert.deepEqual(await due(), [new Date(at(2).getTime() - 10 * MINUTE).toISOString()]);
+});
+
+test('after missed occurrences, an all-day series catches the running day east, west and across clock changes', opts, async () => {
+  const { member } = fx.people;
+  const day = wholeDay();
+  const day2 = new Date(day.getTime() + 2 * DAY);
+  const day3 = new Date(day.getTime() + 3 * DAY);
+
+  await zoneOf(member, 'Asia/Tokyo');
+  const east = await allDay(day, everyDay);
+  await remind(member, east, 0);
+  // 07:00 on day+2 in Tokyo, still day+1 in UTC.
+  await fire(undefined, day2.getTime() - 2 * HOUR);
+  assert.deepEqual((await notices()).map((row) => row.link), [`/calendar?view=day&date=${day2.toISOString().slice(0, 10)}`]);
+  assert.equal(clock((await own(member, east)).next_at, 'Asia/Tokyo'), midnight(day3));
+
+  const links = async () => (await notices()).map((row) => row.link);
+  const dayLink = (date: Date) => `/calendar?view=day&date=${date.toISOString().slice(0, 10)}`;
+  /** Fires the job of `event` at `now`: exactly one more notice, for `expected`, and the next waits for the day after it. */
+  const caughtUp = async (event: string, zone: string, now: number, expected: Date) => {
+    const sentBefore = await links();
+    const { next_at } = await own(member, event);
+    await fire((await waiting()).find((job) => job.data.remindAt === next_at), now);
+    assert.deepEqual(await links(), [...sentBefore, dayLink(expected)]);
+    assert.equal(clock((await own(member, event)).next_at, zone), midnight(new Date(expected.getTime() + DAY)));
+  };
+
+  await zoneOf(member, 'America/Los_Angeles');
+  const west = await allDay(day, everyDay);
+  await remind(member, west, 0);
+  // Early UTC on day+3, still evening on day+2 in Los Angeles.
+  await caughtUp(west, 'America/Los_Angeles', day3.getTime() + 3 * HOUR, day2);
+
+  // Across the 23-hour day in spring and the 25-hour day in autumn, in New York.
+  await zoneOf(member, 'America/New_York');
+  const year = new Date().getUTCFullYear() + 1;
+  const firstSunday = (month: number) => new Date(Date.UTC(year, month, 1 + ((7 - new Date(Date.UTC(year, month, 1)).getUTCDay()) % 7)));
+  const spring = new Date(firstSunday(2).getTime() + 7 * DAY);
+  const fall = firstSunday(10);
+  const missed = async (changes: Date) => {
+    const event = await allDay(new Date(changes.getTime() - 2 * DAY), everyDay);
+    await remind(member, event, 0);
+    return event;
+  };
+  // 00:30 on the day after: the short day ended half an hour ago.
+  await caughtUp(await missed(spring), 'America/New_York', spring.getTime() + DAY + 4.5 * HOUR, new Date(spring.getTime() + DAY));
+  // 23:30 on the long day, 24 and a half hours after it began.
+  await caughtUp(await missed(fall), 'America/New_York', fall.getTime() + DAY + 4.5 * HOUR, fall);
+  // 00:30 on the day after the long one.
+  await caughtUp(await missed(fall), 'America/New_York', fall.getTime() + DAY + 5.5 * HOUR, new Date(fall.getTime() + DAY));
+});
+
+test('after missed occurrences, a subscribed calendar series catches the running row', opts, async () => {
+  const { member } = fx.people;
+  const calendar = await subscribe();
+  const end = new Date(at(0).getTime() + HOUR);
+  await calendar.read(['BEGIN:VEVENT', 'UID:feed-daily', 'SUMMARY:Feed standup', `DTSTART:${stamp(at(0))}`, `DTEND:${stamp(end)}`, 'RRULE:FREQ=DAILY;COUNT=4', 'END:VEVENT']);
+  await remind(member, await calendar.idOf('feed-daily'), 10);
+  await fire(undefined, at(2).getTime() + 15 * MINUTE);
+  const day2 = at(2).toISOString().slice(0, 10);
+  assert.deepEqual((await notices()).map((row) => [row.title, row.link]), [['Feed standup', `/calendar?view=day&date=${day2}`]]);
+  assert.deepEqual(await due(), [new Date(at(3).getTime() - 10 * MINUTE).toISOString()]);
+});
+
+test('after missed occurrences, a subscribed event with many short dates in the last hour is reminded of the one that is on', opts, async () => {
+  const { member } = fx.people;
+  const calendar = await subscribe();
+  const every = 10 * MINUTE;
+  await calendar.read(['BEGIN:VEVENT', 'UID:often', 'SUMMARY:Check', `DTSTART:${stamp(base)}`, `DTEND:${stamp(new Date(base.getTime() + 5 * MINUTE))}`,
+    'RRULE:FREQ=MINUTELY;INTERVAL=10;COUNT=12', 'END:VEVENT']);
+  await remind(member, await calendar.idOf('often'), 0);
+  assert.deepEqual(await due(), [base.toISOString()]);
+  await fire(undefined, base.getTime() + 6 * every + 2 * MINUTE);
+  const sent = (await q(`SELECT metadata->>'reminder_id' AS id FROM notifications WHERE org_id = $1 AND type = 'reminder'`, [fx.orgId])).rows;
+  assert.deepEqual(sent.map((row) => row.id.includes(new Date(base.getTime() + 6 * every).toISOString())), [true]);
+  assert.deepEqual(await due(), [new Date(base.getTime() + 7 * every).toISOString()]);
+});
+
+test('after missed occurrences, a subscribed event whose dates overlap goes past the longer ones that began before', opts, async () => {
+  const { member } = fx.people;
+  const calendar = await subscribe();
+  const date = (index: number) => new Date(base.getTime() + index * 10 * MINUTE);
+  // Each date lasts two hours, but the one after an hour only five minutes.
+  await calendar.read(['BEGIN:VEVENT', 'UID:overlap', 'SUMMARY:Shift', `DTSTART:${stamp(base)}`, `DTEND:${stamp(new Date(base.getTime() + 2 * HOUR))}`,
+    'RRULE:FREQ=MINUTELY;INTERVAL=10;COUNT=12', 'END:VEVENT'],
+  ['BEGIN:VEVENT', 'UID:overlap', 'SUMMARY:Shift', `RECURRENCE-ID:${stamp(date(6))}`, `DTSTART:${stamp(date(6))}`,
+    `DTEND:${stamp(new Date(date(6).getTime() + 5 * MINUTE))}`, 'END:VEVENT']);
+  await remind(member, await calendar.idOf('overlap'), 0);
+  for (let index = 0; index < 6; index += 1) await fire(undefined, date(index).getTime());
+  assert.deepEqual([(await notices()).length, await due()], [6, [date(6).toISOString()]]);
+  await fire(undefined, date(7).getTime() + 2 * MINUTE);
+  assert.deepEqual([(await notices()).length, await due()], [7, [date(8).toISOString()]]);
+});
+
+test('after missed occurrences, a subscribed all-day series with one date at a time of day keeps the order of its starts', opts, async () => {
+  const { member } = fx.people;
+  await zoneOf(member, 'America/Los_Angeles');
+  const calendar = await subscribe();
+  const day = wholeDay();
+  const next = new Date(day.getTime() + DAY);
+  const plain = (date: Date) => date.toISOString().slice(0, 10).replaceAll('-', '');
+  // The first date was moved to the evening, which is the next day already in UTC.
+  await calendar.read(['BEGIN:VEVENT', 'UID:mixed', 'SUMMARY:Fair', `DTSTART;VALUE=DATE:${plain(day)}`, 'RRULE:FREQ=DAILY;COUNT=4', 'END:VEVENT'],
+    ['BEGIN:VEVENT', 'UID:mixed', 'SUMMARY:Fair', `RECURRENCE-ID;VALUE=DATE:${plain(day)}`, `DTSTART:${stamp(new Date(next.getTime() + 4 * HOUR))}`,
+      `DTEND:${stamp(new Date(next.getTime() + 5 * HOUR))}`, 'END:VEVENT']);
+  await remind(member, await calendar.idOf('mixed'), 0);
+  assert.deepEqual(await due(), [new Date(next.getTime() + 4 * HOUR).toISOString()]);
+  await fire(undefined, next.getTime() + 10 * HOUR);
+  assert.deepEqual((await notices()).map((row) => row.link), [`/calendar?view=day&date=${next.toISOString().slice(0, 10)}`]);
+  assert.equal(clock((await due())[0]!, 'America/Los_Angeles'), midnight(new Date(next.getTime() + DAY)));
+});
+
+test('after the last occurrence of a series has ended, nothing is sent and nothing waits', opts, async () => {
+  const { member } = fx.people;
+  const event = await create(daily({ count: 2 }));
+  await remind(member, event, 10);
+  await fire(undefined, at(2).getTime() + 15 * MINUTE);
+  assert.deepEqual([await notices(), await due(), (await own(member, event)).next_at], [[], [], null]);
+});
+
+test('catching up handles events without an end, overlapping lengths and skipped dates', opts, async () => {
+  const { member } = fx.people;
+  // Without an end: counts as an hour.
+  const noEnd = await create(daily());
+  await q(`UPDATE events SET metadata = metadata - 'end' WHERE id = $1`, [noEnd]);
+  await remind(member, noEnd, 10);
+  await fire(undefined, at(2).getTime() + 30 * MINUTE);
+  assert.equal((await notices()).at(-1).link, `/calendar?view=day&date=${at(2).toISOString().slice(0, 10)}`);
+  assert.equal((await own(member, noEnd)).next_at, new Date(at(3).getTime() - 10 * MINUTE).toISOString());
+
+  // Longer than its repeat: daily event lasting three days.
+  const longEvent = await create({ ...daily(), end: at(3).toISOString() });
+  await remind(member, longEvent, 10);
+  const longAt = (await own(member, longEvent)).next_at;
+  const longJob = (await waiting()).find((job) => job.data.remindAt === longAt)!;
+  await fire(longJob, at(3).getTime() + 15 * MINUTE);
+  assert.equal((await notices()).at(-1).link, `/calendar?view=day&date=${at(1).toISOString().slice(0, 10)}`);
+
+  // A skipped running date is passed over for the next one.
+  const skipped = await create(daily());
+  await remind(member, skipped, 10);
+  await deleteOwnEventDate(fx.orgId, member, skipped, at(2).toISOString().slice(0, 10));
+  const skipAt = (await own(member, skipped)).next_at;
+  const skipJob = (await waiting()).find((job) => job.data.remindAt === skipAt)!;
+  const countBeforeSkip = (await notices()).length;
+  await fire(skipJob, at(2).getTime() + 15 * MINUTE);
+  assert.equal((await notices()).length, countBeforeSkip);
+  assert.equal((await own(member, skipped)).next_at, new Date(at(3).getTime() - 10 * MINUTE).toISOString());
 });
 
 test('a series reminds before every date, one waiting at a time, and not of a deleted date', opts, async () => {
@@ -219,7 +435,7 @@ test('it ends when the person can no longer see the event', opts, async () => {
   await q(`UPDATE org_members SET role = 'admin' WHERE user_id = $1`, [admin]);
 });
 
-test('after a restart the one that waits is queued again, once, and a late one still comes', opts, async () => {
+test('after a restart the reminder queues once and skips the occurrence that ended', opts, async () => {
   const { member } = fx.people;
   const event = await create(daily());
   await remind(member, event, 0);
@@ -235,7 +451,7 @@ test('after a restart the one that waits is queued again, once, and a late one s
   assert.equal(more.length, 0);
   await eventReminderFireHandler({ data: late!.data } as never);
   await eventReminderFireHandler({ data: late!.data } as never);
-  assert.equal((await notices()).length, 1);
+  assert.equal((await notices()).length, 0);
   assert.equal((await due()).at(-1), at(3).toISOString(), 'then the next date still to come');
 });
 

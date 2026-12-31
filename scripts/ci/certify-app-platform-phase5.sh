@@ -124,7 +124,7 @@ docker volume create "$restore_volume" >/dev/null
 docker run -d --name "$source_container" --network "$network" -p "${host_port}:5432" \
   -v "${source_volume}:/var/lib/postgresql/data" \
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="$postgres_password" -e POSTGRES_DB="$database_name" \
-  pgvector/pgvector:pg16 >/dev/null
+  pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b >/dev/null
 wait_for_postgres "$source_container"
 docker exec "$source_container" psql -U postgres -d "$database_name" -v ON_ERROR_STOP=1 \
   -c 'CREATE EXTENSION IF NOT EXISTS vector;'
@@ -248,7 +248,7 @@ restored_keyring_json="$(tr -d '\n' < "$restored_keyring_path")"
 docker run -d --name "$restore_container" --network "$network" \
   -v "${restore_volume}:/var/lib/postgresql/data" \
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="$postgres_password" -e POSTGRES_DB="$database_name" \
-  pgvector/pgvector:pg16 >/dev/null
+  pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b >/dev/null
 wait_for_postgres "$restore_container"
 docker exec "$restore_container" psql -U postgres -d "$database_name" -v ON_ERROR_STOP=1 \
   -c 'CREATE EXTENSION IF NOT EXISTS vector;'
