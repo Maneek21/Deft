@@ -116,6 +116,10 @@ test('somebody else was first: what is true is shown, with a line that says so',
   for (const [decision, reply, now, status] of [
     ['approve', { body: { status: 'rejected', message: 'already rejected' } }, { approval_status: 'rejected', executed_at: null, result: null }, 'rejected'],
     ['approve', { body: { status: 'approved', message: 'already approved' } }, {}, 'approved'],
+    ['approve', { body: { status: 'approved', message: 'Someone else has already approved this.' } }, {}, 'approved'],
+    ['approve', { body: { status: 'rejected', message: 'This request was already dismissed.' } }, { approval_status: 'rejected', executed_at: null, result: null }, 'rejected'],
+    ['reject', { body: { status: 'rejected', message: 'This request was already dismissed.' } }, { approval_status: 'rejected', executed_at: null, result: null }, 'rejected'],
+    ['reject', { body: { success: true, status: 'approved', message: 'Someone else has already approved this, so it cannot be dismissed.' } }, {}, 'approved'],
     ['approve', { status: 409, body: { error: 'x', code: 'APPROVAL_SUPERSEDED' } }, {}, 'approved'],
     ['reject', { body: { success: true, status: 'approved', message: 'already approved - cannot reject after approval' } }, {}, 'approved'],
     ['reject', { status: 409, body: { error: 'x', code: 'INVALID_STATE' } }, { approval_status: 'rejected', executed_at: null, result: null }, 'rejected'],
@@ -223,6 +227,7 @@ test('however it ended, a later read ends "Running…" and "Checking…", with o
   const stop = watchApprovals(() => undefined);
   const open: [string, Reply, 'approve' | 'reject'][] = [
     ['running', { status: 202, body: { status: 'executing', message: 'execution is already in progress' } }, 'approve'],
+    ['running-plain', { status: 202, body: { status: 'executing', message: 'This request is already running.' } }, 'approve'],
     ['unread', 'broken', 'approve'], ['unread-dismissal', 'broken', 'reject'],
   ];
   const ended: [string, object][] = [
@@ -236,7 +241,7 @@ test('however it ended, a later read ends "Running…" and "Checking…", with o
       const id = `${how}-${status}`;
       posts = answer; reads = { status: 503, body: {} };
       await decideApproval('m1', waiting(id), decision);
-      assert.equal(keptIn('m1').find((action) => action.id === id)?.status, how === 'running' ? 'executing' : 'unknown', id);
+      assert.equal(keptIn('m1').find((action) => action.id === id)?.status, how.startsWith('running') ? 'executing' : 'unknown', id);
       reads = { body: row({ ...now, id }) };
       t.mock.timers.tick(RUNNING_ACTION_READ_MS);
       await turns();
