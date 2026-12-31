@@ -154,10 +154,14 @@ export const refusedMoveCopy = (asked: unknown) => (STATUS_WORDS.has(asked)
   ? `This task can’t go to “${STATUS_WORDS.get(asked)}” from the status it has now. Nothing was changed. Open the task to see its status.`
   : 'The status that was asked for does not exist. Nothing was changed.');
 
-/** A change of status refused for the task, or for one of several, as it is: running it again gives the same answer. */
+/**
+ * A change of status refused for the task, or for one of several, as it is, or a plan whose new project cannot be made
+ * because its name or prefix is in use: running it again gives the same answer.
+ */
 export const sameAnswerAgain = (actionName: string, error: string) =>
-  ['update_task_status', 'close_task', 'reopen_task', 'bulk_update_tasks'].includes(actionName)
-  && /^(?:Task not found|Invalid status\b|This task can’t go to |INVALID_STATUS_TRANSITION\b|TASK_NOT_FOUND\b)/.test(error);
+  (['update_task_status', 'close_task', 'reopen_task', 'bulk_update_tasks'].includes(actionName)
+    && /^(?:Task not found|Invalid status\b|This task can’t go to |INVALID_STATUS_TRANSITION\b|TASK_NOT_FOUND\b)/.test(error))
+  || (actionName === 'workspace_plan_import' && /^Project (?:name '.*'|prefix \S+) is no longer available\b/s.test(error));
 
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(reply: string, outcome: string): string {

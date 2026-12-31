@@ -45,6 +45,11 @@ type KnowledgeEntry = {
 
 const NOT_DELETED = 'The entry could not be deleted.';
 
+function entryUrl(metadata: unknown): string | null {
+  const value = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).url : undefined;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
 const FILTERS: { value: string; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'decision', label: 'Decisions' },
@@ -373,6 +378,7 @@ function EntryCard({
   const sourceHref = entry.source_message_id
     ? `/chat?space=${entry.source_space_id || entry.space_id || spaceId}&message=${entry.source_message_id}`
     : null;
+  const resourceUrl = entry.type === 'resource' ? entryUrl(entry.metadata) : null;
 
   return (
     <div className="border-b border-[var(--ghost-border)] px-3 py-2 hover:bg-[var(--surface-container-low)]">
@@ -411,11 +417,11 @@ function EntryCard({
               {entry.content}
             </p>
           )}
-          {entry.type === 'resource' && entry.metadata?.url && (
-            <a href={entry.metadata.url} target="_blank" rel="noopener noreferrer"
+          {resourceUrl && (
+            <a href={resourceUrl} target="_blank" rel="noopener noreferrer"
               className="mb-2 inline-flex max-w-full items-center gap-1 break-all text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}>
-              <ExternalLink size={10} aria-hidden="true" /> {entry.metadata.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
+              <ExternalLink size={10} aria-hidden="true" /> {resourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
             </a>
           )}
           {sourceHref && (
@@ -457,7 +463,7 @@ function EntryCard({
 function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry; spaceId: string; onDone: () => void; onCancel: () => void }) {
   const [title, setTitle] = useState(entry.title);
   const [content, setContent] = useState(entry.content || '');
-  const [url, setUrl] = useState(entry.metadata?.url || '');
+  const [url, setUrl] = useState(() => entryUrl(entry.metadata) ?? '');
   const [status, setStatus] = useState(entry.metadata?.status || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -480,6 +486,8 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
     setSaving(true);
     const metadata = { ...entry.metadata };
     if (entry.type === 'resource') metadata.url = url;
+    // A stored link that is no text is refused, and only a resource has a field for it.
+    else if (metadata.url != null && typeof metadata.url !== 'string') delete metadata.url;
     if (status) metadata.status = status;
 
     try {

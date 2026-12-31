@@ -347,6 +347,8 @@ dashboardRoutes.get('/', async (c) => {
             // Where a capture came from, for its link below. Of any other action these are part of its content.
             source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
             source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
+            // Which agent it is, for `listWithContent`.
+            agent_employee_id: agentActions.agent_employee_id,
             employee_name: agentEmployees.name,
             employee_slug: agentEmployees.slug,
           })
@@ -356,7 +358,7 @@ dashboardRoutes.get('/', async (c) => {
             .orderBy(desc(agentActions.created_at), desc(agentActions.id))
             .limit(12),
         }));
-        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, ...row }) => redactActionContent(row)), answers));
         return shown;
       },
       recentDecisions: async () => {
@@ -430,11 +432,13 @@ dashboardRoutes.get('/', async (c) => {
             ))
             .orderBy(events.timestamp)
             .limit(DAYS_ROW_LIMIT);
-          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
-          const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...await withMeetingChannels({orgId:user.org_id,userId:user.id},calendarEvents),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          calendarEvents = await withMeetingChannels(
+            { orgId: user.org_id, userId: user.id },
+            await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating))),
+          );
+          calendarEvents = [...calendarEvents, ...await readEmailCalendarOccurrences(db, { org_id: user.org_id, owner_user_id: user.id, from: todayStart, to: todayEnd })];
         } catch {}
-        return calendarEvents;
+        return calendarEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).slice(0, 10);
       },
     }));
     const myWork = [];

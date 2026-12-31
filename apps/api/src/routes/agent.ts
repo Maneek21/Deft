@@ -20,7 +20,8 @@ import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { receiptTold } from '../lib/agent-action-people.js';
+import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
@@ -1241,6 +1242,8 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
+      // Which agent it is, for `withContentVisible`.
+      agent_employee_id: agentActions.agent_employee_id,
       message_id: agentActions.message_id,
       action: agentActions.action,
       params: agentActions.params,
@@ -1261,7 +1264,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
   const actions = (await withContentVisible(user, actionRows)).map((row) => {
-    const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, user.id));
+    const { user_id: _requester, agent_employee_id: _agent, ...shown } = redactActionContent(documentTextParamsForViewer(row, user.id));
     return shown;
   });
 
@@ -2359,7 +2362,9 @@ agentRoutes.get('/actions', async (c) => {
   `)).rows as Listed[]);
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(await withApprovalReviewFacts(user, rows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))), answers));
+  // Whose account it ran on and who approved it are people, not told to a guest by an id either.
+  const people = isGuestRole(user.role) ? { user_id: null, approved_by_user_id: null } : {};
+  return c.json(await withApprovalReviewFacts(user, rows.map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, user.id)), ...people })), answers));
 });
 
 // One action as it is now, with its facts and its receipt, to the people the
@@ -2458,7 +2463,9 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   }
 
   // Resolve approver + proposer display names so the viewer doesn't have
-  // to probe /api/members separately.
+  // to probe /api/members separately. A guest is told the approver and the
+  // agent only when they share a space with them (lib/people-visibility.ts).
+  const told = await receiptTold(user, receiptForViewer(receipt));
   let approver_name: string | null = null;
   if (receipt.approver_id) {
     const [u] = await db
@@ -2466,7 +2473,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
       .from(users)
       .where(eq(users.id, receipt.approver_id))
       .limit(1);
-    approver_name = u?.name ?? null;
+    approver_name = told.approver ? u?.name ?? null : 'A collaborator';
   }
   let proposer_name: string | null = null;
   if (receipt.employee_id) {
@@ -2475,7 +2482,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
       .from(agentEmployees)
       .where(eq(agentEmployees.id, receipt.employee_id))
       .limit(1);
-    proposer_name = e?.name ?? null;
+    proposer_name = told.proposer ? e?.name ?? null : 'Connected agent';
   }
 
   const { verifyReceipt } = await import('../lib/receipts.js');
@@ -2487,7 +2494,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
     // whenever it was signed (verified above from the stored row). D-003's
     // redaction applies last, so it always wins.
     receipt: redactReceiptContent({
-      ...receiptForViewer(receipt),
+      ...told.receipt,
       approver_name,
       proposer_name,
     }, (await contentVisibleActionIds(user, [actionId])).has(actionId)),
