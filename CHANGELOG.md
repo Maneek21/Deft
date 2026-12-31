@@ -30,7 +30,7 @@ This is a core release with no Hermes compatibility claim.
 - **Cancelled** is in the Status menu for several tasks at once.
 - **Threads do more:** a link to one reply opens the thread at that reply, you can record a voice clip, and a picture can be pasted into the reply box.
 - **Table of contents in a document:** type `/toc`. It follows the headings as you write, and a click jumps to one.
-- **Present a document:** **Present** in the document's menu shows it as slides. A new slide starts at each level 1 or 2 heading and at each divider. The document itself does not change. Tables and task views stay in the document.
+- **Present a document:** **Present** in the document's menu shows it as slides. A new slide starts at each level 1 or 2 heading and at each divider. The document itself does not change. Pictures, videos, embeds, tables and task views stay in the document: a slide names them but does not show them.
 - **Emoji are easier to find:** the search knows many more English words.
 - **Subpages under a document:** open **Subpages** at the end of a document to see the pages under it, and add one with **+ Add subpage**.
 - **Typing in a long code block stays fast:** its colours follow when you pause. A block with more than 2,000 lines or 100,000 characters has no colours.
