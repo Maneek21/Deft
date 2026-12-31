@@ -21,11 +21,14 @@
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import pg from 'pg';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { INVALID_FILTER, refusedLookup } from '../src/lib/lookup-refusal.js';
+import { TASK_PRIORITY_MESSAGE, TASK_STATUS_MESSAGE } from '../src/lib/task-priority.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
@@ -366,5 +369,86 @@ describe('search_decisions + search_knowledge migrate to retrieveContext', () =>
       caseBlock.includes('retrieveContext'),
       'search_knowledge must call retrieveContext',
     );
+  });
+
+  test('9. search_tasks and list_my_tasks reject invalid status and priority filters and keep valid ones', async () => {
+    const tag = `flt${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    const projectId = randomUUID();
+    const prefix = `F${tag.slice(3, 8).toUpperCase()}`;
+    const cancelledTaskId = randomUUID();
+    const activeTaskId = randomUUID();
+
+    await withClient(async (c) => {
+      await c.query(
+        `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+         VALUES ($1, $2, $3, $4, $5, 2)`,
+        [projectId, ORG_ID, `Filter Project ${tag}`, prefix, USER_ID],
+      );
+      await c.query(
+        `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status, priority, due_date)
+         VALUES
+           ($1, $3, $4, 1, $5, $7, $7, 'cancelled', 'p0', NULL),
+           ($2, $3, $4, 2, $6, $7, $7, 'todo', 'p2', NOW() - INTERVAL '3 days')`,
+        [
+          cancelledTaskId,
+          activeTaskId,
+          ORG_ID,
+          projectId,
+          `Cancelled item ${tag}`,
+          `Overdue item ${tag}`,
+          USER_ID,
+        ],
+      );
+    });
+
+    try {
+      for (const badStatus of ['open', 123]) {
+        const res = await executeToolCall('search_tasks', { query: tag, status: badStatus }, ORG_ID, USER_ID);
+        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
+      }
+      for (const badPriority of ['urgent', 'P0', 42]) {
+        const res = await executeToolCall('search_tasks', { query: tag, priority: badPriority }, ORG_ID, USER_ID);
+        assert.deepEqual(res, { result: { error: TASK_PRIORITY_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
+      }
+
+      const exact = await executeToolCall('search_tasks', { query: tag, status: 'cancelled', priority: 'p0' }, ORG_ID, USER_ID);
+      assert.ok(Array.isArray(exact.result));
+      assert.deepEqual(exact.result.map((t: any) => t.id), [cancelledTaskId]);
+
+      const overdue = await executeToolCall('search_tasks', { query: tag, overdue: true }, ORG_ID, USER_ID);
+      assert.ok(Array.isArray(overdue.result));
+      assert.deepEqual(overdue.result.map((t: any) => t.id), [activeTaskId]);
+
+      for (const params of [{ query: tag }, { query: tag, status: null, priority: null }, { query: tag, status: '', priority: '' }]) {
+        const all = await executeToolCall('search_tasks', params, ORG_ID, USER_ID);
+        assert.ok(Array.isArray(all.result));
+        const ids = new Set(all.result.map((t: any) => t.id));
+        assert.equal(ids.has(cancelledTaskId), true);
+        assert.equal(ids.has(activeTaskId), true);
+      }
+
+      for (const badStatus of ['open', 123]) {
+        const res = await executeToolCall('list_my_tasks', { status: badStatus }, ORG_ID, USER_ID);
+        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
+      }
+
+      const myCancelled = await executeToolCall('list_my_tasks', { status: 'cancelled' }, ORG_ID, USER_ID);
+      assert.ok(Array.isArray(myCancelled.result));
+      assert.equal(myCancelled.result.some((t: any) => t.id === cancelledTaskId), true);
+      assert.equal(myCancelled.result.some((t: any) => t.id === activeTaskId), false);
+
+      const myDefault = await executeToolCall('list_my_tasks', {}, ORG_ID, USER_ID);
+      assert.ok(Array.isArray(myDefault.result));
+      assert.equal(myDefault.result.some((t: any) => t.id === activeTaskId), true);
+      assert.equal(myDefault.result.some((t: any) => t.id === cancelledTaskId), false);
+    } finally {
+      await withClient(async (c) => {
+        await c.query(`DELETE FROM tasks WHERE project_id = $1`, [projectId]);
+        await c.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
+      });
+    }
   });
 });
