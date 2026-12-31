@@ -117,7 +117,7 @@ function action(content: Partial<Record<(typeof COLUMNS)[number], unknown>>, res
     conversation_id: chance(0.6) ? id(chance(0.75) ? 'launch' : pick(['plan', 'old', 'dm', 'ops', 'room-other'])) : null,
     message_id: chance(0.4) ? id(chance(0.75) ? 'msg-launch' : pick(['msg-plan', 'msg-old', 'msg-ops', 'msg-other'])) : null,
     plan_id: chance(0.1) ? id(pick(['plan-launch', 'plan-ops', 'plan-none', 'plan-odd', 'plan-list', 'plan-missing'])) : null,
-    action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'external_decision', 'chat_mention',
+    action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'app_reminder_propose', 'external_decision', 'chat_mention',
       'task_update', 'task_update', 'message_post', 'memory_update']),
     // Most are done, so that the target decides.
     approval_tier: 'quick', ...pick<Record<string, unknown>>([
