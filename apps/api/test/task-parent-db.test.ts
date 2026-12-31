@@ -580,6 +580,86 @@ test('recurrence drops corrupt inherited parent while preserving restrictions, k
     await holder.query('ROLLBACK').catch(() => undefined);
     await holder.end();
   }
+
+  // Valid parent chains traversing a soft-deleted or restricted/hidden ancestor keep parent_task_id.
+  const delRoot = await seedTask('Rec Del Chain Root');
+  const delMid = await seedTask('Rec Del Chain Mid', { parentTaskId: delRoot, isDeleted: true });
+  const delLeaf = await seedTask('Rec Del Chain Leaf', { parentTaskId: delMid });
+  const delRecurring = await seedTask('Rec Under Deleted Mid', {
+    createdBy: owner,
+    status: 'in_progress',
+    recurrence: 'weekly',
+    dueDate: '2027-05-01T00:00:00.000Z',
+    parentTaskId: delLeaf,
+  });
+  const closedDelChain = await req('PATCH', `/api/tasks/${delRecurring}`, { status: 'done' }, { user: owner, role: 'owner' });
+  assert.equal(closedDelChain.status, 200, closedDelChain.raw);
+  const delChainCopies = (await c.query(
+    'SELECT parent_task_id FROM tasks WHERE recurrence_source_id = $1 AND is_deleted = false',
+    [delRecurring],
+  )).rows as Array<{ parent_task_id: string | null }>;
+  assert.deepEqual(delChainCopies, [{ parent_task_id: delLeaf }]);
+
+  const hidRoot = await seedTask('Rec Hidden Chain Root');
+  const hidMid = await seedTask('Rec Hidden Chain Mid', {
+    createdBy: colleague,
+    parentTaskId: hidRoot,
+    metadata: { visibility: 'restricted', visible_user_ids: [colleague] },
+  });
+  const hidLeaf = await seedTask('Rec Hidden Chain Leaf', { parentTaskId: hidMid });
+  const hidRecurring = await seedTask('Rec Under Hidden Mid', {
+    createdBy: owner,
+    status: 'in_progress',
+    recurrence: 'weekly',
+    dueDate: '2027-05-01T00:00:00.000Z',
+    parentTaskId: hidLeaf,
+  });
+  const closedHidChain = await req('PATCH', `/api/tasks/${hidRecurring}`, { status: 'done' }, { user: member, role: 'member' });
+  assert.equal(closedHidChain.status, 200, closedHidChain.raw);
+  const hidChainCopies = (await c.query(
+    'SELECT parent_task_id FROM tasks WHERE recurrence_source_id = $1 AND is_deleted = false',
+    [hidRecurring],
+  )).rows as Array<{ parent_task_id: string | null }>;
+  assert.deepEqual(hidChainCopies, [{ parent_task_id: hidLeaf }]);
+
+  // Second workspace retains its own valid parent; a cross-org parent is dropped to null.
+  const otherValidParent = await seedTask('Other Org Valid Parent', { orgId: otherOrg, projectId: otherProj, createdBy: outsider });
+  const otherRecurring = await seedTask('Other Org Weekly', {
+    orgId: otherOrg,
+    projectId: otherProj,
+    createdBy: outsider,
+    status: 'in_progress',
+    recurrence: 'weekly',
+    dueDate: '2027-05-01T00:00:00.000Z',
+    parentTaskId: otherValidParent,
+  });
+  const closedOther = await req(
+    'PATCH',
+    `/api/tasks/${otherRecurring}`,
+    { status: 'done' },
+    { user: outsider, orgId: otherOrg, role: 'owner' },
+  );
+  assert.equal(closedOther.status, 200, closedOther.raw);
+  const otherCopies = (await c.query(
+    'SELECT parent_task_id FROM tasks WHERE recurrence_source_id = $1 AND is_deleted = false',
+    [otherRecurring],
+  )).rows as Array<{ parent_task_id: string | null }>;
+  assert.deepEqual(otherCopies, [{ parent_task_id: otherValidParent }]);
+
+  const crossOrgRecurring = await seedTask('Cross Org Parent Weekly', {
+    createdBy: owner,
+    status: 'in_progress',
+    recurrence: 'weekly',
+    dueDate: '2027-05-01T00:00:00.000Z',
+    parentTaskId: otherValidParent,
+  });
+  const closedCrossOrg = await req('PATCH', `/api/tasks/${crossOrgRecurring}`, { status: 'done' }, { user: owner, role: 'owner' });
+  assert.equal(closedCrossOrg.status, 200, closedCrossOrg.raw);
+  const crossOrgCopies = (await c.query(
+    'SELECT parent_task_id FROM tasks WHERE recurrence_source_id = $1 AND is_deleted = false',
+    [crossOrgRecurring],
+  )).rows as Array<{ parent_task_id: string | null }>;
+  assert.deepEqual(crossOrgCopies, [{ parent_task_id: null }]);
 });
 
 test('bulk update and MCP updates exclude parent_task_id; CSV import warns on loops and CSV export visits cyclic IDs once', { timeout: 30_000 }, async () => {

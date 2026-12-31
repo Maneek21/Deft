@@ -32,7 +32,7 @@ import { conversationText } from '../lib/conversation-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
-import { assertValidTaskParent, holdAndValidateTaskParentForCreate, lockTaskParentHierarchy, normalizeTaskParentId, TaskParentNotFoundError } from '../lib/task-parent.js';
+import { assertValidTaskParent, holdAccountsForTaskParent, holdAndValidateTaskParentForCreate, lockTaskParentHierarchy, normalizeTaskParentId, TaskParentNotFoundError } from '../lib/task-parent.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -2619,7 +2619,10 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      await holdAccount(tx, user.id);
+      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string'
+        ? updateData.assignee_id
+        : null;
+      await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
       if (parentRequested) {
         await lockTaskParentHierarchy(tx, user.org_id);
       }

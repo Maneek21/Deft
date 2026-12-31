@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { and, eq, getTableColumns } from 'drizzle-orm';
+import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core';
+import { tasks } from '@deft/db/schema';
 import { NativeCreateError } from '../src/lib/native-create.js';
 import { bulkTaskUpdateSchema } from '../src/lib/task-bulk-update.js';
 import {
@@ -111,16 +113,26 @@ test('hasValidTaskParentAncestry emits unbounded distinct UNION walk scoped by o
   assert.equal(await hasValidTaskParentAncestry(empty.executor, { orgId: 'org-1', parentTaskId: 'p-1' }), false);
 });
 
-test('invalidTaskParentAncestryColumnSql uses distinct UNION within org_id with no outer refs in recursive term', () => {
-  const stmt = dialect.sqlToQuery(invalidTaskParentAncestryColumnSql);
-  assert.match(stmt.sql, /NULLIF\(BTRIM\(/i);
-  assert.match(stmt.sql, /WITH RECURSIVE ancestry AS/i);
-  assert.match(stmt.sql, /\bUNION\b/i);
-  assert.doesNotMatch(stmt.sql, /\bUNION\s+ALL\b/i);
-  assert.match(stmt.sql, /ON up\.id = a\.parent_task_id AND up\.org_id = a\.org_id/i);
-  assert.doesNotMatch(stmt.sql, /is_deleted/i);
-  assert.doesNotMatch(stmt.sql, /visibility/i);
-  assert.deepEqual(stmt.params, []);
+test('invalidTaskParentAncestryColumnSql keeps outer tasks qualifiers in single-table locked select', () => {
+  const stmt = new QueryBuilder()
+    .select({ ...getTableColumns(tasks), parent_ancestry_invalid: invalidTaskParentAncestryColumnSql })
+    .from(tasks)
+    .where(and(eq(tasks.id, 't-1'), eq(tasks.is_deleted, false)))
+    .for('no key update')
+    .toSQL();
+  assert.equal(stmt.sql.match(/NULLIF\(BTRIM\(tasks\.parent_task_id\), ''\)/g)?.length, 2);
+  assert.doesNotMatch(stmt.sql, /NULLIF\(BTRIM\("parent_task_id"\)/i);
+  assert.match(stmt.sql, /p\.org_id = tasks\.org_id/i);
+  assert.doesNotMatch(stmt.sql, /p\.org_id\s*=\s*"org_id"/i);
+  assert.match(stmt.sql, /for no key update\s*$/i);
+  assert.deepEqual(stmt.params, ['t-1', false]);
+
+  const cte = stmt.sql.match(/WITH RECURSIVE ancestry AS[\s\S]*?FROM ancestry/i)?.[0] ?? '';
+  assert.ok(cte.length > 0, 'rendered query includes recursive ancestry CTE');
+  assert.match(cte, /\bUNION\b/i);
+  assert.doesNotMatch(cte, /\bUNION\s+ALL\b/i);
+  assert.match(cte, /ON up\.id = a\.parent_task_id AND up\.org_id = a\.org_id/i);
+  assert.doesNotMatch(cte, /"parent_task_id"|"org_id"|is_deleted|visibility/i);
 });
 
 test('bulkTaskUpdateSchema excludes parent_task_id updates', () => {

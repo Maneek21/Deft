@@ -88,12 +88,12 @@ export async function hasValidTaskParentAncestry(
  * reach a `NULL` root (distinct `UNION`, no visibility or `is_deleted` filter).
  */
 export const invalidTaskParentAncestryColumnSql = sql<boolean>`
-  NULLIF(BTRIM(${tasks.parent_task_id}), '') IS NOT NULL AND NOT COALESCE((
+  NULLIF(BTRIM(tasks.parent_task_id), '') IS NOT NULL AND NOT COALESCE((
     WITH RECURSIVE ancestry AS (
       SELECT p.id, p.parent_task_id, p.org_id
       FROM ${tasks} p
-      WHERE p.id = NULLIF(BTRIM(${tasks.parent_task_id}), '')
-        AND p.org_id = ${tasks.org_id}
+      WHERE p.id = NULLIF(BTRIM(tasks.parent_task_id), '')
+        AND p.org_id = tasks.org_id
       UNION
       SELECT up.id, up.parent_task_id, up.org_id
       FROM ${tasks} up
@@ -113,6 +113,19 @@ export async function assertValidTaskParent(
   }
 }
 
+export async function holdAccountsForTaskParent(
+  tx: Pick<CoreDatabaseTransaction, 'select'>,
+  userId: string,
+  assigneeId?: string | null,
+): Promise<void> {
+  if (assigneeId && assigneeId !== userId) {
+    const accountIds = [userId, assigneeId].sort();
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, accountIds)).orderBy(users.id).for('key share');
+    return;
+  }
+  await holdAccount(tx, userId);
+}
+
 /**
  * Holds account(s), workspace parent hierarchy, and live same-org parent row in
  * canonical lock order, re-checks direct authorization, then validates ancestry.
@@ -121,15 +134,7 @@ export async function holdAndValidateTaskParentForCreate(
   tx: TaskParentTx,
   input: { orgId: string; userId: string; parentTaskId: string; assigneeId?: string | null },
 ): Promise<void> {
-  if (input.assigneeId && input.assigneeId !== input.userId) {
-    const accountIds = [input.userId, input.assigneeId].sort();
-    await tx.select({ id: users.id }).from(users)
-      .where(inArray(users.id, accountIds))
-      .orderBy(users.id)
-      .for('key share');
-  } else {
-    await holdAccount(tx, input.userId);
-  }
+  await holdAccountsForTaskParent(tx, input.userId, input.assigneeId);
   await lockTaskParentHierarchy(tx, input.orgId);
   await tx.select({ id: tasks.id })
     .from(tasks)
