@@ -38,6 +38,20 @@ export type EvalRange = {
 
 export type EvalValue = EvalScalar | EvalRange;
 
+export type ExactAxisIndex = {
+  nums: Map<number, number>;
+  strs: Map<string, number>;
+  bools: Map<boolean, number>;
+  firstEmpty: number;
+  firstEmptyLike: number;
+};
+
+export type ExactLookupCache = {
+  vlookup: WeakMap<EvalRange, ExactAxisIndex>;
+  hlookup: WeakMap<EvalRange, ExactAxisIndex>;
+  match: WeakMap<EvalRange, ExactAxisIndex>;
+};
+
 export type EvalRuntime = {
   now: Date;
   currentRow: number;
@@ -46,6 +60,7 @@ export type EvalRuntime = {
   resolveRefPosition: (node: CellRefNode) => { row: number; col: number } | null;
   tick: (steps?: number) => void;
   markVolatile: () => void;
+  lookupCache?: ExactLookupCache;
 };
 
 export const EMPTY_VAL: EvalScalar = { t: 'empty' };
@@ -370,38 +385,188 @@ export function evalLazyFunction(name: string, argNodes: FormulaAst[], rt: EvalR
 
 type EagerFn = (args: EvalValue[], rt: EvalRuntime) => EvalScalar;
 
+function getExactAxisIndex(
+  cache: WeakMap<EvalRange, ExactAxisIndex> | undefined,
+  range: EvalRange,
+  length: number,
+  stride: number,
+): ExactAxisIndex {
+  const existing = cache?.get(range);
+  if (existing) return existing;
+  const nums = new Map<number, number>();
+  const strs = new Map<string, number>();
+  const bools = new Map<boolean, number>();
+  let firstEmpty = -1;
+  let firstEmptyLike = -1;
+  const cells = range.cells;
+  for (let i = 0; i < length; i += 1) {
+    const c = cells[i * stride]!;
+    if (c.t === 'error') continue;
+    if (c.t === 'empty') {
+      if (firstEmpty < 0) firstEmpty = i;
+      if (firstEmptyLike < 0) firstEmptyLike = i;
+    } else if (c.t === 'number') {
+      const n = Object.is(c.v, -0) ? 0 : c.v;
+      if (!nums.has(n)) nums.set(n, i);
+      if (n === 0 && firstEmptyLike < 0) firstEmptyLike = i;
+    } else if (c.t === 'string') {
+      const lower = c.v.toLowerCase();
+      if (!strs.has(lower)) strs.set(lower, i);
+      if (c.v === '' && firstEmptyLike < 0) firstEmptyLike = i;
+    } else if (c.t === 'boolean') {
+      if (!bools.has(c.v)) bools.set(c.v, i);
+      if (!c.v && firstEmptyLike < 0) firstEmptyLike = i;
+    }
+  }
+  const built: ExactAxisIndex = { nums, strs, bools, firstEmpty, firstEmptyLike };
+  cache?.set(range, built);
+  return built;
+}
+
+function lookupInExactIndex(idx: ExactAxisIndex, lookup: EvalScalar): number {
+  if (lookup.t === 'empty') return idx.firstEmptyLike;
+  if (lookup.t === 'number') {
+    const n = Object.is(lookup.v, -0) ? 0 : lookup.v;
+    const hit = idx.nums.get(n);
+    if (n === 0 && idx.firstEmpty >= 0) {
+      return hit !== undefined && hit < idx.firstEmpty ? hit : idx.firstEmpty;
+    }
+    return hit ?? -1;
+  }
+  if (lookup.t === 'string') {
+    const hit = idx.strs.get(lookup.v.toLowerCase());
+    if (lookup.v === '' && idx.firstEmpty >= 0) {
+      return hit !== undefined && hit < idx.firstEmpty ? hit : idx.firstEmpty;
+    }
+    return hit ?? -1;
+  }
+  if (lookup.t === 'boolean') {
+    const hit = idx.bools.get(lookup.v);
+    if (!lookup.v && idx.firstEmpty >= 0) {
+      return hit !== undefined && hit < idx.firstEmpty ? hit : idx.firstEmpty;
+    }
+    return hit ?? -1;
+  }
+  return -1;
+}
+
 const EAGER_FUNCTIONS: Record<string, EagerFn> = {
   // ---- Math & Arithmetic (15) ----
   SUM(args, rt) {
-    const nums = collectNumbers(args, rt);
-    if (typeof nums === 'string') return errVal(nums);
     let total = 0;
-    for (const n of nums) total += n;
+    for (let a = 0; a < args.length; a += 1) {
+      const arg = args[a]!;
+      if (arg.t === 'range') {
+        const cells = arg.cells;
+        const len = cells.length;
+        rt.tick(len);
+        for (let i = 0; i < len; i += 1) {
+          const c = cells[i]!;
+          if (c.t === 'error') return c;
+          if (c.t === 'number') total += c.v;
+        }
+      } else {
+        rt.tick(1);
+        if (arg.t === 'error') return arg;
+        if (arg.t === 'empty') continue;
+        if (arg.t === 'number') total += arg.v;
+        else {
+          const n = toNumber(arg);
+          if (typeof n === 'string') return errVal(n);
+          total += n;
+        }
+      }
+    }
     return numVal(total);
   },
   AVERAGE(args, rt) {
-    const nums = collectNumbers(args, rt);
-    if (typeof nums === 'string') return errVal(nums);
-    if (nums.length === 0) return errVal('#DIV/0!');
     let total = 0;
-    for (const n of nums) total += n;
-    return numVal(total / nums.length);
+    let count = 0;
+    for (let a = 0; a < args.length; a += 1) {
+      const arg = args[a]!;
+      if (arg.t === 'range') {
+        const cells = arg.cells;
+        const len = cells.length;
+        rt.tick(len);
+        for (let i = 0; i < len; i += 1) {
+          const c = cells[i]!;
+          if (c.t === 'error') return c;
+          if (c.t === 'number') { total += c.v; count += 1; }
+        }
+      } else {
+        rt.tick(1);
+        if (arg.t === 'error') return arg;
+        if (arg.t === 'empty') continue;
+        if (arg.t === 'number') { total += arg.v; count += 1; }
+        else {
+          const n = toNumber(arg);
+          if (typeof n === 'string') return errVal(n);
+          total += n;
+          count += 1;
+        }
+      }
+    }
+    return count === 0 ? errVal('#DIV/0!') : numVal(total / count);
   },
   MIN(args, rt) {
-    const nums = collectNumbers(args, rt);
-    if (typeof nums === 'string') return errVal(nums);
-    if (nums.length === 0) return numVal(0);
-    let m = nums[0]!;
-    for (let i = 1; i < nums.length; i += 1) if (nums[i]! < m) m = nums[i]!;
-    return numVal(m);
+    let m = 0;
+    let hasNum = false;
+    for (let a = 0; a < args.length; a += 1) {
+      const arg = args[a]!;
+      if (arg.t === 'range') {
+        const cells = arg.cells;
+        const len = cells.length;
+        rt.tick(len);
+        for (let i = 0; i < len; i += 1) {
+          const c = cells[i]!;
+          if (c.t === 'error') return c;
+          if (c.t === 'number' && (!hasNum || c.v < m)) { m = c.v; hasNum = true; }
+        }
+      } else {
+        rt.tick(1);
+        if (arg.t === 'error') return arg;
+        if (arg.t === 'empty') continue;
+        let v: number;
+        if (arg.t === 'number') v = arg.v;
+        else {
+          const n = toNumber(arg);
+          if (typeof n === 'string') return errVal(n);
+          v = n;
+        }
+        if (!hasNum || v < m) { m = v; hasNum = true; }
+      }
+    }
+    return numVal(hasNum ? m : 0);
   },
   MAX(args, rt) {
-    const nums = collectNumbers(args, rt);
-    if (typeof nums === 'string') return errVal(nums);
-    if (nums.length === 0) return numVal(0);
-    let m = nums[0]!;
-    for (let i = 1; i < nums.length; i += 1) if (nums[i]! > m) m = nums[i]!;
-    return numVal(m);
+    let m = 0;
+    let hasNum = false;
+    for (let a = 0; a < args.length; a += 1) {
+      const arg = args[a]!;
+      if (arg.t === 'range') {
+        const cells = arg.cells;
+        const len = cells.length;
+        rt.tick(len);
+        for (let i = 0; i < len; i += 1) {
+          const c = cells[i]!;
+          if (c.t === 'error') return c;
+          if (c.t === 'number' && (!hasNum || c.v > m)) { m = c.v; hasNum = true; }
+        }
+      } else {
+        rt.tick(1);
+        if (arg.t === 'error') return arg;
+        if (arg.t === 'empty') continue;
+        let v: number;
+        if (arg.t === 'number') v = arg.v;
+        else {
+          const n = toNumber(arg);
+          if (typeof n === 'string') return errVal(n);
+          v = n;
+        }
+        if (!hasNum || v > m) { m = v; hasNum = true; }
+      }
+    }
+    return numVal(hasNum ? m : 0);
   },
   COUNT(args, rt) {
     let count = 0;
@@ -684,12 +849,15 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     rt.tick(table.rows);
     if (!approx) {
       const wild = lookup.t === 'string' && hasExcelWildcard(lookup.v);
+      if (!wild) {
+        const idx = getExactAxisIndex(rt.lookupCache?.vlookup, table, table.rows, table.cols);
+        const r = lookupInExactIndex(idx, lookup);
+        return r >= 0 ? table.cells[r * table.cols + (colIdx - 1)]! : errVal('#N/A');
+      }
       for (let r = 0; r < table.rows; r += 1) {
         const keyCell = table.cells[r * table.cols]!;
         if (keyCell.t === 'error') continue;
-        if (wild && keyCell.t === 'string') {
-          if (matchExcelWildcard(lookup.v, keyCell.v)) return table.cells[r * table.cols + (colIdx - 1)]!;
-        } else if (compareScalars(keyCell, lookup) === 0) {
+        if (keyCell.t === 'string' && matchExcelWildcard(lookup.v, keyCell.v)) {
           return table.cells[r * table.cols + (colIdx - 1)]!;
         }
       }
@@ -722,12 +890,15 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     rt.tick(table.cols);
     if (!approx) {
       const wild = lookup.t === 'string' && hasExcelWildcard(lookup.v);
+      if (!wild) {
+        const idx = getExactAxisIndex(rt.lookupCache?.hlookup, table, table.cols, 1);
+        const c = lookupInExactIndex(idx, lookup);
+        return c >= 0 ? table.cells[(rowIdx - 1) * table.cols + c]! : errVal('#N/A');
+      }
       for (let c = 0; c < table.cols; c += 1) {
         const keyCell = table.cells[c]!;
         if (keyCell.t === 'error') continue;
-        if (wild && keyCell.t === 'string') {
-          if (matchExcelWildcard(lookup.v, keyCell.v)) return table.cells[(rowIdx - 1) * table.cols + c]!;
-        } else if (compareScalars(keyCell, lookup) === 0) {
+        if (keyCell.t === 'string' && matchExcelWildcard(lookup.v, keyCell.v)) {
           return table.cells[(rowIdx - 1) * table.cols + c]!;
         }
       }
@@ -810,14 +981,15 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     rt.tick(range.cells.length);
     if (matchType === 0) {
       const wild = lookup.t === 'string' && hasExcelWildcard(lookup.v);
+      if (!wild) {
+        const idx = getExactAxisIndex(rt.lookupCache?.match, range, range.cells.length, 1);
+        const hit = lookupInExactIndex(idx, lookup);
+        return hit >= 0 ? numVal(hit + 1) : errVal('#N/A');
+      }
       for (let i = 0; i < range.cells.length; i += 1) {
         const c = range.cells[i]!;
         if (c.t === 'error') continue;
-        if (wild && c.t === 'string') {
-          if (matchExcelWildcard(lookup.v, c.v)) return numVal(i + 1);
-        } else if (compareScalars(c, lookup) === 0) {
-          return numVal(i + 1);
-        }
+        if (c.t === 'string' && matchExcelWildcard(lookup.v, c.v)) return numVal(i + 1);
       }
       return errVal('#N/A');
     }

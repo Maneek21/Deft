@@ -123,7 +123,8 @@ import { ImpexBusyError } from '../lib/impex-admission.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { db } from '../lib/db.js';
-import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
+import { documentRoleFor, visibleDriveIdSql } from '../lib/document-access.js';
+import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
 import {
   createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, requireCreatePlace, restoreDocument,
   sharedDocumentsQuery,
@@ -599,6 +600,7 @@ documentRoutes.get('/:id', async (c) => {
     const documentId = c.req.param('id');
     const live = liveEditingEnabled();
     const withContent = !live || c.req.query('content') === '1';
+    const accessGenBefore = currentAccessGeneration();
     const body = await db.transaction(async (tx) => {
       const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
       if (!role) return null;
@@ -610,6 +612,7 @@ documentRoutes.get('/:id', async (c) => {
             : sql<null>`null`,
         },
         drive: { id: drives.id, name: drives.name, kind: drives.kind },
+        drive_visible: visibleDriveIdSql(user.id, user.org_id, sql`${drives.id}`),
       })
         .from(documents)
         .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
@@ -618,8 +621,8 @@ documentRoutes.get('/:id', async (c) => {
       if (!row) return null;
       if (row.document.kind === 'spreadsheet' && !sheetsEnabled()) return null;
       if (documentGetHookForTest) await documentGetHookForTest(documentId);
-      const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
-      const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
+      const driveVisible = row.drive_visible === true;
+      const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx, driveVisible);
       const document = row.document;
       const sheetTimeZone = document.kind === 'spreadsheet' ? await getOrgTimezone(user.org_id, tx) : undefined;
       let sheetPayload: { snapshot: unknown; computed: unknown; row_count: number; col_count: number; populated_cell_count: number } | undefined;
@@ -665,9 +668,10 @@ documentRoutes.get('/:id', async (c) => {
       };
     }, READ_SNAPSHOT);
     if (!body) return c.json(NOT_FOUND, 404);
-    // M8 consult S-F1: access checked again after the read, outside its snapshot: access lost while the request
-    // read the document (committed after the snapshot began) answers not found, as a missing document does.
-    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    // M8 consult S-F1: access checked again after the read, outside its snapshot, whenever an access loss
+    // committed or opened a barrier while the snapshot ran.
+    const needsRecheck = currentAccessGeneration() !== accessGenBefore || accessLossBarrierCovers(user.org_id, documentId, user.id);
+    const roleNow = needsRecheck ? await documentRoleFor(user.id, user.org_id, documentId) : body.role;
     if (!roleNow) return c.json(NOT_FOUND, 404);
     return c.json({ document: { ...body, role: roleNow } });
   } catch (error) {
@@ -681,6 +685,7 @@ documentRoutes.get('/:id/sheet', async (c) => {
     if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
     const user = c.get('user');
     const documentId = c.req.param('id');
+    const accessGenBefore = currentAccessGeneration();
     const state = await db.transaction(async (tx) => {
       const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
       if (!role) return null;
@@ -699,7 +704,8 @@ documentRoutes.get('/:id/sheet', async (c) => {
     if (!state) return c.json(NOT_FOUND, 404);
     // Values cut off by the clock are finished first; when no worker is free they go out with their mark.
     const computed = await finishedValues(state.sheet.snapshot, state.sheet.computed, state.sheet.timeZone, c.req.raw.signal).catch(() => state.sheet.computed);
-    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    const needsRecheck = currentAccessGeneration() !== accessGenBefore || accessLossBarrierCovers(user.org_id, documentId, user.id);
+    const roleNow = needsRecheck ? await documentRoleFor(user.id, user.org_id, documentId) : state.role;
     if (!roleNow) return c.json(NOT_FOUND, 404);
     return c.json({
       sheet: {

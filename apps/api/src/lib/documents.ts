@@ -1208,18 +1208,28 @@ export function breadcrumbChainQuery(userId: string, orgId: string, documentId: 
  * as one "Shared with you", with no id; what they can see after it still
  * shows. Both chains are followed in full, a cycle stopped by `visited`.
  */
-export async function documentBreadcrumb(documentId: string, viewer: { orgId: string; userId: string }, executor: Executor = db): Promise<BreadcrumbItem[]> {
+export async function documentBreadcrumb(
+  documentId: string,
+  viewer: { orgId: string; userId: string },
+  executor: Executor = db,
+  knownDriveVisible?: boolean,
+): Promise<BreadcrumbItem[]> {
   const { orgId, userId } = viewer;
   const pages = (await executor.execute(breadcrumbChainQuery(userId, orgId, documentId))).rows as Array<{
     id: string; folder_id: string | null; drive_id: string; title: string; visible: boolean;
   }>;
   const top = pages[0];
   if (!top) return [];
-  const driveRows = await executor.execute(sql`SELECT crumb_drive.name,
-      ${visibleDriveIdSql(userId, orgId, sql.raw('crumb_drive.id'))} AS visible
-    FROM drives crumb_drive WHERE crumb_drive.id = ${top.drive_id} AND crumb_drive.org_id = ${orgId}`);
+  const driveRows = await executor.execute(
+    knownDriveVisible !== undefined
+      ? sql`SELECT crumb_drive.name, ${knownDriveVisible} AS visible
+          FROM drives crumb_drive WHERE crumb_drive.id = ${top.drive_id} AND crumb_drive.org_id = ${orgId}`
+      : sql`SELECT crumb_drive.name,
+          ${visibleDriveIdSql(userId, orgId, sql.raw('crumb_drive.id'))} AS visible
+        FROM drives crumb_drive WHERE crumb_drive.id = ${top.drive_id} AND crumb_drive.org_id = ${orgId}`,
+  );
   const drive = driveRows.rows[0] as { name: string; visible: boolean } | undefined;
-  const driveVisible = drive?.visible === true;
+  const driveVisible = knownDriveVisible !== undefined ? knownDriveVisible : drive?.visible === true;
   const folders = top.folder_id ? (await executor.execute(sql`WITH RECURSIVE crumb_folders AS (
       SELECT crumb_folder.id, crumb_folder.parent_folder_id, crumb_folder.name, ARRAY[crumb_folder.id] AS visited
       FROM doc_folders crumb_folder

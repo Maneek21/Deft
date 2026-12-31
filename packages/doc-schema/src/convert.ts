@@ -160,6 +160,26 @@ export function correctStrayContent(doc: Y.Doc, origin?: unknown): number {
   return strays.length;
 }
 
+const BAD_CHAR_RE = /[\u0000\ud800-\udfff]/;
+const BAD_CHAR_GLOBAL_RE = /[\u0000\ud800-\udfff]/g;
+
+/** Replaces NUL and lone surrogate code units with U+FFFD, keeping valid surrogate pairs intact. */
+function cleanJsonString(str: string): string {
+  if (!BAD_CHAR_RE.test(str)) return str;
+  return str.replace(BAD_CHAR_GLOBAL_RE, (ch, idx: number, whole: string) => {
+    const code = ch.charCodeAt(0);
+    if (code === 0) return '\ufffd';
+    if (code <= 0xdbff) {
+      const next = whole.charCodeAt(idx + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) return ch;
+      return '\ufffd';
+    }
+    const prev = whole.charCodeAt(idx - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) return ch;
+    return '\ufffd';
+  });
+}
+
 /**
  * A ProseMirror node's `toJSON`, as plain objects. PostgreSQL's JSON stores
  * neither NUL nor half a surrogate pair: each is replaced, one for one. A
@@ -168,13 +188,69 @@ export function correctStrayContent(doc: Y.Doc, origin?: unknown): number {
  */
 export function plainJson(node: ProseMirrorNode): JSONContent {
   let size = 0;
-  const text = JSON.stringify(node.toJSON(), (_name, value: unknown) => {
-    size += typeof value === 'string' ? value.length + 8 : 8;
+  const charge = (n: number): void => {
+    size += n;
     if (size > MAX_JSON_CHARACTERS) throw new RangeError(TOO_LARGE);
-    return typeof value === 'bigint' ? String(value) : value;
-  })
-    .replace(/\\\\|\\u0000|\\ud[89a-f][0-9a-f]{2}/g, (match) => (match === '\\\\' ? match : '\ufffd'));
-  return JSON.parse(text) as JSONContent;
+  };
+  const walk = (value: unknown): unknown => {
+    if (value === null || value === undefined) {
+      charge(8);
+      return value;
+    }
+    const t = typeof value;
+    if (t === 'string') {
+      const s = cleanJsonString(value as string);
+      charge(s.length + 8);
+      return s;
+    }
+    if (t === 'number') {
+      charge(8);
+      return Number.isFinite(value) ? value : null;
+    }
+    if (t === 'boolean') {
+      charge(8);
+      return value;
+    }
+    if (t === 'bigint') {
+      const s = String(value);
+      charge(s.length + 8);
+      return s;
+    }
+    if (Array.isArray(value)) {
+      charge(8);
+      const out = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i += 1) {
+        const item = value[i];
+        if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+          charge(8);
+          out[i] = null;
+        } else {
+          out[i] = walk(item);
+        }
+      }
+      return out;
+    }
+    if (t === 'object') {
+      const obj = value as Record<string, unknown>;
+      if (typeof obj.toJSON === 'function') {
+        return walk((obj as { toJSON: () => unknown }).toJSON());
+      }
+      charge(8);
+      const out: Record<string, unknown> = {};
+      const keys = Object.keys(obj);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!;
+        const v = obj[k];
+        if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+        const cleanKey = cleanJsonString(k);
+        out[cleanKey] = walk(v);
+      }
+      return out;
+    }
+    charge(8);
+    return undefined;
+  };
+  return walk(node.toJSON()) as JSONContent;
 }
 
 /** EMPTY_DOCUMENT in canonical form, as a fresh object. */

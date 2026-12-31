@@ -169,7 +169,10 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
 
 /** Makes `change` on a copy of the sheet, with the checks and the size cap of the document writer (collab/server.ts, changeInTx). */
 function prepareChange(
-  source: SheetSource, limits: SheetJobLimits, change: (doc: Y.Doc, before: SheetSnapshotV1) => void, expectedState?: string,
+  source: SheetSource,
+  limits: SheetJobLimits,
+  change: (doc: Y.Doc, before: SheetSnapshotV1) => { precomputed?: SheetComputedV1; snapshot?: SheetSnapshotV1 } | void,
+  expectedState?: string,
 ): PreparedSheetChange {
   let expected = true;
   let base!: Uint8Array;
@@ -182,10 +185,20 @@ function prepareChange(
   if (!expected) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
   markSizeWarning(doc, encodedStateBytes(doc));
   const beforeBytes = encodedStateBytes(doc);
-  change(doc, before);
+  const hint = change(doc, before);
   let derived: ReturnType<typeof deriveSpreadsheetContent>;
   try {
-    derived = deriveSpreadsheetContent(doc, limits);
+    if (hint?.precomputed && hint.snapshot) {
+      derived = {
+        kind: 'spreadsheet',
+        snapshot: hint.snapshot,
+        computed: hint.precomputed,
+        text: projectSheetSearchText(hint.snapshot, hint.precomputed),
+        shellJson: undefined as never,
+      };
+    } else {
+      derived = deriveSpreadsheetContent(doc, limits);
+    }
   } catch (error) {
     if (error instanceof SheetValidationError && /^(CELL|ROW|COL)_LIMIT_EXCEEDED$/.test(error.code)) throw new SheetJobRefusal(413, 'TOO_LARGE', '');
     throw new SheetJobRefusal(409, 'INVALID_CONTENT', '');
@@ -204,6 +217,15 @@ function prepareChange(
 
 export const SORT_INCOMPLETE_MESSAGE = 'Deft could not finish calculating this sheet, so nothing was sorted. Use fewer formulas or smaller ranges, then try again.';
 
+function hasAnyFormula(snapshot: SheetSnapshotV1): boolean {
+  for (const key in snapshot.cells) {
+    if (!Object.hasOwn(snapshot.cells, key)) continue;
+    const val = snapshot.cells[key];
+    if (typeof val === 'string' && val.startsWith('=')) return true;
+  }
+  return false;
+}
+
 function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimits): SheetJobResults['sort'] {
   let rowCount = 0;
   const change = prepareChange(job.source, limits, (doc, snapshot) => {
@@ -214,13 +236,17 @@ function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimit
     const pinnedCount = pinnedRowCount(snapshot, job.preserveHeaderRow);
     const plan = planRowSort({ snapshot, values: computed.values, colId: job.colId, direction: job.direction, pinnedCount });
     rowCount = plan.rows.length;
+    const updateKeys = Object.keys(plan.formulaUpdates);
     doc.transact(() => {
       const yRows = doc.getArray<string>(SHEET_YDOC_KEYS.rows);
       if (yRows.length > 0) yRows.delete(0, yRows.length);
       if (plan.rows.length > 0) yRows.push(plan.rows);
       const yCells = doc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      for (const [key, formula] of Object.entries(plan.formulaUpdates)) yCells.set(key, formula);
+      for (const key of updateKeys) yCells.set(key, plan.formulaUpdates[key]!);
     });
+    if (updateKeys.length === 0 && !hasAnyFormula(snapshot)) {
+      return { precomputed: computed, snapshot: { ...snapshot, rows: plan.rows } };
+    }
   }, job.expectedState);
   return { change, rowCount };
 }
@@ -231,7 +257,7 @@ async function readFile(file: CsvFile | XlsxFile, signal?: AbortSignal): Promise
 }
 
 /** Puts an imported sheet in the place of the one in `ydoc`, or below it. Throws SheetJobRefusal when it does not fit. */
-export function applyImportedSheet(ydoc: Y.Doc, imported: SheetSnapshotV1, mode: ImportMode, format: ImportFormat): SheetSize {
+export function applyImportedSheet(ydoc: Y.Doc, imported: SheetSnapshotV1, mode: ImportMode, format: ImportFormat, currentSnapshot?: SheetSnapshotV1): SheetSize {
   if (mode === 'replace') {
     applySnapshotToYDoc(ydoc, imported);
     return { rowCount: imported.rows.length, colCount: imported.cols.length, populatedCellCount: Object.keys(imported.cells).length };
@@ -239,7 +265,7 @@ export function applyImportedSheet(ydoc: Y.Doc, imported: SheetSnapshotV1, mode:
 
   const tooLarge = (what: string) => new SheetJobRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending ${format} exceeds ${what}`);
   // Append mode: preserve existing rows/cols and append imported rows fail-closed.
-  const current = yDocToSnapshot(ydoc);
+  const current = currentSnapshot ?? yDocToSnapshot(ydoc);
   const nextCols = [...current.cols];
   const existingColSet = new Set(nextCols);
   const nextColMeta = { ...current.colMeta };

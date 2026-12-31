@@ -1662,10 +1662,29 @@ async function cancelLostInScope(tx: Tx, scope: LossScope): Promise<string[]> {
   // off isn't a lost grant, so their suggestions are left pending. They can't be applied meanwhile (FEATURE_DISABLED),
   // and the sweep after the switch is on again cancels those whose asker did lose edit in between.
   const sheetsOff = !sheetsEnabled();
-  for (const row of rows) {
-    if (sheetsOff && row.kind === 'spreadsheet') continue;
+  const candidates = sheetsOff ? rows.filter((row) => row.kind !== 'spreadsheet') : rows;
+  const byAsker = new Map<string, string[]>();
+  for (const row of candidates) {
+    let list = byAsker.get(row.askerId);
+    if (!list) {
+      list = [];
+      byAsker.set(row.askerId, list);
+    }
+    list.push(row.documentId);
+  }
+  const editable = new Set<string>();
+  for (const [askerId, docIds] of byAsker) {
+    const uniqueDocIds = [...new Set(docIds)];
     // Read in this transaction, after the change: the hook sees it.
-    if (!roleAtLeast(await documentRoleFor(row.askerId, scope.orgId, row.documentId, tx), 'edit')) lost.push(row);
+    const allowed = await tx.select({ id: documents.id }).from(documents)
+      .where(and(
+        sql`${documents.id} = ANY(${sql.param(uniqueDocIds)}::text[])`,
+        visibleDocumentCondition(askerId, scope.orgId, 'edit'),
+      ));
+    for (const row of allowed) editable.add(`${askerId}\0${row.id}`);
+  }
+  for (const row of candidates) {
+    if (!editable.has(`${row.askerId}\0${row.documentId}`)) lost.push(row);
   }
   return closeActionsInTx(tx, scope.orgId, lost, SUGGESTION_ACCESS_LOST_REASON, 'cancelled');
 }

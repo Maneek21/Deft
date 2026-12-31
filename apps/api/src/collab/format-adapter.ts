@@ -16,7 +16,7 @@ import {
   sheetToSearchText,
   snapshotToYDoc,
   SPREADSHEET_SHELL_CONTENT,
-  validateSheetYDoc,
+  validateAndExtractSheet,
   yDocToSnapshot,
   type EvaluateOptions,
   type SheetComputedV1,
@@ -44,8 +44,7 @@ export function deriveSpreadsheetContent(
   doc: Y.Doc,
   limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'> = { maxDurationMs: SHEET_LIMITS.maxServerEvalMs },
 ): SheetDerivedContent {
-  validateSheetYDoc(doc);
-  const snapshot = yDocToSnapshot(doc);
+  const { snapshot } = validateAndExtractSheet(doc);
   const computed = evaluateSheet(snapshot, limits);
   const text = projectSheetSearchText(snapshot, computed);
   return {

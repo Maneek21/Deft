@@ -145,7 +145,7 @@ wikiRoutes.get('/', async (c) => {
     const baseConditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
     ];
 
     if (typeFilter && ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'].includes(typeFilter)) {
@@ -257,7 +257,7 @@ wikiRoutes.get('/', async (c) => {
             inArray(wikiPages.id, otherIds),
             eq(wikiPages.org_id, user.org_id),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(user.id),
+            visibleWikiPageCondition(user.id, user.org_id),
           ));
         for (const row of visibleOthers) {
           visibleIds.add(row.id);
@@ -441,7 +441,7 @@ wikiRoutes.get('/graph', async (c) => {
     const conditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
     ];
 
     let scopeLabel = 'Company';
@@ -586,77 +586,80 @@ wikiRoutes.get('/stats', async (c) => {
   try {
     const user = c.get('user');
     const orgId = user.org_id;
+    const visPage = visibleWikiPageCondition(user.id, orgId);
 
-    const [totals] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)));
+    const [[totals], byType, byConfidence, [linkCount], needsReview, recentOps] = await Promise.all([
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiPages)
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visPage)),
 
-    const byType = await db.select({
-      type: wikiPages.type,
-      count: sql<number>`count(*)`,
-    })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
-      .groupBy(wikiPages.type);
+      db.select({
+        type: wikiPages.type,
+        count: sql<number>`count(*)`,
+      })
+        .from(wikiPages)
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visPage))
+        .groupBy(wikiPages.type),
 
-    const byConfidence = await db.select({
-      band: sql<string>`CASE
-        WHEN confidence >= 0.8 THEN 'high'
-        WHEN confidence >= 0.5 THEN 'medium'
-        ELSE 'low'
-      END`,
-      count: sql<number>`count(*)`,
-    })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
-      .groupBy(sql`CASE WHEN confidence >= 0.8 THEN 'high' WHEN confidence >= 0.5 THEN 'medium' ELSE 'low' END`);
+      db.select({
+        band: sql<string>`CASE
+          WHEN confidence >= 0.8 THEN 'high'
+          WHEN confidence >= 0.5 THEN 'medium'
+          ELSE 'low'
+        END`,
+        count: sql<number>`count(*)`,
+      })
+        .from(wikiPages)
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visPage))
+        .groupBy(sql`CASE WHEN confidence >= 0.8 THEN 'high' WHEN confidence >= 0.5 THEN 'medium' ELSE 'low' END`),
 
-    const [linkCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiLinks)
-      .where(and(
-        eq(wikiLinks.org_id, orgId),
-        sql`EXISTS (
-          SELECT 1 FROM wiki_pages
-          WHERE wiki_pages.id = ${wikiLinks.source_page_id}
-            AND wiki_pages.org_id = ${orgId}
-            AND wiki_pages.is_deleted = false
-            AND ${visibleWikiPageCondition(user.id)}
-        )`,
-        sql`EXISTS (
-          SELECT 1 FROM wiki_pages
-          WHERE wiki_pages.id = ${wikiLinks.target_page_id}
-            AND wiki_pages.org_id = ${orgId}
-            AND wiki_pages.is_deleted = false
-            AND ${visibleWikiPageCondition(user.id)}
-        )`,
-      ));
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiLinks)
+        .where(and(
+          eq(wikiLinks.org_id, orgId),
+          sql`EXISTS (
+            SELECT 1 FROM wiki_pages
+            WHERE wiki_pages.id = ${wikiLinks.source_page_id}
+              AND wiki_pages.org_id = ${orgId}
+              AND wiki_pages.is_deleted = false
+              AND ${visPage}
+          )`,
+          sql`EXISTS (
+            SELECT 1 FROM wiki_pages
+            WHERE wiki_pages.id = ${wikiLinks.target_page_id}
+              AND wiki_pages.org_id = ${orgId}
+              AND wiki_pages.is_deleted = false
+              AND ${visPage}
+          )`,
+        )),
 
-    // Pages needing review (low confidence)
-    const needsReview = await db.select({
-      id: wikiPages.id,
-      title: wikiPages.title,
-      slug: wikiPages.slug,
-      confidence: wikiPages.confidence,
-      type: wikiPages.type,
-    })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id), lowConfidencePageSql))
-      .orderBy(wikiPages.confidence)
-      .limit(10);
+      // Pages needing review (low confidence)
+      db.select({
+        id: wikiPages.id,
+        title: wikiPages.title,
+        slug: wikiPages.slug,
+        confidence: wikiPages.confidence,
+        type: wikiPages.type,
+      })
+        .from(wikiPages)
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visPage, lowConfidencePageSql))
+        .orderBy(wikiPages.confidence)
+        .limit(10),
 
-    // Recent ops
-    const recentOps = await db.select({
-      operation: wikiOpsLog.operation,
-      count: sql<number>`count(*)`,
-    })
-      .from(wikiOpsLog)
-      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, orgId)))
-      .where(and(
-        eq(wikiOpsLog.org_id, orgId),
-        sql`${wikiOpsLog.created_at} > NOW() - INTERVAL '7 days'`,
-        visibleWikiOpsLogCondition(user.id, orgId),
-      ))
-      .groupBy(wikiOpsLog.operation);
+      // Recent ops
+      db.select({
+        operation: wikiOpsLog.operation,
+        count: sql<number>`count(*)`,
+      })
+        .from(wikiOpsLog)
+        .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, orgId)))
+        .where(and(
+          eq(wikiOpsLog.org_id, orgId),
+          sql`${wikiOpsLog.created_at} > NOW() - INTERVAL '7 days'`,
+          visibleWikiOpsLogCondition(user.id, orgId),
+        ))
+        .groupBy(wikiOpsLog.operation),
+    ]);
 
     return c.json({
       total: Number(totals?.count || 0),
@@ -725,8 +728,9 @@ wikiRoutes.get('/export', async (c) => {
       user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
     })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
-      .orderBy(desc(wikiWeightSql), desc(wikiPages.updated_at));
+      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id, user.org_id)))
+      .orderBy(desc(wikiWeightSql), desc(wikiPages.updated_at))
+      .limit(5000);
 
     if (format === 'md') {
       const md = pages.map(p =>
@@ -768,54 +772,12 @@ const askKnowledgeSchema = z.object({
 wikiRoutes.get('/doctor', async (c) => {
   try {
     const user = c.get('user');
+    const visPage = visibleWikiPageCondition(user.id, user.org_id);
     const visiblePageBase = and(
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visPage,
     );
-
-    const lowConfidence = await db.select({
-      id: wikiPages.id,
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      scope: wikiPages.scope,
-      confidence: wikiPages.confidence,
-      updated_at: wikiPages.updated_at,
-    })
-      .from(wikiPages)
-      .where(and(visiblePageBase, lowConfidencePageSql))
-      .orderBy(wikiPages.confidence)
-      .limit(20);
-
-    const [lowConfidenceCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(visiblePageBase, lowConfidencePageSql));
-
-    const stale = await db.select({
-      id: wikiPages.id,
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      scope: wikiPages.scope,
-      confidence: wikiPages.confidence,
-      updated_at: wikiPages.updated_at,
-    })
-      .from(wikiPages)
-      .where(and(
-        visiblePageBase,
-        sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
-      ))
-      .orderBy(wikiPages.updated_at)
-      .limit(20);
-
-    const [staleCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(
-        visiblePageBase,
-        sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
-      ));
-
     const noVisibleLinksOrCitations = and(
       sql`NOT EXISTS (
         SELECT 1 FROM wiki_links wl
@@ -825,64 +787,117 @@ wikiRoutes.get('/doctor', async (c) => {
             SELECT id FROM wiki_pages
             WHERE org_id = ${user.org_id}
               AND is_deleted = false
-              AND ${visibleWikiPageCondition(user.id)}
+              AND ${visPage}
           )
           AND wl.target_page_id IN (
             SELECT id FROM wiki_pages
             WHERE org_id = ${user.org_id}
               AND is_deleted = false
-              AND ${visibleWikiPageCondition(user.id)}
+              AND ${visPage}
           )
       )`,
       sql`${visibleWikiCitationCountSql(user.id, user.org_id)} = 0`,
     );
 
-    const orphaned = await db.select({
-      id: wikiPages.id,
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      scope: wikiPages.scope,
-      confidence: wikiPages.confidence,
-      updated_at: wikiPages.updated_at,
-    })
-      .from(wikiPages)
-      .where(and(visiblePageBase, noVisibleLinksOrCitations))
-      .orderBy(desc(wikiPages.updated_at))
-      .limit(20);
+    const [
+      lowConfidence,
+      [lowConfidenceCount],
+      stale,
+      [staleCount],
+      orphaned,
+      [orphanedCount],
+      rawContradictions,
+      [contradictionsCount],
+    ] = await Promise.all([
+      db.select({
+        id: wikiPages.id,
+        slug: wikiPages.slug,
+        title: wikiPages.title,
+        type: wikiPages.type,
+        scope: wikiPages.scope,
+        confidence: wikiPages.confidence,
+        updated_at: wikiPages.updated_at,
+      })
+        .from(wikiPages)
+        .where(and(visiblePageBase, lowConfidencePageSql))
+        .orderBy(wikiPages.confidence)
+        .limit(20),
 
-    const [orphanedCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(visiblePageBase, noVisibleLinksOrCitations));
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiPages)
+        .where(and(visiblePageBase, lowConfidencePageSql)),
 
-    const rawContradictions = await db.select({
-      id: wikiOpsLog.id,
-      details: wikiOpsLog.details,
-      created_at: wikiOpsLog.created_at,
-      page_id: wikiOpsLog.page_id,
-      page_slug: wikiPages.slug,
-      page_title: wikiPages.title,
-    })
-      .from(wikiOpsLog)
-      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
-      .where(and(
-        eq(wikiOpsLog.org_id, user.org_id),
-        eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id, user.org_id),
-      ))
-      .orderBy(desc(wikiOpsLog.created_at))
-      .limit(20);
+      db.select({
+        id: wikiPages.id,
+        slug: wikiPages.slug,
+        title: wikiPages.title,
+        type: wikiPages.type,
+        scope: wikiPages.scope,
+        confidence: wikiPages.confidence,
+        updated_at: wikiPages.updated_at,
+      })
+        .from(wikiPages)
+        .where(and(
+          visiblePageBase,
+          sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
+        ))
+        .orderBy(wikiPages.updated_at)
+        .limit(20),
+
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiPages)
+        .where(and(
+          visiblePageBase,
+          sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
+        )),
+
+      db.select({
+        id: wikiPages.id,
+        slug: wikiPages.slug,
+        title: wikiPages.title,
+        type: wikiPages.type,
+        scope: wikiPages.scope,
+        confidence: wikiPages.confidence,
+        updated_at: wikiPages.updated_at,
+      })
+        .from(wikiPages)
+        .where(and(visiblePageBase, noVisibleLinksOrCitations))
+        .orderBy(desc(wikiPages.updated_at))
+        .limit(20),
+
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiPages)
+        .where(and(visiblePageBase, noVisibleLinksOrCitations)),
+
+      db.select({
+        id: wikiOpsLog.id,
+        details: wikiOpsLog.details,
+        created_at: wikiOpsLog.created_at,
+        page_id: wikiOpsLog.page_id,
+        page_slug: wikiPages.slug,
+        page_title: wikiPages.title,
+      })
+        .from(wikiOpsLog)
+        .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
+        .where(and(
+          eq(wikiOpsLog.org_id, user.org_id),
+          eq(wikiOpsLog.operation, 'contradiction'),
+          visibleWikiOpsLogCondition(user.id, user.org_id),
+        ))
+        .orderBy(desc(wikiOpsLog.created_at))
+        .limit(20),
+
+      db.select({ count: sql<number>`count(*)` })
+        .from(wikiOpsLog)
+        .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
+        .where(and(
+          eq(wikiOpsLog.org_id, user.org_id),
+          eq(wikiOpsLog.operation, 'contradiction'),
+          visibleWikiOpsLogCondition(user.id, user.org_id),
+        )),
+    ]);
 
     const contradictions = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawContradictions);
-
-    const [contradictionsCount] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiOpsLog)
-      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
-      .where(and(
-        eq(wikiOpsLog.org_id, user.org_id),
-        eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id, user.org_id),
-      ));
 
     return c.json({
       generated_at: new Date().toISOString(),
@@ -1056,7 +1071,7 @@ wikiRoutes.get('/:slug', async (c) => {
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.slug, slug),
         eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
+        visibleWikiPageCondition(user.id, user.org_id),
       ))
       .limit(1);
 
@@ -1064,73 +1079,76 @@ wikiRoutes.get('/:slug', async (c) => {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Get linked pages (outbound)
-    const linkedPages = await db.select({
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      summary: wikiPages.summary,
-      confidence: wikiPages.confidence,
-      context: wikiLinks.context,
-    })
-      .from(wikiLinks)
-      .innerJoin(wikiPages, eq(wikiLinks.target_page_id, wikiPages.id))
-      .where(and(
-        eq(wikiLinks.source_page_id, page.id),
-        eq(wikiLinks.org_id, user.org_id),
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
-      ));
+    const visPage = visibleWikiPageCondition(user.id, user.org_id);
+    const [linkedPages, backlinks, citations] = await Promise.all([
+      // Get linked pages (outbound)
+      db.select({
+        slug: wikiPages.slug,
+        title: wikiPages.title,
+        type: wikiPages.type,
+        summary: wikiPages.summary,
+        confidence: wikiPages.confidence,
+        context: wikiLinks.context,
+      })
+        .from(wikiLinks)
+        .innerJoin(wikiPages, eq(wikiLinks.target_page_id, wikiPages.id))
+        .where(and(
+          eq(wikiLinks.source_page_id, page.id),
+          eq(wikiLinks.org_id, user.org_id),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.is_deleted, false),
+          visPage,
+        )),
 
-    // Get backlinks (inbound)
-    const backlinks = await db.select({
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      summary: wikiPages.summary,
-      context: wikiLinks.context,
-    })
-      .from(wikiLinks)
-      .innerJoin(wikiPages, eq(wikiLinks.source_page_id, wikiPages.id))
-      .where(and(
-        eq(wikiLinks.target_page_id, page.id),
-        eq(wikiLinks.org_id, user.org_id),
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
-      ));
+      // Get backlinks (inbound)
+      db.select({
+        slug: wikiPages.slug,
+        title: wikiPages.title,
+        type: wikiPages.type,
+        summary: wikiPages.summary,
+        context: wikiLinks.context,
+      })
+        .from(wikiLinks)
+        .innerJoin(wikiPages, eq(wikiLinks.source_page_id, wikiPages.id))
+        .where(and(
+          eq(wikiLinks.target_page_id, page.id),
+          eq(wikiLinks.org_id, user.org_id),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.is_deleted, false),
+          visPage,
+        )),
 
-    // Get citations
-    const citations = await db.select({
-      id: wikiCitations.id,
-      page_id: wikiCitations.page_id,
-      source_type: wikiCitations.source_type,
-      source_id: wikiCitations.source_id,
-      // The excerpt is a stored copy of the cited message's text: it goes when the message is deleted.
-      excerpt: sql<string | null>`CASE WHEN ${messages.is_deleted} IS TRUE THEN NULL ELSE ${wikiCitations.excerpt} END`,
-      created_at: wikiCitations.created_at,
-      source_space_id: guardedSpaceIdSql(
-        user.id,
-        sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
-        user.org_id,
-      ),
-      source_user_id: guardedPersonFieldSql(
-        viewer,
-        sql`COALESCE(${wikiCitations.source_user_id}, ${messages.user_id})`,
-      ),
-    })
-      .from(wikiCitations)
-      .leftJoin(messages, and(
-        eq(wikiCitations.source_id, messages.id),
-        eq(wikiCitations.source_type, 'message'),
-        eq(messages.org_id, user.org_id),
-      ))
-      .where(and(
-        eq(wikiCitations.page_id, page.id),
-        visibleWikiCitationCondition(user.id, user.org_id, page.id),
-      ))
-      .orderBy(desc(wikiCitations.created_at));
+      // Get citations
+      db.select({
+        id: wikiCitations.id,
+        page_id: wikiCitations.page_id,
+        source_type: wikiCitations.source_type,
+        source_id: wikiCitations.source_id,
+        // The excerpt is a stored copy of the cited message's text: it goes when the message is deleted.
+        excerpt: sql<string | null>`CASE WHEN ${messages.is_deleted} IS TRUE THEN NULL ELSE ${wikiCitations.excerpt} END`,
+        created_at: wikiCitations.created_at,
+        source_space_id: guardedSpaceIdSql(
+          user.id,
+          sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
+          user.org_id,
+        ),
+        source_user_id: guardedPersonFieldSql(
+          viewer,
+          sql`COALESCE(${wikiCitations.source_user_id}, ${messages.user_id})`,
+        ),
+      })
+        .from(wikiCitations)
+        .leftJoin(messages, and(
+          eq(wikiCitations.source_id, messages.id),
+          eq(wikiCitations.source_type, 'message'),
+          eq(messages.org_id, user.org_id),
+        ))
+        .where(and(
+          eq(wikiCitations.page_id, page.id),
+          visibleWikiCitationCondition(user.id, user.org_id, page.id),
+        ))
+        .orderBy(desc(wikiCitations.created_at)),
+    ]);
 
     let sourceCitations = await decorateEmailKnowledgeCitations(user.org_id, user.id, citations);
     if (citations.some(row => row.source_type === 'app_integration')) {
@@ -1238,15 +1256,17 @@ wikiRoutes.post('/', async (c) => {
           .where(and(
             eq(wikiPages.org_id, user.org_id),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(user.id),
+            visibleWikiPageCondition(user.id, user.org_id),
             inArray(wikiPages.slug, related_slugs),
           ));
-        for (const related of relatedPages) {
-          await tx.insert(wikiLinks).values({
-            org_id: user.org_id,
-            source_page_id: created.id,
-            target_page_id: related.id,
-          }).onConflictDoNothing();
+        if (relatedPages.length > 0) {
+          await tx.insert(wikiLinks).values(
+            relatedPages.map((related) => ({
+              org_id: user.org_id,
+              source_page_id: created.id,
+              target_page_id: related.id,
+            })),
+          ).onConflictDoNothing();
         }
       }
       await tx.insert(wikiOpsLog).values({
@@ -1269,7 +1289,7 @@ wikiRoutes.post('/', async (c) => {
       orgId: user.org_id, userId: user.id, operation: 'wiki_page',
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data, create: createPage,
       replay: async (tx, id) => (await tx.select(pageColumns).from(wikiPages).where(and(
-        eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id),
+        eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id, user.org_id),
       )).limit(1))[0],
     });
     return c.json(page, 201);
@@ -1304,9 +1324,14 @@ wikiRoutes.patch('/:slug', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const [existing] = await db.select()
+    const [existing] = await db.select({
+      id: wikiPages.id,
+      scope: wikiPages.scope,
+      title: wikiPages.title,
+      content: wikiPages.content,
+    })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
+      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id, user.org_id)))
       .limit(1);
 
     if (!existing) {
@@ -1397,22 +1422,26 @@ wikiRoutes.patch('/:slug', async (c) => {
         // Remove old outbound links
         await tx.delete(wikiLinks).where(eq(wikiLinks.source_page_id, existing.id));
 
-        // Add new links
-        const relatedPages = await tx.select({ id: wikiPages.id })
-          .from(wikiPages)
-          .where(and(
-            eq(wikiPages.org_id, user.org_id),
-            eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(user.id),
-            inArray(wikiPages.slug, relatedSlugs),
-          ));
+        if (relatedSlugs.length > 0) {
+          // Add new links
+          const relatedPages = await tx.select({ id: wikiPages.id })
+            .from(wikiPages)
+            .where(and(
+              eq(wikiPages.org_id, user.org_id),
+              eq(wikiPages.is_deleted, false),
+              visibleWikiPageCondition(user.id, user.org_id),
+              inArray(wikiPages.slug, relatedSlugs),
+            ));
 
-        for (const related of relatedPages) {
-          await tx.insert(wikiLinks).values({
-            org_id: user.org_id,
-            source_page_id: existing.id,
-            target_page_id: related.id,
-          }).onConflictDoNothing();
+          if (relatedPages.length > 0) {
+            await tx.insert(wikiLinks).values(
+              relatedPages.map((related) => ({
+                org_id: user.org_id,
+                source_page_id: existing.id,
+                target_page_id: related.id,
+              })),
+            ).onConflictDoNothing();
+          }
         }
       }
       return null;
@@ -1447,7 +1476,7 @@ wikiRoutes.delete('/:slug', async (c) => {
 
     const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
+      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id, user.org_id)))
       .limit(1);
 
     if (!page) {
@@ -1457,7 +1486,7 @@ wikiRoutes.delete('/:slug', async (c) => {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
-    const [deleted] = await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id)).returning();
+    const [deleted] = await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id)).returning(exportColumns);
     // The chat it came from takes the page's mark off its message at once (lib/knowledge-events.ts).
     if (deleted) void emitKnowledgeChange('knowledge:deleted', deleted.space_id ?? deleted.origin_space_id, deleted);
 
@@ -1483,7 +1512,7 @@ wikiRoutes.get('/:slug/history', async (c) => {
 
     const [page] = await db.select({ id: wikiPages.id })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id)))
+      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id, user.org_id)))
       .limit(1);
 
     if (!page) {
@@ -1493,7 +1522,8 @@ wikiRoutes.get('/:slug/history', async (c) => {
     const versions = await db.select()
       .from(wikiPageVersions)
       .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(user.org_id, page.id))))
-      .orderBy(desc(wikiPageVersions.version));
+      .orderBy(desc(wikiPageVersions.version))
+      .limit(200);
 
     return c.json({ versions });
   } catch (err) {
@@ -1511,7 +1541,7 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
 
     const [page] = await db.select({ id: wikiPages.id })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id)))
+      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id, user.org_id)))
       .limit(1);
 
     if (!page) {
