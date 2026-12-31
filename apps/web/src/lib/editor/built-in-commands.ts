@@ -23,12 +23,62 @@ import {
   Minus,
   Quote,
 } from 'lucide-react';
+import type { Editor, JSONContent, Range } from '@tiptap/core';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared/task-view-config';
 import { slashRegistry, type SlashCommand } from './commands';
 
 const COMMON_SURFACES: SlashCommand['surfaces'] = ['chat', 'note', 'task', 'task-comment', 'canvas', 'document'];
 // Chat tends to be short-form; we omit headings/toggle/callout there.
 const DOC_SURFACES: SlashCommand['surfaces'] = ['note', 'task', 'canvas', 'document'];
+
+/**
+ * Deletes the slash range, inserts an atom block, and places the caret in the
+ * text line immediately below (inserting an empty paragraph if none follows),
+ * all within one ProseMirror transaction so one undo removes it cleanly.
+ */
+function insertAtomBlockWithCursorBelow(
+  editor: Editor,
+  range: Range,
+  content: JSONContent,
+): void {
+  if (!editor.isEditable) {
+    return;
+  }
+  editor
+    .chain()
+    .focus()
+    .deleteRange(range)
+    .insertContentAt(range.from, content)
+    .command(({ state, tr, dispatch }) => {
+      if (!dispatch) {
+        return true;
+      }
+      const { $to } = tr.selection;
+      if (!$to.parent.isTextblock) {
+        const after = $to.nodeAfter;
+        if (after?.isTextblock) {
+          tr.setSelection(TextSelection.create(tr.doc, $to.pos + 1));
+        } else {
+          const nextType = state.schema.nodes.paragraph ?? $to.parent.type.contentMatch.defaultType;
+          const nextNode = nextType?.createAndFill();
+          if (nextNode && $to.parent.canReplaceWith($to.index(), $to.index(), nextNode.type)) {
+            tr.insert($to.pos, nextNode);
+            tr.setSelection(
+              nextNode.isTextblock
+                ? TextSelection.create(tr.doc, $to.pos + 1)
+                : Selection.near(tr.doc.resolve($to.pos + 1), 1),
+            );
+          } else {
+            tr.setSelection(Selection.near(tr.doc.resolve($to.pos), 1));
+          }
+        }
+      }
+      tr.scrollIntoView();
+      return true;
+    })
+    .run();
+}
 
 const commands: SlashCommand[] = [
   {
@@ -186,9 +236,10 @@ const commands: SlashCommand[] = [
     surfaces: ['document'],
     icon: ListChecks,
     run: ({ editor, range }) => {
-      editor.chain().focus().deleteRange(range)
-        .insertContent({ type: 'taskView', attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) } })
-        .run();
+      insertAtomBlockWithCursorBelow(editor, range, {
+        type: 'taskView',
+        attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) },
+      });
     },
   },
   {
@@ -200,8 +251,7 @@ const commands: SlashCommand[] = [
     surfaces: ['document'],
     icon: ListTree,
     run: ({ editor, range }) => {
-      if (!editor.isEditable) return;
-      editor.chain().focus().deleteRange(range).insertContent({ type: 'tableOfContents' }).run();
+      insertAtomBlockWithCursorBelow(editor, range, { type: 'tableOfContents' });
     },
   },
   {

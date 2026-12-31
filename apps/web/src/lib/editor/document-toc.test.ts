@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Editor, type Extensions, type JSONContent } from '@tiptap/core';
-import { EditorState, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { history, undo, undoDepth } from '@tiptap/pm/history';
+import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { DecorationSet } from '@tiptap/pm/view';
 import { prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
-import { getDocumentSchema } from '@deft/doc-schema/extensions';
+import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema/extensions';
 import {
   extractDocumentHeadings,
   transactionCouldAffectHeadings,
@@ -296,22 +297,48 @@ test('toc slash command is registered strictly for the document surface and guar
     assert.equal(filterCommands(slashRegistry.all(), 'toc', surface).length, 0, `query "toc" empty on ${surface}`);
   }
 
-  // Read-only guard does not touch chain().
-  let chainCalled = false;
-  toc.run({
-    editor: { isEditable: false, chain: () => { chainCalled = true; throw new Error('should not run'); } } as never,
-    range: { from: 1, to: 5 },
-    surface: 'document',
-  });
-  assert.equal(chainCalled, false);
+  // Read-only guard does not touch chain() for either /toc or /tasks.
+  const tasks = slashRegistry.all().find((cmd) => cmd.id === 'tasks');
+  assert.ok(tasks, 'tasks command is registered');
+  for (const cmd of [toc, tasks]) {
+    let chainCalled = false;
+    cmd.run({
+      editor: {
+        isEditable: false,
+        chain: () => {
+          chainCalled = true;
+          throw new Error('should not run');
+        },
+      } as never,
+      range: { from: 1, to: 5 },
+      surface: 'document',
+    });
+    assert.equal(chainCalled, false, `read-only guard blocks ${cmd.id}`);
+  }
 
-  // Editable invocation runs single focus -> deleteRange -> insertContent -> run chain.
+  // Editable invocation runs a single focus -> deleteRange -> insertContentAt -> command -> run chain.
   const calls: unknown[] = [];
   const chainStub = {
-    focus() { calls.push('focus'); return this; },
-    deleteRange(range: { from: number; to: number }) { calls.push(['deleteRange', range]); return this; },
-    insertContent(content: unknown) { calls.push(['insertContent', content]); return this; },
-    run() { calls.push('run'); return true; },
+    focus() {
+      calls.push('focus');
+      return this;
+    },
+    deleteRange(range: { from: number; to: number }) {
+      calls.push(['deleteRange', range]);
+      return this;
+    },
+    insertContentAt(pos: number, content: unknown) {
+      calls.push(['insertContentAt', pos, content]);
+      return this;
+    },
+    command(fn: unknown) {
+      calls.push(['command', typeof fn]);
+      return this;
+    },
+    run() {
+      calls.push('run');
+      return true;
+    },
   };
   toc.run({
     editor: { isEditable: true, chain: () => chainStub } as never,
@@ -321,10 +348,328 @@ test('toc slash command is registered strictly for the document surface and guar
   assert.deepEqual(calls, [
     'focus',
     ['deleteRange', { from: 1, to: 5 }],
-    ['insertContent', { type: 'tableOfContents' }],
+    ['insertContentAt', 1, { type: 'tableOfContents' }],
+    ['command', 'function'],
     'run',
   ]);
 });
+
+test('document schema omits column nodes and allows tableOfContents and taskView inside detailsContent toggles', () => {
+  const schema = getDocumentSchema();
+  assert.equal(schema.nodes.column, undefined, 'column node is not part of the document schema');
+  const detailsContent = schema.nodes.detailsContent;
+  assert.ok(detailsContent, 'detailsContent node exists');
+  assert.equal(detailsContent.spec.content, 'block+');
+  assert.ok(
+    detailsContent.contentMatch.matchType(schema.nodes.tableOfContents!) !== null,
+    'detailsContent allows tableOfContents',
+  );
+  assert.ok(
+    detailsContent.contentMatch.matchType(schema.nodes.taskView!) !== null,
+    'detailsContent allows taskView',
+  );
+});
+
+function createHistoryEditor(content: JSONContent): Editor {
+  const editor = new Editor({
+    element: null,
+    content,
+    extensions: documentSchemaExtensions(),
+  });
+  editor.registerPlugin(history());
+  return editor;
+}
+
+function findSlashRange(editor: Editor, query: string): { from: number; to: number } {
+  let from = -1;
+  let to = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text?.includes(query)) {
+      const idx = node.text.indexOf(query);
+      from = pos + idx;
+      to = from + query.length;
+      return false;
+    }
+    return true;
+  });
+  assert.ok(from >= 0 && to > from, `found slash query "${query}" in document`);
+  return { from, to };
+}
+
+for (const spec of [
+  { id: 'toc', query: '/toc', nodeType: 'tableOfContents' },
+  { id: 'tasks', query: '/tasks', nodeType: 'taskView' },
+] as const) {
+  test(`/${spec.id} places caret below the inserted ${spec.nodeType} in one transaction across doc and toggle contexts`, () => {
+    registerBuiltInCommands();
+    const cmd = slashRegistry.all().find((item) => item.id === spec.id);
+    assert.ok(cmd, `${spec.id} command is registered`);
+
+    // 1. At end of document: inserts empty paragraph below, typing "abc" keeps block intact, single undo removes both.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: spec.query }] }],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+        let txCount = 0;
+        editor.on('transaction', () => {
+          txCount += 1;
+        });
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(txCount, 1, `${spec.id} end-of-doc runs in one transaction`);
+        assert.equal(undoDepth(editor.state), 1, `${spec.id} end-of-doc records one undo step`);
+        assert.equal(editor.state.doc.childCount, 2);
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).type.name, 'paragraph');
+        assert.equal(editor.state.doc.child(1).textContent, '');
+        assert.equal(editor.state.selection instanceof NodeSelection, false);
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+        assert.equal(editor.state.selection.$from.parent.type.name, 'paragraph');
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc), `${spec.id} single undo removes block and created paragraph`);
+        assert.equal(undoDepth(editor.state), 0);
+
+        // Re-run and simulate typing "abc" immediately after insertion.
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        assert.equal(editor.state.doc.childCount, 2);
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).type.name, 'paragraph');
+        assert.equal(editor.state.doc.child(1).textContent, 'abc');
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // 2. Before an existing paragraph: moves cursor into it without inserting an extra blank line.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: spec.query }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'Existing' }] },
+        ],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+        let txCount = 0;
+        editor.on('transaction', () => {
+          txCount += 1;
+        });
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(txCount, 1);
+        assert.equal(undoDepth(editor.state), 1);
+        assert.equal(editor.state.doc.childCount, 2, 'no unnecessary blank paragraph inserted');
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).type.name, 'paragraph');
+        assert.equal(editor.state.doc.child(1).textContent, 'Existing');
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc));
+
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        assert.equal(editor.state.doc.childCount, 2);
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).textContent, 'abcExisting');
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // 3. Before a non-textblock sibling (horizontalRule): inserts an empty paragraph between them.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: spec.query }] },
+          { type: 'horizontalRule' },
+        ],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+        let txCount = 0;
+        editor.on('transaction', () => {
+          txCount += 1;
+        });
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(txCount, 1);
+        assert.equal(undoDepth(editor.state), 1);
+        assert.equal(editor.state.doc.childCount, 3);
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).type.name, 'paragraph');
+        assert.equal(editor.state.doc.child(2).type.name, 'horizontalRule');
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc));
+
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        assert.equal(editor.state.doc.child(0).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(1).textContent, 'abc');
+        assert.equal(editor.state.doc.child(2).type.name, 'horizontalRule');
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // 4. Inside a toggle (detailsContent) at the end of the container.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'details',
+            attrs: { open: true },
+            content: [
+              { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+              {
+                type: 'detailsContent',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: spec.query }] }],
+              },
+            ],
+          },
+        ],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+        let txCount = 0;
+        editor.on('transaction', () => {
+          txCount += 1;
+        });
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(txCount, 1);
+        assert.equal(undoDepth(editor.state), 1);
+        const detailsContent = editor.state.doc.child(0).child(1);
+        assert.equal(detailsContent.type.name, 'detailsContent');
+        assert.equal(detailsContent.childCount, 2);
+        assert.equal(detailsContent.child(0).type.name, spec.nodeType);
+        assert.equal(detailsContent.child(1).type.name, 'paragraph');
+        assert.equal(detailsContent.child(1).textContent, '');
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc));
+
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        const afterContent = editor.state.doc.child(0).child(1);
+        assert.equal(afterContent.childCount, 2);
+        assert.equal(afterContent.child(0).type.name, spec.nodeType);
+        assert.equal(afterContent.child(1).textContent, 'abc');
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // 5. Inside a toggle (detailsContent) before a following paragraph.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'details',
+            attrs: { open: true },
+            content: [
+              { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+              {
+                type: 'detailsContent',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: spec.query }] },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Following' }] },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+        let txCount = 0;
+        editor.on('transaction', () => {
+          txCount += 1;
+        });
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(txCount, 1);
+        assert.equal(undoDepth(editor.state), 1);
+        const detailsContent = editor.state.doc.child(0).child(1);
+        assert.equal(detailsContent.childCount, 2, 'no extra blank line inside toggle');
+        assert.equal(detailsContent.child(0).type.name, spec.nodeType);
+        assert.equal(detailsContent.child(1).textContent, 'Following');
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc));
+
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        const afterContent = editor.state.doc.child(0).child(1);
+        assert.equal(afterContent.childCount, 2);
+        assert.equal(afterContent.child(0).type.name, spec.nodeType);
+        assert.equal(afterContent.child(1).textContent, 'abcFollowing');
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // 6. Mid-paragraph inline split keeps cursor in the trailing text line below the inserted block.
+    {
+      const editor = createHistoryEditor({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: `Hello ${spec.query} world` }] }],
+      });
+      try {
+        const range = findSlashRange(editor, spec.query);
+        editor.commands.setTextSelection(range.to);
+        const beforeDoc = editor.state.doc;
+
+        cmd.run({ editor, range, surface: 'document' });
+
+        assert.equal(undoDepth(editor.state), 1);
+        assert.equal(editor.state.doc.childCount, 3);
+        assert.equal(editor.state.doc.child(0).textContent, 'Hello ');
+        assert.equal(editor.state.doc.child(1).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(2).textContent, ' world');
+        assert.equal(editor.state.selection instanceof TextSelection, true);
+
+        assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+        assert.ok(editor.state.doc.eq(beforeDoc));
+
+        cmd.run({ editor, range, surface: 'document' });
+        editor.view.dispatch(editor.state.tr.insertText('abc'));
+        assert.equal(editor.state.doc.child(1).type.name, spec.nodeType);
+        assert.equal(editor.state.doc.child(2).textContent, 'abc world');
+      } finally {
+        editor.destroy();
+      }
+    }
+  });
+}
 
 function inspectMode(label: string, build: () => { editor: Editor; extensions: Extensions }) {
   test(`${label}: registers TableOfContentsWithView preserving div[data-table-of-contents] serialization, tocFocus plugin, and block id`, () => {
