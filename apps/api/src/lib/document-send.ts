@@ -18,6 +18,7 @@ import {
   users,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { localFileStore } from './file-store.js';
 import { syncDirectory } from './sync-directory.js';
 import { processAttachment } from './attachment-processor.js';
@@ -405,9 +406,9 @@ async function resolveExecutionSpace(tx: any, params: {
   }
   const targetUserId = params.prepared.target_user_id;
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-dm:${params.orgId}:${[params.actorUserId, targetUserId].sort().join(':')}`}, 0))`);
-  // Their account, then their membership, in the order a removal locks them (membership-guard.ts):
+  // Both accounts, then the recipient's membership, in the order a removal locks them (membership-guard.ts):
   // it ends first and is seen here, or it waits and ends the seat made below too.
-  await tx.execute(sql`SELECT 1 FROM users WHERE id = ${targetUserId} FOR KEY SHARE`);
+  await tx.execute(sql`SELECT id FROM users WHERE id IN (${params.actorUserId}, ${targetUserId}) ORDER BY id FOR KEY SHARE`);
   const target = await tx.execute(sql`
     SELECT 1 FROM org_members
     WHERE org_id = ${params.orgId} AND user_id = ${targetUserId} AND is_active = true
@@ -462,7 +463,7 @@ export async function executeDocumentSend(params: {
   const storageKey = `${fileId}-${prepared.filename}`;
   let wroteStorage = false;
 
-  const commit = async () => db.transaction(async (tx) => {
+  const commit = async () => againAfterDeadlock(() => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-send:${params.orgId}:${params.actionId}`}, 0))`);
     const personPostsIn = async (spaceId: string) => !params.forUserId
       || Boolean(await requireSpaceMembership(spaceId, params.forUserId, params.orgId, tx));
@@ -658,7 +659,7 @@ export async function executeDocumentSend(params: {
       executed_at: new Date(),
     }).where(and(eq(agentActions.id, params.actionId), eq(agentActions.org_id, params.orgId)));
     return result;
-  });
+  }));
 
   let result: Awaited<ReturnType<typeof commit>>;
   try {

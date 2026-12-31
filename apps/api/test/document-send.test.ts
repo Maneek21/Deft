@@ -1103,3 +1103,38 @@ test('a direct document waits for an uncommitted removal of the person and opens
     }
   }));
 });
+
+test('a direct document holds nothing of the recipient while it waits for its sender', { timeout: 60_000 }, async () => {
+  const recipientId = await createOrgMember('Lena Voss', 'dm-sender-held');
+  const { actionId, params } = await createApprovedDirectSend('dm-sender-held', recipientId);
+  await withClient(async (other) => withClient(async (client) => {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    await other.query('BEGIN');
+    let sent: Promise<string> | undefined;
+    try {
+      // A removal of the sender: their account first, then other memberships.
+      await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [agentUserId]);
+      sent = executeDocumentSend({
+        actionId,
+        actionParams: params,
+        orgId,
+        actorUserId: agentUserId,
+        employeeId,
+      }).then((result) => {
+        storageKeys.add(`${result.file_id}-dm-sender-held.txt`);
+        return 'sent';
+      }, (error: Error) => error.message);
+      for (const deadline = Date.now() + 5_000; ;) {
+        if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+        assert.ok(Date.now() < deadline, 'the document never waited');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await other.query("SET LOCAL lock_timeout = '500ms'");
+      await other.query('SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE', [orgId, recipientId]);
+    } finally {
+      await other.query('ROLLBACK');
+      await sent;
+    }
+    assert.equal(await sent, 'sent');
+  }));
+});
