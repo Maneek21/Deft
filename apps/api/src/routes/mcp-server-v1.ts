@@ -61,7 +61,7 @@ import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
 import { PERSONAL_TOOL_REFUSAL, personalToolAllowed, withoutRefusedTools } from '../lib/mcp-tools/personal-access.js';
-import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { executePersonalInstalledTool, isUnknownInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
   humanToolChallengeScope,
@@ -883,21 +883,21 @@ async function dispatchHumanTool(
   toolName: string,
   args: Record<string, unknown>,
   ctx: HumanToolContext,
-): Promise<{ found: boolean; result: ToolResult }> {
+): Promise<ToolResult> {
   const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
   const handler = HUMAN_TOOLS[canonicalToolName];
   if (!handler) {
     return executePersonalInstalledTool(canonicalToolName, args, ctx);
   }
   if (!humanToolHasRequiredScope(ctx.scopes, canonicalToolName)) {
-    return { found: true, result: { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] } };
+    return { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] };
   }
   try {
-    return { found: true, result: clientSafeToolResult(await handler(args, ctx), toolName) };
+    return clientSafeToolResult(await handler(args, ctx), toolName);
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
-    return { found: true, result: { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] } };
+    return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] };
   }
 }
 
@@ -1101,9 +1101,7 @@ mcpServerV1Routes.post('/', async (c) => {
             challengeScope,
           );
         }
-        // Carry found/not-found out of the single dispatch so listed installed
-        // App tools return their own answer without a second catalog lookup.
-        const { found, result } = await dispatchHumanTool(toolName, args, humanContext(c, principal));
+        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
@@ -1136,7 +1134,7 @@ mcpServerV1Routes.post('/', async (c) => {
                     : null,
           },
         });
-        if (requestMetadata.era === 'modern' && !found) {
+        if (requestMetadata.era === 'modern' && isUnknownInstalledTool(result)) {
           throw new McpJsonRpcError(
             -32602,
             `Unknown tool: ${toolName}`,
@@ -1381,7 +1379,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
       );
     }
-    const { result } = await dispatchHumanTool(toolName, args, humanContext(c, principal));
+    const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
     await auditOAuth({
       orgId: principal.org_id,
       userId: principal.user_id,

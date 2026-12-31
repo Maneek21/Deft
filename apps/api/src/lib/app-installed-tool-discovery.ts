@@ -3,14 +3,11 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import {canonicalAppDataJson} from '@deft/app-kit/core';
 import {AppIntegrationToolsDeclarationSchema,parseAppIntegrationToolDeclaredInput,type AppIntegrationToolDeclaration} from '../../../../packages/app-kit/src/app-integration-tools.js';
 import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js';
+import {installedToolNotFound as unavailable} from './installed-tool-not-found.js';
 
 export type InstalledToolCaller={kind:'personal_mcp'|'defty';org_id:string;user_id:string;token_id?:string;employee_id?:string;conversation_id?:string};
 export type InstalledToolSchema={name:string;description:string;inputSchema:Record<string,unknown>;annotations:{readOnlyHint:boolean}};
 type Candidate={installation_id:string;account_ref:string;declaration:AppIntegrationToolDeclaration};
-export class InstalledToolNotFoundError extends Error{
- constructor(){super('APP_INSTALLED_TOOL_UNAVAILABLE');this.name='InstalledToolNotFoundError';}
-}
-const unavailable=()=>new InstalledToolNotFoundError();
 const writeOperations=new Set(['record_create','record_save','prepare_action','prepare_resource_action','prepare_record_mirror']);
 export function installedToolIsWrite(declaration:AppIntegrationToolDeclaration){return declaration.data_operations.some(operation=>writeOperations.has(operation));}
 
