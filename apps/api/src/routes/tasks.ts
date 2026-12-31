@@ -32,6 +32,7 @@ import { conversationText } from '../lib/conversation-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
+import { assertValidTaskParent, holdAccountsForTaskParent, holdAndValidateTaskParentForCreate, lockTaskParentHierarchy, normalizeTaskParentId, TaskParentNotFoundError } from '../lib/task-parent.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -595,6 +596,7 @@ taskRoutes.patch('/bulk', async (c) => {
 async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ deleted: string[]; lost: string[] }> {
   const { gone, kept, lost } = await db.transaction(async (tx) => {
     await holdAccount(tx, userId);
+    await lockTaskParentHierarchy(tx, orgId);
     // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
     const held = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(or(inArray(tasks.id, asked), inArray(tasks.parent_task_id, asked)), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
@@ -2103,10 +2105,11 @@ async function createTaskForProject(
     throw Object.assign(new Error('Invalid source message'), { code: 'INVALID_SOURCE_MESSAGE' });
   }
 
-  if (data.parent_task_id) {
-    const refusal = await taskLinkRefusal(data.parent_task_id, orgId, userId);
+  const parentTaskId = normalizeTaskParentId(data.parent_task_id);
+  if (parentTaskId) {
+    const refusal = await taskLinkRefusal(parentTaskId, orgId, userId);
     if (refusal?.status === 409) throw new ProjectDeletedError();
-    if (refusal) throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
+    if (refusal) throw new TaskParentNotFoundError();
   }
 
   const initialAssignmentRevisionId = assigneeId ? crypto.randomUUID() : null;
@@ -2119,7 +2122,15 @@ async function createTaskForProject(
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
     replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
-    const created = await createNativeTask(tx,{...data,metadata:createMetadata,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    if (parentTaskId) {
+      await holdAndValidateTaskParentForCreate(tx, {
+        orgId,
+        userId,
+        parentTaskId,
+        assigneeId,
+      });
+    }
+    const created = await createNativeTask(tx, { ...data, metadata: createMetadata, org_id: orgId, project_id: projectId, user_id: userId, assignee_id: assigneeId, parent_task_id: parentTaskId });
     // A person tagged in the new task's description is told without a separate action.
     if (typeof created.description === 'string') {
       await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
@@ -2173,7 +2184,7 @@ async function createTaskForProject(
   }
 
   // Enqueue duplicate detection job (skip for subtasks)
-  if (!data.parent_task_id) {
+  if (!parentTaskId) {
     try {
       await enqueue(QUEUE_NAMES.AGENT_JOBS, 'duplicate-detect', {
         taskId: task!.id,
@@ -2238,14 +2249,12 @@ taskRoutes.post('/', async (c) => {
         ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
       }, 201);
     } catch (err: any) {
+      if (err instanceof NativeCreateError) throw err;
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
       }
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
-      }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
       throw err;
     }
@@ -2279,14 +2288,12 @@ taskRoutes.post('/project/:projectId', async (c) => {
         ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
       }, 201);
     } catch (err: any) {
+      if (err instanceof NativeCreateError) throw err;
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
       }
       if (err?.code === 'INVALID_SOURCE_MESSAGE') {
         return c.json(INVALID_SOURCE_MESSAGE, 400);
-      }
-      if (err?.code === 'PARENT_NOT_FOUND') {
-        return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
       throw err;
     }
@@ -2527,21 +2534,17 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // Until the write works out the place.
     if (afterTaskId !== undefined) updateData.sort_order = existingTask.sort_order;
 
-    if (parsed.data.parent_task_id !== undefined) {
-      const newParent = parsed.data.parent_task_id || null;
-      if (newParent) {
-        const refusal = await taskLinkRefusal(newParent, user.org_id, user.id);
+    const parentRequested = parsed.data.parent_task_id !== undefined;
+    const requestedParentId = parentRequested ? normalizeTaskParentId(parsed.data.parent_task_id) : null;
+    if (parentRequested) {
+      if (requestedParentId) {
+        const refusal = await taskLinkRefusal(requestedParentId, user.org_id, user.id);
         if (refusal) return c.json(refusal.body, refusal.status);
       }
       const previous = existingTask.parent_task_id;
-      const oldLink = previous && previous !== newParent ? await taskLinkRefusal(previous, user.org_id, user.id) : null;
+      const oldLink = previous && previous !== requestedParentId ? await taskLinkRefusal(previous, user.org_id, user.id) : null;
       if (oldLink?.status === 409) return c.json(oldLink.body, oldLink.status);
-      // Clearing a parent looks the same whether it is absent, gone or hidden.
-      updateData.parent_task_id = newParent;
-      const visibleParent = oldLink ? null : previous;
-      if (visibleParent !== newParent) {
-        activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: visibleParent, new_value: newParent });
-      }
+      updateData.parent_task_id = requestedParentId;
     }
 
     if (parsed.data.recurrence !== undefined) {
@@ -2616,9 +2619,17 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      await holdAccount(tx, user.id);
+      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null;
+      if (lockParentAssigneeId) {
+        await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
+      } else {
+        await holdAccount(tx, user.id);
+      }
+      if (parentRequested) {
+        await lockTaskParentHierarchy(tx, user.org_id);
+      }
       const column: typeof existingTask.status = updateData.status ?? existingTask.status;
-      const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
+      const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
         orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
       });
       // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
@@ -2632,11 +2643,15 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         taskDeleted = !await stillTheirs();
         return null;
       }
-      const [lockedTask] = await tx.select()
+      const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
+      const lockQuery = tx.select()
         .from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-        .for('no key update');
+        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
+      // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+      const lockedRows = lockIds.length > 1
+        ? await lockQuery.orderBy(tasks.id).for('no key update')
+        : await lockQuery.for('no key update');
+      const lockedTask = lockedRows.find((row) => row.id === taskId);
       if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
         taskDeleted = true;
         return null;
@@ -2671,8 +2686,27 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
           if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
         }
       }
+      if (parentRequested) {
+        if (requestedParentId) {
+          const refusal = await taskLinkRefusal(requestedParentId, user.org_id, user.id, tx);
+          if (refusal?.status === 409) throw new ProjectDeletedError();
+          if (refusal) throw new TaskParentNotFoundError();
+          await assertValidTaskParent(tx, { orgId: user.org_id, parentTaskId: requestedParentId, childTaskId: taskId });
+        }
+        const previousParentId = lockedTask.parent_task_id;
+        const oldLink = previousParentId && previousParentId !== requestedParentId
+          ? await taskLinkRefusal(previousParentId, user.org_id, user.id, tx)
+          : null;
+        if (oldLink?.status === 409) throw new ProjectDeletedError();
+        // Clearing a parent looks the same whether it is absent, gone or hidden.
+        const visibleParent = oldLink ? null : previousParentId;
+        if (visibleParent !== requestedParentId) {
+          activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: visibleParent, new_value: requestedParentId });
+        }
+      }
       // Moved to another column meanwhile, or a subtask, which has no place on the board.
-      if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
+      const nextParentId = parentRequested ? requestedParentId : lockedTask.parent_task_id;
+      if (afterTaskId !== undefined && (!placed || (updateData.status ?? lockedTask.status) !== column || nextParentId)) return null;
       if (statusRequestedChange) {
         if (updateData.status === lockedTask.status) {
           delete updateData.status;
@@ -2948,6 +2982,9 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
+    if (err instanceof NativeCreateError) {
+      return c.json({ error: err.message, code: err.code }, err.status);
+    }
     console.error('Failed to update task:');
     return c.json({ error: 'Failed to update task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3477,12 +3514,12 @@ taskRoutes.get('/:id/subtree', async (c) => {
     const result = await db.execute(sql`
       WITH RECURSIVE subtree AS (
         SELECT id, title, status, priority, parent_task_id, 0 as depth
-        FROM tasks WHERE parent_task_id = ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
+        FROM tasks WHERE parent_task_id = ${taskId} AND id <> ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
         UNION ALL
         SELECT t.id, t.title, t.status, t.priority, t.parent_task_id, s.depth + 1
         FROM tasks t
         JOIN subtree s ON t.parent_task_id = s.id
-        WHERE t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5
+        WHERE t.id <> ${taskId} AND t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5
       )
       SELECT subtree.* FROM subtree
       JOIN tasks subtree_task ON subtree_task.id = subtree.id

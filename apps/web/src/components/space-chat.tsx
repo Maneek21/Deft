@@ -33,6 +33,7 @@ import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-wh
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { clipboardImageFiles, hasClipboardImagePaste } from '@/lib/clipboard-images';
 import { useChatContext } from '@/lib/chat-context';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
@@ -1714,11 +1715,9 @@ export function SpaceChat({
 
   const handlePaste = async (e: React.ClipboardEvent) => {
     // Every pasted image in one batch, so a refusal for one is still shown when another succeeds.
-    const images = Array.from(e.clipboardData.items).filter((item) => item.type.startsWith('image/'));
-    const files = images.map((item) => item.getAsFile()).filter((file): file is File => file !== null);
-    if (images.length > 0) {
-      e.preventDefault();
-    }
+    if (!hasClipboardImagePaste(e.clipboardData)) return;
+    e.preventDefault();
+    const files = clipboardImageFiles(e.clipboardData);
     if (files.length === 0) return;
     const results = await uploadFiles(files);
     if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));

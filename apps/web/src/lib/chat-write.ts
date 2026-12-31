@@ -12,8 +12,10 @@ export async function tryChatWrite(
 ): Promise<{ done: boolean; said: string | null; paused?: boolean }> {
   try {
     const response = await write();
-    if (response.ok || settled.includes(response.status)) return { done: true, said: null };
+    if (response.ok) return { done: true, said: null };
     const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+    // An archived space takes nothing new; that is not the same as being there already.
+    if (settled.includes(response.status) && body?.code !== 'SPACE_ARCHIVED') return { done: true, said: null };
     const paused = pausedRefusalMessage(body, response.status);
     if (paused) return { done: false, said: paused, paused: true };
     return { done: false, said: typeof body?.error === 'string' && body.error.trim() ? body.error : null };

@@ -23,14 +23,23 @@ const render = (props: Parameters<typeof PausedBanner>[0]) => renderToStaticMark
 test('billing: the banner says payment is overdue, what still works and who can restore it', () => {
   const html = render({ notice: { reason: 'billing' } });
   assert.match(html, /role="region" aria-label="Workspace paused"/);
-  assert.match(html, /This workspace is paused because a payment is overdue\. You can read everything, but nothing can be changed, and AI, notifications and live updates are off\. The workspace owner can restore it by paying the outstanding invoice\./);
-  assert.doesNotMatch(html, /restore\b(?! it)|<a\b/);
+  assert.match(html, /This workspace is paused because a payment is overdue\. You can read messages, tasks and documents, but nothing can be changed, and AI, notifications and live updates are off\. The workspace owner can restore it by paying the outstanding invoice\./);
+  assert.doesNotMatch(html, /You can read everything|restore\b(?! it)|<a\b/);
 });
 
 test('restore review: the banner says the workspace is being checked', () => {
   const html = render({ notice: { reason: 'restore_review' } });
-  assert.match(html, /This workspace is being checked after a restore\. You can read everything, but nothing can be changed yet\./);
-  assert.doesNotMatch(html, /payment|invoice|<a\b/);
+  assert.match(html, /This workspace is being checked after a restore\. You can read messages, tasks and documents, but nothing can be changed yet\./);
+  assert.doesNotMatch(html, /You can read everything|payment|invoice|<a\b/);
+});
+
+test('read only: the banner says the workspace is paused without naming payment', () => {
+  const notice = parsePausedNotice({ reason: 'read_only' });
+  assert.deepEqual(notice, { reason: 'read_only' });
+  const html = render({ notice });
+  assert.match(html, /data-paused-reason="read_only"/);
+  assert.match(html, /This workspace is paused\. You can read messages, tasks and documents, but nothing can be changed, and AI, notifications and live updates are off\. An owner or admin of the workspace can tell you more\./);
+  assert.doesNotMatch(html, /payment|invoice|billing|restore|<a\b/i);
 });
 
 test('emergency stop: the banner says outgoing activity is stopped, what still works and that scheduled items wait', () => {
@@ -124,6 +133,7 @@ test('absent means not paused; an unknown reason still shows the neutral notice'
   assert.deepEqual(parsePausedNotice({ reason: 'billing' }), { reason: 'billing' });
   assert.deepEqual(parsePausedNotice({ reason: 'restore_review' }), { reason: 'restore_review' });
   assert.deepEqual(parsePausedNotice({ reason: 'emergency_stop' }), { reason: 'emergency_stop' });
+  assert.deepEqual(parsePausedNotice({ reason: 'read_only' }), { reason: 'read_only' });
   assert.deepEqual(parsePausedNotice({ reason: 'something-new' }), { reason: 'restore_review' });
   assert.equal(PAUSED_BANNER_TEXT.billing.includes('http'), false);
 });

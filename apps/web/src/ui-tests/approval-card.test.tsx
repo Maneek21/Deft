@@ -85,6 +85,7 @@ test('withheld and unseen text is not in the page, and the card says who can rea
     const unseen = markup(post({ content_redacted: true, params: { content: secret } }), variant);
     assert.ok(!unseen.includes(secret), `${variant}: unseen`);
     assert.match(read(unseen), /Someone who can open this has to approve it\./, variant);
+    assert.match(read(markup(post({ action: 'assign_task', target: null, content_redacted: true, params: { redacted: true } }), variant)), /wants to change who has a task/, variant);
   }
   assert.deepEqual(buttons(markup(post({ content_redacted: true }), 'review')), ['Dismiss', 'Details'], 'nobody approves what they may not see');
 });
