@@ -90,11 +90,11 @@ for(const [name,reply] of [
  ['network error',()=>{throw Error('Network disconnected');}],
  ['500 server error',{ok:false,status:500,value:{code:'INTERNAL_ERROR'}}],
  ['403 denied',{ok:false,status:403,value:{code:'APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED'}}],
- ['409 other code',{ok:false,status:409,value:{code:'APP_INTEGRATION_SOURCE_PENDING'}}],
+ ['409 other code',{ok:false,status:409,value:{code:'APP_INTEGRATION_DESTINATION_REQUEST_CONFLICT'}}],
 ])test('unconfirmed commit keeps request id and Check original request on '+name,async()=>{
- let saved,cleared=0;const requestId='00000000-0000-4000-8000-000000000201';
+ let saved,cleared=0,closed=0;const requestId='00000000-0000-4000-8000-000000000201';
  const journal={read:()=>saved,save:id=>{assert.equal(saved,undefined);saved=id;},clear:()=>{cleared++;saved=undefined;}};
- const f=fixture([ready,reply],{journal,uuid:()=>requestId});
+ const f=fixture([ready,reply],{journal,uuid:()=>requestId,onClose:()=>{closed++;}});
  f.render();await new Promise(setImmediate);
  f.render().find(n=>n.type==='button'&&n.props.children.join('')==='Create task').props.onClick();
  await new Promise(setImmediate);
@@ -104,6 +104,36 @@ for(const [name,reply] of [
  assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('')==='The result is not confirmed. Check the original request before creating another copy.'));
  const checkButton=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Check original request');
  assert.ok(checkButton);assert.equal(checkButton.props.disabled,false);
- assert.equal(nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Close').props.disabled,true);
+ const close=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Close');
+ assert.equal(close.props.disabled,false);close.props.onClick();assert.equal(closed,1);
+ assert.equal(saved,requestId,'closing forgets nothing: the same card asks for the original request again');
  assert.deepEqual(f.requests.map(r=>r.path),['/api/app-integrations/destinations/review','/api/app-integrations/destinations/commit']);
+});
+
+test('a source that began to sync refuses Create before anything is made: the review is read again and Create works',async()=>{
+ let saved;const uuids=['00000000-0000-4000-8000-000000000301','00000000-0000-4000-8000-000000000302'];
+ const journal={read:()=>saved,save:id=>{saved=id;},clear:()=>{saved=undefined;}},pending={ok:false,status:409,value:{code:'APP_INTEGRATION_SOURCE_PENDING'}};
+ const f=fixture([ready,pending,pending,ready,{ok:true,status:200,value:{destination_url:'/tasks?task=after-sync',destination_id:'after-sync',replayed:false}}],{journal,uuid:()=>uuids.shift()});
+ const button=(nodes,label)=>nodes.find(n=>n.type==='button'&&n.props.children.join('')===label);
+ f.render();await new Promise(setImmediate);button(f.render(),'Create task').props.onClick();await new Promise(setImmediate);
+ f.render();await new Promise(setImmediate);let nodes=f.render();
+ assert.equal(saved,undefined);assert.ok(!button(nodes,'Check original request'));assert.equal(button(nodes,'Create task').props.disabled,true);
+ assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('').includes('still syncing')));
+ button(nodes,'Check source availability').props.onClick();f.render();await new Promise(setImmediate);
+ button(f.render(),'Create task').props.onClick();await new Promise(setImmediate);nodes=f.render();
+ assert.ok(nodes.some(n=>n.type==='a'&&n.props.href==='/tasks?task=after-sync'));
+ assert.deepEqual(f.requests.filter(r=>r.path.endsWith('/commit')).map(r=>JSON.parse(r.options.body).request_id),['00000000-0000-4000-8000-000000000301','00000000-0000-4000-8000-000000000302']);
+});
+
+test('a card opened again while the first still waits looks again once that request was refused',async()=>{
+ let saved;const journal={read:()=>saved,save:id=>{saved=id;},clear:()=>{saved=undefined;}},id='00000000-0000-4000-8000-000000000401';
+ let answer;const slow=new Promise(resolve=>{answer=resolve;});
+ const first=fixture([ready,()=>slow],{journal,uuid:()=>id}),button=(nodes,label)=>nodes.find(n=>n.type==='button'&&n.props.children.join('')===label);
+ first.render();await new Promise(setImmediate);button(first.render(),'Create task').props.onClick();await new Promise(setImmediate);assert.equal(saved,id);
+ const again=fixture([ready,ready],{journal});again.render();await new Promise(setImmediate);
+ assert.ok(button(again.render(),'Check original request'));
+ answer({ok:false,status:409,value:{code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED'}});await new Promise(setImmediate);await new Promise(setImmediate);assert.equal(saved,undefined);
+ button(again.render(),'Check original request').props.onClick();await new Promise(setImmediate);again.render();await new Promise(setImmediate);
+ assert.equal(button(again.render(),'Create task').props.disabled,false);
+ assert.ok(again.requests.every(r=>r.path.endsWith('/review')),'a refused request is not asked for');
 });
