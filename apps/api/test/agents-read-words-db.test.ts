@@ -453,3 +453,52 @@ test('of two agents on one account, each is told the names its own projects allo
     await q('DELETE FROM projects WHERE id = ANY($1)', [[project, otherProject]]);
   }
 });
+
+test('an agent is told the name of a document only while it may read documents', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const { buildHeartbeatPrompt } = await import('../src/lib/heartbeat-prompt.js');
+  const { teamContext } = await import('../src/lib/mcp-tools/team-context.js');
+  const { resolveNativeMentions } = await import('../src/lib/native-mentions.js');
+  const { nativeMentionRef } = await import('@deft/shared');
+  const [message, reads, plain] = [randomUUID(), randomUUID(), randomUUID()];
+  const mentionsWere = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  const title = `Doc arwsearch${orgId.slice(0, 8)}`;
+  const addKey = (id: string, scopes: string[]) => q(
+    `INSERT INTO mcp_tokens(id,org_id,agent_employee_id,principal_kind,name,token_hash,token_prefix,scopes,created_by)
+     VALUES($1,$2,$3,'agent','Test',$1,$4,$5::text[],$6)`, [id, orgId, employeeId, id.slice(0, 8), scopes, owner]);
+  const heartbeat = async () => JSON.stringify(await buildHeartbeatPrompt(employeeId));
+  const team = async (scopes?: string[]) => JSON.stringify(await teamContext({ team_id: teamId, include_recent_messages: true },
+    { org_id: orgId, employee_id: employeeId, ...(scopes ? { scopes } : {}) } as Parameters<typeof teamContext>[1]));
+  const named = (text: string) => (text.includes(`See @${title} today`) ? 'name' : text.includes('See @Document today') ? 'kind' : text);
+  try {
+    await q('INSERT INTO drive_members(id,org_id,drive_id,principal_type,principal_id,role,added_by) VALUES($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), orgId, driveId, 'user', shadow, 'view', owner]);
+    await q("INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES($1,$2,$3,$4,$5,'{}'::jsonb,NOW())",
+      [message, orgId, publicSpace, owner, `<p>See [[deft:document:${docId}]] today</p>`]);
+    const [known] = await resolveNativeMentions({ orgId, userId: shadow, employeeId }, [nativeMentionRef('document', docId)]);
+    assert.equal(known?.label, title, 'the agent itself can open the document');
+
+    // Its team's context goes by the key that asks.
+    assert.equal(named(await team(['read:workspace'])), 'name');
+    assert.equal(named(await team([])), 'kind');
+    assert.equal(named(await team()), 'kind', 'a key without a list of rights');
+
+    // Its regular prompt is made for all of its keys.
+    assert.equal(named(await heartbeat()), 'kind', 'no key');
+    await addKey(reads, ['read:workspace']);
+    assert.equal(named(await heartbeat()), 'name');
+    await addKey(plain, []);
+    assert.equal(named(await heartbeat()), 'kind', 'one of two keys may not');
+    await q('UPDATE mcp_tokens SET revoked_at = now() WHERE id = $1', [plain]);
+    assert.equal(named(await heartbeat()), 'name');
+    await q('UPDATE agent_employees SET mcp_token_hash = $2 WHERE id = $1', [employeeId, `older-${employeeId}`]);
+    assert.equal(named(await heartbeat()), 'kind', 'an older key is on');
+  } finally {
+    if (mentionsWere === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentionsWere;
+    await q('UPDATE agent_employees SET mcp_token_hash = NULL WHERE id = $1', [employeeId]);
+    await q('DELETE FROM mcp_tokens WHERE id = ANY($1)', [[reads, plain]]);
+    await q('DELETE FROM messages WHERE id = $1', [message]);
+    await q('DELETE FROM drive_members WHERE drive_id = $1', [driveId]);
+  }
+});

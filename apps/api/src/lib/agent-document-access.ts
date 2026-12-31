@@ -69,6 +69,18 @@ export async function readDocumentAccess(x: DbExecutor, orgId: string, employeeI
   return { ...documentAccessOf(scopes), token: rows.length > 0 };
 }
 
+/**
+ * Whether every key that the agent can sign in with now may read documents: for a text that is made for the agent and
+ * not for one of its keys. A key from before keys had rows of their own reads none.
+ */
+export async function everyKeyReadsDocuments(x: Pick<DbExecutor, 'select'>, orgId: string, employeeId: string): Promise<boolean> {
+  const rows = await x.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(activeAgentTokens(orgId, employeeId));
+  if (rows.length === 0 || rows.some((row) => !row.scopes.includes(READ))) return false;
+  const older = await x.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), olderKeyIsOn()));
+  return older.length === 0;
+}
+
 /** Whether a live MCP token of the agent may change records in apps. */
 export async function readRecordChangeAccess(x: Pick<DbExecutor, 'select'>, orgId: string, employeeId: string): Promise<boolean> {
   const rows = await x.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(activeAgentTokens(orgId, employeeId));

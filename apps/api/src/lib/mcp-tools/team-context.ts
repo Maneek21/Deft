@@ -47,6 +47,8 @@ export type TeamAccessContext = {
   can_read_tasks?: boolean;
   can_read_messages?: boolean;
   can_read_wiki?: boolean;
+  /** False: a document that a message mentions stays its kind. */
+  can_read_documents?: boolean;
   employee_project_access?: EmployeeProjectAccess;
   /** Only teams every one of these readers can see (an employee's ctx.room). */
   audience?: DeftyAudience;
@@ -124,6 +126,8 @@ export async function teamAccessForEmployee(
     role: 'member',
     employee_project_access: access,
     audience: ctx.room?.audience,
+    // As the document tools ask it of its key (mcp-tools/documents.ts).
+    can_read_documents: ctx.scopes?.includes('read:workspace') === true,
   };
 }
 
@@ -613,7 +617,8 @@ async function allowedSpaceIds(access: TeamAccessContext, spaceIds: string[]): P
 function mentionNamesFor(access: TeamAccessContext): MentionLabelResolver {
   return async (reader, refs) => {
     const told = refs.filter(({ resource_type: kind }) => (kind !== 'task' || access.can_read_tasks !== false)
-      && (kind !== 'wiki_page' || access.can_read_wiki !== false));
+      && (kind !== 'wiki_page' || access.can_read_wiki !== false)
+      && (kind !== 'document' || access.can_read_documents !== false));
     if (!access.user_id || told.length === 0) return [];
     // Loaded on first use, as in lib/mention-preview-text.ts: it loads much of the app.
     const { resolveNativeMentions } = await import('../native-mentions.js');
