@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { isComposingKey } from '@/lib/composing-key';
+import { isEditableEventTarget } from '@/lib/global-shortcuts';
 import { NativeReferenceName } from '@/components/native-reference-chip';
 import type { InlineRun, Slide, SlideBlock } from '@/lib/document-slides';
 
@@ -147,11 +148,20 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
   }, [safeIndex]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
     if (event.key === ' ' || event.code === 'Space') {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, [role="button"]')) return;
       event.preventDefault(); go(safeIndex + 1); return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (isEditableEventTarget(event.target)) return;
+      const stage = stageRef.current;
+      if (!stage || stage.scrollHeight <= stage.clientHeight) return;
+      event.preventDefault();
+      const step = Math.max(48, Math.round(stage.clientHeight * 0.25));
+      stage.scrollTop += event.key === 'ArrowDown' ? step : -step;
+      return;
     }
     if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); go(safeIndex + 1); }
     else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); go(safeIndex - 1); }
