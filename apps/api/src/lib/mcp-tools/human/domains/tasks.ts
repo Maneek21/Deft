@@ -141,6 +141,7 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     LEFT JOIN users u ON u.id = c.user_id
     WHERE c.org_id = ${ctx.org_id}
       AND c.task_id = ${args.task_id}
+      AND c.is_deleted = false
     ORDER BY c.created_at DESC
     LIMIT 10
   `);
