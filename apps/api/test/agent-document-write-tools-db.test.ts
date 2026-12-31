@@ -105,7 +105,10 @@ const { emitMessageToSpaceViewers } = await import('../src/lib/agent-message-run
 const { sanitizeAgentReplyActionMetadata } = await import('../src/lib/agent-action-proposals.js');
 const { _setReviewerRecheckHookForTest, approveAction } = await import('../src/lib/agent-approval-resolver.js');
 const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
-const { createPlanInputForStorage } = await import('../src/lib/agent-plans.js');
+const { createPlanInputForStorage, planWithDocumentReferences } = await import('../src/lib/agent-plans.js');
+/** The stored plan without what only its creator may read. */
+const planForOthers = async (planId: string) => planWithDocumentReferences(
+  (await fx.client.query('SELECT * FROM agent_plans WHERE id = $1', [planId])).rows[0]) as any;
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
 const readTools = await import('../src/lib/agent-document-tools.js');
@@ -1766,21 +1769,23 @@ test('consult S-F2: a plan keeps only its fixed keys, and a document-touching pl
   assert.equal(mine.status, 200, await mine.clone().text());
   assert.ok((await mine.text()).includes(token('s2title')));
 
-  // A manager who approves it reads neutral text and no extra key.
+  // A manager who approves it is answered with its id and status; its text for others is neutral, with no extra key.
   const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
   assert.equal(approved.status, 200, await approved.clone().text());
-  const body = await approved.json() as any;
+  assert.deepEqual(await approved.json(), { id: planId, status: 'approved' });
+  const body = await planForOthers(planId);
   assert.equal(body.title, 'Plan: 2 steps');
   assert.equal(body.description, null);
   assert.deepEqual(body.steps.map((step: any) => step.description), ['Step 1: read_document', 'Step 2: list_projects']);
   for (const leaked of leaks) assert.ok(!text(body).includes(leaked), `the admin sees no ${leaked}`);
 
-  // A plan that touches no document keeps its free text for everyone.
+  // A plan that touches no document is answered the same way, and its creator reads its text.
   const { plan_id: plainId } = await createPlanRow({ org_id: fx.orgId, user_id: member, created_via: 'api', title: `Tasks ${token('s2plain')}`,
     steps: [{ id: 'list', description: 'List the projects', tool: 'list_projects', params: {} }] });
   const plain = await fx.request(admin, 'POST', `/api/agent-plans/${plainId}/approve`);
   assert.equal(plain.status, 200);
-  assert.equal(((await plain.json()) as any).title, `Tasks ${token('s2plain')}`);
+  assert.deepEqual(await plain.json(), { id: plainId, status: 'approved' });
+  assert.equal(((await (await fx.request(member, 'GET', `/api/agent-plans/${plainId}`)).json()) as any).title, `Tasks ${token('s2plain')}`);
 
   // A create_plan call as a run keeps it: its fixed keys, and no free text for a document plan.
   const kept = createPlanInputForStorage({ title: `Plan ${token('s2title')}`, description: token('s2desc'), extra: token('s2smug'),
@@ -2052,12 +2057,13 @@ test('confirm C5: a caller sends no executor field, step ids are id-shaped, a co
   assert.equal(kept.steps[0].error, error, 'an edit keeps the stored step error');
   const mine = await fx.request(member, 'GET', `/api/agent-plans/${planId}`);
   assert.ok((await mine.text()).includes(token('c5stored')), 'the creator reads the step error');
-  const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
-  assert.equal(approved.status, 200, await approved.clone().text());
-  const body = await approved.json() as any;
+  const body = await planForOthers(planId);
   assert.equal(body.steps[0].error, 'Step failed');
   assert.equal(body.error, 'Step failed', 'the plan error repeating it is hidden too');
-  assert.ok(!text(body).includes(token('c5stored')), 'the admin reads no step error');
+  assert.ok(!text(body).includes(token('c5stored')), 'nobody else reads the step error');
+  const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.deepEqual(await approved.json(), { id: planId, status: 'approved' });
 });
 
 // ---------------------------------------------------------------------------
@@ -2209,12 +2215,11 @@ test('confirm 2 N2: a document plan\'s step errors and recovery text in its cont
     WHERE id = $1`, [planId, stepError, recovery]);
   const mine = await (await fx.request(member, 'GET', `/api/agent-plans/${planId}`)).text();
   assert.ok(mine.includes(token('n2err')) && mine.includes(token('n2recovery')), 'the creator reads them');
-  const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
-  assert.equal(approved.status, 200, await approved.clone().text());
-  const aborted = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/abort`);
-  assert.equal(aborted.status, 200, await aborted.clone().text());
-  for (const [label, response] of [['approve', approved], ['abort', aborted]] as const) {
-    const body = await response.json() as any;
+  for (const [label, status] of [['approve', 'approved'], ['abort', 'failed']] as const) {
+    const answer = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/${label}`);
+    assert.equal(answer.status, 200, await answer.clone().text());
+    assert.deepEqual(await answer.json(), { id: planId, status });
+    const body = await planForOthers(planId);
     assert.ok(!text(body).includes(token('n2err')), `${label}: no step error`);
     assert.ok(!text(body).includes(token('n2recovery')), `${label}: no recovery`);
     assert.equal(body.context.list.result.error, 'Step failed', `${label}: ${text(body.context)}`);

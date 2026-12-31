@@ -232,6 +232,59 @@ test('every field a proposal may change is guarded, whichever way it was propose
   }
 });
 
+test('without access to the task the warning says that it was edited, and a second yes still works', options, async () => {
+  const id = await newTask();
+  const openTo = (...people: string[]) => f.client.query('UPDATE tasks SET metadata = $2 WHERE id = $1',
+    [id, { visibility: 'restricted', visible_user_ids: [robin, ...people] }]);
+  await openTo();
+  const proposal = await propose(id, { title: 'Agent title', description: 'Agent text', status: 'done', priority: 'p0', assignee_id: robin, due_date: '2027-01-08' });
+  await edit(id, { title: 'Mine', description: 'Second draft', status: 'in_progress', priority: 'p3', assignee_id: f.otherId, due_date: '2027-01-15T00:00:00Z' });
+  const edited = await task(id);
+
+  const refused = await approve(proposal);
+  const mark = refused.body.task_change_mark;
+  assert.ok(mark);
+  assert.deepEqual(refused, { status: 409, body: {
+    error: 'This task was edited after this was proposed. Nothing was changed. Approve again to go ahead anyway.', code: 'TASK_CHANGED', task_change_mark: mark,
+  } });
+  assert.deepEqual(await task(id), edited);
+  assert.deepEqual(await action(proposal), WAITING);
+
+  await openTo(f.adminId);
+  assert.match((await approve(proposal)).body.error!, /: the title is now “Mine”, .* and the due date is now 15 Jan 2027\. Nothing was changed\./);
+  await openTo();
+  await edit(id, { priority: 'p2' });
+  const later = await approve(proposal, mark);
+  assert.deepEqual([later.status, later.body.error], [409, refused.body.error], 'a newer edit asks again');
+  const again = await approve(proposal, later.body.task_change_mark);
+  assert.equal(again.body.status, 'approved', JSON.stringify(again.body));
+  assert.equal((await task(id)).title, 'Agent title');
+});
+
+test('an approval of a status the task cannot go to says so, and leaves its status to the task', options, async () => {
+  const never = 'The status that was asked for does not exist. Nothing was changed.';
+  const move = (words: string) => `This task can’t go to “${words}” from the status it has now. Nothing was changed. Open the task to see its status.`;
+  for (const [proposed, text, tool] of [
+    ['in_review', move('in review')], ['finished', never], [null, never],
+    ['in_progress', move('in progress'), 'update_task_status'], ['done', move('done'), 'close_task'],
+  ] as const) {
+    const id = await newTask();
+    await edit(id, { status: 'cancelled' });
+    const before = await task(id);
+    const proposal = tool
+      ? await f.insertAction({ userId: f.adminId, action: tool, params: { task_identifier: id, new_status: proposed }, status: 'pending', executed: false })
+      : await propose(id, { status: proposed, comment: 'Ready' });
+    const refused = await approve(proposal);
+    assert.equal((await action(proposal)).error, text);
+    assert.ok(JSON.stringify(refused.body).includes(text), JSON.stringify(refused.body));
+    const card = await (await f.as(f.adminId, `/api/agent/actions/${proposal}`)).json();
+    const { rows: receipts } = await f.client.query('SELECT * FROM action_receipts WHERE action_id = $1', [proposal]);
+    assert.doesNotMatch(JSON.stringify([refused.body, card.error, card.result, receipts]), /cancelled|allowed/i);
+    assert.deepEqual(await task(id), before);
+    assert.equal(await comments(id), 0);
+  }
+});
+
 test('an edit to another field, or to the same value, does not stand in the way', options, async () => {
   const other = await newTask();
   const priority = await propose(other, { priority: 'p0' });

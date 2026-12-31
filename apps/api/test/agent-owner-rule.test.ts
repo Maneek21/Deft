@@ -64,6 +64,7 @@ const inventory: Record<string, Read[]> = {
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
   'lib/app-private-defty-service.ts': [['s.created_by', 'Conversation creator.']],
   'lib/native-mention-visibility.ts': [['t.created_by', 'Task creator.']],
+  'lib/task-recurrence-service.ts': [['recurringTask.created_by', 'Task creator.']],
   'lib/task-visibility.ts': [["createdBy: column('created_by'),", 'Task creator.']],
   'lib/mcp-tools/human/domains/tasks.ts': [['t.created_by', 'Task creator.']],
   'workers/handlers/duplicate-detect.ts': [['existing.created_by', 'Task creator.']],

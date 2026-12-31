@@ -46,6 +46,9 @@ function withPlanApprover(steps: PlanStep[], userId: string): PlanStep[] {
   return steps.map((step) => ({ ...step, approved_by_user_id: userId }));
 }
 
+/** What an owner or admin who decided on somebody's plan is answered with. */
+const planReference = (plan: typeof agentPlans.$inferSelect) => ({ id: plan.id, status: plan.status });
+
 /**
  * Pause and abort stay open whoever lost what (stopping is always safe), but
  * a plan whose creator lost one of its rooms is answered with its id and
@@ -53,10 +56,11 @@ function withPlanApprover(steps: PlanStep[], userId: string): PlanStep[] {
  */
 async function stopReply(plan: typeof agentPlans.$inferSelect | undefined, viewerId: string) {
   if (!plan) return plan;
+  if (plan.user_id !== viewerId) return planReference(plan);
   const [kept] = await db.select({ id: agentPlans.id }).from(agentPlans)
     .where(and(eq(agentPlans.id, plan.id), eq(agentPlans.org_id, plan.org_id), planCreatorKeepsRoomsSql()))
     .limit(1);
-  return kept ? withDestructiveMarks(plan, viewerId) : { id: plan.id, status: plan.status };
+  return kept ? withDestructiveMarks(plan, viewerId) : planReference(plan);
 }
 
 /**
@@ -64,9 +68,9 @@ async function stopReply(plan: typeof agentPlans.$inferSelect | undefined, viewe
  * written for a plan's steps (kept like a pending draft until the step
  * completes): only its creator, who asked for it. Nothing shows where that
  * text came from (Defty may have copied it from a document only the creator
- * can open), so anyone else, an owner or admin who approves, starts or
- * aborts the plan (planManagerScope) included, and everyone once the plan
- * has ended, sees each text as its size.
+ * can open), so anyone else, and everyone once the plan has ended, sees each
+ * text as its size. An owner or admin who decides on the plan is answered
+ * without it (planReference).
  */
 function readsPlanLiterals(plan: { user_id?: string }, viewerId: string): boolean {
   return plan.user_id === viewerId;
@@ -344,7 +348,7 @@ agentPlanRoutes.post('/:id/approve', async (c) => {
     });
     if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
 
-    return c.json(await withDestructiveMarks(updated, user.id));
+    return c.json(updated.user_id === user.id ? await withDestructiveMarks(updated, user.id) : planReference(updated));
   } catch (err) {
     const refusal = planAccessRefusal(err);
     if (refusal) return c.json(refusal.body, refusal.status);

@@ -2,8 +2,9 @@
  * D-003 (release 162): owners and admins still see that an agent action
  * happened (type, actor, time, status), but for an action whose source room
  * or target they cannot read its params, result, before/after state and error
- * are replaced by a neutral placeholder. The requester and an assigned
- * approver who reviews the action keep what they see today.
+ * are replaced by a neutral placeholder. The requester keeps what they see
+ * today; an assigned approver does while they read the rooms it came from,
+ * without which the approve and reject routes refuse them.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -189,10 +190,10 @@ test('admin as requester: keeps its own action in full even from a room it canno
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.own, 'own', 'owner reading the admin\'s action');
 });
 
-test('admin as assigned approver: keeps the content it needs to decide (approver rule precedes)', async (t) => {
+test('admin as assigned approver: keeps the content it needs to decide, in a room it reads', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const history = await request(ids.admin, '/api/agent', '/actions');
-  assertFull(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
+  assertRedacted(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
   assertFull(history, actions.approverPending, 'approverpending', 'assigned approver, pending');
   // The owner is a reviewer too but holds no assignment: redacted where it cannot read the room.
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.approverHidden, 'approverhidden', 'unassigned owner');
@@ -352,4 +353,33 @@ test('a card about a document the viewer cannot open reads the same as one about
     await q('DELETE FROM documents WHERE drive_id=$1', [drive]);
     await q('DELETE FROM drives WHERE id=$1', [drive]);
   }
+});
+
+test('the result of an approved action goes to the people who are told about that action, also in the room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { messageRoutes } = await import('../src/routes/messages.js');
+  const { agentRoutes } = await import('../src/routes/agent.js');
+  const as = (viewerId: string) => {
+    const hono = new Hono();
+    hono.use('*', async (c, next) => {
+      c.set('user', { id: viewerId, org_id: orgId, email: `${viewerId}@example.test`, role: roles[viewerId] } as any);
+      await next();
+    });
+    hono.route('/api/messages', messageRoutes);
+    hono.route('/api/agent', agentRoutes);
+    return hono;
+  };
+  const actionId = randomUUID(), toolUseId = `toolu_${randomUUID()}`;
+  await client!.query(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,tool_use_id,action,params,approval_tier,approval_status,source)
+    VALUES($1,$2,$3,$4,$5,'assign_task',$6,'quick','pending','mention')`,
+  [actionId, orgId, ids.requester, room.readable, toolUseId, JSON.stringify({ task_id: restrictedTask, resolved_task_id: restrictedTask, assignee_name: 'CANARY-NOBODY' })]);
+  const approved = await as(ids.requester).request(`/api/agent/actions/${actionId}/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const answer = await approved.text();
+  const block = async (viewerId: string) => {
+    const response = await as(viewerId).request(`/api/messages/${room.readable}`);
+    const { messages } = JSON.parse(await response.text()) as { messages: Array<{ metadata: any }> };
+    return messages.flatMap((message) => message.metadata?.agent_blocks ?? []).find((found: any) => found.tool_use_id === toolUseId);
+  };
+  assert.match(String((await block(ids.requester))?.content), /CANARY-NOBODY/, answer);
+  for (const viewer of [ids.owner, ids.admin]) assert.equal(await block(viewer), undefined, roles[viewer]);
 });

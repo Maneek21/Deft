@@ -597,7 +597,9 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
     const { content_omitted: marked, result, params, ...rest } = step;
     const completed = step.status === 'completed';
     const kept = completed && marked === true;
-    if (isPlainRecord(context) && typeof step.id === 'string' && step.id in context) {
+    // What the plan was made for (a text) is no step's result. Anything else a step left under its name is.
+    const origin = isPlainRecord(context) && RESERVED_PLAN_CONTEXT_KEYS.has(String(step.id)) && typeof context[String(step.id)] === 'string';
+    if (isPlainRecord(context) && typeof step.id === 'string' && step.id in context && !origin) {
       const entry = context[step.id];
       context[step.id] = { result: documentStepResultForStorage(tool, params, isPlainRecord(entry) ? entry.result : null, kept) ?? null };
     }
@@ -937,6 +939,8 @@ export interface CreatePlanRowInput {
    * event carries this id so the task-detail UI can render a live strip.
    */
   task_id?: string | null;
+  /** The parent plan's task governs who reads steps without receiving progress events. */
+  origin_task_id?: string;
 }
 
 /**
@@ -970,6 +974,7 @@ export async function createPlanRow(
   const initialContext: Record<string, unknown> = {};
   if (input.source_message_id) initialContext.source_message_id = input.source_message_id;
   if (input.task_id) initialContext.task_id = input.task_id;
+  if (input.origin_task_id) initialContext.origin_task_id = input.origin_task_id;
   // A person made it through the plan route (DFX3 F2: such a plan may name no room).
   if (input.created_via === 'api') initialContext.created_via = 'api';
 
@@ -1115,8 +1120,9 @@ async function executePlanUnlocked(
   const rollbackOnFail = plan.rollback_on_fail === true;
   // Task 3.10 — if the plan is bound to a task, progress events carry the
   // task_id so the task-detail UI can render a live status strip.
-  const planTaskId =
-    typeof (context as any)?.task_id === 'string' ? ((context as any).task_id as string) : null;
+  const origin = plan.context as Record<string, unknown> | null;
+  const planTaskId = typeof origin?.task_id === 'string' ? origin.task_id : null;
+  const originTaskId = typeof origin?.origin_task_id === 'string' ? origin.origin_task_id : planTaskId ?? undefined;
   const totalSteps = steps.length;
   // Readers of the task receive step position, description, and status;
   // non-reading org members receive ids and status only (emitTaskAgentProgress).
@@ -1151,9 +1157,7 @@ async function executePlanUnlocked(
     }
 
     const step = steps[i]!;
-    // A step's result is stored under its id; a reserved context key would
-    // overwrite what binds the plan to its rooms. Checked before anything
-    // else about the step can fail or store a result (DFX3).
+    // Keep step results separate from the plan's room and task references.
     if (RESERVED_PLAN_CONTEXT_KEYS.has(step.id)) {
       const reserved = `Plan step id '${step.id}' is reserved`;
       await db.update(agentPlans)
@@ -1298,12 +1302,12 @@ async function executePlanUnlocked(
         const { result } = await readForStep(
           step.tool,
           resolvedParams,
-          // A plan made by this step keeps the parent's source message and
-          // provenance, and only those (DFX3): never a source from its params.
+          // A child plan keeps the original task across generations. Only the parent streams progress to it.
           step.tool === 'create_plan'
             ? {
               sourceMessageId: planSourceMessageId ?? undefined,
-              createdVia: (plan.context as Record<string, unknown> | null)?.created_via === 'api' ? 'api' : undefined,
+              originTaskId,
+              createdVia: origin?.created_via === 'api' ? 'api' : undefined,
             }
             : undefined,
         );
@@ -1630,7 +1634,7 @@ async function rollbackCompletedSteps(
 }
 
 /** Context keys that are not step results. */
-const RESERVED_PLAN_CONTEXT_KEYS = new Set(['source_message_id', 'task_id', 'created_via']);
+const RESERVED_PLAN_CONTEXT_KEYS = new Set(['source_message_id', 'task_id', 'origin_task_id', 'created_via']);
 
 /**
  * Check 13: whether the next step may start. Under the creator's room-access
