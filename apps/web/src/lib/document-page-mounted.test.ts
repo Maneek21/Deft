@@ -3708,3 +3708,592 @@ test('where the text of a document can’t be shown the page stays, and an earli
     await browser.close();
   }
 });
+
+const PRESENT_THREE_SLIDES = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { id: 'p-h1', level: 1 }, content: [{ type: 'text', text: 'What shipped' }] },
+    {
+      type: 'bulletList', attrs: { id: 'p-ul' }, content: [
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Instant receipts' }] }] },
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Faster search' }] }] },
+      ],
+    },
+    { type: 'heading', attrs: { id: 'p-h2', level: 2 }, content: [{ type: 'text', text: 'Rollout' }] },
+    { type: 'paragraph', attrs: { id: 'p-p1' }, content: [{ type: 'text', text: 'Friday, 10 am' }] },
+    {
+      type: 'taskView',
+      attrs: { id: 'p-tv', config: { v: 1, project_id: 'proj-secret-42', filters: { assignee: 'user-secret-7' }, sort: { by: 'priority', dir: 'asc' }, columns: ['status'], limit: 20 } },
+    },
+    { type: 'horizontalRule', attrs: { id: 'p-hr' } },
+    {
+      type: 'table', attrs: { id: 'p-tbl' }, content: [
+        {
+          type: 'tableRow', content: [
+            { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table header' }] }] },
+            { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table cell' }] }] },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+async function installIntervalTracker(tab: any) {
+  await tab.evaluate(() => {
+    const realSet = window.setInterval.bind(window);
+    const realClear = window.clearInterval.bind(window);
+    const active = new Set<number>();
+    (window as any).__presentTimers = active;
+    window.setInterval = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) => {
+      const id = realSet(fn, ms, ...rest);
+      if (ms === 1_000) active.add(id);
+      return id;
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => {
+      if (typeof id === 'number') active.delete(id);
+      realClear(id);
+    }) as typeof window.clearInterval;
+  });
+}
+
+const activePresentTimers = (tab: any): Promise<number> =>
+  tab.evaluate(() => ((window as any).__presentTimers as Set<number> | undefined)?.size ?? 0);
+
+async function pauseFakeClock(tab: any) {
+  for (let lead = 250; ; lead *= 2) {
+    const now = await tab.evaluate(() => Date.now());
+    try {
+      await tab.clock.pauseAt(now + lead);
+      break;
+    } catch (error) {
+      if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
+    }
+  }
+}
+
+test('mounted: Present opens live text on desktop and phone with exports off, handles fullscreen denial, latest keystroke, keyboard limits, single Space, Escape, owned fullscreen exit, and focus return', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Desktop (1280x800): live editor, exports off, fullscreen denied.
+    const doc = jsonToYDoc(PRESENT_THREE_SLIDES as never);
+    const { tab, errors, requests } = await open(browser, 1280, {
+      document: { live: true, title: 'Launch review', content_json: undefined },
+      collab: { mode: 'sync', doc },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await tab.getByText('No tasks to show.').waitFor({ timeout: 5_000 });
+    await installIntervalTracker(tab);
+    await tab.evaluate(() => {
+      (window as any).__fsTargetTag = null;
+      (window as any).__fsInsideDialog = false;
+      HTMLElement.prototype.requestFullscreen = function requestFullscreen() {
+        (window as any).__fsTargetTag = this.tagName;
+        (window as any).__fsInsideDialog = this.tagName !== 'DIALOG' && Boolean(this.closest('dialog'));
+        return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+      };
+    });
+
+    // Type latest keystroke and immediately open Present (must not rely on delayed History snapshot).
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' sharp');
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    const menuItems = await tab.getByRole('menuitem').allTextContents();
+    assert.deepEqual(menuItems.slice(0, 2), ['Copy link', 'Present'], 'Present sits second after Copy link');
+    assert.equal(menuItems.some((label: string) => /Export|Print/.test(label)), false, 'exports are off');
+
+    const reqCountBefore = requests.length;
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal(await tab.evaluate(() => (window as any).__fsInsideDialog), true, 'fullscreen requested on inner shell');
+    assert.equal(await activePresentTimers(tab), 1, 'elapsed timer started');
+
+    // Geometry, colours, and typography at 1280x800.
+    const stage = dialog.getByRole('region', { name: 'Slide 1 of 3' });
+    await stage.waitFor({ timeout: 5_000 });
+    const stageBox = (await stage.boundingBox())!;
+    assert.ok(Math.abs(stageBox.width - 1200) <= 1.5 && Math.abs(stageBox.height - 675) <= 1.5, `desktop 16:9 stage: ${JSON.stringify(stageBox)}`);
+    const looks = await tab.evaluate(() => {
+      const dlg = document.querySelector('dialog')!;
+      const sec = dlg.querySelector('section')!;
+      const h1 = sec.querySelector('h1')!;
+      const li = sec.querySelector('li')!;
+      return {
+        backdrop: getComputedStyle(dlg).backgroundColor,
+        stage: getComputedStyle(sec).backgroundColor,
+        h1Size: getComputedStyle(h1).fontSize,
+        h1Font: getComputedStyle(h1).fontFamily,
+        bodySize: getComputedStyle(li).fontSize,
+        bodyFont: getComputedStyle(li).fontFamily,
+      };
+    });
+    assert.equal(looks.backdrop, 'rgb(15, 14, 13)');
+    assert.equal(looks.stage, 'rgb(251, 250, 247)');
+    assert.equal(looks.h1Size, '48px');
+    assert.match(looks.h1Font, /Literata/i);
+    assert.equal(looks.bodySize, '28px');
+    assert.match(looks.bodyFont, /Instrument Sans/i);
+
+    const prev = dialog.getByRole('button', { name: 'Previous slide' });
+    const next = dialog.getByRole('button', { name: 'Next slide' });
+    assert.equal(await prev.isDisabled(), true, 'clamped at start');
+    assert.equal(await next.isDisabled(), false);
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 3: What shipped');
+
+    // Boundary clamp, modifiers, and IME composition do not move slides.
+    await tab.keyboard.press('ArrowLeft');
+    await tab.keyboard.press('PageUp');
+    await tab.keyboard.press('Control+ArrowRight');
+    await tab.keyboard.press('Shift+Space');
+    await dialog.evaluate((el: HTMLElement) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true, isComposing: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, keyCode: 229 }));
+    });
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+
+    // Single Space on focused Next button advances once (1 -> 2, never 1 -> 3).
+    await next.focus();
+    await tab.keyboard.press('Space');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('heading', { level: 1, name: 'Rollout' }).waitFor({ timeout: 2_000 });
+    await dialog.getByText('Friday, 10 am sharp').waitFor({ timeout: 2_000 });
+    await dialog.getByText('Task view').waitFor({ timeout: 2_000 });
+    await dialog.getByText('Exit to view in the document.').waitFor({ timeout: 2_000 });
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 2 of 3: Rollout');
+
+    // End jumps to slide 3 (Table placeholder, zero leaked table cells), Next disables, Home returns to slide 1.
+    await tab.keyboard.press('End');
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('heading', { level: 1, name: 'Launch review' }).waitFor({ timeout: 2_000 });
+    await dialog.getByText('Table').waitFor({ timeout: 2_000 });
+    assert.equal(await next.isDisabled(), true, 'clamped at end');
+    await tab.keyboard.press('ArrowRight');
+    await tab.keyboard.press('PageDown');
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    const dialogText = (await dialog.textContent()) ?? '';
+    for (const secret of ['proj-secret-42', 'user-secret-7', 'Secret table header', 'Secret table cell']) {
+      assert.equal(dialogText.includes(secret), false, `no leaked ${secret}`);
+    }
+    await tab.keyboard.press('Home');
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+
+    // Escape closes and returns focus to More actions; underlying editor still holds the edit.
+    await tab.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(tab), 0, 'timer cleared on Escape');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am sharp').waitFor({ timeout: 3_000 });
+    assert.deepEqual(
+      requests.slice(reqCountBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      [],
+      'zero extra fetches or writes while presenting',
+    );
+
+    // Verify zero Yjs writes during Present open/navigate/exit and leaving owned fullscreen closes cleanly.
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Friday, 10 am sharp'), 'edit synced', 5_000);
+    const yBefore = JSON.stringify(yDocToJson(doc));
+    await tab.evaluate(() => {
+      let current: Element | null = null;
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current });
+      HTMLElement.prototype.requestFullscreen = function requestFullscreen() {
+        current = this;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+      document.exitFullscreen = () => {
+        current = null;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+      (window as any).__leaveOwnedFullscreen = () => {
+        current = null;
+        document.dispatchEvent(new Event('fullscreenchange'));
+      };
+    });
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    await dialog.waitFor({ timeout: 5_000 });
+    await tab.keyboard.press('Space');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await tab.evaluate(() => (window as any).__leaveOwnedFullscreen());
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+    assert.equal(JSON.stringify(yDocToJson(doc)), yBefore, 'zero Yjs writes from presenting');
+    assert.deepEqual(errors, []);
+    await tab.close();
+
+    // Phone (390x844): sheet order, 374x210 stage, 8px gutters, 16px inset, 22/26 heading, 16/22 body, 48px controls, 44px targets.
+    const phone = await open(browser, 390, {
+      height: 844, touch: true, mobile: true,
+      document: { live: false, title: 'Launch review', content_json: PRESENT_THREE_SLIDES },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await phone.tab.getByRole('button', { name: 'More actions' }).click();
+    const sheet = phone.tab.getByRole('dialog', { name: 'Document actions' });
+    await sheet.waitFor({ timeout: 5_000 });
+    assert.deepEqual((await sheet.getByRole('menuitem').allTextContents()).slice(0, 2), ['Copy link', 'Present']);
+    await sheet.getByRole('menuitem', { name: 'Present' }).click();
+    const phoneDialog = phone.tab.getByRole('dialog', { name: 'Presentation' });
+    await phoneDialog.waitFor({ timeout: 5_000 });
+    const phoneStage = phoneDialog.getByRole('region', { name: 'Slide 1 of 3' });
+    const pBox = (await phoneStage.boundingBox())!;
+    assert.ok(Math.abs(pBox.width - 374) <= 1.5 && Math.abs(pBox.height - 210.4) <= 1.5, `phone 16:9 stage: ${JSON.stringify(pBox)}`);
+    assert.ok(Math.abs(pBox.x - 8) <= 1.5, `phone 8px gutter: x=${pBox.x}`);
+    const pMetrics = await phone.tab.evaluate(() => {
+      const dlg = document.querySelector('dialog')!;
+      const sec = dlg.querySelector('section')!;
+      const h1 = sec.querySelector('h1')!;
+      const li = sec.querySelector('li')!;
+      const bar = dlg.querySelector('time')!.parentElement!.getBoundingClientRect();
+      return {
+        padding: getComputedStyle(sec).paddingTop,
+        h1Size: getComputedStyle(h1).fontSize,
+        h1Line: getComputedStyle(h1).lineHeight,
+        bodySize: getComputedStyle(li).fontSize,
+        bodyLine: getComputedStyle(li).lineHeight,
+        barHeight: bar.height,
+        barTop: bar.top,
+        stageBottom: sec.getBoundingClientRect().bottom,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.equal(pMetrics.padding, '16px');
+    assert.deepEqual([pMetrics.h1Size, pMetrics.h1Line], ['22px', '26px']);
+    assert.deepEqual([pMetrics.bodySize, pMetrics.bodyLine], ['16px', '22px']);
+    assert.ok(Math.abs(pMetrics.barHeight - 48) <= 1.5, `48px control row: ${pMetrics.barHeight}`);
+    assert.ok(pMetrics.barTop >= pMetrics.stageBottom - 0.5, 'separate control row below stage');
+    assert.ok(pMetrics.overflow <= 0, `no sideways overflow: ${pMetrics.overflow}`);
+    for (const name of ['Previous slide', 'Next slide', 'Exit']) {
+      const size = await tapSize(phoneDialog.getByRole('button', { name }));
+      assert.ok(size && size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${name}: ${JSON.stringify(size)}`);
+    }
+    await phoneDialog.getByRole('button', { name: 'Exit' }).click();
+    await phoneDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await phone.tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+
+    // 728-767px keeps the sheet.
+    await phone.tab.setViewportSize({ width: 740, height: 800 });
+    await phone.tab.getByRole('button', { name: 'More actions' }).click();
+    const midSheet = phone.tab.getByRole('dialog', { name: 'Document actions' });
+    await midSheet.waitFor({ timeout: 5_000 });
+    assert.deepEqual((await midSheet.getByRole('menuitem').allTextContents()).slice(0, 2), ['Copy link', 'Present']);
+    assert.deepEqual(phone.errors, []);
+    await phone.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present timer ticks with fake clock, resets on reopen, skips timer announcements, and resets overflow scroll on slide change', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  const longLines = (prefix: string) => Array.from({ length: 35 }, (_, i) => ({
+    type: 'paragraph', content: [{ type: 'text', text: `${prefix} line ${i + 1} with enough words to overflow the stage.` }],
+  }));
+  const overflowDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Overflow one' }] },
+      ...longLines('First'),
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Overflow two' }] },
+      ...longLines('Second'),
+    ],
+  };
+  try {
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await context.clock.install({ time: CLOCK_START });
+    const { tab, errors } = await open({ newPage: () => context.newPage() }, 1280, {
+      document: { live: false, title: 'Long deck', content_json: overflowDoc },
+      capabilities: { import_export_enabled: false },
+      ready: 'First line 1 with enough words to overflow the stage.',
+    });
+    await installIntervalTracker(tab);
+    await pauseFakeClock(tab);
+
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal((await dialog.locator('time').textContent())?.trim(), '00:00');
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 2: Overflow one');
+
+    await tab.clock.runFor(134_000);
+    await dialog.locator('time', { hasText: '02:14' }).waitFor({ timeout: 3_000 });
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 2: Overflow one', 'live region ignores timer ticks');
+
+    // Overflow scrolls inside stage and resets to top when moving slides.
+    const scrolled = await dialog.locator('section').evaluate((el: HTMLElement) => {
+      el.scrollTop = 240;
+      return { overflow: el.scrollHeight > el.clientHeight, top: el.scrollTop };
+    });
+    assert.equal(scrolled.overflow, true, 'slide overflows internally');
+    assert.ok(scrolled.top > 0, 'slide scrolled down');
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('2 / 2').waitFor({ timeout: 2_000 });
+    await tab.waitForFunction(() => document.querySelector('dialog section')?.scrollTop === 0, undefined, { timeout: 2_000 });
+
+    // Exit clears interval; reopening resets timer to 00:00.
+    await dialog.getByRole('button', { name: 'Exit' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(tab), 0, 'interval cleared on exit');
+    await tab.clock.runFor(20_000);
+
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal((await dialog.locator('time').textContent())?.trim(), '00:00', 'timer reset on reopen');
+    await tab.clock.runFor(5_000);
+    await dialog.locator('time', { hasText: '00:05' }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: guest reader and paused workspace can Present only their current authorized body with zero extra fetches', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Guest viewer on stored copy (exports off).
+    const guest = await open(browser, 1280, {
+      viewerRole: 'guest',
+      document: { live: false, role: 'view', title: 'Guest brief', content_json: CONTENT },
+      capabilities: { import_export_enabled: false },
+    });
+    const guestBefore = guest.requests.length;
+    await guest.tab.getByRole('button', { name: 'More actions' }).click();
+    assert.deepEqual(await guest.tab.getByRole('menuitem').allTextContents(), ['Copy link', 'Present']);
+    await guest.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const guestDialog = guest.tab.getByRole('dialog', { name: 'Presentation' });
+    await guestDialog.waitFor({ timeout: 5_000 });
+    await guestDialog.getByRole('heading', { level: 1, name: 'Goals' }).waitFor({ timeout: 2_000 });
+    await guestDialog.getByText('Ship the checkout redesign.').waitFor({ timeout: 2_000 });
+    await guest.tab.keyboard.press('Escape');
+    await guestDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.deepEqual(
+      guest.requests.slice(guestBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      [],
+      'guest Present triggers zero extra fetches',
+    );
+    assert.deepEqual(guest.versionPaths, [], 'guest never reads history');
+    assert.deepEqual(guest.errors, []);
+    await guest.tab.close();
+
+    // Paused workspace fallback (live: true, collab closes 4503 paused, body from ?content=1).
+    const paused = await open(browser, 1280, {
+      document: { live: true, content_json: undefined, title: 'Paused spec' },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true, title: 'Paused spec' } } }),
+      capabilities: { import_export_enabled: false },
+    });
+    await paused.tab.getByText('This workspace is paused.').waitFor({ timeout: 5_000 });
+    const pausedBefore = paused.requests.length;
+    await paused.tab.getByRole('button', { name: 'More actions' }).click();
+    await paused.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const pausedDialog = paused.tab.getByRole('dialog', { name: 'Presentation' });
+    await pausedDialog.waitFor({ timeout: 5_000 });
+    await pausedDialog.getByText('Ship the checkout redesign.').waitFor({ timeout: 2_000 });
+    await pausedDialog.getByRole('button', { name: 'Exit' }).click();
+    await pausedDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.deepEqual(
+      paused.requests.slice(pausedBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      [],
+      'paused Present triggers zero extra fetches',
+    );
+    assert.deepEqual(paused.errors, []);
+    await paused.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: mid-slide 403/404, live 4403 revocation, and session loss discard presentation immediately with zero residual content, timers, or writes', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // 403 and 404 mid-slide on stored fallback.
+    for (const status of [403, 404] as const) {
+      let lost = false;
+      const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+      await context.clock.install({ time: CLOCK_START });
+      const secretBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Confidential ${status} slide` }] }] };
+      const { tab, errors, requests } = await open({ newPage: () => context.newPage() }, 1280, {
+        document: { live: true, content_json: undefined },
+        collab: { mode: 'close', code: 4503, reason: 'paused' },
+        content: () => (lost
+          ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } }
+          : { status: 200, body: { document: { ...DOCUMENT, live: true, content_json: secretBody } } }),
+        ready: `Confidential ${status} slide`,
+      });
+      await installIntervalTracker(tab);
+      await pauseFakeClock(tab);
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      await tab.getByRole('menuitem', { name: 'Present' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+      await dialog.getByText(`Confidential ${status} slide`).waitFor({ timeout: 3_000 });
+
+      lost = true;
+      await tab.clock.runFor(6_000);
+      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await tab.getByText("You don't have access to this document").waitFor({ timeout: 5_000 });
+      assert.equal(await tab.locator('dialog').count(), 0, `${status}: presentation removed`);
+      assert.equal((await tab.content()).includes(`Confidential ${status} slide`), false, `${status}: zero residual content`);
+      assert.equal(await activePresentTimers(tab), 0, `${status}: timer cleared`);
+      assert.equal(requests.filter((r) => r.method !== 'GET').length, 0, `${status}: zero writes`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // Live WebSocket 4403 revocation mid-slide.
+    const { doc } = serverDoc('Live confidential slide');
+    let down: boolean | { code: number; reason: string } = false;
+    const live = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc, down: () => down },
+      ready: 'Live confidential slide',
+    });
+    await installIntervalTracker(live.tab);
+    const yBefore = JSON.stringify(yDocToJson(doc));
+    await live.tab.getByRole('button', { name: 'More actions' }).click();
+    await live.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const liveDialog = live.tab.getByRole('dialog', { name: 'Presentation' });
+    await liveDialog.getByText('Live confidential slide').waitFor({ timeout: 3_000 });
+
+    down = { code: 4403, reason: 'no_access' };
+    await live.sockets.at(-1).close({ code: 4403, reason: 'no_access' });
+    await live.tab.getByText("You don't have access to this document").waitFor({ timeout: 5_000 });
+    assert.equal(await live.tab.locator('dialog').count(), 0, 'live 4403: presentation removed');
+    assert.equal((await live.tab.content()).includes('Live confidential slide'), false, 'live 4403: zero residual content');
+    assert.equal(await activePresentTimers(live.tab), 0, 'live 4403: timer cleared');
+    assert.equal(JSON.stringify(yDocToJson(doc)), yBefore, 'live 4403: zero Yjs writes');
+    assert.equal(live.requests.filter((r) => r.method !== 'GET').length, 0, 'live 4403: zero API writes');
+    assert.deepEqual(live.errors, []);
+    await live.tab.close();
+
+    // Session loss, role change, and route unmount discard presentation immediately.
+    const signed = await open(browser, 1280, {
+      document: { live: false, content_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Session secret slide' }] }] } },
+      ready: 'Session secret slide',
+    });
+    await installIntervalTracker(signed.tab);
+    await signed.tab.getByRole('button', { name: 'More actions' }).click();
+    await signed.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await signed.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Session secret slide').waitFor({ timeout: 3_000 });
+    await signed.tab.evaluate(() => {
+      const other = document.body.appendChild(document.createElement('iframe'));
+      other.contentWindow!.localStorage.clear();
+    });
+    await signed.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal((await signed.tab.content()).includes('Session secret slide'), false, 'session loss: zero residual content');
+    assert.equal(await activePresentTimers(signed.tab), 0, 'session loss: timer cleared');
+    assert.deepEqual(signed.errors, []);
+    await signed.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: role change and leaving the document discard the presentation snapshot and clear its timer', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Role change (edit -> view) discards snapshot and never reopens if role changes back.
+    let role: 'edit' | 'view' = 'edit';
+    const roleBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Role gated slide' }] }] };
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await context.clock.install({ time: CLOCK_START });
+    const gated = await open({ newPage: () => context.newPage() }, 1280, {
+      documentReply: () => ({ status: 200, body: { document: { ...DOCUMENT, live: false, role, content_json: roleBody } } }),
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(gated.tab);
+    await pauseFakeClock(gated.tab);
+    await gated.tab.getByRole('button', { name: 'More actions' }).click();
+    await gated.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await gated.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    role = 'view';
+    await gated.tab.clock.runFor(6_000);
+    await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(gated.tab), 0, 'role change: timer cleared');
+    role = 'edit';
+    await gated.tab.clock.runFor(6_000);
+    await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.getByRole('button', { name: 'Share' }).waitFor({ timeout: 3_000 });
+    assert.equal(await gated.tab.locator('dialog').count(), 0, 'discarded snapshot stays closed');
+    assert.deepEqual(gated.errors, []);
+    await context.close();
+
+    // Unmount (navigating to another page) closes presentation and clears timer.
+    const nav = await open(browser, 1280, {
+      document: { live: false, content_json: roleBody },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(nav.tab);
+    await nav.tab.getByRole('button', { name: 'More actions' }).click();
+    await nav.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await nav.tab.getByRole('dialog', { name: 'Presentation' }).waitFor({ timeout: 3_000 });
+    await LEAVE.link!(nav.tab);
+    await nav.tab.getByText('Another page').waitFor({ timeout: 5_000 });
+    assert.equal(await nav.tab.locator('dialog').count(), 0, 'unmount removes dialog');
+    assert.equal(await activePresentTimers(nav.tab), 0, 'unmount clears timer');
+    assert.deepEqual(nav.errors, []);
+    await nav.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present is excluded for spreadsheets, History, and suggestion review previews', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Spreadsheet exclusion.
+    const snapshot = createEmptySnapshot();
+    const sheet = await open(browser, 1280, {
+      document: {
+        live: false, kind: 'spreadsheet', content_json: undefined,
+        sheet: { snapshot, computed: evaluateSheet(snapshot), row_count: 1, col_count: 1, populated_cell_count: 0 },
+      },
+      ready: null,
+    });
+    await sheet.tab.getByRole('gridcell').first().waitFor({ timeout: 5_000 });
+    await sheet.tab.getByRole('button', { name: 'More actions' }).click();
+    await sheet.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await sheet.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present on spreadsheets');
+    assert.deepEqual(sheet.errors, []);
+    await sheet.tab.close();
+
+    // History open exclusion (restores once History closes).
+    const history = await open(browser, 1280, { capabilities: { import_export_enabled: false } });
+    await history.tab.getByRole('button', { name: 'History' }).click();
+    const panel = history.tab.getByRole('complementary', { name: 'Document panel' });
+    await panel.getByText('Sent to client, v2').waitFor({ timeout: 5_000 });
+    assert.equal(await panel.getByRole('button', { name: 'Present' }).count(), 0, 'no Present inside History panel');
+    await history.tab.getByRole('button', { name: 'More actions' }).click();
+    await history.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await history.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present while History is open');
+    await history.tab.keyboard.press('Escape');
+    await panel.getByRole('button', { name: 'Close panel' }).click();
+    await history.tab.getByRole('button', { name: 'More actions' }).click();
+    await history.tab.getByRole('menuitem', { name: 'Present' }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(history.errors, []);
+    await history.tab.close();
+
+    // Review preview exclusion (?review=s1).
+    const review = await open(browser, 1280, { path: '/d/doc1?review=s1', capabilities: { import_export_enabled: false } });
+    const aside = review.tab.getByRole('complementary', { name: 'Suggested changes' });
+    await aside.waitFor({ timeout: 5_000 });
+    assert.equal(await aside.getByRole('button', { name: 'Present' }).count(), 0, 'no Present inside review panel');
+    await review.tab.getByRole('button', { name: 'More actions' }).click();
+    await review.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await review.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present while reviewing');
+    assert.deepEqual(review.errors, []);
+    await review.tab.close();
+  } finally {
+    await browser.close();
+  }
+});

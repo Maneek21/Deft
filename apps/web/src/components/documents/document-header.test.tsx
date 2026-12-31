@@ -185,3 +185,52 @@ test('the ⋯ menu exposes Export items for any reader when exportEnabled is tru
   });
   assert.deepEqual(spreadsheet.map((item) => item.label), ['Copy link', 'Move…', 'Delete'], 'a spreadsheet is no template either');
 });
+
+test('the ⋯ menu places Present second after Copy link, independent of exports, and omits it when not provided or on a spreadsheet', () => {
+  const called: string[] = [];
+  const editorExportsOff = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, exportEnabled: false,
+    onCopyLink: () => called.push('copy'), onPresent: () => called.push('present'),
+    onMove: () => called.push('move'), onToggleTemplate: noop, onDelete: noop,
+  });
+  assert.deepEqual(editorExportsOff.map((item) => item.label), ['Copy link', 'Present', 'Move…', 'Save as template', 'Delete']);
+  assert.equal(editorExportsOff[1]?.separatorBefore, undefined);
+  assert.equal(editorExportsOff[1]?.danger, undefined);
+  void editorExportsOff[1]?.onSelect();
+  assert.deepEqual(called, ['present']);
+
+  const viewerExportsOff = documentMenuItems({
+    canEdit: false, isTemplate: false, templateListed: false, exportEnabled: false,
+    onCopyLink: noop, onPresent: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+  });
+  assert.deepEqual(viewerExportsOff.map((item) => item.label), ['Copy link', 'Present']);
+
+  const exportsOn = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, exportEnabled: true,
+    onCopyLink: noop, onPresent: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+    onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
+  });
+  assert.deepEqual(
+    exportsOn.map((item) => item.label),
+    ['Copy link', 'Present', 'Export as Markdown', 'Export as Word (.docx)', 'Print / Save as PDF', 'Move…', 'Save as template', 'Delete'],
+  );
+  assert.equal(exportsOn[2]?.separatorBefore, true, 'separator sits before the export group, after Present');
+
+  const phoneScrolled = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, exportEnabled: false,
+    onHistory: noop, onCopyLink: noop, onPresent: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+  });
+  assert.deepEqual(phoneScrolled.map((item) => item.label), ['History', 'Copy link', 'Present', 'Move…', 'Save as template', 'Delete']);
+
+  const omitted = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, exportEnabled: false,
+    onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+  });
+  assert.equal(omitted.some((item) => item.label === 'Present'), false);
+
+  const spreadsheet = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, isSpreadsheet: true, exportEnabled: false,
+    onCopyLink: noop, onPresent: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+  });
+  assert.equal(spreadsheet.some((item) => item.label === 'Present'), false, 'spreadsheets never offer Present');
+});
