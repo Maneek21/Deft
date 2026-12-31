@@ -329,6 +329,8 @@ test('a plan that names one of two projects of one name says so, also when the a
     const neither = await ask(randomUUID());
     assert.deepEqual(neither?.actions, []);
     assert.match(neither?.clarification ?? '', /can't prepare this plan as it is/);
+    await content(rows('Nobody has this', 'EX'));
+    assert.match((await ask(randomUUID()))?.clarification ?? '', /can't prepare this plan as it is/);
     await content(rows('Nobody has this', ''));
     assert.equal((await ask(randomUUID()))?.actions.length, 1);
     // The prefix says which one is meant, and only that one is taken.
@@ -383,6 +385,26 @@ test('an agent makes no second project of a name, whoever reads along', async ()
     }
     assert.equal(said.size, 1);
     assert.match([...said][0]!, /can't be prepared in this conversation.*direct message/);
+    // The same beside another agent, and for a name that only an archived project has.
+    await withClient((client) => client.query('UPDATE projects SET is_archived = true WHERE id = $1', [existingProjectId]));
+    try {
+      await content('Existing Plan,,First step,');
+      assert.deepEqual([(await withGuest()).refused], [...said]);
+      assert.deepEqual([(await plan([agentUserId, 'another-agent', humanUserId], [agentUserId, 'another-agent'])).refused], [...said]);
+    } finally {
+      await withClient((client) => client.query('UPDATE projects SET is_archived = false WHERE id = $1', [existingProjectId]));
+    }
+    // A guest's own file makes no project, whether the name is taken or free, and they are not sent elsewhere for a reason.
+    const from = (userId: string) => withClient((client) => client.query('UPDATE messages SET user_id = $2 WHERE id = $1', [messageId, userId]));
+    try {
+      await from(guestUserId);
+      for (const row of ['Existing Plan,,First step,', 'Another Name,ANO,First step,']) {
+        await content(row);
+        assert.match((await withGuest()).refused ?? '', /can't be prepared in this conversation\.$/, row);
+      }
+    } finally {
+      await from(humanUserId);
+    }
     // A name and a prefix that nobody has are prepared there as everywhere.
     await content('Another Name,ANO,First step,');
     const prepared = await withGuest();
@@ -390,30 +412,69 @@ test('an agent makes no second project of a name, whoever reads along', async ()
   });
 });
 
-test('a prepared project whose name was taken meanwhile is not made', async () => {
-  const count = async () => (await withClient((client) => client.query<{ projects: number; tasks: number }>(`SELECT
-    (SELECT count(*)::int FROM projects WHERE org_id = $1) AS projects, (SELECT count(*)::int FROM tasks WHERE org_id = $1) AS tasks`, [orgId]))).rows[0]!;
-  await withRows(async (content) => {
-    await content('Taken Later,TKN,First step,');
-    const draft = await compileMessageWorkspacePlanImport({
-      orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
-    });
-    const { params } = draft!.actions[0]!;
-    const [actionId, other] = await withClient(async (client) => [
-      (await client.query<{ id: string }>(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, approved_at)
+/** Runs `work` with a way to approve a plan for a new project, and removes what came of it. */
+async function withApproval(work: (approved: (row: string) => Promise<() => ReturnType<typeof executeAction>>, count: () => Promise<{ projects: number; tasks: number }>) => Promise<void>): Promise<void> {
+  const rows = (text: string, values: unknown[]) => withClient((client) => client.query(text, values));
+  const kept = (await rows('SELECT id FROM projects WHERE org_id = $1', [orgId])).rows.map(({ id }) => id);
+  const count = async () => (await rows(`SELECT (SELECT count(*)::int FROM projects WHERE org_id = $1) AS projects,
+    (SELECT count(*)::int FROM tasks WHERE org_id = $1) AS tasks`, [orgId])).rows[0]!;
+  try {
+    await withRows(async (content) => work(async (row) => {
+      await content(row);
+      const draft = await compileMessageWorkspacePlanImport({
+        orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
+      });
+      const { params } = draft!.actions[0]!;
+      const { id } = (await rows(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, approved_at)
         VALUES (gen_random_uuid()::text, $1, $2, 'deterministic_workspace_plan_import', $3, $4::jsonb, 'full', 'approved', now()) RETURNING id`,
-      [orgId, humanUserId, WORKSPACE_PLAN_IMPORT_ACTION, JSON.stringify(params)])).rows[0]!.id,
-      (await client.query<{ id: string }>(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
-        VALUES (gen_random_uuid()::text, $1, 'taken LATER', 'LTR', $2, 0) RETURNING id`, [orgId, humanUserId])).rows[0]!.id]);
-    try {
-      const before = await count();
-      const executed = await executeAction(actionId, WORKSPACE_PLAN_IMPORT_ACTION, params, orgId, humanUserId);
-      assert.equal(executed.success, false);
-      assert.match(executed.error ?? '', /name 'Taken Later' is no longer available/);
-      assert.deepEqual(await count(), before);
-    } finally {
-      await withClient((client) => client.query('DELETE FROM projects WHERE id = $1 OR (org_id = $2 AND prefix = $3)', [other, orgId, 'TKN']));
+      [orgId, humanUserId, WORKSPACE_PLAN_IMPORT_ACTION, JSON.stringify(params)])).rows[0]!;
+      return () => executeAction(id, WORKSPACE_PLAN_IMPORT_ACTION, params, orgId, humanUserId);
+    }, count));
+  } finally {
+    for (const table of ['task_activity', 'tasks']) {
+      const task = table === 'tasks' ? 'id' : 'task_id';
+      await rows(`DELETE FROM ${table} WHERE ${task} IN (SELECT id FROM tasks WHERE org_id = $1 AND NOT project_id = ANY($2))`, [orgId, kept]);
     }
+    await rows('DELETE FROM projects WHERE org_id = $1 AND NOT id = ANY($2)', [orgId, kept]);
+  }
+}
+
+test('a prepared project whose name was taken meanwhile is not made', async () => {
+  await withApproval(async (approved, count) => {
+    const approve = await approved('Taken Later,TKN,First step,');
+    await withClient((client) => client.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+      VALUES (gen_random_uuid()::text, $1, 'taken LATER', 'LTR', $2, 0)`, [orgId, humanUserId]));
+    const before = await count();
+    const executed = await approve();
+    assert.deepEqual(await count(), before);
+    assert.equal(executed.success, false);
+    assert.match(executed.error ?? '', /name 'Taken Later' is no longer available/);
+  });
+});
+
+test('two plans for one new name, approved at the same moment, make one project', async () => {
+  await withApproval(async (approved, count) => {
+    const plans = [await approved('At Once,ONE,First step,'), await approved('At Once,TWO,First step,')];
+    const before = await count();
+    const results = await withClient(async (client) => {
+      // Holds back every new project until both approvals have come as far as they can.
+      await client.query('BEGIN');
+      await client.query('LOCK TABLE projects IN SHARE ROW EXCLUSIVE MODE');
+      const running = Promise.all(plans.map((approve) => approve()));
+      for (const end = Date.now() + 20_000; ;) {
+        await client.query('SELECT pg_stat_clear_snapshot()');
+        const { rows: [waiting] } = await client.query<{ count: number }>(`SELECT count(DISTINCT pid)::int AS count FROM pg_locks
+          WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())`);
+        if (waiting!.count >= plans.length) break;
+        assert.ok(Date.now() < end, 'both approvals wait');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await client.query('COMMIT');
+      return running;
+    });
+    assert.deepEqual(results.map(({ success }) => success).sort(), [false, true]);
+    assert.match(results.find(({ success }) => !success)!.error ?? '', /name 'At Once' is no longer available/);
+    assert.deepEqual(await count(), { projects: before.projects + 1, tasks: before.tasks + 1 });
   });
 });
 

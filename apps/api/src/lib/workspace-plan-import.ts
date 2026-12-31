@@ -533,7 +533,8 @@ export async function compileMessageWorkspacePlanImport(params: {
   if (!params.force && !workspacePlanIntent(params.promptContent)) return null;
   const named = onlyMembersRead(params.readers);
   let fileRead = false;
-  let importer = params.actorUserId;
+  // Of an agent's plan it is the person who sent the file, once that is known.
+  let importer = params.employeeId ? null : params.actorUserId;
   try {
     const { file, table } = await readPlanAttachment({
       orgId: params.orgId,
@@ -543,7 +544,7 @@ export async function compileMessageWorkspacePlanImport(params: {
       employeeId: params.employeeId,
     });
     fileRead = true;
-    if (params.employeeId) importer = await planAuthor(params.orgId, params.messageId);
+    importer ??= await planAuthor(params.orgId, params.messageId);
     const sourceSeed = `${params.orgId}:${params.messageId}:${file.id}:${file.content_sha256}`;
     const planProjects = await resolveWorkspacePlan({
       audience: params.audience,
@@ -598,7 +599,7 @@ export async function compileMessageWorkspacePlanImport(params: {
     // The file is in the room. The projects and people it was compared with are not for everybody who reads along.
     if (fileRead && (!named || error instanceof HeldBackPlanError)) {
       // A guest gets no reason in a direct message either.
-      const { guest } = await peopleViewer(params.orgId, importer);
+      const guest = !importer || (await peopleViewer(params.orgId, importer)).guest;
       const [refusal, elsewhere] = params.employeeId
         ? ["This plan can't be prepared in this conversation.", ' Ask for it in a direct message to get the reason.']
         : ["I can't prepare this plan as it is.", ' Ask me in a direct message and I can say why.'];
@@ -684,6 +685,8 @@ export async function executeWorkspacePlanImport(params: {
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.orgId}:${input.idempotency_key}`}, 0))`);
+    // One plan with new projects at a time in a workspace, so that each sees the names the other has made.
+    if (newProjects.length > 0) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.orgId}:workspace-plan-new-projects`}, 0))`);
     // The importer's project access is checked again here, under the lock and
     // before any replay or write, not only at preview: a guest (perhaps
     // demoted since) creates no project and writes only into projects still
