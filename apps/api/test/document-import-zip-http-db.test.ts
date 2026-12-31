@@ -16,6 +16,7 @@ import { strToU8, zipSync, type Zippable } from 'fflate';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb, db } from '../src/lib/db.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { importDocumentFromStream, importsOfZipQuery, sweepStaleImportTempDirs, type ImportReport } from '../src/lib/document-import.js';
 import { updateDocument } from '../src/lib/documents.js';
 import { localFileStore } from '../src/lib/file-store.js';
@@ -253,6 +254,14 @@ test('after the server stopped in the middle of an import, its start removes the
   await mkdir(dir, { recursive: true });
   const line = (key: string) => JSON.stringify({ org_id: fx.orgId, key });
   await writeFile(join(dir, 'stored-pictures.jsonl'), `${line(keptKey as string)}\n${line(leftKey)}\n{"org_id":"${fx.orgId}","ke`);
+  _setPausedStartForTest(true);
+  try {
+    await sweepStaleImportTempDirs();
+  } finally {
+    _setPausedStartForTest(false);
+  }
+  assert.ok(await localFileStore.stat(leftKey), 'a start for reading only deletes nothing');
+  await access(join(dir, 'stored-pictures.jsonl'));
   await sweepStaleImportTempDirs();
   assert.equal(await localFileStore.stat(leftKey), null);
   assert.ok(await localFileStore.stat(keptKey as string));

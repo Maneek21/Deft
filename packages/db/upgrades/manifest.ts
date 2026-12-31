@@ -368,7 +368,8 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.174',file:'0.3.0-preview.174-address-apps.sql',description:'Remember which apps at their own address a workspace added, one row for each app, and the address of each'},
     {version:'0.3.0-preview.174.1',file:'0.3.0-preview.174.1-connected-writing.sql',description:'Remember whether connected apps may ask Defty to write in a workspace, and each question they asked, without its words'},
     {version:'0.3.0-preview.174.2',file:'0.3.0-preview.174.2-app-date-reminders.sql',description:'Add reminders for a date field of an app, and whom each told about which record, with org-qualified app and record keys and a workspace check on the people'},
-    {version:'0.3.0-preview.174.4',file:'0.3.0-preview.174.4-wave2-performance-indexes.sql',description:'Add Wave 2 composite, partial, and GIN performance indexes across wiki, agents, job queue, audit, reminders, relationships, nudges, workflows, scheduled messages, attention, drives, visibility, and messages'},
+    {version:'0.3.0-preview.179',file:'0.3.0-preview.179-activity-file-and-reminder-indexes.sql',description:'Index task activity by workspace and time, approved agent actions waiting to run, message edit history, legacy message files, and open reminders by person and time'},
+    {version:'0.3.0-preview.179.2',file:'0.3.0-preview.179.2-wave2-performance-indexes.sql',description:'Add Wave 2 composite, partial, and GIN performance indexes across wiki, agents, job queue, audit, reminders, relationships, nudges, workflows, scheduled messages, attention, drives, visibility, and messages'},
   ] satisfies UpgradeMigration[],
 } as const;
 

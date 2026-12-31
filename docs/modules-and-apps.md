@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.176.
+For Deft v0.3.0-preview.180.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -30,7 +30,7 @@ Owners and admins can delete an app with **Delete app** on its card in **Setting
 
 - The app is gone for everybody at once, with its records, its links to tasks and other apps, its reminders and the waiting requests to change any of these. The linked tasks stay. A waiting request for a new task that names a record of the app can still be approved; while the app is gone, the task is made without the link.
 - For 30 days an owner or admin can bring it back with **Bring back** under **Recently deleted** on the same page. Until it is erased, its id and slug stay taken.
-- After 30 days a daily clean-up erases the app with its records. Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. Words from a record can stay in the title, description or error text of a plan. Nobody can bring the app back after that. Only a whole backup of the server from before the clean-up still holds it. Restore that into a separate copy of Deft: in your live workspace it would take everything else back to that day too. See [Backups](self-hosting.md#backups).
+- After 30 days a daily clean-up erases the app with its records. Agent plans that used it, also finished ones, lose the record values in their steps, from any app. Unfinished ones end, and the texts they had drafted go too. Words from a record can stay in the title or description of a plan that a person or agent wrote directly. Nobody can bring the app back after that. Only a whole backup of the server from before the clean-up still holds it. Restore that into a separate copy of Deft: in your live workspace it would take everything else back to that day too. See [Backups](self-hosting.md#backups).
 - Links that people remove in the meantime don't come back with it. An app that was turned off comes back turned off.
 - After it is back, Defty and agent employees have no access until an owner or admin gives it again.
 - Words quoted in messages and documents stay, together with the sources under an agent's answer, and so do the app's name in old requests of agents and a record's title in a task's history. For the 30 days, a finished request for a task that is linked to a record also shows the record's title to everybody who can read that request, such as the person who asked for it. A receipt from before preview.176 still has that title in the database after the clean-up; Deft doesn't show it.

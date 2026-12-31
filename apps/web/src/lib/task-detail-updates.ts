@@ -1,4 +1,9 @@
-import { sendTaskChange } from './task-change';
+import { mayBeSaved, sendTaskChange } from './task-change';
+
+/** `unsure`: it may be saved all the same. */
+export class SubtaskNotSaved extends Error {
+  constructor(message: string, readonly unsure: boolean) { super(message); }
+}
 
 export async function saveSubtaskStatus(
   request: () => Promise<Response>,
@@ -8,13 +13,26 @@ export async function saveSubtaskStatus(
   if (!answer.ok) {
     if (answer.unchanged && wanted) return wanted;
     if (answer.outdated) return undefined;
-    throw new Error(answer.code === 'PROJECT_DELETED' ? answer.reason : `Subtask status was not saved. ${answer.reason}`);
+    throw new SubtaskNotSaved(answer.code === 'PROJECT_DELETED' ? answer.reason : `Subtask status was not saved. ${answer.reason}`, mayBeSaved(answer));
   }
   const saved: unknown = answer.data;
   if (!saved || typeof saved !== 'object' || !('status' in saved) || typeof saved.status !== 'string') {
     throw new Error('Subtask status could not be confirmed. Refresh before trying again.');
   }
   return saved.status;
+}
+
+export function additionalAssigneeSummary(
+  action: string | undefined,
+  oldValue: string | null,
+  newValue: string | null,
+  people: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  if (action !== 'added_an_assignee' && action !== 'removed_an_assignee') return null;
+  const added = action === 'added_an_assignee';
+  const id = added ? newValue : oldValue;
+  const name = people.find(person => person.id === id)?.name || 'someone else';
+  return `${added ? 'added' : 'removed'} ${name} as an additional assignee`;
 }
 
 export function taskActivitySummary(action: string | undefined, field: string | null | undefined): string | null {

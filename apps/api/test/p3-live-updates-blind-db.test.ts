@@ -227,9 +227,8 @@ test('P3 blind adversarial live audiences', { skip: !url && 'Requires a disposab
       });
     }
   }
-  await t.test('all direct restricted-task relationships grant details, without granting unnamed members details', async () => {
+  await t.test('named readers see restricted task progress and other members receive neutral updates', async () => {
     for (const relation of ['creator', 'assignee', 'coassignee', 'watcher', 'named'] as const) {
-      // Guest watchers alone do not count in visibleTaskSql's guest scope.
       const viewer = relation === 'watcher' ? ids.member : ids.guestReader;
       await c.query('UPDATE tasks SET created_by=$2, assignee_id=NULL, metadata=$3 WHERE id=$1',
         [restricted, ids.reader, JSON.stringify({ visibility: 'restricted' })]);
@@ -243,7 +242,7 @@ test('P3 blind adversarial live audiences', { skip: !url && 'Requires a disposab
       }
       try {
         await observe(() => emitTaskAgentProgress(org, payload(restricted)), byName.owner);
-        const readers = new Set([ids.reader, viewer]);
+        const readers = new Set(relation === 'watcher' ? [ids.reader] : [ids.reader, viewer]);
         if (relation === 'creator') readers.delete(ids.reader);
         assertProgress(restricted, readers);
       } finally {

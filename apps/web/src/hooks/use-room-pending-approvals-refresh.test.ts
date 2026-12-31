@@ -172,7 +172,7 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
     'the item itself is the payload, projected for its reader');
   // Owner review (c): then a request's requester only for a reader who can see them.
   // Lane SECFIX (ASTRA-02): last, a mention stored in a body is named for that reader.
-  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return withMentionNames\(\(await withoutUnreadablePreps\(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\)\.map\(projectAttentionItem\)\);\s*\}/,
+  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\], told\?: ReadonlySet<string>\): Promise<T\[\]> \{\s*return withMentionNames\(\(await withoutUnreadablePreps\(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items, told\)\)\)\)\.map\(projectAttentionItem\)\);\s*\}/,
     'the projection is projectAttentionItem of each item, after the draft-body rule, withoutHiddenRequesters and withoutUnreadablePreps, with mentions named last');
   const mentionNames = readFileSync(new URL('../../../api/src/lib/mention-preview-text.ts', import.meta.url), 'utf8')
     .match(/export async function withMentionNames[\s\S]*?\n\}\n/)?.[0];
@@ -183,9 +183,9 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
   assert.ok(bodyRule, 'lib/attention.ts withReaderDraftItemBodies');
   const rewrites = [...bodyRule.matchAll(/\{ \.\.\.item, ([^}]*) \}/g)].map((match) => match[1]);
   assert.ok(rewrites.length > 0, 'the draft-body rule rewrites an item');
-  // A draft's body (DOCUMENT_DRAFT_ITEM_BODY) and, for anyone but its asker,
-  // a document edit's summary (EDIT_SUMMARY_HIDDEN, consult O-F4).
-  assert.deepEqual([...new Set(rewrites)].sort(), ['body: DOCUMENT_DRAFT_ITEM_BODY', 'body: EDIT_SUMMARY_HIDDEN'],
+  // A draft's body (DOCUMENT_DRAFT_ITEM_BODY), for anyone but its asker a document
+  // edit's summary (EDIT_SUMMARY_HIDDEN, consult O-F4), and the kind of a request its reader is not told.
+  assert.deepEqual([...new Set(rewrites)].sort(), ['body: DOCUMENT_DRAFT_ITEM_BODY', 'body: EDIT_SUMMARY_HIDDEN', 'body: kindOf(action)'],
     'it replaces only the body, so the type and source stay the item\'s');
   assert.match(attention, /export function approvalToAttentionDraft[\s\S]*?sourceType: 'agent_action'/, 'an approval\'s item has source_type agent_action');
 });

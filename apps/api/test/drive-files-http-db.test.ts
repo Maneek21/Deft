@@ -41,6 +41,7 @@ import { discardUnrecordedFile, purgeExpiredDriveFileTrash } from '../src/lib/dr
 import { localFileStore } from '../src/lib/file-store.js';
 import { createMcpDriveUploadService } from '../src/lib/mcp-drive-upload.js';
 import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
@@ -193,6 +194,16 @@ test('a member uploads into an open drive, lists, previews and downloads it; eve
   await (await app.request(`/api/drive-files/${file.id}/content?purpose=preview`, { headers: auth(who.member2) })).arrayBuffer();
   await (await app.request(`/api/drive-files/${file.id}/content?purpose=anything`, { headers: auth(who.member2) })).arrayBuffer();
   assert.deepEqual(await purposes(file.id), ['preview', 'download', 'preview', 'download']);
+
+  // Also while the workspace is paused: files can still be read then, and who did stays on record.
+  _setPausedStartForTest(true);
+  try {
+    assert.equal((await call(who.member2, 'GET', `/${file.id}/preview`)).status, 200);
+    assert.deepEqual(Buffer.from(await (await download(who.member2, file.id)).arrayBuffer()), TEXT);
+  } finally {
+    _setPausedStartForTest(false);
+  }
+  assert.deepEqual(await purposes(file.id), ['preview', 'download', 'preview', 'download', 'preview', 'download']);
 });
 
 /** What console.error printed while `run` ran. */

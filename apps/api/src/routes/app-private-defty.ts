@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { getAppRunRuntime } from '../lib/app-run-runtime.js';
+import { AppRunError } from '../lib/app-run-errors.js';
 import { resourceSyncWebAuthority, ResourceSyncWebAuthenticationError } from '../lib/app-resource-sync-web-authority.js';
 import { AppPrivateDeftyService } from '../lib/app-private-defty-service.js';
 import { PrivateResourceAccessError } from '../lib/app-resource-access-contract.js';
@@ -23,6 +24,7 @@ async function caller(c: Context) {
     subject: { org_id: actor.org_id, user_id: actor.actor_id, sid: web_session.sid, guard } };
 }
 function failure(c: Context, error: unknown) {
+  if (error instanceof AppRunError && error.code === 'APP_RUNS_DISABLED') return c.json({ error: error.message, code: error.code }, 503);
   if (error instanceof PrivateDeftyRequestError) return c.json({ error: error.message, code: error.code }, error.status);
   if (error instanceof PrivateDeftyCapacityError) return c.json({ error: error.message, code: error.code, capacity: error.capacity }, error.status);
   if (error instanceof PrivateResourceAccessError || error instanceof ResourceSyncWebAuthenticationError || error instanceof AppError) {

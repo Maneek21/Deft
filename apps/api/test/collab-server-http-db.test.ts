@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import test, { after, before, mock } from 'node:test';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
+import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { applyJsonToYDoc, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
@@ -557,6 +558,15 @@ test('a frame over 4 MiB is refused', { skip: !url && SKIP }, async (t) => {
   assert.ok(await raw.opened());
   raw.send(Buffer.alloc(4 * 1024 * 1024 + 1));
   assert.equal((await raw.closed()).code, 1009);
+});
+
+test('a live-editing connection is accepted by the ws package', { skip: !url && SKIP }, async (t) => {
+  const accepted = mock.method(WebSocketServer.prototype, 'handleUpgrade');
+  t.after(() => accepted.mock.restore());
+  const raw = rawCollab(srv!.url);
+  t.after(() => raw.ws.terminate());
+  assert.ok(await raw.opened());
+  assert.ok(accepted.mock.calls.some((call) => new URL(call.arguments[0].url, srv!.url).pathname === new URL(srv!.url).pathname));
 });
 
 test('an awareness update over 16 KB is dropped', { skip: !url && SKIP }, async (t) => {

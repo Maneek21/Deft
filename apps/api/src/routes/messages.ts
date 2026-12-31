@@ -19,7 +19,7 @@ import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, ME
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canReadSpace, holdSeat, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { canReadSpace, holdRoomForMember, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { agentsNotInRoom, mentionNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
@@ -230,10 +230,10 @@ messageRoutes.post('/forward', async (c) => {
     const [original] = await withForwardedAnswers(user.org_id, [found]) as [typeof found];
     const forwardedContent = `<blockquote>${withoutForwardLabels(original)}</blockquote>${await forwardLabel(user, original, target_space_id)}`;
 
-    const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {
+    const forwarded = await againAfterDeadlock(() => db.transaction(tx => createNativeChatForward(tx, user, {
       space_id: target_space_id, content: forwardedContent,
       metadata: { forwarded: true, ...(isAnswer(original) ? { forwarded_answer: true } : {}) },
-    }));
+    })));
 
     const io = getIO();
     if (io && forwarded) {
@@ -244,8 +244,11 @@ messageRoutes.post('/forward', async (c) => {
 
     return c.json(forwarded, 201);
   } catch (err) {
-    if (err instanceof NativeChatForwardError) return c.json({ error: 'No access to target space', code: err.code },
-      err.code === 'PRIVATE_CONTEXT_REQUIRED' ? 409 : 403);
+    if (err instanceof NativeChatForwardError) {
+      if (err.code === 'SPACE_ARCHIVED') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+      return c.json({ error: 'No access to target space', code: err.code },
+        err.code === 'PRIVATE_CONTEXT_REQUIRED' ? 409 : 403);
+    }
     console.error('Failed to forward message:');
     return c.json({ error: 'Failed to forward', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -552,7 +555,9 @@ messageRoutes.post('/:spaceId', async (c) => {
         if (documentIds.length > 0 && !(await canPostDocuments(tx, user.id, user.org_id, documentIds))) {
           throw new DocumentNotVisibleError('You can only post documents you can open');
         }
-        if (!(await holdSeat(tx, spaceId, user.id))) throw new NativeCreateError('Not a member of this space', 'FORBIDDEN', 403);
+        const room = await holdRoomForMember(tx, spaceId, user.id);
+        if (!room) throw new NativeCreateError('Not a member of this space', 'FORBIDDEN', 403);
+        if (room.is_archived) throw new NativeCreateError('This space is archived', 'SPACE_ARCHIVED', 409);
         const [insertedMessage] = await tx.insert(messages).values({
         org_id: user.org_id,
         space_id: spaceId,

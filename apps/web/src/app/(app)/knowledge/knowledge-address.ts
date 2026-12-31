@@ -57,6 +57,7 @@ export function addressWithoutPage(params: URLSearchParams): string {
   const rest = new URLSearchParams(params.toString());
   rest.set('view', viewOfAddress(params));
   rest.delete('slug');
+  rest.delete('id');
   rest.sort();
   return rest.toString();
 }
@@ -72,7 +73,7 @@ export function stepsBackToList(params: URLSearchParams): number {
   for (let i = here - 1; i >= 0; i -= 1) {
     const url = entries[i]?.url ? new URL(entries[i]!.url!) : null;
     if (url?.pathname !== window.location.pathname || addressWithoutPage(url.searchParams) !== addressWithoutPage(params)) return 0;
-    if (!url.searchParams.get('slug')) return here - i;
+    if (!url.searchParams.get('slug') && !url.searchParams.get('id')) return here - i;
   }
   return 0;
 }

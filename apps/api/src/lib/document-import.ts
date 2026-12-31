@@ -5,7 +5,7 @@
 // Security, memory, and DB invariants (folded from 3-seat design council):
 // - Temp staging lives on the uploads volume (`<uploads>/.import-tmp/<uuid>`),
 //   never RAM-backed `/tmp`, reserved through `reserveStorage`, deleted in
-//   `finally`, and swept on API boot (`sweepStaleImportTempDirs`).
+//   `finally`, and swept when the API starts normally (`sweepStaleImportTempDirs`).
 // - Pre-checks active membership and target drive edit access (before folder
 //   check) BEFORE reading a single byte of the upload stream, without eagerly
 //   creating My drive.
@@ -23,8 +23,8 @@
 //   (`in_current: true`), initial `'import'` `document_versions`, and
 //   `audit_log`, with fresh file IDs and fresh storage keys (deletion
 //   isolation). An import that is cancelled, fails or dies halfway adds
-//   nothing; the pictures it had stored are deleted, at the next start if the
-//   server stopped (`BLOB_LIST`).
+//   nothing; the pictures it had stored are deleted, at the next normal start if
+//   the server stopped (`BLOB_LIST`).
 // - The same zip imported by the same person into the same drive again is
 //   refused with ALREADY_IMPORTED until they ask for a second copy.
 // - `deft-file:<id>` round-trip copies are restricted strictly to same-org
@@ -48,6 +48,7 @@ import { documentAttachmentReadableForPersonSql } from './document-attachment-ac
 import { emitDocumentEvent } from './document-events.js';
 import { IMAGE_PLACEHOLDER } from './document-images.js';
 import type { ImportFileNote, SkippedImportFile } from './document-import-skips.js';
+import { isPausedStart } from './paused-start.js';
 import {
   sanitizeImportVersionName,
   type JSONContent,
@@ -119,8 +120,11 @@ const TAKEN = '.taken';
  * pictures in it, is taken away first: an import that has not looked at its
  * list for the last time then ends (persistImportPlan). One that has is waited
  * for, and its pictures are recorded by then.
+ *
+ * A start for reading only removes nothing; the next normal start does it.
  */
 export async function sweepStaleImportTempDirs(): Promise<void> {
+  if (isPausedStart()) return;
   const root = IMPORT_TMP_ROOT();
   const entries = await readdir(root).catch(() => []); // No directory yet on a fresh install.
   await Promise.all(entries.map(async (entry) => {

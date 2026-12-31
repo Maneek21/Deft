@@ -45,12 +45,14 @@ before(async () => {
     stdin: {
       contents: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AuthProvider } from ${at('lib/auth-context.tsx')};
+import { AuthProvider, useAuth } from ${at('lib/auth-context.tsx')};
 import Page from ${at('app/(app)/settings/usage/page.tsx')};
 import { AgentUsageNumbers } from ${at('components/agent-usage-numbers.tsx')};
 window.__deftTestParams = {};
 const view = location.pathname === '/agent' ? createElement(AgentUsageNumbers, { id: 'a' }) : createElement(Page);
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, view));`,
+// As in the app's layout: nothing is drawn before the person, and with them the time zone, is known.
+const SignedIn = () => (useAuth().user ? view : null);
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(SignedIn)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',

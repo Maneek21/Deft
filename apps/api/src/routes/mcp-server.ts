@@ -446,6 +446,7 @@ mcpServerRoutes.get('/actions/:id/status', async (c) => {
     .select({
       id: agentActions.id,
       action: agentActions.action,
+      params: agentActions.params,
       approval_status: agentActions.approval_status,
       result: agentActions.result,
       error: agentActions.error,
@@ -473,5 +474,6 @@ mcpServerRoutes.get('/actions/:id/status', async (c) => {
   }
 
   // M7 fix round 5: a draft tool's result is shown as references (it names the document).
-  return c.json(documentTextParamsForViewer(action, actor.userId, actor.agentEmployeeId ? 'agent' : 'person'));
+  const { params: _params, ...shown } = documentTextParamsForViewer(action, actor.userId, actor.agentEmployeeId ? 'agent' : 'person');
+  return c.json(shown);
 });

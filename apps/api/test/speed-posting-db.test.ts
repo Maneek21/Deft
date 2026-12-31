@@ -156,9 +156,10 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
   // An agent's reply: that read, the message twice, the members once, then at most two statements for each of the four roles online.
   assert.ok(cost['an agent reply to 5 people']! <= 1 + 3 + 2 * 4, String(cost['an agent reply to 5 people']));
 
-  // The room is read once: archived, sealed for private context or not.
+  // The room is read once: archived, sealed for private context or not. Its row is then held once for the insert, and
+  // that statement answers again whether it is archived.
   const roomReads = texts['a message, answered']!.filter((text) => /select "is_archived"/.test(text));
-  assert.equal(roomReads.length, 1);
+  assert.deepEqual(roomReads.map((text) => (/ for update$/.test(text.trim()) ? 'held' : 'read')), ['read', 'held']);
   // One seal question with that read, one in the wake decision Defty shares with the MCP tools.
   assert.equal(texts['a message, answered']!.filter((text) => /app_private_defty_seals/.test(text)).length, 2);
 });

@@ -1,7 +1,8 @@
 /**
  * Paused start: the install comes up so an operator can look, but runs no
- * operational work and calls nothing outside. Authentication and private
- * onboarding bookkeeping are the documented local-write exceptions.
+ * operational work and calls nothing outside. Authentication, private
+ * onboarding bookkeeping and the audit entry of a drive file's download or
+ * preview are the documented local-write exceptions.
  * Used for a restored or upgraded install
  * before it is released. It applies to every install, hosted or not.
  *
@@ -21,8 +22,8 @@
  *   `{ code: 'PAUSED' }`, except login (with its two-step code and, for an
  *   owner or admin who must still set it up or anyone who signed in with a
  *   recovery code, the enrol-only calls), token
- *   refresh and logout; the agent
- *   channel (except its static contract), the public calendar feed and the
+ *   refresh and logout, and the two read-only POSTs for app lists and totals.
+ *   The agent channel (except its static contract), the public calendar feed and the
  *   feed-address route are refused for every method;
  * - reachable outbound calls are refused before transport (LLM
  *   and embedding providers, transcription, outside tool servers, the App
@@ -40,7 +41,8 @@
  *   outgoing activity while a problem is looked into);
  * - anything else stops startup, like a malformed DEFT_PAUSED_START.
  * It changes nothing that is refused; it is only shown to signed-in people
- * (`pausedNotice`, in GET /api/auth/me), never on a public route.
+ * (`pausedNotice`, in GET /api/auth/me), never on a public route. A guest reads
+ * `read_only` there in place of `billing`; that is no value for this setting.
  */
 export const PAUSED_REASONS = ['restore_review', 'billing', 'emergency_stop'] as const;
 export type PausedReason = (typeof PAUSED_REASONS)[number];
@@ -101,7 +103,7 @@ export function _setPausedStartForTest(value: boolean, reason: PausedReason = 'r
 }
 
 export const PAUSED_ERROR = {
-  error: 'This Deft install started paused: it is read-only until it is restarted without DEFT_PAUSED_START',
+  error: 'Deft is read-only for now, so nothing can be changed. Whoever runs this Deft can open it again.',
   code: 'PAUSED',
 } as const;
 
@@ -139,6 +141,12 @@ export const PAUSED_ALLOWED_WRITES: ReadonlyArray<{ method: string; path: string
   { method: 'POST', path: '/api/auth/logout' },
 ];
 
+// These POSTs take the list filters in the body. Match the path before decoding or trimming.
+const PAUSED_ALLOWED_READS = [
+  /^\/api\/modules\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/records\/query$/,
+  /^\/api\/modules\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/records\/summary$/,
+];
+
 /**
  * Routes refused for every method, reads included:
  * - the agent channel: `GET /events` hands out work (marks events delivered,
@@ -150,16 +158,16 @@ export const PAUSED_ALLOWED_WRITES: ReadonlyArray<{ method: string; path: string
  * - the public calendar feed serves data to anyone holding a restored link.
  *
  * Shared-state writes are refused too: attention backfill assigns other
- * reviewers, conversations creates Defty's membership, canvas creates shared
- * content, and members clears other people's statuses. Only the caller's
- * private onboarding bookkeeping (`GET /api/auth/onboarding`) stays open.
+ * reviewers, conversations creates Defty's membership, and canvas creates
+ * shared content. Only the caller's private onboarding bookkeeping
+ * (`GET /api/auth/onboarding`) stays open.
  */
 function refusedForEveryMethod(path: string): boolean {
   if (path.startsWith('/api/agent-channel/v1/') || path === '/api/agent-channel/v1') {
     return path !== '/api/agent-channel/v1/contract';
   }
   if (path === '/api/ics/my-feed-url') return true;
-  if (['/api/attention', '/api/agent/conversations', '/api/members'].includes(path)) return true;
+  if (['/api/attention', '/api/agent/conversations'].includes(path)) return true;
   if (/^\/api\/spaces\/[^/]+\/canvas$/.test(path)) return true;
   // These reads journal live source checks or execute adapter factories.
   // Context and wiki page reads instead skip identity/source I/O while paused.
@@ -174,9 +182,10 @@ function normalizedPath(path: string): string {
 }
 
 /** True when the paused start must refuse this request. */
-export function isRefusedWhilePaused(method: string, path: string): boolean {
+export function isRefusedWhilePaused(method: string, path: string, rawPath = path): boolean {
   if (!setting.paused) return false;
   const verb = method.toUpperCase();
+  if (verb === 'POST' && PAUSED_ALLOWED_READS.some(read => read.test(rawPath))) return false;
   const routed = normalizedPath(path);
   // A CORS preflight runs nothing; it is never refused.
   if (refusedForEveryMethod(routed)) return verb !== 'OPTIONS';

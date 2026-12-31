@@ -24,6 +24,7 @@ import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
 import { programPolls } from '../../lib/agent-personal-program.js';
 import { employeeCanAccessProject } from '../../lib/mcp-tools/employee-project-access.js';
 import { readTaskAssignmentRevisionId } from '../../lib/task-assignment-revision.js';
+import { FAILED_TASK_HANDOVER_SUFFIX, FAILED_TASK_HANDOVER_WITHOUT_NAME } from '../../lib/task-visibility.js';
 
 interface AgentEmployeeTaskData {
   taskId: string;
@@ -249,6 +250,8 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     step_description: `Task queued for ${employee.name}`,
     status: 'queued',
     total_steps: 1,
+  }, {
+    agentNamed: { userId: employee.user_id, withoutName: 'Task queued for an agent' },
   });
 }
 
@@ -259,7 +262,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
  */
 export async function showFailedTaskHandOver(data: AgentEmployeeTaskData): Promise<void> {
   const { taskId, orgId, employeeId } = data;
-  const [task] = await db.select({ name: agentEmployees.name, status: tasks.status, metadata: tasks.metadata })
+  const [task] = await db.select({ name: agentEmployees.name, userId: agentEmployees.user_id, status: tasks.status, metadata: tasks.metadata })
     .from(tasks)
     .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, tasks.assignee_id), eq(agentEmployees.org_id, tasks.org_id)))
     .where(and(
@@ -280,7 +283,7 @@ export async function showFailedTaskHandOver(data: AgentEmployeeTaskData): Promi
     eq(agentChannelEvents.idempotency_key, buildTaskAssignmentIdempotencyKey({ taskId, employeeId, assignmentRevisionId })),
   )).limit(1);
   if (arrived) return;
-  const line = `${task.name} could not be told about this task. Try again.`;
+  const line = `${task.name}${FAILED_TASK_HANDOVER_SUFFIX}`;
   await db.insert(taskActivity).values({
     org_id: orgId,
     task_id: taskId,
@@ -298,5 +301,7 @@ export async function showFailedTaskHandOver(data: AgentEmployeeTaskData): Promi
     step_description: line,
     status: 'failed',
     total_steps: 1,
+  }, {
+    agentNamed: { userId: task.userId, withoutName: FAILED_TASK_HANDOVER_WITHOUT_NAME },
   });
 }

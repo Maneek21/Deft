@@ -50,15 +50,16 @@ const EXPECTED_INDEX_NAMES = [
 
 const url = safeTestDatabaseUrl();
 
-test('DEFT_SCHEMA_HEAD matches 0.3.0-preview.174.4 and messages index is built last', () => {
-  assert.equal(DEFT_SCHEMA_HEAD, '0.3.0-preview.174.4');
-  const file = new URL('../../../packages/db/upgrades/0.3.0-preview.174.4-wave2-performance-indexes.sql', import.meta.url);
+test('DEFT_SCHEMA_HEAD matches 0.3.0-preview.179.2 and messages index is built last', () => {
+  assert.equal(DEFT_SCHEMA_HEAD, '0.3.0-preview.179.2');
+  const file = new URL('../../../packages/db/upgrades/0.3.0-preview.179.2-wave2-performance-indexes.sql', import.meta.url);
   const sqlText = readFileSync(file, 'utf8');
   const built = [...sqlText.matchAll(/^CREATE INDEX (\w+)\s+ON public\.(\w+)/gm)].map((match) => match[1]!);
   assert.deepEqual(built, [...EXPECTED_INDEX_NAMES]);
   assert.equal(built.at(-1), 'message_org_live_created_id_idx');
-  assert.ok(!/\bCONCURRENTLY\b/i.test(sqlText), 'upgrade SQL must not use CONCURRENTLY');
-  assert.ok(!/\bIF NOT EXISTS\b/i.test(sqlText), 'upgrade SQL must not use IF NOT EXISTS');
+  const sqlStatements = sqlText.replace(/--.*$/gm, '');
+  assert.ok(!/\bCONCURRENTLY\b/i.test(sqlStatements), 'upgrade SQL must not use CONCURRENTLY');
+  assert.ok(!/\bIF NOT EXISTS\b/i.test(sqlStatements), 'upgrade SQL must not use IF NOT EXISTS');
 });
 
 test('all 35 wave 2 indexes exist, are valid and ready, and wiki array indexes use GIN', { skip: !url }, async () => {

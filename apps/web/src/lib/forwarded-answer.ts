@@ -15,5 +15,5 @@ export function forwardedMarkdown(content: string): { quotes: number; answer: st
   while (content.startsWith(OPEN, quotes * OPEN.length)) quotes += 1;
   if (end < 0 || !quotes || !content.slice(0, end).endsWith(CLOSE.repeat(quotes))) return null;
   const answer = content.slice(quotes * OPEN.length, end - quotes * CLOSE.length).trim();
-  return !answer || (answer.startsWith('<') && /<\/?[a-z][\s>]/i.test(answer)) ? null : { quotes, answer, label: content.slice(end) };
+  return !answer || (answer.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(answer)) ? null : { quotes, answer, label: content.slice(end) };
 }

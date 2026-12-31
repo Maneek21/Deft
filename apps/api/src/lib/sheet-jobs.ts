@@ -30,7 +30,7 @@ import {
 } from '@deft/sheet-schema';
 import { deriveSpreadsheetContent, projectSheetSearchText } from '../collab/format-adapter.js';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
-import { markSizeWarning } from '../collab/size-warning.js';
+import { encodeStateWithSizeWarning } from '../collab/size-warning.js';
 import { sheetToXlsx } from './sheet-xlsx-export.js';
 import { previewXlsx, tabToSnapshot, type XlsxPreview } from './sheet-xlsx-import.js';
 import { readXlsxTab, XlsxError } from './xlsx-reader.js';
@@ -180,8 +180,7 @@ function prepareChange(
     vector = Y.encodeStateVector(stored);
   });
   if (!expected) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
-  markSizeWarning(doc, encodedStateBytes(doc));
-  const beforeBytes = encodedStateBytes(doc);
+  const beforeBytes = encodeStateWithSizeWarning(doc).byteLength;
   change(doc, before);
   let derived: ReturnType<typeof deriveSpreadsheetContent>;
   try {
@@ -191,8 +190,7 @@ function prepareChange(
     throw new SheetJobRefusal(409, 'INVALID_CONTENT', '');
   }
   finished(derived.computed, limits);
-  markSizeWarning(doc, encodedStateBytes(doc));
-  const state = Y.encodeStateAsUpdate(doc);
+  const state = encodeStateWithSizeWarning(doc);
   if (!withinSizeCap(beforeBytes, state.byteLength)) throw new SheetJobRefusal(413, 'TOO_LARGE', '');
   const delta = Y.encodeStateAsUpdate(doc, vector);
   doc.destroy();

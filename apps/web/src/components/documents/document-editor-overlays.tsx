@@ -20,7 +20,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useEditorState, type Editor } from '@tiptap/react';
-import type { Transaction } from '@tiptap/pm/state';
+import type { Selection, Transaction } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
 import { MessageSquarePlus, Minus, Plus, Trash2 } from 'lucide-react';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
@@ -218,16 +218,17 @@ export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }:
   );
 }
 
-/** The table the selection is in, or null. */
-function tableElement(editor: Editor): HTMLElement | null {
-  if (editor.isDestroyed) return null;
-  const { $from } = editor.state.selection;
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    if ($from.node(depth).type.name !== 'table') continue;
-    const dom = editor.view.nodeDOM($from.before(depth));
-    return dom instanceof HTMLElement ? dom : null;
+/** Where the table is that rows and columns are added to and deleted from: by the moving end of the selection, as the library does. */
+function tableRange({ $head }: Selection): { from: number; to: number } | null {
+  for (let depth = $head.depth; depth > 0; depth -= 1) {
+    if ($head.node(depth).type.name === 'table') return { from: $head.before(depth), to: $head.after(depth) };
   }
   return null;
+}
+function tableElement(editor: Editor): HTMLElement | null {
+  const range = editor.isDestroyed ? null : tableRange(editor.state.selection);
+  const dom = range && editor.view.nodeDOM(range.from);
+  return dom instanceof HTMLElement ? dom : null;
 }
 
 /**
@@ -236,7 +237,7 @@ function tableElement(editor: Editor): HTMLElement | null {
  * text in the page, so Shift+Tab from the first cell reaches it.
  */
 export function TableBar({ editor }: { editor: Editor }) {
-  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive('table') });
+  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive('table') && tableRange(e.state.selection) !== null });
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -285,13 +286,19 @@ export function TableBar({ editor }: { editor: Editor }) {
   }, [editor, inTable]);
   if (!inTable) return null;
   const chain = () => editor.chain().focus();
+  // The library's own deletes the table the selection begins in, which can be one around this.
+  const deleteTable = () => chain().command(({ state, tr }) => {
+    const range = tableRange(state.selection);
+    if (range) tr.delete(range.from, range.to).scrollIntoView();
+    return range !== null;
+  }).run();
   // The last row or column can't go by itself: the table goes with it.
   const actions = [
     { label: 'Add row', icon: Plus, run: () => chain().addRowAfter().run() },
-    { label: 'Delete row', icon: Minus, run: () => chain().deleteRow().run() || chain().deleteTable().run() },
+    { label: 'Delete row', icon: Minus, run: () => chain().deleteRow().run() || deleteTable() },
     { label: 'Add column', icon: Plus, run: () => chain().addColumnAfter().run() },
-    { label: 'Delete column', icon: Minus, run: () => chain().deleteColumn().run() || chain().deleteTable().run() },
-    { label: 'Delete table', icon: Trash2, run: () => chain().deleteTable().run() },
+    { label: 'Delete column', icon: Minus, run: () => chain().deleteColumn().run() || deleteTable() },
+    { label: 'Delete table', icon: Trash2, run: deleteTable },
   ];
   return (
     <div

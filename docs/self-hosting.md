@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.176`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.180`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.176` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.180` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.176
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.180
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -270,6 +270,11 @@ supplemental SQL files for search indexes and safe metadata backfills that
 Drizzle cannot fully express. `db:seed` seeds Defty, internal agent/tool bundles,
 task templates, and first-party employee templates. It is idempotent and does not
 insert demo users.
+
+Start from an empty database with no added extension other than `vector`, on the
+Postgres image pinned in `docker-compose.yml`. Any other version of Postgres or
+pgvector is refused for a new installation. Add other extensions, such as
+`pg_stat_statements`, after the installation.
 
 ### 4. Verify
 
@@ -751,7 +756,7 @@ admin turns that on. See [Writing for connected apps](writing-for-connected-apps
 | `DEFT_SUPPORT_EMAIL` | No | An address people in your workspace can write to for help. When set, the user menu shows "Get help" with it; when unset, there is no help item. Nothing is sent anywhere | none |
 | `METRICS_SCRAPE_TOKEN` | No | Bearer token for `/api/metrics` and `/health/queue`; unset disables detailed telemetry | none |
 | `DEFT_PAUSED_START` | No | Exactly `true` starts Deft read-only, for example to look at a restored copy before releasing it; see "Health checks and a paused start" below. Any value other than exactly `true` or `false` stops startup | unset (normal start) |
-| `DEFT_PAUSED_REASON` | No | Why a paused install is paused, shown to signed-in people: `restore_review`, `billing` or `emergency_stop` (the hosted service's emergency stop). Any other value stops startup. It changes nothing that is refused | `restore_review` |
+| `DEFT_PAUSED_REASON` | No | Why a paused install is paused, shown to signed-in people: `restore_review`, `billing` or `emergency_stop` (outgoing activity is stopped while a problem is looked into). Any other value stops startup. It changes nothing that is refused | `restore_review` |
 | `DEFT_HOSTED` and the hosted-only settings | Leave unset | For the hosted Deft service only. Unset `DEFT_HOSTED` means self-hosted; when set it must be exactly `true` or `false`, or startup stops. `DEFT_SETUP_TOKEN_SHA256`, `DEFT_SETUP_TOKEN_EXPIRES_AT`, `DEFT_CELL_ID`, `DEFT_SEAT_PUBLIC_KEYS`, `DEFT_SEAT_STATEMENT_URL`, `DEFT_SEAT_FETCH_TOKEN`, `DEFT_HOSTED_SEATS_URL` and the per-workspace limits (`DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE`, `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR`, `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES`, `DEFT_HOSTED_LIMIT_REMINDERS`, `DEFT_HOSTED_LIMIT_STORAGE_PERCENT`, `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB`) stop startup when they are defined, even empty, without `DEFT_HOSTED=true`: remove them from a self-hosted environment | unset |
 | `DEFT_TEST_FAILURE_SWITCHES` | Leave unset | For test installs only: it lets a tester make an approved assistant action fail, or an assistant reply hang, so failure handling can be checked. Never set it on an install people use. Only the process environment can set it (no screen or API can). Self-hosted, the value must be exactly `on`; any other value stops startup. With it on, startup logs a warning and only actions or messages that carry a test marker are affected: for a posted-message action (`post_message`), `deft-test-fail-final` or `deft-test-fail-retryable` in its proposed parameters makes its approval fail without running (the retryable one stays pending and runs normally on the next approval); other action kinds can behave differently, for example a wiki page proposal may still run, and `deft-test-hang-reply` in a message makes the assistant's reply wait until the worker job timeout (120 seconds by default). Remove the variable from any environment file you copy to another install | unset |
 
@@ -876,7 +881,8 @@ and switch in **Settings → Links outside**. What differs:
   install reports `"paused": true` on both endpoints: `/health` returns 200, and
   `/health/ready` returns 200 once its normal readiness checks pass, so that an
   operator can reach it. A load balancer must read that field and must not treat a
-  paused install as serving.
+  paused install as serving, except when you paused it so that people can read (see
+  "Going back to 171").
 
 `DEFT_PAUSED_START=true` starts Deft so an operator can look at it, without letting it
 work. The setting is read once, when the API process starts. While paused:
@@ -885,16 +891,18 @@ work. The setting is read once, when the API process starts. While paused:
   re-queues is skipped;
 - every request other than `GET`, `HEAD` and `OPTIONS` is refused with 503 and
   `code: "PAUSED"`, except sign-in (including two-step verification and, where it is
-  required, enrolment), token refresh and logout;
+  required, enrolment), token refresh, logout, and the two requests that read an app's
+  list and its totals;
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
-  servers, the App Runtime, web push or any web address. If you set up a call relay, Deft
-  can still ask Cloudflare for relay credentials;
-- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`.
+  servers, the App Runtime, call relays, web push or any web address;
+- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`. With `billing`,
+  guests read only that the workspace is paused.
 
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
-API. Leave it unset in normal operation. The pause covers the API process only: if you
+API; with Compose, recreate the app with `up -d deft`, because a plain `restart` does
+not read `.env` again. Leave it unset in normal operation. The pause covers the API process only: if you
 run the separate Email helper, stop it yourself before you restore.
 
 ### Who can reach the web and API ports
@@ -1450,12 +1458,26 @@ configuration backups for recovery.
 
 ## Upgrading
 
+### Moving from 179 to 180
+
+180 has no database upgrade of its own. Follow the [upgrade procedure](#upgrade-procedure)
+as usual; its upgrade step finds nothing to do. Check that `/health` reports
+`0.3.0-preview.180` as the release and `0.3.0-preview.179` for both `schema_head` and
+`schema_applied`. Reload open pages afterwards.
+
+**Going back to 179.** Stop 180, set `DEFT_IMAGE` to the 179 image digest you used
+before, and start it with the same database and uploads. Keep a fresh backup, as
+before every change of version. Documents can be edited on 179 and nothing in them is
+lost. A table of contents made with 180 looks empty on 179 and is there again on 180.
+Plan steps that closed on 180 because somebody lost access stay closed.
+
 ### Moving from 171 to 172
 
 Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
-`schema_head` and `schema_applied`.
+`schema_head` and `schema_applied`. If you go straight to a newer one, it reports that
+release, and `0.3.0-preview.179` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that
@@ -1475,17 +1497,54 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 - Backups now hold `uploads.tar`, not compressed. Restore them with the script
   of this release; it also reads older backups.
 
-**Going back to 171.** Tried with a small workspace, back and forward again:
-nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
-take these steps first, on 172:
+**Going back to 171.** On 171 everybody reads by the rules of 171 again, also
+what was written since the update. If guests use your workspace, don't go back.
+Start the new version read-only instead, and update to the next release when it
+is out. Put these two lines in `.env`:
+
+```bash
+DEFT_PAUSED_START=true
+DEFT_PAUSED_REASON=emergency_stop
+```
+
+Then recreate the app with the Compose files you started it with, for example
+`docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d deft`.
+A plain `docker compose restart` does not read `.env` again. Check that `/health`
+shows `"paused": true`.
+
+People can then sign in, read chats, tasks, documents, sheets, Knowledge and the
+lists in apps, and open and download files. Until you start normally again,
+these don't work: Notifications, links for people without an account, calendar
+feeds, live updates, and everything agents and Defty do.
+
+To start normally again, take the two lines out and recreate the app the same
+way. Check that `/health` shows `"paused": false`. Pages that are still open say
+so within a minute or two and offer **Reload**. Until they are reloaded they get
+no new messages and documents can't be edited in them.
+
+The steps below are for workspaces without guests.
+
+Going back was tried with a small workspace, back and forward again: nothing
+saved was lost. But 171.6 drops some of the work 172 leaves waiting, so take
+these steps first, on 172. They are the same from 173 or newer, and back to
+any 171:
 
 1. Turn **Personal agents** off and pause the ones that are connected. Don't
    pause other agents for this: 171.6 drops webhook calls to an agent that is
    paused or at its daily limit. If calls already wait for such an agent,
-   resume it or raise its limit first; the query in step 3 does not show them.
+   resume it or raise its limit first; the query in step 5 does not show them.
 2. Turn off the task rules made for one project. On 171.6 they work in every
    project.
-3. Choose a moment when nobody works, and leave 172 running for a minute. Then
+3. Delete the workspace's own templates in **Settings → Task templates**. 171
+   has only the built-in ones. Copy what you want to keep first.
+4. From 174 or newer: 171 doesn't know the filter **Next 30 days** and can't
+   show its list of apps while an app uses it. On 174 or 175, update to 176
+   first. Then delete the apps that use it; of the starters these are Client
+   work, Event planner and Vendor tracker. **Bring back** returns them for 30
+   days. Ask people to pick another filter in their own saved views that use
+   it. Otherwise they don't see their saved views of that list until you go
+   forward again.
+5. Choose a moment when nobody works, and leave 172 running for a minute. Then
    run this on Deft's database. It must show no rows, or the notices of the
    last messages are lost (the messages themselves are safe):
 
@@ -1497,9 +1556,21 @@ take these steps first, on 172:
    GROUP BY 1, 2;
    ```
 
-4. Stop 172, make a backup, and start 171.6 on the same database. Don't run its
-   `db:upgrade`; it refuses a newer database. `/health` then shows a newer
-   `schema_applied` than `schema_head`, which is right here.
+6. Stop 172 and make a backup. Then put away the notices 171 doesn't know,
+   about sign-offs, project updates and app reminders:
+
+   ```sql
+   UPDATE notifications SET metadata = metadata || '{"document_id": "way-back"}'
+   WHERE jsonb_typeof(metadata) = 'object' AND NOT metadata ? 'document_id'
+     AND metadata ?| ARRAY['sign_off_id', 'project_update_id', 'named_app_id'];
+   UPDATE attention_items SET metadata = metadata || '{"document_id": "way-back"}'
+   WHERE jsonb_typeof(metadata) = 'object' AND NOT metadata ? 'document_id'
+     AND metadata ?| ARRAY['sign_off_id', 'project_update_id', 'named_app_id'];
+   ```
+
+7. Start 171.6 on the same database. Don't run its `db:upgrade`; it refuses a
+   newer database. `/health` then shows a newer `schema_applied` than
+   `schema_head`, which is right here.
 
 Until you are on 172 again:
 
@@ -1514,8 +1585,17 @@ Until you are on 172 again:
   in the document.
 - Keys and webhooks that ended stay ended.
 
-To go forward again, run 172's `pnpm db:upgrade` and start it. Check the
-reminders of events that were moved meanwhile.
+To go forward again, stop 171.6, run 172's `pnpm db:upgrade`, bring the notices
+back, and start 172:
+
+```sql
+UPDATE notifications SET metadata = metadata - 'document_id'
+WHERE metadata->>'document_id' = 'way-back';
+UPDATE attention_items SET metadata = metadata - 'document_id'
+WHERE metadata->>'document_id' = 'way-back';
+```
+
+Check the reminders of events that were moved meanwhile.
 
 ### Moving from 170 to 171
 
@@ -1565,8 +1645,9 @@ pnpm selfhost:upgrade --prod
 ```
 
 For a named GHCR release, first create the recovery artifact above using the
-current `.env` and previous image digest, but leave `deft` stopped instead of
-running the final `start deft` command. Then pin `DEFT_IMAGE` in the working
+current `.env` and previous image digest, but leave `deft` stopped: skip the
+`start deft` command near the end, and still run the commands after it, because the
+next step checks the checksums they write. Then pin `DEFT_IMAGE` in the working
 `.env` to the target digest. Keep Deft stopped and set `RECOVERY` to the absolute
 recovery-folder path. Before replacing its container, copy any captured legacy
 uploads into the persistent volume; older releases may have written files into
@@ -1584,7 +1665,10 @@ if [ -d "$RECOVERY/legacy-container-uploads" ]; then
 fi
 ```
 
-Then run using the target release's downloaded Compose assets:
+Then download `docker-compose.yml`, `compose.prod.yml`, `compose.release.yml`,
+`release-manifest.json` and `SHA256SUMS` of the target release into this folder, in
+place of the old ones. The recovery folder keeps the old ones, with any change you
+made to them. Then run:
 
 ```bash
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml pull deft upgrade doctor smoke

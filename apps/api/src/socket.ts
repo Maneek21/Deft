@@ -6,6 +6,7 @@ import { agentEmployees, users, orgMembers, spaceMembers, spaces } from '@deft/d
 import { eq, and, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from './lib/space-visibility.js';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
+import { sharedSpacePeopleSql } from './lib/people-visibility-sql.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
 import { CALL_SIGN_MS, callEnded, callJoined, signOfCalls } from './lib/call-notices.js';
@@ -479,6 +480,9 @@ async function deliverToVisiblePeople(
   }
 }
 
+/** The account of the agent a progress text names, and the text for a reader of the task who may not see it. */
+type NamedAgent = { userId: string; withoutName: string };
+
 /**
  * Emit `task:agent_progress` with audience-gated detail:
  * - Every connected user in `orgId` whose user passes `visibleTaskSql` (every
@@ -487,15 +491,17 @@ async function deliverToVisiblePeople(
  * - Active non-guest workspace members who do NOT pass `visibleTaskSql` get
  *   only the ids-and-status-only payload (no `step_description`, no `error`).
  * - Guests (and deactivated users) who do NOT pass `visibleTaskSql` get nothing.
+ * - With `agentNamed`, a guest who shares no space with that agent gets the
+ *   text without its name and no agent id.
  * Uses a single batched SQL query per event across all connected users in `orgId`.
  */
 export function emitTaskAgentProgress(
   orgId: string,
   payload: TaskAgentProgressPayload,
-  options?: { except?: Set<string> },
+  options?: { except?: Set<string>; agentNamed?: NamedAgent },
 ): void {
   if (!io || !orgId) return;
-  void deliverTaskAgentProgress(orgId, payload, options?.except).catch(() => {
+  void deliverTaskAgentProgress(orgId, payload, options?.except, options?.agentNamed).catch(() => {
     // Realtime delivery is best-effort; clients refetch task detail on navigation.
   });
 }
@@ -504,6 +510,7 @@ async function deliverTaskAgentProgress(
   orgId: string,
   payload: unknown,
   except?: Set<string>,
+  agentNamed?: NamedAgent,
 ): Promise<void> {
   const server = io;
   if (!server) return;
@@ -521,11 +528,15 @@ async function deliverTaskAgentProgress(
   const allUserIds = [...allSockets.keys()];
   if (allUserIds.length === 0) return;
 
+  const fullMember = sql`active_om.role IN ('owner', 'admin', 'member')`;
+  const seesAgent = !agentNamed ? sql`true`
+    : sql`(${fullMember} OR ${agentNamed.userId} IN (${sharedSpacePeopleSql({ orgId, userId: sql`viewer.user_id` })}))`;
+
   const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
   const result = await db.execute(sql`
     SELECT
       viewer.user_id,
-      (active_om.role IN ('owner', 'admin', 'member')) AS is_full_member,
+      (${fullMember}) AS is_full_member,
       EXISTS (
         SELECT 1
         FROM tasks t
@@ -537,7 +548,8 @@ async function deliverTaskAgentProgress(
           AND t.org_id = ${orgId}
           AND t.is_deleted = false
           AND ${visibleTaskSql(sql`viewer.user_id`, taskAliasColumns('t'))}
-      ) AS can_see_task
+      ) AS can_see_task,
+      ${seesAgent} AS can_see_agent
     FROM unnest(${userArraySql}) AS viewer(user_id)
     JOIN ${orgMembers} active_om
       ON active_om.org_id = ${orgId}
@@ -548,16 +560,21 @@ async function deliverTaskAgentProgress(
     user_id: string;
     is_full_member: boolean;
     can_see_task: boolean;
+    can_see_agent: boolean;
   };
   const rows = (result as unknown as { rows?: AccessRow[] }).rows ?? [];
   const accessByUser = new Map(rows.map((row) => [row.user_id, row]));
+  const withoutAgent = agentNamed
+    ? { ...(payload as Record<string, unknown>), step_description: agentNamed.withoutName, agent_employee_id: null }
+    : payload;
 
   for (const [userId, socketIds] of allSockets) {
     const access = accessByUser.get(userId);
     if (!access) continue;
     if (access.can_see_task) {
+      const shown = access.can_see_agent ? payload : withoutAgent;
       for (const socketId of socketIds) {
-        server.to(socketId).emit('task:agent_progress', payload);
+        server.to(socketId).emit('task:agent_progress', shown);
       }
     } else if (access.is_full_member && memberSockets.has(userId)) {
       const memberOnlySockets = memberSockets.get(userId) ?? [];

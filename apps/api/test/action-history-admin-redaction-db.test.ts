@@ -2,8 +2,9 @@
  * D-003 (release 162): owners and admins still see that an agent action
  * happened (type, actor, time, status), but for an action whose source room
  * or target they cannot read its params, result, before/after state and error
- * are replaced by a neutral placeholder. The requester and an assigned
- * approver who reviews the action keep what they see today.
+ * are replaced by a neutral placeholder. The requester keeps what they see
+ * today; an assigned approver does while they read the rooms it came from,
+ * without which the approve and reject routes refuse them.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -189,10 +190,10 @@ test('admin as requester: keeps its own action in full even from a room it canno
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.own, 'own', 'owner reading the admin\'s action');
 });
 
-test('admin as assigned approver: keeps the content it needs to decide (approver rule precedes)', async (t) => {
+test('admin as assigned approver: keeps the content it needs to decide, in a room it reads', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const history = await request(ids.admin, '/api/agent', '/actions');
-  assertFull(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
+  assertRedacted(history, actions.approverHidden, 'approverhidden', 'assigned approver, unreadable room');
   assertFull(history, actions.approverPending, 'approverpending', 'assigned approver, pending');
   // The owner is a reviewer too but holds no assignment: redacted where it cannot read the room.
   assertRedacted(await request(ids.owner, '/api/agent', '/actions'), actions.approverHidden, 'approverhidden', 'unassigned owner');
@@ -381,4 +382,98 @@ test('the result of an approved action goes to the people who are told about tha
   };
   assert.match(String((await block(ids.requester))?.content), /CANARY-NOBODY/, answer);
   for (const viewer of [ids.owner, ids.admin]) assert.equal(await block(viewer), undefined, roles[viewer]);
+});
+
+test('the requests that wait in a room are shown as their cards are, with the controls of the reviewer', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[]) => client!.query(text, values);
+  const msgId = randomUUID();
+  await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)',
+    [msgId, orgId, room.readable, ids.leaver, 'Room prompt']);
+  const insertPending = async (key: string, extraParams: Record<string, unknown> = {}) => {
+    const id = randomUUID();
+    const c = canary(key);
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,message_id,action,params,before_state,after_state,approval_tier,approval_status,source)
+      VALUES($1,$2,$3,$4,$5,'create_task',$6,$7,$8,'quick','pending','mention')`, [
+      id, orgId, ids.leaver, room.readable, msgId,
+      JSON.stringify({ title: `${c}-PARAMS`, ...extraParams }),
+      JSON.stringify({ title: `${c}-BEFORE` }),
+      JSON.stringify({ title: `${c}-AFTER` }),
+    ]);
+    return id;
+  };
+  const withRestricted = await insertPending('spacehidden', { task_id: restrictedTask });
+  const open = await insertPending('spaceopen');
+
+  const rows = await request(ids.admin, '/api/agent', `/actions/pending-by-space?space_id=${room.readable}`) as Array<Record<string, any>>;
+  assertRedacted(rows, withRestricted, 'spacehidden', 'pending-by-space restricted target');
+  const hiddenRow = rows.find((r) => r.id === withRestricted)!;
+  assert.equal(hiddenRow.message_id, msgId);
+  assert.equal(hiddenRow.approval_status, 'pending');
+  assert.ok(hiddenRow.created_at);
+  assert.equal(hiddenRow.source_message_content, 'Room prompt');
+  assert.equal(hiddenRow.source_message_space_id, room.readable);
+  assert.deepEqual(hiddenRow.params, { redacted: true });
+  assert.equal(hiddenRow.viewer_can_approve, true);
+  assert.equal(hiddenRow.viewer_can_reject, true);
+
+  assertFull(rows, open, 'spaceopen', 'pending-by-space open target');
+  const openRow = rows.find((r) => r.id === open)!;
+  assert.equal(openRow.params.source_message_content, 'Room prompt');
+  assert.equal(openRow.viewer_can_approve, true);
+});
+
+test('a page write shows the text before and after when it changes the text, and the version otherwise', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[]) => client!.query(text, values);
+  const slug = `page-${randomUUID().slice(0, 8)}`;
+  await q(`INSERT INTO wiki_pages(id,org_id,scope,type,title,slug,content) VALUES($1,$2,'org','fact','Notes',$3,'PAGE-BODY-ONE')`,
+    [randomUUID(), orgId, slug]);
+  const insertWrite = async (params: Record<string, unknown>, beforeState: Record<string, unknown>, afterState: Record<string, unknown>) => {
+    const id = randomUUID();
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,action,params,result,before_state,after_state,approval_tier,approval_status,executed_at,source)
+      VALUES($1,$2,$3,$4,'wiki_write',$5,$6,$7,$8,'quick','approved',now(),'mention')`, [
+      id, orgId, ids.requester, room.readable,
+      JSON.stringify(params), JSON.stringify({ slug, action: 'updated' }),
+      JSON.stringify(beforeState), JSON.stringify(afterState),
+    ]);
+    return id;
+  };
+  const summaryOnly = await insertWrite(
+    { slug, summary: 'Updated summary' },
+    { content: 'PAGE-BODY-ONE', version: 1 },
+    { content: 'PAGE-BODY-ONE', version: 2 },
+  );
+  const contentEdit = await insertWrite(
+    { slug, content: 'PAGE-BODY-TWO' },
+    { content: 'PAGE-BODY-ONE', version: 2 },
+    { content: 'PAGE-BODY-TWO', version: 3 },
+  );
+
+  const listed = await request(ids.requester, '/api/agent', '/actions') as Array<Record<string, any>>;
+  const { humanApprovalGet } = await import('../src/lib/mcp-tools/human.js');
+  const ctx = { org_id: orgId, user_id: ids.requester, role: 'member', scopes: ['read:workspace', 'write:workspace'] };
+  const mcpGet = async (actionId: string) => {
+    const res = await humanApprovalGet({ action_id: actionId }, ctx as any);
+    assert.notEqual(res.isError, true, res.content[0]?.text);
+    return JSON.parse(res.content[0]!.text) as Record<string, any>;
+  };
+
+  for (const [label, summaryRow, contentRow] of [
+    ['/actions', listed.find((r) => r.id === summaryOnly)!, listed.find((r) => r.id === contentEdit)!],
+    ['MCP approval_get', await mcpGet(summaryOnly), await mcpGet(contentEdit)],
+  ] as const) {
+    assert.ok(summaryRow, `${label}: summary-only row listed`);
+    assert.equal(JSON.stringify(summaryRow).includes('PAGE-BODY-ONE'), false, `${label}: summary-only omits page content`);
+    assert.deepEqual(summaryRow.before_state, { version: 1 }, `${label}: summary-only keeps before version`);
+    assert.deepEqual(summaryRow.after_state, { version: 2 }, `${label}: summary-only keeps after version`);
+
+    assert.ok(contentRow, `${label}: content-edit row listed`);
+    assert.deepEqual(contentRow.before_state, { content: 'PAGE-BODY-ONE', version: 2 }, `${label}: content-edit keeps before text`);
+    assert.deepEqual(contentRow.after_state, { content: 'PAGE-BODY-TWO', version: 3 }, `${label}: content-edit keeps after text`);
+  }
+
+  const stored = (await q('SELECT before_state, after_state FROM agent_actions WHERE id=$1', [summaryOnly])).rows[0];
+  assert.equal(stored.before_state.content, 'PAGE-BODY-ONE');
+  assert.equal(stored.after_state.content, 'PAGE-BODY-ONE');
 });

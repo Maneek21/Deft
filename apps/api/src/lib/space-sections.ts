@@ -68,14 +68,19 @@ async function requireFreeName(tx: Tx, owner: Owner, name: string, exceptId?: st
   if (same) throw nameTaken();
 }
 
-/** Puts a channel the person is in into a section of theirs. The membership row is held, so leaving waits and then takes the place with it. */
-async function place(tx: Tx, { orgId, userId }: Owner, spaceId: string, sectionId: string) {
+/** Hold the membership so leaving waits and then takes the place with it. */
+async function place(tx: Tx, owner: Owner, spaceId: string, sectionId: string | null) {
+  const { orgId, userId } = owner;
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
     .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId), eq(spaces.org_id, orgId),
       eq(spaces.is_archived, false), inArray(spaces.type, ['public', 'private'])))
     .for('key share', { of: spaceMembers }).limit(1);
   if (!seat) throw noChannel();
+  if (sectionId === null) {
+    await tx.delete(spaceSectionChannels).where(and(ownPlace(owner), eq(spaceSectionChannels.space_id, spaceId)));
+    return;
+  }
   await tx.insert(spaceSectionChannels).values({ org_id: orgId, user_id: userId, space_id: spaceId, section_id: sectionId })
     .onConflictDoUpdate({ target: [spaceSectionChannels.space_id, spaceSectionChannels.user_id], set: { section_id: sectionId, updated_at: new Date() } });
 }
@@ -127,12 +132,10 @@ export function deleteSpaceSection(owner: Owner, id: string): Promise<void> {
 /** Moves a channel to a section, or out of the one it is in (null). */
 export function placeChannel(owner: Owner, spaceId: string, sectionId: string | null): Promise<void> {
   return change(owner, async (tx) => {
-    if (sectionId === null) {
-      await tx.delete(spaceSectionChannels).where(and(ownPlace(owner), eq(spaceSectionChannels.space_id, spaceId)));
-      return;
+    if (sectionId !== null) {
+      const [section] = await tx.select({ id: spaceSections.id }).from(spaceSections).where(and(own(owner), eq(spaceSections.id, sectionId))).limit(1);
+      if (!section) throw noSection();
     }
-    const [section] = await tx.select({ id: spaceSections.id }).from(spaceSections).where(and(own(owner), eq(spaceSections.id, sectionId))).limit(1);
-    if (!section) throw noSection();
     await place(tx, owner, spaceId, sectionId);
   });
 }

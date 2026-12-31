@@ -3,7 +3,7 @@ import { db } from '../../../db.js';
 import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions } from '../../../native-mentions.js';
-import { projects, spaces, users } from '@deft/db/schema';
+import { projects, spaces, spaceTypeEnum, users } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../../task-visibility.js';
 import { finishedDaysAsked, workloadByPerson, workloadDays } from '../../../team-workload.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -26,6 +26,8 @@ import { personalMentionGuidance, personalMentionQuery, read } from '../schema-h
 export async function humanSpaceList(args: { query?: string; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
+  const type = spaceTypeEnum.enumValues.find((value) => value === args.type);
+  if (args.type != null && !type) return errorResult(`type must be one of ${spaceTypeEnum.enumValues.join(', ')}`);
   const query = (args.query ?? '').trim().toLowerCase();
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
   const rows = await db.execute(sql`
@@ -37,7 +39,7 @@ export async function humanSpaceList(args: { query?: string; type?: string; limi
     WHERE s.org_id = ${ctx.org_id}
       AND s.is_archived = false
       AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-      AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
+      AND (${type ? sql`s.type = ${type}` : sql`true`})
       AND (${query ? sql`lower(s.name) LIKE ${`%${query}%`} OR lower(coalesce(s.description, '')) LIKE ${`%${query}%`}` : sql`true`})
     GROUP BY s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
     ORDER BY s.is_default DESC, s.name ASC
@@ -350,7 +352,7 @@ export const peopleTools: HumanToolDescriptor[] = [
         type: 'object',
         properties: {
           query: { type: 'string' },
-          type: { type: 'string', description: 'Optional space type such as public, private, or dm.' },
+          type: { type: 'string', enum: spaceTypeEnum.enumValues, description: 'Optional space type.' },
           limit: { type: 'number', minimum: 1, maximum: 100 },
         },
       },
