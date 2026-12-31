@@ -455,3 +455,16 @@ test('clip-process and message-alerts commit in the clip transaction: rollback l
   assert.equal(await settleMessageAlerts(ws.orgId), 1);
   assert.ok(performance.now() - startedAt < 2_000, 'announcement wait was released in finally instead of timing out');
 });
+
+test('a voice message deleted before its alerts go out tells nobody', options, async () => {
+  const [ada, ben] = [await ws.person('Ada'), await ws.person('Ben')];
+  const dm = await ws.room('dm', [ada, ben]);
+  const res = await postClip(ada, { spaceId: dm });
+  assert.equal(res.status, 201);
+  const removed = await appFor(ada).request(`/api/clips/${res.body.id}`, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+
+  assert.equal(await settleMessageAlerts(ws.orgId), 1);
+  assert.deepEqual(await noticesForMessage(String(res.body.message_id)), []);
+  assert.equal(await roomEntry(ben, dm), null);
+});
