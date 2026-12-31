@@ -12,7 +12,7 @@ import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, emitToRoomReaders, emitToUser, evictActiveHuddleParticipants, getIO } from '../socket.js';
-import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, canSelfJoinPublicSpaces, isShownMessageSql, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
@@ -1135,7 +1135,12 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
     // Get the message's created_at, then set read position to 1ms before it
     const [msg] = await db.select({ created_at: messages.created_at })
       .from(messages)
-      .where(and(eq(messages.id, message_id), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)))
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        isShownMessageSql(messages.metadata),
+      ))
       .limit(1);
 
     if (!msg) {

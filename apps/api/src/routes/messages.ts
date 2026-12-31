@@ -298,7 +298,9 @@ messageRoutes.get('/:spaceId', async (c) => {
     // "around" mode: fetch messages around a specific message ID
     if (around) {
       const [targetMsg] = await db.select({ created_at: messages.created_at })
-        .from(messages).where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id))).limit(1);
+        .from(messages)
+        .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isShownMessageSql(messages.metadata)))
+        .limit(1);
       if (!targetMsg) {
         return c.json({ messages: [], next_cursor: null });
       }
@@ -1010,7 +1012,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       if (typeof body.through !== 'string') return c.json({ error: 'through must be a reply id', code: 'VALIDATION_ERROR' }, 400);
       const [shown] = await db.select({ id: messages.id })
         .from(messages)
-        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
+        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id), isShownMessageSql(messages.metadata)))
         .limit(1);
       if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       // The reply's exact time, in SQL (thread unread state is compared in SQL

@@ -9,7 +9,7 @@ import { picturesAsLinks } from '../lib/defty-pictures.js';
 import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, isShownMessageSql, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
@@ -395,6 +395,7 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
           eq(messages.org_id, user.org_id),
           eq(messages.space_id, spaceId),
           eq(messages.is_deleted, false),
+          isShownMessageSql(messages.metadata),
         ))
         .limit(1));
 
