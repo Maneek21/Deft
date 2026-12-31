@@ -575,3 +575,93 @@ test('abort during approval-gated step or step execution keeps failed status, sc
   assert.ok(!JSON.stringify(afterAbortMid.steps).includes(abortMidSecret), 'aborted plan must scrub unexecuted document literals');
   assert.deepEqual(abortMidEvents.map((e) => e.type), ['step:start', 'step:complete', 'plan:fail']);
 });
+
+test('resume and approve preserve concurrent step completion and refuse unseen edits', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+
+  // 1. Resume preserves a concurrent completion of step 1 instead of writing stale running state.
+  const resumeProgressPlan = await insertPlan(
+    [taskStep('step-1', `Step A ${suffix}`, 'running'), taskStep('step-2', `Step B ${suffix}`, 'pending')],
+    { status: 'paused', currentStep: 0 },
+  );
+  const resumeProgressRes = await interleaveOnRowLock(
+    async (holder) => {
+      const completedSteps: PlanStep[] = [
+        { ...taskStep('step-1', `Step A ${suffix}`, 'completed'), result: { task_id: 'task-done-9' } },
+        taskStep('step-2', `Step B ${suffix}`, 'pending'),
+      ];
+      await holder.query(
+        'UPDATE agent_plans SET steps = $2::jsonb, current_step = 1, updated_at = now() WHERE id = $1',
+        [resumeProgressPlan, JSON.stringify(completedSteps)],
+      );
+    },
+    () => postPlan(creatorId, resumeProgressPlan, 'resume'),
+    'resume racing concurrent step completion',
+  );
+  assert.equal(resumeProgressRes.status, 200, JSON.stringify(resumeProgressRes.body));
+  const afterResumeProgress = await planRow(resumeProgressPlan);
+  assert.equal(afterResumeProgress.status, 'approved');
+  assert.equal(afterResumeProgress.current_step, 1);
+  assert.equal(afterResumeProgress.steps[0]?.status, 'completed');
+  assert.equal(afterResumeProgress.steps[0]?.result?.task_id, 'task-done-9');
+
+  // 2. Resume refuses an unseen step edit rather than overwriting or authorizing it.
+  const resumeEditPlan = await insertPlan([taskStep('step-1', `Original ${suffix}`, 'waiting_approval')], { status: 'paused' });
+  // Keep description unchanged so a params-only edit is sufficient.
+  const unseenStep = {
+    ...taskStep('step-1', `Unseen Edit ${suffix}`, 'waiting_approval'),
+    description: `Create Original ${suffix}`,
+  };
+  const resumeEditRes = await interleaveOnRowLock(
+    async (holder) => {
+      await holder.query(
+        'UPDATE agent_plans SET steps = $2::jsonb, updated_at = now() WHERE id = $1',
+        [resumeEditPlan, JSON.stringify([unseenStep])],
+      );
+    },
+    () => postPlan(creatorId, resumeEditPlan, 'resume'),
+    'resume racing unseen step edit',
+  );
+  assert.equal(resumeEditRes.status, 409);
+  assert.equal(resumeEditRes.body.code, 'PLAN_CHANGED');
+  const afterResumeEdit = await planRow(resumeEditPlan);
+  assert.equal(afterResumeEdit.status, 'paused');
+  assert.equal(afterResumeEdit.steps[0]?.params.title, `Unseen Edit ${suffix}`);
+  assert.equal(afterResumeEdit.steps[0]?.approved_by_user_id, undefined, 'unseen edit must never be authorized');
+
+  const jobs = async () => (await client!.query(
+    "SELECT id FROM job_queue WHERE org_id = $1 AND name = 'plan-executor' AND data->>'planId' = $2",
+    [orgId, resumeEditPlan],
+  )).rows.length;
+  assert.equal(await jobs(), 0);
+  assert.equal(afterResumeEdit.steps[0]?.status, 'waiting_approval');
+  assert.equal((await postPlan(creatorId, resumeEditPlan, 'resume')).status, 200);
+  const retried = await planRow(resumeEditPlan);
+  assert.equal(retried.steps[0]?.status, 'pending');
+  assert.equal(retried.steps[0]?.approved_by_user_id, creatorId);
+  assert.equal(await jobs(), 1);
+
+  // 3. Approve refuses an unseen step edit rather than overwriting or authorizing it.
+  const approveEditPlan = await insertPlan([taskStep('step-1', `Draft Original ${suffix}`, 'pending')], { status: 'draft' });
+  const unseenDraftStep = taskStep('step-1', `Draft Unseen ${suffix}`, 'pending');
+  const approveEditRes = await interleaveOnRowLock(
+    async (holder) => {
+      await holder.query(
+        'UPDATE agent_plans SET steps = $2::jsonb, updated_at = now() WHERE id = $1',
+        [approveEditPlan, JSON.stringify([unseenDraftStep])],
+      );
+    },
+    () => postPlan(creatorId, approveEditPlan, 'approve'),
+    'approve racing unseen step edit',
+  );
+  assert.equal(approveEditRes.status, 409);
+  assert.equal(approveEditRes.body.code, 'PLAN_CHANGED');
+  const afterApproveEdit = await planRow(approveEditPlan);
+  assert.equal(afterApproveEdit.status, 'draft');
+  assert.equal(afterApproveEdit.steps[0]?.params.title, `Draft Unseen ${suffix}`);
+  assert.equal(afterApproveEdit.steps[0]?.approved_by_user_id, undefined, 'unseen edit must never be authorized');
+  assert.equal((await postPlan(creatorId, approveEditPlan, 'approve')).status, 200);
+  const approved = await planRow(approveEditPlan);
+  assert.equal(approved.steps[0]?.params.title, `Draft Unseen ${suffix}`);
+  assert.equal(approved.steps[0]?.approved_by_user_id, creatorId);
+});

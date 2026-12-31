@@ -48,6 +48,61 @@ function withPlanApprover(steps: PlanStep[], userId: string): PlanStep[] {
   return steps.map((step) => ({ ...step, approved_by_user_id: userId }));
 }
 
+// Recheck the reviewed instructions after waiting for a concurrent edit.
+// A completed step may have gained a result. Use that row for the approval.
+function sameStepDefinitions(seen: unknown, held: unknown): boolean {
+  if (!Array.isArray(seen) || !Array.isArray(held) || seen.length !== held.length) return false;
+  for (let i = 0; i < seen.length; i++) {
+    const before = seen[i] as PlanStep | undefined;
+    const after = held[i] as PlanStep | undefined;
+    if (!before || !after) return false;
+    if (
+      before.id !== after.id
+      || before.tool !== after.tool
+      || before.description !== after.description
+      || !isDeepStrictEqual(before.depends_on ?? null, after.depends_on ?? null)
+      || !isDeepStrictEqual(before.condition ?? null, after.condition ?? null)
+    ) {
+      return false;
+    }
+    if (!isDeepStrictEqual(before.params, after.params)) return false;
+    // Progress may finish while we wait, but never stamp a newly runnable step.
+    if (before.status !== after.status && after.status !== 'completed') return false;
+  }
+  return true;
+}
+
+async function approveCheckedPlan(plan: typeof agentPlans.$inferSelect, approver: string, resume: boolean) {
+  return db.transaction(async (tx) => {
+    await lockPlanRoomAccess(tx, plan.org_id, plan.user_id, plan.id);
+    const scope = and(
+      eq(agentPlans.id, plan.id),
+      eq(agentPlans.org_id, plan.org_id),
+      eq(agentPlans.user_id, plan.user_id),
+      planCreatorKeepsRoomsSql(),
+    );
+    const [held] = await tx.select().from(agentPlans).where(scope).for('update');
+    if (!held) return null;
+    if (held.status !== plan.status || held.agent_employee_id !== plan.agent_employee_id
+      || !sameStepDefinitions(plan.steps, held.steps)) return 'changed' as const;
+
+    const steps = (held.steps as PlanStep[]).map((step) =>
+      resume && step.status === 'waiting_approval' ? { ...step, status: 'pending' as const } : step);
+    const [updated] = await tx.update(agentPlans)
+      .set({ status: 'approved', steps: withPlanApprover(steps, approver), updated_at: new Date() })
+      .where(and(scope, eq(agentPlans.status, plan.status)))
+      .returning();
+    if (!updated) return null;
+    if (resume) {
+      // A resume and its job must commit together.
+      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'plan-executor', {
+        planId: plan.id, orgId: plan.org_id, userId: plan.user_id,
+      }, { executor: tx });
+    }
+    return updated;
+  });
+}
+
 /** What an owner or admin who decided on somebody's plan is answered with. */
 const planReference = (plan: typeof agentPlans.$inferSelect) => ({ id: plan.id, status: plan.status });
 
@@ -364,16 +419,11 @@ agentPlanRoutes.post('/:id/approve', async (c) => {
 
     await assertPlanStepsAllowedFor(plan.org_id, plan.user_id, plan.steps, plan.agent_employee_id);
 
-    const [updated] = await db.transaction(async (tx) => {
-      await lockPlanRoomAccess(tx, plan.org_id, plan.user_id, planId);
-      return tx
-        .update(agentPlans)
-        .set({ status: 'approved', steps: withPlanApprover(plan.steps as PlanStep[], user.id), updated_at: new Date() })
-        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, plan.org_id),
-          inArray(agentPlans.status, ['draft', 'paused']), planCreatorKeepsRoomsSql()))
-        .returning();
-    });
+    const updated = await approveCheckedPlan(plan, user.id, false);
     if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
+    if (updated === 'changed') {
+      return c.json({ error: 'Plan changed. Review it and try again.', code: 'PLAN_CHANGED' }, 409);
+    }
 
     return c.json(updated.user_id === user.id ? await withDestructiveMarks(updated, user.id) : planReference(updated));
   } catch (err) {
@@ -490,27 +540,11 @@ agentPlanRoutes.post('/:id/resume', async (c) => {
       );
     }
 
-    // Mark any waiting_approval steps as pending so they can re-execute
-    const steps = (plan.steps as any[]).map((step: any) => {
-      if (step.status === 'waiting_approval') {
-        return { ...step, status: 'pending' };
-      }
-      return step;
-    });
-
-    const resumed = await db.transaction(async (tx) => {
-      await lockPlanRoomAccess(tx, plan.org_id, plan.user_id, planId);
-      const [row] = await tx
-        .update(agentPlans)
-        .set({ status: 'approved', steps: withPlanApprover(steps, user.id), updated_at: new Date() })
-        .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, plan.org_id),
-          eq(agentPlans.status, 'paused'), planCreatorKeepsRoomsSql()))
-        .returning({ id: agentPlans.id });
-      // Its job in the same step: an older job that fails meanwhile pauses a plan without one (pauseGivenUpPlan).
-      if (row) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'plan-executor', { planId, orgId: plan.org_id, userId: plan.user_id }, { executor: tx });
-      return row;
-    });
-    if (!resumed) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
+    const updated = await approveCheckedPlan(plan, user.id, true);
+    if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
+    if (updated === 'changed') {
+      return c.json({ error: 'Plan changed. Review it and try again.', code: 'PLAN_CHANGED' }, 409);
+    }
 
     return c.json({ message: 'Plan resumed and execution enqueued', planId });
   } catch (err) {
