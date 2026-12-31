@@ -285,3 +285,46 @@ test('mixed rooms get a generic refusal for a read-only app, and guests or forme
     assert.equal(await compileMessageModuleCsvImport({ orgId: org, userId: person, messageId: deniedMessageId, promptContent: LEDGER_PALLETS }), null);
   }
 });
+
+test('an import waits for a pending change to the selected app and uses its new permission', { skip, timeout: 20_000 }, async () => {
+  const messageId = await csvMessage(member, rooms.direct, PALLETS, 'Name\nFirst\n');
+  const holder = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
+  await holder.connect();
+  let changed = false;
+  try {
+    await holder.query('BEGIN');
+    const update = await holder.query(
+      `UPDATE module_installations SET agent_access = 'read'
+       WHERE org_id = $1 AND slug = 'stockroom' AND agent_access = 'write'
+       RETURNING pg_backend_pid() AS pid`, [org],
+    );
+    assert.equal(update.rowCount, 1);
+    // Readers can still see the previous version. The write check waits for this change.
+    let finished = false;
+    const pending = compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: PALLETS });
+    void pending.then(() => { finished = true; }, () => { finished = true; });
+    const deadline = Date.now() + 8000;
+    let blocked = false;
+    while (!finished && Date.now() < deadline) {
+      const waiting = await client.query(
+        'SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)) LIMIT 1',
+        [update.rows[0].pid],
+      );
+      if (waiting.rowCount) { blocked = true; break; }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await holder.query('COMMIT');
+    changed = true;
+    const draft = await pending;
+    assert.deepEqual(draft?.actions, []);
+    assert.match(draft?.clarification ?? '', /Agent write access is not turned on for this app/);
+    assert.ok(blocked, 'the import checked the selected app while its setting was changing');
+  } finally {
+    if (!changed) await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    if (changed) {
+      const actor = humanModuleActor({ orgId: org, userId: owner, role: 'owner' });
+      await updateModuleInstallation(actor, 'stockroom', { agent_access: 'write' });
+    }
+  }
+});
