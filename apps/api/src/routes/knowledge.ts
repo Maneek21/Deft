@@ -128,14 +128,16 @@ knowledgeAggRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const typeFilter = c.req.query('type');
-    const page = parseInt(c.req.query('page') || '1');
-    const limit = Math.min(parseInt(c.req.query('limit') || '50'), 100);
+    const parsedPage = Number.parseInt(c.req.query('page') || '1', 10);
+    const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.min(parsedPage, 1000) : 1;
+    const parsedLimit = Number.parseInt(c.req.query('limit') || '50', 10);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(parsedLimit, 100) : 50;
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
     ];
 
     if (typeFilter) {
@@ -247,7 +249,7 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
     const conditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
       wikiPageRelevantToSpaceCondition(spaceId, user.org_id)!,
     ];
 
@@ -473,7 +475,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
           eq(wikiPages.id, entryId),
           eq(wikiPages.org_id, user.org_id),
           eq(wikiPages.space_id, spaceId),
-          visibleWikiPageCondition(user.id),
+          visibleWikiPageCondition(user.id, user.org_id),
           eq(wikiPages.is_deleted, false),
           // The answer about a page this person may not change is the same whatever the text is.
           ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
@@ -517,12 +519,30 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
           eq(wikiPages.id, entryId),
           eq(wikiPages.org_id, user.org_id),
           eq(wikiPages.space_id, spaceId),
-          visibleWikiPageCondition(user.id),
+          visibleWikiPageCondition(user.id, user.org_id),
           eq(wikiPages.is_deleted, false),
           // W2-AI-001: a guest never writes team-wide (org) memory.
           ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
         ))
-        .returning();
+        .returning({
+          id: wikiPages.id,
+          org_id: wikiPages.org_id,
+          type: wikiPages.type,
+          title: wikiPages.title,
+          content: wikiPages.content,
+          metadata: wikiPages.metadata,
+          origin_space_id: wikiPages.origin_space_id,
+          origin_message_id: wikiPages.origin_message_id,
+          origin_user_id: wikiPages.origin_user_id,
+          created_via: wikiPages.created_via,
+          space_id: wikiPages.space_id,
+          user_id: wikiPages.user_id,
+          agent_employee_id: wikiPages.agent_employee_id,
+          created_at: wikiPages.created_at,
+          updated_at: wikiPages.updated_at,
+          slug: wikiPages.slug,
+          scope: wikiPages.scope,
+        });
       // A new text or title is a new version, and the one before stays in the history, as on the Knowledge page.
       if (row && newText) {
         await tx.insert(wikiPageVersions).values({ page_id: row.id, ...before, edited_by: user.id }).onConflictDoNothing();
@@ -608,11 +628,19 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
         eq(wikiPages.id, entryId),
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.space_id, spaceId),
-        visibleWikiPageCondition(user.id),
+        visibleWikiPageCondition(user.id, user.org_id),
         // W2-AI-001: a guest never writes team-wide (org) memory.
         ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
       ))
-      .returning();
+      .returning({
+        id: wikiPages.id,
+        org_id: wikiPages.org_id,
+        scope: wikiPages.scope,
+        space_id: wikiPages.space_id,
+        origin_space_id: wikiPages.origin_space_id,
+        user_id: wikiPages.user_id,
+        agent_employee_id: wikiPages.agent_employee_id,
+      });
 
     if (!deleted) {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
@@ -642,7 +670,7 @@ knowledgeRoutes.get('/knowledge/search', async (c) => {
     const conditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
       or(ilike(wikiPages.title, pattern), ilike(wikiPages.content, pattern)),
     ];
 

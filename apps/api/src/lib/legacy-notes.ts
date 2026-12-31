@@ -338,7 +338,6 @@ export type NoteDocumentSearch = {
 /** The statement searchNoteDocuments runs. Exported for its planning test. */
 export function noteDocumentsSearchQuery(input: NoteDocumentSearch) {
   const query = input.query?.trim() ?? '';
-  const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   return db.select({
     id: documents.id, title: documents.title, drive_kind: drives.kind, updated_at: documents.updated_at,
     snippet: sql<string>`substring(${documents.content_text} from 1 for 240)`,
@@ -349,7 +348,7 @@ export function noteDocumentsSearchQuery(input: NoteDocumentSearch) {
       documentVisibleToAudienceSql(input.audience, documents.id),
       input.templates === undefined ? undefined : eq(documents.is_template, input.templates),
       input.scope === 'mine' ? eq(documents.created_by, input.userId) : input.scope === 'org' ? eq(drives.kind, 'open') : undefined,
-      query ? sql`(${documents.title} ILIKE ${pattern} OR ${documents.content_text} ILIKE ${pattern})` : undefined,
+      query ? sql`${documents.search_vector} @@ plainto_tsquery('simple', ${query})` : undefined,
     ))
     .orderBy(desc(documents.updated_at))
     .limit(input.limit);

@@ -91,15 +91,16 @@ export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: stri
     SELECT 1 FROM ${spaceMembers} guest_page_member
     JOIN ${spaces} guest_page_space ON guest_page_space.id = guest_page_member.space_id
     WHERE guest_page_member.user_id = ${userId}
-      AND guest_page_space.org_id = ${wikiPages.org_id}
+      AND guest_page_space.org_id = ${pageOrg}
       AND (guest_page_space.id = ${wikiPages.space_id} OR guest_page_space.id = ${wikiPages.origin_space_id})
-      AND EXISTS (SELECT 1 FROM org_members guest_page_om WHERE guest_page_om.org_id = ${wikiPages.org_id}
+      AND EXISTS (SELECT 1 FROM org_members guest_page_om WHERE guest_page_om.org_id = ${pageOrg}
         AND guest_page_om.user_id = ${userId} AND guest_page_om.is_active = true)
   ) AND ${wikiPageTextFromOwnRoomsSql(userId, wikiPages)}))`;
 }
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
+  const pageOrg = orgId ? sql`${orgId}` : wikiPages.org_id;
   const ordinary = or(
     and(eq(wikiPages.scope, 'org'), orgWikiPageReadableSql(userId, orgId)),
     // The author's own pages. A space page belongs to its space: its author reads
@@ -121,14 +122,14 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
   // Routed Email copies belong to their destination audience. Retaining the
   // capturing owner for attribution must not bypass later space removal.
   const emailDestination = and(
-    sql`exists (select 1 from org_members om where om.org_id = ${wikiPages.org_id}
+    sql`exists (select 1 from org_members om where om.org_id = ${pageOrg}
       and om.user_id = ${userId} and om.is_active = true)`,
     orgId ? eq(wikiPages.org_id, orgId) : undefined,
     or(
       and(eq(wikiPages.scope, 'user'), eq(wikiPages.user_id, userId)),
       and(eq(wikiPages.scope, 'space'), sql`exists (
         select 1 from spaces s join space_members sm on sm.space_id = s.id
-        where s.id = ${wikiPages.space_id} and s.org_id = ${wikiPages.org_id}
+        where s.id = ${wikiPages.space_id} and s.org_id = ${pageOrg}
           and s.is_archived = false and sm.user_id = ${userId}
       )`),
     ),

@@ -35,13 +35,21 @@ export type DriveAccess = { drive: DriveRow; role: DocRole | null; adminPath: bo
  * The drive and the caller's role on it, or null when it doesn't exist, is
  * deleted or belongs to another workspace. `adminPath` is set for an owner
  * or admin, without full access, on a private drive they see listed. With
- * `lock`, the drive row is locked first (FOR UPDATE), so the role is read
- * after any change to the drive committed before.
+ * `lock`, the drive row is locked first (`true` or `'update'` takes FOR
+ * UPDATE; `'share'` takes FOR SHARE for document-scoped writes that do not
+ * mutate the drive row), so the role is read after any change to the drive
+ * committed before.
  */
-export async function driveAccess(reader: Reader, user: DriveActor, driveId: string, lock = false): Promise<DriveAccess | null> {
+export async function driveAccess(
+  reader: Reader,
+  user: DriveActor,
+  driveId: string,
+  lock: boolean | 'share' | 'update' = false,
+): Promise<DriveAccess | null> {
   const query = reader.select().from(drives)
     .where(and(eq(drives.id, driveId), eq(drives.org_id, user.org_id), eq(drives.is_deleted, false)));
-  const [drive] = lock ? await query.for('update') : await query;
+  const lockMode = lock === true ? 'update' : lock === false ? null : lock;
+  const [drive] = lockMode ? await query.for(lockMode) : await query;
   if (!drive) return null;
   const role = await driveRoleFor(user.id, user.org_id, drive.id, reader);
   let adminPath = false;

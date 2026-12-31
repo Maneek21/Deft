@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, desc, ilike, sql } from 'drizzle-orm';
+import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiOpsLog, wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -8,25 +8,33 @@ import { guardedSpaceIdSql, readableSpaceIdsSubquerySql } from '../lib/wiki-prov
 
 export const decisionRoutes = new Hono();
 
+const MAX_PAGE = 1000;
+
+function parseBoundedPagination(rawPage: string | undefined, rawLimit: string | undefined, defaultLimit: number) {
+  const parsedPage = Number.parseInt(rawPage || '1', 10);
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.min(parsedPage, MAX_PAGE) : 1;
+  const parsedLimit = Number.parseInt(rawLimit || String(defaultLimit), 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(parsedLimit, 100) : defaultLimit;
+  return { page, limit, offset: (page - 1) * limit };
+}
+
 // GET /api/decisions — list decisions for the org (backed by wiki_pages type='decision')
 decisionRoutes.get('/', async (c) => {
   const user = c.get('user');
-  const query = c.req.query('query');
+  const query = c.req.query('query')?.trim();
   const spaceId = c.req.query('space_id');
-  const page = parseInt(c.req.query('page') || '1', 10);
-  const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
-  const offset = (page - 1) * limit;
+  const { page, limit, offset } = parseBoundedPagination(c.req.query('page'), c.req.query('limit'), 20);
 
   const conditions: any[] = [
     eq(wikiPages.org_id, user.org_id),
     eq(wikiPages.type, 'decision'),
     eq(wikiPages.is_deleted, false),
-    visibleWikiPageCondition(user.id),
+    visibleWikiPageCondition(user.id, user.org_id),
   ];
 
   if (query) {
     conditions.push(
-      sql`(${ilike(wikiPages.title, `%${query}%`)} OR ${ilike(wikiPages.content, `%${query}%`)})`,
+      sql`${wikiPages}.search_vector @@ plainto_tsquery('english', ${query})`,
     );
   }
 
@@ -85,7 +93,7 @@ decisionRoutes.get('/:id', async (c) => {
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.type, 'decision'),
         eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
+        visibleWikiPageCondition(user.id, user.org_id),
       ),
     )
     .limit(1);
@@ -117,7 +125,7 @@ decisionRoutes.patch('/:id', async (c) => {
           eq(wikiPages.org_id, user.org_id),
           eq(wikiPages.type, 'decision'),
           eq(wikiPages.is_deleted, false),
-          visibleWikiPageCondition(user.id),
+          visibleWikiPageCondition(user.id, user.org_id),
         ),
       )
       .limit(1)

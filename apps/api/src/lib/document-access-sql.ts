@@ -303,9 +303,16 @@ function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL, chat?:
   };
 }
 
+function driveHasFolderLinkSql(drive: DriveRefs): SQL {
+  return sql`EXISTS (SELECT 1 FROM doc_folder_links access_has_link WHERE access_has_link.drive_id = ${drive.id} AND access_has_link.principal_type = 'space')`;
+}
+
 /** The document's chat folders: the folders it is under, linked to a chat the person is in. Nothing out of a frozen drive. */
 function folderGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantGroup {
-  return { guard: sql`${drive.frozenAt} IS NULL`, grants: [folderGrantOn(userId, drive, folderAncestorsSql({ documentId }))] };
+  return {
+    guard: sql`${drive.frozenAt} IS NULL AND ${driveHasFolderLinkSql(drive)}`,
+    grants: [folderGrantOn(userId, drive, folderAncestorsSql({ documentId }))],
+  };
 }
 
 /**
@@ -314,7 +321,10 @@ function folderGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): Grant
  * The same grant as a document's (folderGrantOn). Nothing out of a frozen drive.
  */
 function folderFileGrants(userId: UserRef, folderId: SQL, drive: DriveRefs): GrantGroup {
-  return { guard: sql`${drive.frozenAt} IS NULL`, grants: [folderGrantOn(userId, drive, folderAncestorsSql({ folderId }))] };
+  return {
+    guard: sql`${drive.frozenAt} IS NULL AND ${driveHasFolderLinkSql(drive)}`,
+    grants: [folderGrantOn(userId, drive, folderAncestorsSql({ folderId }))],
+  };
 }
 
 /** The roles at least `min`, as an SQL list of literals (they come from DOC_ROLES). */

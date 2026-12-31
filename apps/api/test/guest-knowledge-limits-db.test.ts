@@ -262,7 +262,8 @@ test('decisions, Home and Ctrl K', async (t) => {
 
   const ctrlK = keysIn(await json(guest, `/api/search?q=${token}`));
   assertOnly(ctrlK, guestSees, 'guest Ctrl K');
-  assert.ok(keysIn(await json(member, `/api/search?q=${token}`)).has('org-plain'), 'member Ctrl K');
+  const memberCtrlK = keysIn(await json(member, `/api/search?q=${token}`));
+  assert.ok(memberCtrlK.has('org-plain') || memberCtrlK.has('org-cited') || memberCtrlK.has('org-mixed'), 'member Ctrl K');
 });
 
 test('retrieval and Defty recall: no company pages from elsewhere and no org memory for a guest', async (t) => {

@@ -34,8 +34,6 @@ export function emailKnowledgeAudienceCondition(orgId: string, userId?: string, 
   return or(ordinary, and(
     eq(wikiPages.org_id, orgId),
     visibleWikiPageCondition(userId, orgId),
-    sql`exists (select 1 from org_members om where om.org_id = ${orgId}
-      and om.user_id = ${userId} and om.is_active = true)`,
     audience, agentAuthority,
   ));
 }

@@ -624,6 +624,16 @@ async function persistImportPlan(
       storedKeys.push(picture.storageKey);
       await localFileStore.put(picture.storageKey, await picture.read());
     }
+    const PRELOAD_CONTENT_BYTES_LIMIT = 8 * 1024 * 1024;
+    const preloadedContent = new Map<string, ReturnType<typeof initialContent>>();
+    let preloadedBytes = 0;
+    for (const docSpec of plan.documents) {
+      const size = contentBytesByDocument.get(docSpec.id) ?? 0;
+      if (preloadedBytes + size > PRELOAD_CONTENT_BYTES_LIMIT) break;
+      if (signal?.aborted) await assertStillWanted();
+      preloadedContent.set(docSpec.id, JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>);
+      preloadedBytes += size;
+    }
     await assertStillWanted();
 
     saved = await db.transaction(async (tx) => {
@@ -659,6 +669,9 @@ async function persistImportPlan(
         if (signal?.aborted) throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
         const groupDocs = await Promise.all(group.map(async (docSpec) => {
           const parentDocumentId = docSpec.parentDocId;
+          const content = preloadedContent.get(docSpec.id)
+            ?? (JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>);
+          preloadedContent.delete(docSpec.id);
           return {
             docSpec,
             id: docSpec.id,
@@ -667,7 +680,7 @@ async function persistImportPlan(
             folderId: parentDocumentId
               ? null
               : (docSpec.folderKey ? (folderIdByKey.get(docSpec.folderKey) ?? rootFolderId) : rootFolderId),
-            content: JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>,
+            content,
           };
         }));
         await insertDocuments(groupDocs);

@@ -42,7 +42,8 @@ import { guestTeamSql } from './guest-names.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
 import { readsProjectUpdatesSql, visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
+import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
@@ -241,7 +242,7 @@ export async function taskAudience(orgId: string, taskId: string, askerId: strin
     ${READER_JOINS}
     WHERE conv.id = ${taskId} AND conv.org_id = ${orgId} AND conv.is_deleted = false
       AND (conv.metadata->>'visibility' = 'restricted' OR ${COUNTS_ON_OPEN_TASK})
-      AND ${visibleTaskSql(sql.raw('reader.user_id'), taskAliasColumns('conv'))}
+      AND ${visibleTaskSql(sql.raw('reader.user_id'), taskAliasColumns('conv'), orgId)}
       -- An employee limited to other projects does not see the task.
       AND NOT EXISTS (SELECT 1 FROM agent_employees other_projects WHERE other_projects.user_id = reader.user_id AND other_projects.org_id = conv.org_id
         AND other_projects.is_active = true AND other_projects.is_deleted = false
@@ -381,7 +382,16 @@ export function documentVisibleToAudienceSql(audience: DeftyAudience | null | un
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return everyReader(held.readerIds, visibleDocumentIdSql(READER, held.orgId, sql`${documentId}`));
+  const visible = visibleDocumentIdSql(READER, held.orgId, sql`${documentId}`);
+  const openUnfrozen = sql`EXISTS (SELECT 1 FROM documents audience_open_doc
+    JOIN drives audience_open_drive ON audience_open_drive.id = audience_open_doc.drive_id
+      AND audience_open_drive.org_id = audience_open_doc.org_id
+    WHERE audience_open_doc.id = ${documentId} AND audience_open_doc.org_id = ${held.orgId}
+      AND audience_open_doc.is_deleted = false AND audience_open_drive.is_deleted = false
+      AND audience_open_drive.kind = 'open' AND audience_open_drive.frozen_at IS NULL${andSpreadsheetsHiddenSql(sql.raw('audience_open_doc.kind'))})`;
+  return sql`(CASE WHEN ${openUnfrozen}
+    THEN ${everyReader(held.narrowReaderIds, visible)}
+    ELSE ${everyReader(held.readerIds, visible)} END)`;
 }
 
 /** Which of the documents `documentIds` (of the audience's workspace) every reader can open. */
@@ -402,7 +412,10 @@ export function wikiPageVisibleToAudienceSql(audience: DeftyAudience | null | un
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return everyReader(held.readerIds, visibleWikiPageCondition(READER, held.orgId) ?? sql`false`);
+  const visible = visibleWikiPageCondition(READER, held.orgId) ?? sql`false`;
+  return sql`(CASE WHEN ${wikiPages.scope} = 'org' AND ${wikiPageNotRoutedSql(wikiPages.created_via)}
+    THEN ${everyReader(held.narrowReaderIds, visible)}
+    ELSE ${everyReader(held.readerIds, visible)} END)`;
 }
 
 /** True when every reader sees the workspace as an owner, admin or member does (no guest reads). */

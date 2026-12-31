@@ -375,7 +375,7 @@ test('whether a zip was imported before is asked through an index, and never for
     const { rows } = await fx.client.query(`EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`, query.params);
     const plan = rows.map((row) => row['QUERY PLAN'] as string).join('\n');
     console.log(plan);
-    assert.match(plan, /audit_log_entity_idx/);
+    assert.match(plan, /audit_log_(?:org_entity_created|entity)_idx/);
     assert.doesNotMatch(plan, /Seq Scan on audit_log|audit_log_actor_idx/);
   } finally {
     await fx.client.query(`DELETE FROM audit_log WHERE org_id = $1 AND id LIKE 'import-zip-audit-%'`, [fx.orgId]);
