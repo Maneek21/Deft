@@ -1133,20 +1133,35 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (hint) return c.json({ error: agentAccessLine(agent.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
     }
 
-    await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({ id: tasks.id, assignee_id: tasks.assignee_id, is_deleted: tasks.is_deleted })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
+        .for('no key update');
+      if (!locked || locked.is_deleted) return 'not_found' as const;
+      if (locked.assignee_id && locked.assignee_id === assigneeId) return 'already_primary' as const;
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
-      if (!added.length && !agent?.personal) return;
+      if (!added.length && !agent?.personal) return 'ok' as const;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
         eq(taskActivity.action, line.action), eq(taskActivity.new_value, assigneeId),
       )).limit(1);
       if (said.length === 0) await tx.insert(taskActivity).values(line);
+      return 'ok' as const;
     });
+    if (outcome === 'not_found') return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    if (outcome === 'already_primary') {
+      return c.json({
+        error: 'User is already the primary assignee for this task',
+        code: 'ALREADY_PRIMARY_ASSIGNEE',
+      }, 409);
+    }
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to add assignee:');
@@ -2818,6 +2833,13 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         taskDeleted = true;
         return null;
       }
+      if (assigneeActuallyChanged && updated.assignee_id) {
+        await tx.delete(taskAssignees)
+          .where(and(
+            eq(taskAssignees.task_id, taskId),
+            eq(taskAssignees.user_id, updated.assignee_id),
+          ));
+      }
       if (publishDescription && typeof updated.description === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'task', id: taskId }, updated.description,
@@ -2920,16 +2942,6 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         // A job whose hold ran out may have told the assignee already.
         exceptSourceEventId: `notification:${statusNoticeId}`,
       });
-    }
-
-    // Only mutate the additional-assignee table after the guarded task update
-    // succeeds, so a stale write cannot leave related state half-updated.
-    if (assigneeActuallyChanged && updatedTask.assignee_id) {
-      await db.delete(taskAssignees)
-        .where(and(
-          eq(taskAssignees.task_id, taskId),
-          eq(taskAssignees.user_id, updatedTask.assignee_id),
-        ));
     }
 
     // Task 6.4 — dispatch mention notifications on description edits. With

@@ -40,6 +40,7 @@ import {
   projects,
   messages,
   taskActivity,
+  taskAssignees,
   users,
   spaces,
   spaceMembers,
@@ -2313,6 +2314,9 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             ),
           })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
+          if (oldAssigneeId) {
+            await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, targetId), eq(taskAssignees.user_id, oldAssigneeId)));
+          }
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
             task_id: targetId,

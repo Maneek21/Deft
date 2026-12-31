@@ -20,7 +20,7 @@ import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import {
   workflowRules, workflowRuns,
-  tasks, taskComments, taskLabels, labels,
+  tasks, taskAssignees, taskComments, taskLabels, labels,
   taskRelationships, orgMembers, projects,
 } from '@deft/db/schema';
 import { workflowRuleSettings } from '@deft/db/task-rules';
@@ -223,6 +223,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 break;
               }
               if (assigned.was !== action.user_id) changed.push('assignee_id');
+              await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, task.id), eq(taskAssignees.user_id, action.user_id)));
               results.push({ kind: 'assign_to', ok: true });
               break;
             }

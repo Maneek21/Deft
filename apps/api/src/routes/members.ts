@@ -515,6 +515,12 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .returning({ id: tasks.id });
+  if (reassignedTasks.length > 0) {
+    await tx.delete(taskAssignees).where(and(
+      inArray(taskAssignees.task_id, reassignedTasks.map((task) => task.id)),
+      eq(taskAssignees.user_id, replacementUserId),
+    ));
+  }
   await startTaskRules(tx, {
     orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),
   });

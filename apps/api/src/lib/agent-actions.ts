@@ -17,6 +17,7 @@ import {
   spaceMembers,
   agentActions,
   taskActivity,
+  taskAssignees,
   taskComments,
   taskLabels,
   labels,
@@ -2606,6 +2607,9 @@ export async function executeAction(
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
           }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          if (newAssigneeId) {
+            await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, newAssigneeId)));
+          }
           await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };

@@ -31,6 +31,7 @@ import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assig
 import { recordManualAnswer } from '../agent-delivery-line.js';
 import {
   tasks,
+  taskAssignees,
   taskComments,
   messages,
   agentActions,
@@ -941,6 +942,9 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        if (typeof update.assignee_id === 'string' && update.assignee_id) {
+          await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, saved[0].id), eq(taskAssignees.user_id, update.assignee_id)));
+        }
         // Finishing a repeating task and making the next one: both, or neither.
         if (statusActuallyChanged) {
           nextTask = await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);
