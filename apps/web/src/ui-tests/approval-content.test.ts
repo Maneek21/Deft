@@ -409,6 +409,7 @@ test('a card that does not show what it holds says the kind of change, not which
     ['assign_task', 'change who has a task', 'Change assignee', 'changed who has a task'],
     ['set_due_date', 'change when a task is due', 'Change due date', 'changed when a task is due'],
     ['bulk_update_tasks', 'change some tasks', 'Update tasks', 'changed some tasks'],
+    ['create_document', 'create a document or a sheet', 'Create', 'created a document or a sheet'],
   ] as const) {
     assert.deepEqual(approvalRequest({ ...hidden, action }), { headline: `Defty wants to ${wants}`, verb }, action);
     assert.equal(agentActionDone({ ...hidden, action }), `Defty ${done}`);
@@ -419,6 +420,8 @@ test('a card that does not show what it holds says the kind of change, not which
   assert.deepEqual(shown('assign_task', { task_identifier: 'BCN-17', assignee_name: '' }), { headline: 'Defty wants to clear who has BCN-17', verb: 'Clear assignee' });
   assert.deepEqual(shown('assign_task', { task_identifier: 'BCN-17', assignee_name: 'Ines' }), { headline: 'Defty wants to assign BCN-17', verb: 'Assign task' });
   assert.deepEqual(shown('set_due_date', { task_identifier: 'BCN-17', due_date: null }), { headline: 'Defty wants to clear when BCN-17 is due', verb: 'Clear due date' });
+  assert.deepEqual(shown('create_document', { title: 'Costs', kind: 'spreadsheet' }), { headline: 'Defty wants to create a sheet', verb: 'Create sheet' });
+  assert.deepEqual(shown('create_document', { title: 'Notes' }), { headline: 'Defty wants to create a document', verb: 'Create document' });
 });
 
 test('a key given as `id` is named in the rows too, and a settled card for several tasks still says their keys', () => {

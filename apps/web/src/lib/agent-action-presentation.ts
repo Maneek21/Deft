@@ -794,7 +794,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'link_decision_to_tasks': return [`link a decision to ${listed(params.task_ids) || 'tasks'}`, 'Link decision'];
     case 'mark_decision_implemented': return ['mark a decision as done', 'Mark as done'];
     case 'create_note': return [`save a note${target?.kind === 'space' && place ? ` in #${place}` : into('in')}`, 'Save note'];
-    case 'create_document': return [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];
+    case 'create_document': return action.content_redacted ? [`create a document or a sheet${into('in')}`, 'Create'] : [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];
     case 'edit_document': return [`change ${place || 'a document'}`, 'Accept'];
     case 'comment_on_document': return [`comment on ${place || 'a document'}`, 'Post comment'];
     case 'write_sheet_cells': return ['change a sheet', 'Change sheet'];
