@@ -22,7 +22,7 @@ import { db } from './db.js';
 import { APP_AUTOMATIONS_ENABLED } from './env.js';
 import { AppError } from './app-errors.js';
 import { digestAppGrantValue } from './app-grant-service.js';
-import { isMcpToolEnabled } from './mcp-tool-identity.js';
+import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
 
 const KeySchema = z.string().regex(/^[a-z][a-z0-9_]{0,47}$/)
   .refine((value) => !/^(deft|core|system)(_|$)/.test(value));
@@ -155,6 +155,14 @@ export function isCurrentAutomationConnector(
     && !operationDisabled);
 }
 
+export function isAutomationOperationDisabled(
+  definition: Pick<AppAutomationDefinitionRow, 'mcp_connection_id' | 'operation_name'>,
+  overrides: ReadonlyArray<Pick<typeof mcpToolOverrides.$inferSelect, 'mcp_connection_id' | 'tool_name' | 'is_disabled'>>,
+): boolean {
+  return overrides.some((override) => override.mcp_connection_id === definition.mcp_connection_id
+    && [override.tool_name, canonicalMcpToolName(override.tool_name)].includes(definition.operation_name) && override.is_disabled);
+}
+
 /** A bounded, read-only known-block projection for the operator. It is not
  * delivery authorization; delivery performs full locked preparation before claim. */
 async function currentAutomationAuthority(
@@ -185,7 +193,6 @@ async function currentAutomationAuthority(
     return ref?.success ? [ref.data.resource_id] : [];
   }))];
   const relationKeys = [...new Set(definitions.map((row) => row.selected_relation_key))];
-  const operationNames = [...new Set(definitions.map((row) => row.operation_name))];
   const moduleIds = [...new Set([...refs.values()].flatMap((ref) => ref.success && ref.data.provider.kind === 'module'
     ? [ref.data.provider.provider_instance_id] : []))];
   const [installations, versions, grants, bindings, connections, providers, approvers, records, relations, overrides, modules] = await Promise.all([
@@ -234,7 +241,7 @@ async function currentAutomationAuthority(
     db.select({ mcp_connection_id: mcpToolOverrides.mcp_connection_id, tool_name: mcpToolOverrides.tool_name,
       is_disabled: mcpToolOverrides.is_disabled,
     }).from(mcpToolOverrides).where(and(eq(mcpToolOverrides.org_id, organizationId),
-      inArray(mcpToolOverrides.mcp_connection_id, connectionIds), inArray(mcpToolOverrides.tool_name, operationNames))),
+      inArray(mcpToolOverrides.mcp_connection_id, connectionIds), eq(mcpToolOverrides.is_disabled, true))),
     moduleIds.length ? db.select({ id: moduleInstallations.id, is_enabled: moduleInstallations.is_enabled,
       is_deleted: moduleInstallations.is_deleted,
     }).from(moduleInstallations).where(and(eq(moduleInstallations.org_id, organizationId), inArray(moduleInstallations.id, moduleIds))) : Promise.resolve([]),
@@ -300,8 +307,7 @@ async function currentAutomationAuthority(
       && binding.operation_schema_digest === definition.operation_schema_digest
       && binding.connector_authorization_version === definition.connector_authorization_version
       && isCurrentAutomationConnector(definition, connection,
-        overrides.some((override) => override.mcp_connection_id === definition.mcp_connection_id
-          && override.tool_name === definition.operation_name && override.is_disabled))
+        isAutomationOperationDisabled(definition, overrides))
       && provider?.provider_kind === definition.provider_kind
       && provider.provider_instance_id === definition.mcp_connection_id
       && provider.snapshot_digest === definition.provider_snapshot_digest

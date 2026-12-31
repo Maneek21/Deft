@@ -7,6 +7,7 @@ import { appActionBindings, mcpConnections, mcpToolOverrides } from '@deft/db/sc
 import { mcpClientManager, type MCPToolOverride } from '@deft/mcp';
 import { capabilityService } from '../lib/capability-service.js';
 import { canonicalMcpToolName, mergeMcpToolOverrides } from '../lib/mcp-tools.js';
+import { storedMcpToolName } from '../lib/mcp-tool-identity.js';
 import {
   mcpAuthTypeSchema,
   mcpCredentialInputSchema,
@@ -121,6 +122,8 @@ const updateSchema = z.object({
 const toolOverrideSchema = z.object({
   trust_tier_override: z.enum(['auto', 'quick', 'full']).nullable().optional(),
   is_disabled: z.boolean().optional(),
+  // The name in the address is the tool's own name, not `mcp__<connection>__<tool>`.
+  name_is_original: z.boolean().optional(),
 });
 
 // GET / — List org's MCP connections
@@ -501,6 +504,12 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
   }
 });
 
+/** Whether the connection offers a tool under exactly this name of its own. */
+function offersToolNamed(toolsCache: unknown, name: string): boolean {
+  return Array.isArray(toolsCache)
+    && toolsCache.some((entry) => (entry as { originalName?: unknown } | null)?.originalName === name);
+}
+
 // PUT /:id/tools/:toolName — Create or update tool override
 mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
   const denied = requireOrgAdmin(c);
@@ -521,8 +530,9 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
     return c.json({ error: 'At least one tool setting must be provided', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  const toolName = canonicalMcpToolName(requestedToolName);
-  if (!toolName || (requestedToolName.startsWith('mcp__') && toolName === requestedToolName)) {
+  // Without the mark a prefixed name is a full name, as it always was.
+  const toolName = data.name_is_original ? requestedToolName : canonicalMcpToolName(requestedToolName);
+  if (!toolName.trim() || (!data.name_is_original && requestedToolName.startsWith('mcp__') && toolName === requestedToolName)) {
     return c.json({ error: 'Invalid tool name', code: 'VALIDATION_ERROR' }, 400);
   }
 
@@ -531,13 +541,23 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
     // enough for the AFTER trigger updating mcp_connections) so concurrent
     // override writes serialize cleanly, including first-time inserts.
     const [connection] = await tx
-      .select({ id: mcpConnections.id, slug: mcpConnections.slug })
+      .select({
+        id: mcpConnections.id,
+        slug: mcpConnections.slug,
+        tools_cache: mcpConnections.tools_cache,
+      })
       .from(mcpConnections)
       .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.org_id, user.org_id)))
       .limit(1)
       .for('update');
 
     if (!connection) return null;
+
+    // A full name that is also a tool's own name could mean either: change neither.
+    if (toolName !== requestedToolName && offersToolNamed(connection.tools_cache, requestedToolName)) {
+      return { ambiguous: true as const };
+    }
+    const storedToolName = storedMcpToolName(connection.slug, toolName);
 
     // Read all rows so historical legacy-prefixed duplicates are merged with
     // the stricter policy before applying the sent field and collapsing to one.
@@ -558,7 +578,7 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
       const nextIsDisabled = hasIsDisabled
         ? data.is_disabled!
         : Boolean(merged.disabled);
-      const primary = matchingRows.find((row) => row.tool_name === toolName) ?? matchingRows[0]!;
+      const primary = matchingRows.find((row) => row.tool_name === storedToolName) ?? matchingRows[0]!;
       const duplicateIds = matchingRows.filter((row) => row.id !== primary.id).map((row) => row.id);
       if (duplicateIds.length > 0) {
         await tx.delete(mcpToolOverrides).where(and(
@@ -570,7 +590,7 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
       const [row] = await tx
         .update(mcpToolOverrides)
         .set({
-          tool_name: toolName,
+          tool_name: storedToolName,
           trust_tier_override: nextTrustTier,
           is_disabled: nextIsDisabled,
         })
@@ -580,7 +600,7 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
           eq(mcpToolOverrides.mcp_connection_id, connectionId),
         ))
         .returning();
-      return { created: false as const, row };
+      return { created: false as const, row: row ? { ...row, tool_name: toolName } : row };
     }
 
     const [created] = await tx
@@ -588,16 +608,19 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
       .values({
         org_id: user.org_id,
         mcp_connection_id: connectionId,
-        tool_name: toolName,
+        tool_name: storedToolName,
         trust_tier_override: hasTrustTier ? (data.trust_tier_override ?? null) : null,
         is_disabled: hasIsDisabled ? data.is_disabled! : false,
       })
       .returning();
-    return { created: true as const, row: created };
+    return { created: true as const, row: created ? { ...created, tool_name: toolName } : created };
   });
 
   if (!result) {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
+  }
+  if ('ambiguous' in result) {
+    return c.json({ error: 'This name fits two tools. Reload the page and try again.', code: 'AMBIGUOUS_TOOL_NAME' }, 409);
   }
 
   await mcpClientManager.disconnect(connectionId);

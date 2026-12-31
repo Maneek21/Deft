@@ -26,10 +26,13 @@ import { resolveEncryptionKey } from '../src/lib/env.js';
 import {
   configuredMcpApprovalTier,
   canonicalMcpToolName,
+  discoverMcpToolsForConnections,
   mergeMcpToolOverrides,
   isMcpToolEnabled,
   mcpResultPayload,
 } from '../src/lib/mcp-tools.js';
+import { mcpToolNameForms, storedMcpToolName } from '../src/lib/mcp-tool-identity.js';
+import { isDestructiveAction } from '../src/lib/agent-approval.js';
 import { mcpConnectionRoutes } from '../src/routes/mcp-connections.js';
 import { isAgentToolDisabled } from '../src/lib/agent-tool-policy.js';
 
@@ -759,6 +762,71 @@ test('employee deny policy canonicalizes outbound MCP names and internal aliases
   assert.equal(isAgentToolDisabled(['update_task_status'], 'close_task'), true);
   assert.equal(isAgentToolDisabled(['update_task_status'], 'reopen_task'), true);
   assert.equal(isAgentToolDisabled(['Delete_Contact'], 'mcp__crm__delete_contact'), false);
+});
+
+test('MCP tool forms cover doubly prefixed names, odd inputs, deny policy, discovery, and destructive guard', async () => {
+  assert.equal(storedMcpToolName('s', 'delete_contact'), 'delete_contact');
+  assert.equal(storedMcpToolName('s', 'mcp__odd__tool'), 'mcp__s__mcp__odd__tool');
+  assert.equal(storedMcpToolName('odd', 'mcp__odd__tool'), 'mcp__odd__mcp__odd__tool');
+
+  assert.deepEqual(mcpToolNameForms('mcp__s__mcp__odd__tool'), [
+    'mcp__s__mcp__odd__tool',
+    'mcp__odd__tool',
+    'tool',
+  ]);
+  assert.deepEqual(mcpToolNameForms('mcp__'), ['mcp__']);
+  assert.deepEqual(mcpToolNameForms('mcp____x'), ['mcp____x', 'x']);
+  assert.deepEqual(mcpToolNameForms('mcp__s__'), ['mcp__s__']);
+  assert.deepEqual(mcpToolNameForms(''), []);
+
+  for (const configured of ['tool', 'mcp__odd__tool', 'mcp__s__mcp__odd__tool']) {
+    for (const asked of ['tool', 'mcp__odd__tool', 'mcp__s__mcp__odd__tool', 'mcp__other__mcp__odd__tool']) {
+      assert.equal(isAgentToolDisabled([configured], asked), true, `${configured} vs ${asked}`);
+    }
+    assert.equal(isAgentToolDisabled([configured], 'mcp__s__other_tool'), false, configured);
+  }
+
+  for (const configured of ['tool', 'mcp__odd__tool', 'mcp__s__mcp__odd__tool']) {
+    const offered = await discoverMcpToolsForConnections(
+      'org-test',
+      [{ id: 'conn-1', slug: 's', enabled_tools: null, default_trust_tier: 'full' } as any],
+      new Map(),
+      new Set([configured]),
+      async () => ({
+        provider_kind: 'mcp',
+        snapshot: null,
+        tools: [
+          {
+            name: 'mcp__s__mcp__odd__tool',
+            originalName: 'mcp__odd__tool',
+            description: 'Prefixed tool',
+            inputSchema: { type: 'object', properties: {} },
+            connectionId: 'conn-1',
+            connectionSlug: 's',
+            isWrite: false,
+            approvalTier: 'full-review',
+            rawTool: { name: 'mcp__odd__tool', inputSchema: { type: 'object' } },
+          },
+          {
+            name: 'mcp__s__keep_me',
+            originalName: 'keep_me',
+            description: 'Other tool',
+            inputSchema: { type: 'object', properties: {} },
+            connectionId: 'conn-1',
+            connectionSlug: 's',
+            isWrite: false,
+            approvalTier: 'full-review',
+            rawTool: { name: 'keep_me', inputSchema: { type: 'object' } },
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(offered.map((tool) => tool.originalName), ['keep_me'], configured);
+  }
+
+  assert.equal(isDestructiveAction('mcp__s__mcp__odd__delete_contact'), true);
+  assert.equal(isDestructiveAction('MCP__S__MCP__ODD__REMOVE_MEMBER'), true);
+  assert.equal(isDestructiveAction('mcp__s__mcp__odd__tool'), false);
 });
 
 test('production rejects missing, placeholder, short, or public encryption keys', () => {
