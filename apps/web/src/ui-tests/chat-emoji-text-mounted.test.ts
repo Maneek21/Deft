@@ -240,7 +240,7 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
   );
 }
 
-function RealChatSurface({ activeSurface, activeSpaceId, roomMountKey, threadOpen, activeThreadParent }) {
+function RealChatSurface({ activeSurface, activeSpaceId, roomMountKey, roomThreadLies, threadOpen, activeThreadParent }) {
   const [threadMessage, setThreadMessage] = useState(activeThreadParent ?? null);
   const allSpaces = useMemo(() => {
     const ids = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11'];
@@ -287,7 +287,13 @@ function RealChatSurface({ activeSurface, activeSpaceId, roomMountKey, threadOpe
       ) : activeSurface === 'room-and-thread' ? (
         <div data-testid="real-room-and-thread" style={{ height: 800, display: 'flex', gap: 16 }}>
           <div data-testid="real-room" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-            <SpaceChat key={roomMountKey} spaceId={activeSpaceId} spaceName={spaceName} spaceType="public" />
+            <SpaceChat
+              key={roomMountKey}
+              spaceId={activeSpaceId}
+              spaceName={spaceName}
+              spaceType="public"
+              threadLies={roomThreadLies}
+            />
           </div>
           {threadOpen && activeThreadParent && (
             <div data-testid="real-thread" style={{ width: 420, display: 'flex' }}>
@@ -349,6 +355,7 @@ function Harness() {
   const [surface, setSurface] = useState(initial.surface ?? 'synthetic');
   const [realSpaceId, setRealSpaceId] = useState(initial.spaceId ?? 's1');
   const [realRoomMountKey, setRealRoomMountKey] = useState(0);
+  const [roomThreadLies, setRoomThreadLies] = useState(initial.roomThreadLies ?? 'beside');
   const [showThread, setShowThread] = useState(
     initial.surface === 'thread' || initial.surface === 'room-and-thread',
   );
@@ -398,6 +405,9 @@ function Harness() {
       }
       setShowThread(Boolean(next));
     },
+    setRoomThreadLies(next) {
+      setRoomThreadLies(next);
+    },
     setMessages(next) {
       setMessages(next);
     },
@@ -421,6 +431,7 @@ function Harness() {
             activeSurface={surface}
             activeSpaceId={realSpaceId}
             roomMountKey={realRoomMountKey}
+            roomThreadLies={roomThreadLies}
             threadOpen={showThread}
             activeThreadParent={threadParent}
           />
@@ -4800,4 +4811,784 @@ test('copy handles visibility: hidden with nested visibility: visible descendant
   }
   assertCleanClipboardHtml(formClip.html, 'cross-area room header select + input + textarea copy');
   assert.deepEqual(roomErrors, []);
+});
+
+test('copy excludes covered [inert] room messages, covered emoji, and unsent draft behind a visible thread panel', async (t) => {
+  // Case A: visible :party_fox: in thread + covered [inert] room messages, covered :parrot:, and unsent room draft.
+  const parentMsg = makeRoomMessage('m-inert-parent', '<p>Thread root parent</p>', 0, { reply_count: 1 });
+  const coveredRoomMsg = makeRoomMessage('m-inert-room-emoji', '<p>Covered room :parrot: secret message</p>', 5);
+  const coveredRoomMsg2 = makeRoomMessage('m-inert-room-plain', '<p>Covered room follow-up secret</p>', 8);
+  const visibleThreadReply = makeRoomMessage('r-inert-visible-fox', '<p>Visible thread :party_fox: reply</p>', 10, {
+    parent_id: 'm-inert-parent',
+  });
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      surface: 'room-and-thread',
+      pageTitle: 'Covered Room Copy Check',
+      threadParent: parentMsg,
+    },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [parentMsg, coveredRoomMsg, coveredRoomMsg2],
+      threadParent: parentMsg,
+      threadReplies: [visibleThreadReply],
+      posted: [],
+    }),
+  });
+
+  await page.waitForFunction(() => {
+    const roomImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-room"] [data-message-id="m-inert-room-emoji"] img[alt=":parrot:"]',
+    );
+    const threadImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-thread"] [data-thread-reply="r-inert-visible-fox"] img[alt=":party_fox:"]',
+    );
+    return Boolean(
+      roomImg?.getAttribute('src')?.startsWith('blob:') &&
+      threadImg?.getAttribute('src')?.startsWith('blob:'),
+    );
+  });
+
+  // Type an unsent draft in the room composer before the thread overlay covers the room with inert="".
+  const roomEditor = page.locator('[data-testid="real-room"] .deft-composer-editor').first();
+  await roomEditor.click();
+  await keyType(page, 'Unsent covered room draft');
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="real-room"] .deft-composer-editor')?.textContent ?? '').includes('Unsent covered room draft'),
+  );
+
+  // Switch SpaceChat to threadLies="covers", matching space-chat.tsx:1864 (inert={lies === 'covers'}).
+  await evalBounded(page, () => (window as any).__harness.setRoomThreadLies('covers'));
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="real-room"] [inert]')));
+
+  const inertDomCheck = await evalBounded(page, () => {
+    const room = document.querySelector('[data-testid="real-room"]')!;
+    const inertHost = room.querySelector<HTMLElement>('[inert]');
+    const msgEl = room.querySelector<HTMLElement>('[data-message-id="m-inert-room-emoji"]');
+    const composerEl = room.querySelector<HTMLElement>('.deft-composer-editor');
+    const threadEl = document.querySelector<HTMLElement>('[data-testid="real-thread"]');
+    return {
+      hasInertAttr: Boolean(inertHost?.hasAttribute('inert')),
+      inertProp: Boolean(inertHost?.inert),
+      msgInsideInert: Boolean(msgEl && inertHost?.contains(msgEl)),
+      draftInsideInert: Boolean(composerEl && inertHost?.contains(composerEl) && (composerEl.textContent ?? '').includes('Unsent covered room draft')),
+      threadNotInert: Boolean(threadEl && !threadEl.closest('[inert]')),
+    };
+  });
+  assert.deepEqual(inertDomCheck, {
+    hasInertAttr: true,
+    inertProp: true,
+    msgInsideInert: true,
+    draftInsideInert: true,
+    threadNotInert: true,
+  });
+
+  // Select across the room-and-thread container (spanning the entire covered [inert] room and visible thread).
+  await selectNodeContents(page, '[data-testid="real-room-and-thread"]');
+  const inertCaseAClip = await copyAndPasteIntoComposer(page, '[data-testid="real-thread"] .deft-composer-editor');
+  assert.equal(inertCaseAClip.defaultPrevented, true, 'visible thread :party_fox: activates custom emoji copy');
+  assert.ok(
+    inertCaseAClip.plain.includes('Visible thread :party_fox: reply'),
+    `text/plain keeps visible thread :party_fox: (got: ${JSON.stringify(inertCaseAClip.plain)})`,
+  );
+  assert.ok(
+    inertCaseAClip.html.includes('Visible thread') && inertCaseAClip.html.includes(':party_fox:'),
+    `text/html keeps visible thread :party_fox: (got: ${inertCaseAClip.html})`,
+  );
+  assert.equal(
+    (inertCaseAClip.plain.match(/Thread root parent/g) ?? []).length,
+    1,
+    `thread root copied once from visible thread, not from covered room (got: ${JSON.stringify(inertCaseAClip.plain)})`,
+  );
+  assert.equal(
+    (inertCaseAClip.html.match(/Thread root parent/g) ?? []).length,
+    1,
+    `thread root HTML copied once from visible thread (got: ${inertCaseAClip.html})`,
+  );
+  for (const forbidden of ['Covered room', 'Covered room follow-up secret', ':parrot:', 'Unsent covered room draft']) {
+    assert.ok(
+      !inertCaseAClip.plain.includes(forbidden),
+      `text/plain must exclude covered [inert] room content "${forbidden}" (got: ${JSON.stringify(inertCaseAClip.plain)})`,
+    );
+    assert.ok(
+      !inertCaseAClip.html.includes(forbidden),
+      `text/html must exclude covered [inert] room content "${forbidden}" (got: ${inertCaseAClip.html})`,
+    );
+  }
+  assertCleanClipboardHtml(inertCaseAClip.html, 'covered [inert] room behind visible thread (Case A)');
+  assert.deepEqual(pageErrors, []);
+
+  // Case B: only covered [inert] room has :party_fox:, visible thread has NO custom emoji -> native copy untouched.
+  const plainParent = makeRoomMessage('m-inert-plain-parent', '<p>Plain thread root parent</p>', 0, { reply_count: 1 });
+  const coveredEmojiOnly = makeRoomMessage('m-inert-room-fox', '<p>Covered room :party_fox: only</p>', 5);
+  const plainThreadReply = makeRoomMessage('r-inert-plain-reply', '<p>Plain visible thread reply</p>', 10, {
+    parent_id: 'm-inert-plain-parent',
+  });
+  const { page: plainPage, pageErrors: plainErrors } = await mountPage(t, {
+    initConfig: {
+      surface: 'room-and-thread',
+      pageTitle: 'Plain Covered Room Check',
+      threadParent: plainParent,
+    },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [plainParent, coveredEmojiOnly],
+      threadParent: plainParent,
+      threadReplies: [plainThreadReply],
+      posted: [],
+    }),
+  });
+
+  await plainPage.waitForFunction(() => {
+    const roomImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-room"] [data-message-id="m-inert-room-fox"] img[alt=":party_fox:"]',
+    );
+    const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-inert-plain-reply"] .message-content p');
+    return Boolean(roomImg?.getAttribute('src')?.startsWith('blob:') && replyP);
+  });
+
+  const plainRoomEditor = plainPage.locator('[data-testid="real-room"] .deft-composer-editor').first();
+  await plainRoomEditor.click();
+  await keyType(plainPage, 'Covered draft never leaked');
+  await evalBounded(plainPage, () => (window as any).__harness.setRoomThreadLies('covers'));
+  await plainPage.waitForFunction(() => Boolean(document.querySelector('[data-testid="real-room"] [inert]')));
+
+  await evalBounded(plainPage, () => {
+    const title = document.querySelector('[data-testid="page-title"]')!;
+    const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-inert-plain-reply"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(title.firstChild!, 0);
+    range.setEnd(replyP.lastChild!, replyP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+
+  const inertCaseBClip = await copyAndPasteIntoComposer(plainPage, '[data-testid="real-thread"] .deft-composer-editor');
+  assert.equal(inertCaseBClip.defaultPrevented, false, 'covered [inert] room :party_fox: alone must NOT trigger custom copy');
+  assert.ok(
+    inertCaseBClip.plain.includes('Plain Covered Room Check') &&
+      inertCaseBClip.plain.includes('Plain visible thread reply'),
+    `native copy preserves visible title and thread text (got: ${JSON.stringify(inertCaseBClip.plain)})`,
+  );
+  for (const forbidden of ['Covered room', ':party_fox:', 'Covered draft never leaked']) {
+    assert.ok(
+      !inertCaseBClip.plain.includes(forbidden),
+      `native text/plain must not leak covered [inert] content "${forbidden}" (got: ${JSON.stringify(inertCaseBClip.plain)})`,
+    );
+    assert.ok(
+      !inertCaseBClip.html.includes(forbidden),
+      `native text/html must not leak covered [inert] content "${forbidden}" (got: ${inertCaseBClip.html})`,
+    );
+  }
+  assert.deepEqual(plainErrors, []);
+});
+
+test('copy preserves neutral table shells for visibility: hidden cells and rows while emitting zero markup for wholly hidden tables', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-tbl-seed', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Seed :party_fox: anchor</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-tbl-seed"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  await evalBounded(page, () => {
+    const host = document.querySelector('[data-testid="messages"]')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-tbl-seed"] img[alt=":party_fox:"]')?.getAttribute('src') ?? '';
+
+    const makeEmoji = (name = 'party_fox') => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', name);
+      const img = document.createElement('img');
+      img.src = blobSrc;
+      img.alt = `:${name}:`;
+      span.appendChild(img);
+      return span;
+    };
+
+    // 1. Visible row with middle visibility: hidden cell.
+    const t1 = document.createElement('table');
+    t1.setAttribute('data-testid', 'tbl-hidden-mid');
+    const tb1 = document.createElement('tbody');
+    const tr1 = document.createElement('tr');
+    const c1a = document.createElement('td');
+    c1a.textContent = 'A';
+    const c1b = document.createElement('td');
+    c1b.style.visibility = 'hidden';
+    c1b.className = 'secret-cell';
+    c1b.textContent = 'secret';
+    const c1c = document.createElement('td');
+    c1c.appendChild(makeEmoji());
+    tr1.append(c1a, c1b, c1c);
+    tb1.appendChild(tr1);
+    t1.appendChild(tb1);
+    host.appendChild(t1);
+
+    // 1b. Hidden td with colspan/rowspan keeps only colspan/rowspan on neutral td.
+    const t1Span = document.createElement('table');
+    t1Span.setAttribute('data-testid', 'tbl-hidden-span');
+    const tb1Span = document.createElement('tbody');
+    const tr1Span = document.createElement('tr');
+    const s1a = document.createElement('td');
+    s1a.textContent = 'Left';
+    const s1b = document.createElement('td');
+    s1b.style.visibility = 'hidden';
+    s1b.className = 'hidden-span-cls';
+    s1b.setAttribute('colspan', '2');
+    s1b.setAttribute('rowspan', '3');
+    s1b.textContent = 'secret-span';
+    const s1c = document.createElement('td');
+    s1c.appendChild(makeEmoji());
+    tr1Span.append(s1a, s1b, s1c);
+    tb1Span.appendChild(tr1Span);
+    t1Span.appendChild(tb1Span);
+    host.appendChild(t1Span);
+
+    // 2. visibility: hidden td containing "secret" + <span style="visibility:visible">keep</span> alongside :party_fox:.
+    const t2 = document.createElement('table');
+    t2.setAttribute('data-testid', 'tbl-hidden-td-visible-child');
+    const tb2 = document.createElement('tbody');
+    const tr2 = document.createElement('tr');
+    const c2a = document.createElement('td');
+    c2a.style.visibility = 'hidden';
+    c2a.className = 'hidden-keep-cell';
+    const keepSpan = document.createElement('span');
+    keepSpan.style.visibility = 'visible';
+    keepSpan.textContent = 'keep';
+    c2a.append('secret ', keepSpan);
+    const c2b = document.createElement('td');
+    c2b.appendChild(makeEmoji());
+    tr2.append(c2a, c2b);
+    tb2.appendChild(tr2);
+    t2.appendChild(tb2);
+    host.appendChild(t2);
+
+    // 3. Wholly visibility: hidden table containing hidden :party_fox: and zero visible descendants.
+    const t3Wrap = document.createElement('div');
+    t3Wrap.setAttribute('data-testid', 'tbl-wholly-hidden-combo');
+    const t3Lead = document.createElement('p');
+    t3Lead.append('Before ', makeEmoji(), ' visible');
+    const t3 = document.createElement('table');
+    t3.setAttribute('data-testid', 'tbl-wholly-hidden');
+    t3.style.visibility = 'hidden';
+    const tb3 = document.createElement('tbody');
+    const tr3 = document.createElement('tr');
+    tr3.setAttribute('data-testid', 'tbl-wholly-hidden-tr');
+    const c3a = document.createElement('td');
+    c3a.textContent = 'hidden A';
+    const c3b = document.createElement('td');
+    c3b.append('hidden ', makeEmoji());
+    tr3.append(c3a, c3b);
+    tb3.appendChild(tr3);
+    t3.appendChild(tb3);
+    t3Wrap.append(t3Lead, t3);
+    host.appendChild(t3Wrap);
+
+    // 4. visibility: hidden tr with visible outer cells and hidden middle cell.
+    const t4 = document.createElement('table');
+    t4.setAttribute('data-testid', 'tbl-hidden-tr');
+    const tb4 = document.createElement('tbody');
+    const tr4 = document.createElement('tr');
+    tr4.setAttribute('data-testid', 'tbl-hidden-tr-row');
+    tr4.style.visibility = 'hidden';
+    tr4.className = 'hidden-row-cls';
+    const c4a = document.createElement('td');
+    c4a.style.visibility = 'visible';
+    c4a.textContent = 'A';
+    const c4b = document.createElement('td');
+    c4b.textContent = 'secret';
+    const c4c = document.createElement('td');
+    c4c.style.visibility = 'visible';
+    c4c.appendChild(makeEmoji());
+    tr4.append(c4a, c4b, c4c);
+    tb4.appendChild(tr4);
+    t4.appendChild(tb4);
+    host.appendChild(t4);
+
+    // 5. visibility: hidden ul wrapping visibility: visible li (wrapFragmentWithContext neutral list shell).
+    const ul5 = document.createElement('ul');
+    ul5.setAttribute('data-testid', 'ul-hidden-wrap');
+    ul5.style.visibility = 'hidden';
+    ul5.className = 'hidden-list-cls';
+    const li5 = document.createElement('li');
+    li5.style.visibility = 'visible';
+    li5.append('Item ', makeEmoji());
+    ul5.appendChild(li5);
+    host.appendChild(ul5);
+  });
+
+  // 1. Visible row with middle visibility: hidden cell.
+  await selectNodeContents(page, '[data-testid="tbl-hidden-mid"]');
+  const midClip = await copyAndPasteIntoComposer(page);
+  assert.equal(midClip.defaultPrevented, true);
+  assert.equal(midClip.plain, 'A\t\t:party_fox:', 'preserves empty middle cell column alignment in text/plain');
+  assert.ok(!midClip.plain.includes('secret') && !midClip.html.includes('secret'), 'excludes hidden cell text');
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(midClip.html), `no visibility: hidden in HTML (got: ${midClip.html})`);
+  const midDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const tds = [...holder.querySelectorAll('td')];
+    return {
+      tdCount: tds.length,
+      texts: tds.map((td) => td.textContent ?? ''),
+      midStyle: tds[1]?.getAttribute('style'),
+      midClass: tds[1]?.getAttribute('class'),
+    };
+  }, midClip.html);
+  assert.deepEqual(midDom, {
+    tdCount: 3,
+    texts: ['A', '', ':party_fox:'],
+    midStyle: null,
+    midClass: null,
+  });
+  assertCleanClipboardHtml(midClip.html, 'visible row with hidden middle cell');
+
+  // 1b. Neutral td preserves only colspan/rowspan and strips style/class.
+  await selectNodeContents(page, '[data-testid="tbl-hidden-span"]');
+  const spanClip = await copyAndPasteIntoComposer(page);
+  assert.equal(spanClip.defaultPrevented, true);
+  assert.equal(spanClip.plain, 'Left\t\t:party_fox:');
+  const spanDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const mid = holder.querySelectorAll('td')[1];
+    return mid
+      ? {
+          colspan: mid.getAttribute('colspan'),
+          rowspan: mid.getAttribute('rowspan'),
+          style: mid.getAttribute('style'),
+          cls: mid.getAttribute('class'),
+        }
+      : null;
+  }, spanClip.html);
+  assert.deepEqual(spanDom, { colspan: '2', rowspan: '3', style: null, cls: null });
+  assertCleanClipboardHtml(spanClip.html, 'hidden td with colspan/rowspan');
+
+  // 2. visibility: hidden td with "secret" + visible <span>keep</span> alongside :party_fox:.
+  await selectNodeContents(page, '[data-testid="tbl-hidden-td-visible-child"]');
+  const keepClip = await copyAndPasteIntoComposer(page);
+  assert.equal(keepClip.defaultPrevented, true);
+  assert.equal(keepClip.plain, 'keep\t:party_fox:', 'preserves visible child inside hidden td in text/plain');
+  assert.ok(!keepClip.plain.includes('secret') && !keepClip.html.includes('secret'), 'excludes hidden sibling text');
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(keepClip.html), `no visibility: hidden in HTML (got: ${keepClip.html})`);
+  const keepDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const tds = [...holder.querySelectorAll('td')];
+    return {
+      tdCount: tds.length,
+      texts: tds.map((td) => td.textContent ?? ''),
+      firstStyle: tds[0]?.getAttribute('style'),
+      firstClass: tds[0]?.getAttribute('class'),
+    };
+  }, keepClip.html);
+  assert.deepEqual(keepDom, {
+    tdCount: 2,
+    texts: ['keep', ':party_fox:'],
+    firstStyle: null,
+    firstClass: null,
+  });
+  assertCleanClipboardHtml(keepClip.html, 'hidden td with visible descendant');
+
+  // 3a. Wholly visibility: hidden table (and its tr directly) do not trigger custom copy.
+  for (const selector of ['[data-testid="tbl-wholly-hidden"]', '[data-testid="tbl-wholly-hidden-tr"]']) {
+    await selectNodeContents(page, selector);
+    const before = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+    await keyPress(page, 'ControlOrMeta+c');
+    await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, before);
+    const prevented = await evalBounded(page, () => {
+      const events = (window as any).__spies.copyEvents;
+      return Boolean(events[events.length - 1].defaultPrevented);
+    });
+    assert.equal(prevented, false, `${selector}: wholly visibility: hidden table/row must not trigger custom copy`);
+  }
+
+  // 3b. Visible :party_fox: + wholly visibility: hidden table emits zero empty table/row/cell markup.
+  await selectNodeContents(page, '[data-testid="tbl-wholly-hidden-combo"]');
+  const whollyHiddenComboClip = await copyAndPasteIntoComposer(page);
+  assert.equal(whollyHiddenComboClip.defaultPrevented, true);
+  assert.equal(whollyHiddenComboClip.plain, 'Before :party_fox: visible');
+  assert.equal((whollyHiddenComboClip.html.match(/:party_fox:/g) ?? []).length, 1);
+  assert.ok(!whollyHiddenComboClip.plain.includes('hidden') && !whollyHiddenComboClip.html.includes('hidden'));
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(whollyHiddenComboClip.html));
+  const emptyTableNodes = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    return holder.querySelectorAll('table, thead, tbody, tfoot, tr, td, th').length;
+  }, whollyHiddenComboClip.html);
+  assert.equal(emptyTableNodes, 0, `wholly hidden table emits zero table markup (got: ${whollyHiddenComboClip.html})`);
+  assertCleanClipboardHtml(whollyHiddenComboClip.html, 'visible message + wholly hidden table');
+
+  // 4. visibility: hidden tr with visible outer cells and hidden middle cell (both whole table and tr-commonAncestor selections).
+  for (const [label, selector] of [
+    ['whole table with hidden tr', '[data-testid="tbl-hidden-tr"]'],
+    ['commonAncestor = hidden tr', '[data-testid="tbl-hidden-tr-row"]'],
+  ] as const) {
+    await selectNodeContents(page, selector);
+    const hiddenTrClip = await copyAndPasteIntoComposer(page);
+    assert.equal(hiddenTrClip.defaultPrevented, true, `${label}: activates custom copy`);
+    assert.equal(hiddenTrClip.plain, 'A\t\t:party_fox:', `${label}: preserves all 3 columns in text/plain`);
+    assert.ok(!hiddenTrClip.plain.includes('secret') && !hiddenTrClip.html.includes('secret'), `${label}: excludes secret`);
+    assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(hiddenTrClip.html), `${label}: no visibility: hidden (got: ${hiddenTrClip.html})`);
+    const hiddenTrDom = await evalBounded(page, (html: string) => {
+      const holder = document.createElement('div');
+      holder.innerHTML = html;
+      const tr = holder.querySelector('tr');
+      const tds = [...holder.querySelectorAll('td')];
+      return {
+        hasTr: Boolean(tr),
+        trStyle: tr?.getAttribute('style') ?? null,
+        trClass: tr?.getAttribute('class') ?? null,
+        tdCount: tds.length,
+        texts: tds.map((td) => td.textContent ?? ''),
+      };
+    }, hiddenTrClip.html);
+    assert.deepEqual(hiddenTrDom, {
+      hasTr: true,
+      trStyle: null,
+      trClass: null,
+      tdCount: 3,
+      texts: ['A', '', ':party_fox:'],
+    }, `${label}: neutral tr with 3 columns`);
+    assertCleanClipboardHtml(hiddenTrClip.html, label);
+  }
+
+  // 5. visibility: hidden ul with visible li preserves a neutral <ul> shell when commonAncestor is the <ul>.
+  await selectNodeContents(page, '[data-testid="ul-hidden-wrap"]');
+  const hiddenUlClip = await copyAndPasteIntoComposer(page);
+  assert.equal(hiddenUlClip.defaultPrevented, true);
+  assert.equal(hiddenUlClip.plain, 'Item :party_fox:');
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(hiddenUlClip.html));
+  const hiddenUlDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const ul = holder.querySelector('ul');
+    const li = holder.querySelector('li');
+    return {
+      hasUl: Boolean(ul),
+      ulStyle: ul?.getAttribute('style') ?? null,
+      ulClass: ul?.getAttribute('class') ?? null,
+      liText: li?.textContent ?? '',
+    };
+  }, hiddenUlClip.html);
+  assert.deepEqual(hiddenUlDom, {
+    hasUl: true,
+    ulStyle: null,
+    ulClass: null,
+    liText: 'Item :party_fox:',
+  });
+  assertCleanClipboardHtml(hiddenUlClip.html, 'visibility: hidden ul with visible li');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('copy excludes content-visibility: hidden, selections ending inside excluded subtrees, and handles multi-range selections', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-reg-seed', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Seed :party_fox: ok</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-reg-seed"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  await evalBounded(page, () => {
+    const host = document.querySelector('[data-testid="messages"]')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-reg-seed"] img[alt=":party_fox:"]')?.getAttribute('src') ?? '';
+
+    const makeEmoji = (name = 'party_fox') => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', name);
+      const img = document.createElement('img');
+      img.src = blobSrc;
+      img.alt = `:${name}:`;
+      span.appendChild(img);
+      return span;
+    };
+
+    // 1. content-visibility: hidden subtree containing :party_fox:.
+    const cvCombo = document.createElement('div');
+    cvCombo.setAttribute('data-testid', 'cv-combo');
+    const cvVisible = document.createElement('p');
+    cvVisible.append('Visible cv ', makeEmoji(), ' ok');
+    const cvHidden = document.createElement('div');
+    cvHidden.setAttribute('data-testid', 'cv-hidden-only');
+    cvHidden.style.setProperty('content-visibility', 'hidden');
+    cvHidden.append('Hidden cv secret ', makeEmoji());
+    cvCombo.append(cvVisible, cvHidden);
+    host.appendChild(cvCombo);
+
+    const cvPlainCombo = document.createElement('div');
+    cvPlainCombo.setAttribute('data-testid', 'cv-plain-combo');
+    const cvPlain = document.createElement('p');
+    cvPlain.textContent = 'Plain visible cv lead';
+    const cvHidden2 = document.createElement('div');
+    cvHidden2.style.setProperty('content-visibility', 'hidden');
+    cvHidden2.append('Hidden cv emoji ', makeEmoji());
+    cvPlainCombo.append(cvPlain, cvHidden2);
+    host.appendChild(cvPlainCombo);
+
+    // 2. Visible start with :party_fox: followed by excluded subtrees (<select>, display: none, [inert]).
+    const endBoundaryWrap = document.createElement('div');
+    endBoundaryWrap.setAttribute('data-testid', 'end-boundary-wrap');
+    const visStart = document.createElement('p');
+    visStart.setAttribute('data-testid', 'end-boundary-start');
+    visStart.append('Visible start ', makeEmoji(), ' keep');
+
+    const endSelect = document.createElement('select');
+    endSelect.setAttribute('data-testid', 'end-boundary-select');
+    for (const label of ['Opt Alpha', 'Opt Beta']) {
+      const opt = document.createElement('option');
+      opt.textContent = label;
+      endSelect.appendChild(opt);
+    }
+
+    const endDisplayNone = document.createElement('div');
+    endDisplayNone.className = 'hidden';
+    endDisplayNone.setAttribute('data-testid', 'end-boundary-display-none');
+    endDisplayNone.append('Hidden tail ', makeEmoji(), ' end');
+
+    const endInert = document.createElement('div');
+    endInert.setAttribute('inert', '');
+    endInert.setAttribute('data-testid', 'end-boundary-inert');
+    endInert.append('Inert tail ', makeEmoji(), ' end');
+
+    endBoundaryWrap.append(visStart, endSelect, endDisplayNone, endInert);
+    host.appendChild(endBoundaryWrap);
+
+    // 3. Multi-range selection container.
+    const multiWrap = document.createElement('div');
+    multiWrap.setAttribute('data-testid', 'multi-range-wrap');
+    const seg1 = document.createElement('p');
+    seg1.setAttribute('data-testid', 'multi-seg-1');
+    const seg1Hidden = document.createElement('span');
+    seg1Hidden.className = 'hidden';
+    seg1Hidden.textContent = 'Secret seg one';
+    const seg1Inert = document.createElement('span');
+    seg1Inert.setAttribute('inert', '');
+    seg1Inert.textContent = 'Inert seg one';
+    seg1.append('First ', makeEmoji(), ' part', seg1Hidden, seg1Inert);
+
+    const mid = document.createElement('p');
+    mid.textContent = 'Unselected middle paragraph';
+
+    const seg2 = document.createElement('p');
+    seg2.setAttribute('data-testid', 'multi-seg-2');
+    const seg2VisHidden = document.createElement('span');
+    seg2VisHidden.style.visibility = 'hidden';
+    seg2VisHidden.textContent = 'Secret seg two';
+    seg2.append('Second ', makeEmoji(), ' part', seg2VisHidden);
+
+    multiWrap.append(seg1, mid, seg2);
+    host.appendChild(multiWrap);
+  });
+
+  // 1a. content-visibility: hidden alone (and plain visible + content-visibility: hidden emoji) does not trigger custom copy.
+  for (const selector of ['[data-testid="cv-hidden-only"]', '[data-testid="cv-plain-combo"]']) {
+    await selectNodeContents(page, selector);
+    const before = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+    await keyPress(page, 'ControlOrMeta+c');
+    await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, before);
+    const prevented = await evalBounded(page, () => {
+      const events = (window as any).__spies.copyEvents;
+      return Boolean(events[events.length - 1].defaultPrevented);
+    });
+    assert.equal(prevented, false, `${selector}: content-visibility: hidden emoji must not trigger custom copy`);
+  }
+
+  // 1b. Visible :party_fox: + content-visibility: hidden subtree excludes hidden content and emoji.
+  await selectNodeContents(page, '[data-testid="cv-combo"]');
+  const cvClip = await copyAndPasteIntoComposer(page);
+  assert.equal(cvClip.defaultPrevented, true);
+  assert.equal(cvClip.plain, 'Visible cv :party_fox: ok');
+  assert.equal((cvClip.html.match(/:party_fox:/g) ?? []).length, 1);
+  assert.ok(!cvClip.plain.includes('Hidden cv secret') && !cvClip.html.includes('Hidden cv secret'));
+  assert.ok(!/content-visibility/i.test(cvClip.html), `no content-visibility in HTML (got: ${cvClip.html})`);
+  assertCleanClipboardHtml(cvClip.html, 'content-visibility: hidden exclusion');
+
+  // 2. Selection starting in visible message with :party_fox: and ending inside <select>, display: none, and [inert].
+  for (const [label, endSelector] of [
+    ['select-option', '[data-testid="end-boundary-select"] option'],
+    ['display-none', '[data-testid="end-boundary-display-none"]'],
+    ['inert', '[data-testid="end-boundary-inert"]'],
+  ] as const) {
+    const directResult = await evalBounded(page, (selStr: string) => {
+      const startEl = document.querySelector('[data-testid="end-boundary-start"]')!;
+      const endEl = document.querySelector(selStr)!;
+      const range = document.createRange();
+      range.setStart(startEl.firstChild!, 0);
+      range.setEnd(endEl.lastChild!, (endEl.lastChild!.textContent ?? '').length);
+
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      // If Chromium clamps Selection.addRange out of inert/excluded nodes, also invoke handleCustomEmojiCopy
+      // directly with the exact un-clamped Range so the end-in-excluded clone path is exercised deterministically.
+      const keptExactEnd =
+        sel.rangeCount === 1 && endEl.contains(sel.getRangeAt(0).endContainer);
+      if (keptExactEnd) {
+        return { usedDirect: false, plain: '', html: '', defaultPrevented: false };
+      }
+
+      const origGetSelection = window.getSelection;
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      Object.defineProperty(window, 'getSelection', {
+        configurable: true,
+        value: () => ({
+          isCollapsed: false,
+          rangeCount: 1,
+          getRangeAt: () => range,
+        }),
+      });
+      try {
+        (window as any).__emojiTextHelpers.handleCustomEmojiCopy(ev);
+      } finally {
+        Object.defineProperty(window, 'getSelection', {
+          configurable: true,
+          value: origGetSelection,
+        });
+      }
+      return {
+        usedDirect: true,
+        plain: dt.getData('text/plain'),
+        html: dt.getData('text/html'),
+        defaultPrevented: ev.defaultPrevented,
+      };
+    }, endSelector);
+
+    const clip = directResult.usedDirect
+      ? {
+          plain: directResult.plain,
+          html: directResult.html,
+          defaultPrevented: directResult.defaultPrevented,
+        }
+      : await copyAndPasteIntoComposer(page);
+
+    assert.equal(clip.defaultPrevented, true, `${label} end boundary handles visible :party_fox:`);
+    assert.equal(clip.plain, 'Visible start :party_fox: keep', `${label} end boundary preserves only visible message`);
+    assert.equal((clip.html.match(/:party_fox:/g) ?? []).length, 1, `${label} end boundary keeps 1 :party_fox:`);
+    for (const leaked of ['Opt Alpha', 'Opt Beta', 'Hidden tail', 'Inert tail']) {
+      assert.ok(!clip.plain.includes(leaked), `${label}: plain excludes "${leaked}" (got: ${JSON.stringify(clip.plain)})`);
+      assert.ok(!clip.html.includes(leaked), `${label}: html excludes "${leaked}" (got: ${clip.html})`);
+    }
+    assert.ok(
+      !/<(?:select|option|optgroup|datalist)\b/i.test(clip.html),
+      `${label}: html excludes select/option tags (got: ${clip.html})`,
+    );
+    assertCleanClipboardHtml(clip.html, `${label} end boundary copy`);
+  }
+
+  // 3. Multi-range selection (native Selection.addRange if Chromium supports >1 range, else mock multi-range Selection).
+  const multiResult = await evalBounded(page, () => {
+    const seg1 = document.querySelector('[data-testid="multi-seg-1"]')!;
+    const seg2 = document.querySelector('[data-testid="multi-seg-2"]')!;
+    const r1 = document.createRange();
+    r1.selectNodeContents(seg1);
+    const r2 = document.createRange();
+    r2.selectNodeContents(seg2);
+
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r1);
+    sel.addRange(r2);
+
+    if (sel.rangeCount >= 2) {
+      return { usedDirect: false, plain: '', html: '', defaultPrevented: false };
+    }
+
+    const ranges = [r1, r2];
+    const origGetSelection = window.getSelection;
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+    Object.defineProperty(window, 'getSelection', {
+      configurable: true,
+      value: () => ({
+        isCollapsed: false,
+        rangeCount: ranges.length,
+        getRangeAt: (idx: number) => ranges[idx],
+      }),
+    });
+    try {
+      (window as any).__emojiTextHelpers.handleCustomEmojiCopy(ev);
+    } finally {
+      Object.defineProperty(window, 'getSelection', {
+        configurable: true,
+        value: origGetSelection,
+      });
+    }
+    return {
+      usedDirect: true,
+      plain: dt.getData('text/plain'),
+      html: dt.getData('text/html'),
+      defaultPrevented: ev.defaultPrevented,
+    };
+  });
+
+  const multiClip = multiResult.usedDirect
+    ? {
+        plain: multiResult.plain,
+        html: multiResult.html,
+        defaultPrevented: multiResult.defaultPrevented,
+      }
+    : await copyAndPasteIntoComposer(page);
+
+  assert.equal(multiClip.defaultPrevented, true, 'multi-range selection handles custom emoji copy');
+  assert.equal(
+    multiClip.plain,
+    'First :party_fox: part\nSecond :party_fox: part',
+    `multi-range text/plain preserves both segments cleanly (got: ${JSON.stringify(multiClip.plain)})`,
+  );
+  assert.equal((multiClip.html.match(/:party_fox:/g) ?? []).length, 2, 'multi-range text/html preserves both :party_fox:');
+  assert.ok(
+    multiClip.html.includes('First') && multiClip.html.includes('Second'),
+    `multi-range text/html contains both segments (got: ${multiClip.html})`,
+  );
+  for (const leaked of ['Secret seg one', 'Inert seg one', 'Secret seg two', 'Unselected middle paragraph']) {
+    assert.ok(!multiClip.plain.includes(leaked), `multi-range plain excludes "${leaked}"`);
+    assert.ok(!multiClip.html.includes(leaked), `multi-range html excludes "${leaked}"`);
+  }
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(multiClip.html), 'multi-range html has no visibility: hidden');
+  assertCleanClipboardHtml(multiClip.html, 'multi-range selection copy');
+  assert.deepEqual(pageErrors, []);
 });

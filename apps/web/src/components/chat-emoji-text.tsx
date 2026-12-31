@@ -478,7 +478,12 @@ function getComputedStyleSafe(
 }
 
 function isSubtreeExcluded(el: Element, view: Window | null): boolean {
-  if (el.hasAttribute('hidden') || EXCLUDED_COPY_TAGS.has(el.tagName.toLowerCase())) {
+  if (
+    el.hasAttribute('hidden') ||
+    el.hasAttribute('inert') ||
+    Boolean((el as Partial<HTMLElement>).inert) ||
+    EXCLUDED_COPY_TAGS.has(el.tagName.toLowerCase())
+  ) {
     return true;
   }
   const style = getComputedStyleSafe(el, view);
@@ -489,6 +494,32 @@ function isSubtreeExcluded(el: Element, view: Window | null): boolean {
     style.getPropertyValue('content-visibility') ||
     (style as CSSStyleDeclaration & { contentVisibility?: string }).contentVisibility;
   return style.display === 'none' || contentVisibility === 'hidden';
+}
+
+function createNeutralTableElement(el: Element, tag: string, doc: Document): Element {
+  const neutral = doc.createElement(tag);
+  if (tag === 'td' || tag === 'th') {
+    const colspan = el.getAttribute('colspan');
+    if (colspan !== null) {
+      neutral.setAttribute('colspan', colspan);
+    }
+    const rowspan = el.getAttribute('rowspan');
+    if (rowspan !== null) {
+      neutral.setAttribute('rowspan', rowspan);
+    }
+  }
+  return neutral;
+}
+
+function hasNonEmptyChild(node: Node): boolean {
+  let child = node.firstChild;
+  while (child) {
+    if (child.firstChild !== null) {
+      return true;
+    }
+    child = child.nextSibling;
+  }
+  return false;
 }
 
 function isVisibilityHidden(el: Element, view: Window | null): boolean {
@@ -685,7 +716,23 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
 
       const inner = cloneChildren(el, depth + 1, childStart, childEnd);
       if (hidden) {
-        if (inner.firstChild !== null) {
+        if (isTableCell(el)) {
+          const neutral = createNeutralTableElement(el, tag, doc);
+          neutral.appendChild(inner);
+          out.appendChild(neutral);
+        } else if (tag === 'tr') {
+          if (hasNonEmptyChild(inner)) {
+            const neutral = createNeutralTableElement(el, 'tr', doc);
+            neutral.appendChild(inner);
+            out.appendChild(neutral);
+          }
+        } else if (TABLE_SHELL_TAGS.has(tag)) {
+          if (inner.firstChild !== null) {
+            const neutral = createNeutralTableElement(el, tag, doc);
+            neutral.appendChild(inner);
+            out.appendChild(neutral);
+          }
+        } else if (inner.firstChild !== null) {
           out.appendChild(inner);
         }
       } else if (inner.firstChild !== null || isTableCell(el)) {
@@ -698,7 +745,16 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
     return out;
   };
 
-  return cloneChildren(common, 0, startPath, endPath);
+  const cloned = cloneChildren(common, 0, startPath, endPath);
+  if (
+    common.nodeType === Node.ELEMENT_NODE &&
+    (common as Element).tagName.toLowerCase() === 'tr' &&
+    isVisibilityHidden(common as Element, view) &&
+    !hasNonEmptyChild(cloned)
+  ) {
+    return doc.createDocumentFragment();
+  }
+  return cloned;
 }
 
 function isBlockDisplay(el: Element, view: Window | null): boolean {
@@ -758,11 +814,11 @@ function wrapFragmentWithContext(
   if (ancestor && ancestor !== stopAt && ancestor !== doc.body) {
     const tag = ancestor.tagName.toLowerCase();
     if (tag === 'ul' || tag === 'ol') {
-      if (!isVisibilityHidden(ancestor, view)) {
-        const listClone = doc.importNode(ancestor, false) as Element;
-        listClone.appendChild(current);
-        current = listClone;
-      }
+      const listClone = isVisibilityHidden(ancestor, view)
+        ? doc.createElement(tag)
+        : (doc.importNode(ancestor, false) as Element);
+      listClone.appendChild(current);
+      current = listClone;
     } else if (TABLE_SHELL_TAGS.has(tag)) {
       let tableAncestor: Element | null = ancestor;
       while (tableAncestor && tableAncestor !== stopAt && tableAncestor !== doc.body) {
@@ -770,11 +826,11 @@ function wrapFragmentWithContext(
         if (!TABLE_SHELL_TAGS.has(tTag)) {
           break;
         }
-        if (!isVisibilityHidden(tableAncestor, view)) {
-          const clone = doc.importNode(tableAncestor, false) as Element;
-          clone.appendChild(current);
-          current = clone;
-        }
+        const clone = isVisibilityHidden(tableAncestor, view)
+          ? createNeutralTableElement(tableAncestor, tTag, doc)
+          : (doc.importNode(tableAncestor, false) as Element);
+        clone.appendChild(current);
+        current = clone;
         if (tTag === 'table') {
           break;
         }
