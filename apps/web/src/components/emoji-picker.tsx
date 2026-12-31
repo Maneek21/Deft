@@ -178,11 +178,11 @@ function EmojiPickerInner({
     'text-[var(--on-surface-variant)] transition-colors ' +
     'hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] ' +
     'aria-pressed:text-[var(--primary)] aria-pressed:hover:text-[var(--primary)] ' +
-    'forced-colors:aria-pressed:[&>svg]:border-b-2 forced-colors:aria-pressed:[&>svg]:border-[Highlight] ' +
+    'forced-colors:aria-pressed:border-2 forced-colors:aria-pressed:border-[Highlight] ' +
     'active:bg-[var(--surface-container-highest)] ' +
     'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)] ' +
-    'forced-colors:focus-visible:outline-[3px] forced-colors:focus-visible:outline-offset-[-3px] ' +
-    'forced-colors:focus-visible:outline-[CanvasText]';
+    'forced-colors:focus-visible:outline-[3px]! forced-colors:focus-visible:outline-offset-[1px]! ' +
+    'forced-colors:focus-visible:outline-[CanvasText]!';
   const activeTabStyle: CSSProperties = {
     background: 'var(--bg-active)',
   };
