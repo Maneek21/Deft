@@ -81,9 +81,10 @@ async function open(what: 'event' | 'form' | 'row' | 'page', value: unknown, opt
     if (url.pathname === '/api/members') return route.fulfill({ headers, json: options.role === 'guest' ? MEMBERS.map((m) => ({ ...m, email: null })) : [...MEMBERS, ...(options.members ?? [])] });
     if (url.pathname === '/api/spaces') return route.fulfill({ headers, json: options.spaces ?? [] });
     if (options.events && url.pathname === '/api/calendar') {
-      // As the server does: the events of the days asked for.
-      const [from, to] = [url.searchParams.get('from')!, url.searchParams.get('to')!];
-      return route.fulfill({ headers, json: { tasks: [], documents: [], notes: [], reminders: [], events: options.events.filter((event) => event.timestamp >= from && event.timestamp <= to) } });
+      // As the server does: the events of the days asked for, in the time zone asked for.
+      const [from, to, timeZone] = [url.searchParams.get('from')!, url.searchParams.get('to')!, url.searchParams.get('tz')!];
+      const dayOf = (event: any) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(event.timestamp));
+      return route.fulfill({ headers, json: { tasks: [], documents: [], notes: [], reminders: [], events: options.events.filter((event) => dayOf(event) >= from && dayOf(event) <= to) } });
     }
     const one = options.events?.find((event) => url.pathname === `/api/calendar/events/${event.id}`);
     if (one) return route.fulfill({ headers, json: { event: one } });
