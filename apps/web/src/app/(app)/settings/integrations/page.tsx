@@ -208,7 +208,7 @@ export default function IntegrationsPage() {
     changing(connectionId);
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
-      body: JSON.stringify(update),
+      body: JSON.stringify({ ...update, name_is_original: true }),
     }));
     const once = `connection-tool:${connectionId}:${toolName}`;
     if (!saved.ok) failed(connectionId, once, 'Could not change the tool.', saved.reason);

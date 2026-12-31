@@ -623,6 +623,7 @@ test('tools whose own name starts with mcp__ switch and set approval independent
 
   // Switch off mcp__odd__tool through the route: saved prefixed, answered and listed plain-to-connection
   const disableOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     is_disabled: true,
   });
   assert.equal(disableOddRes.status, 201);
@@ -654,6 +655,7 @@ test('tools whose own name starts with mcp__ switch and set approval independent
 
   // Approval setting on mcp__odd__tool is carried by the offered tool once switched back on
   const tierOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     trust_tier_override: 'quick',
   });
   assert.equal(tierOddRes.status, 200);
@@ -663,6 +665,7 @@ test('tools whose own name starts with mcp__ switch and set approval independent
   assert.equal(tieredOdd.trust_tier_override, 'quick');
 
   const enableOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     is_disabled: false,
   });
   assert.equal(enableOddRes.status, 200);
@@ -683,7 +686,7 @@ test('tools whose own name starts with mcp__ switch and set approval independent
   assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).connection?.id, CONNECTION_ID);
 
   // Switch off mcp__odd__tool too, then switch plain tool back on: mcp__odd__tool stays off
-  await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', { is_disabled: true });
+  await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', { name_is_original: true, is_disabled: true });
   await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/tool`, 'PUT', { is_disabled: false });
   const offeredAfterPlainOn = await getMCPToolsForAgent(ORG_ID, employeeId);
   assert.deepEqual(offeredAfterPlainOn.map((tool) => tool.originalName), ['tool']);
@@ -716,15 +719,13 @@ test('tools whose own name starts with mcp__ switch and set approval independent
 test('connection whose slug matches the tool prefix keeps mcp__odd__tool and tool separate', async (t) => {
   const oddConnectionId = `odd-slug-conn-${process.pid}`;
   const employeeId = `odd-slug-employee-${process.pid}`;
-  await db.delete(mcpConnections).where(and(
-    eq(mcpConnections.org_id, ORG_ID),
-    eq(mcpConnections.slug, 'odd'),
-  ));
+  const slug = `odd-${process.pid}`;
+  const own = `mcp__${slug}__tool`;
   await db.insert(mcpConnections).values({
     id: oddConnectionId,
     org_id: ORG_ID,
     name: 'Odd Prefix Provider',
-    slug: 'odd',
+    slug,
     server_url: 'https://odd-prefix.example.test/mcp',
     transport: 'streamable-http',
     auth_type: 'none',
@@ -752,7 +753,7 @@ test('connection whose slug matches the tool prefix keeps mcp__odd__tool and too
   mcpClientManager.connect = (async () => ({
     listTools: async () => ({
       tools: [
-        { name: 'mcp__odd__tool', description: 'Prefixed tool', inputSchema: { type: 'object', properties: {} } },
+        { name: own, description: 'Prefixed tool', inputSchema: { type: 'object', properties: {} } },
         { name: 'tool', description: 'Plain tool', inputSchema: { type: 'object', properties: {} } },
       ],
     }),
@@ -776,47 +777,63 @@ test('connection whose slug matches the tool prefix keeps mcp__odd__tool and too
   const refreshRes = await app.request(`/api/mcp-connections/${oddConnectionId}/refresh-tools`, { method: 'POST' });
   assert.equal(refreshRes.status, 200);
 
-  const disableRes = await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__tool`, 'PUT', {
+  const disableRes = await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/${own}`, 'PUT', {
+    name_is_original: true,
     is_disabled: true,
   });
   assert.equal(disableRes.status, 201);
-  assert.equal((await disableRes.json() as { tool_name: string }).tool_name, 'mcp__odd__tool');
+  assert.equal((await disableRes.json() as { tool_name: string }).tool_name, own);
 
   const stored = await db.select().from(mcpToolOverrides).where(and(
     eq(mcpToolOverrides.org_id, ORG_ID),
     eq(mcpToolOverrides.mcp_connection_id, oddConnectionId),
   ));
   assert.equal(stored.length, 1);
-  assert.equal(stored[0]?.tool_name, 'mcp__odd__mcp__odd__tool');
+  assert.equal(stored[0]?.tool_name, `mcp__${slug}__${own}`);
 
   const offered = await getMCPToolsForAgent(ORG_ID, employeeId);
   assert.deepEqual(offered.map((tool) => tool.originalName), ['tool']);
-  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
-  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'tool', employeeId)).connection?.id, oddConnectionId);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).connection?.id, oddConnectionId);
 
-  // Approval setting applies to mcp__odd__tool only; hand-made full name reaches the same row
-  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__tool`, 'PUT', {
+  // Approval setting applies to the prefixed tool only; hand-made full name reaches the same row
+  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/${own}`, 'PUT', {
+    name_is_original: true,
     trust_tier_override: 'auto',
     is_disabled: false,
   });
   const offeredWithTier = await getMCPToolsForAgent(ORG_ID, employeeId);
-  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'mcp__odd__tool')?.approvalTier, 'auto-execute');
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === own)?.approvalTier, 'auto-execute');
   assert.equal(offeredWithTier.find((tool) => tool.originalName === 'tool')?.approvalTier, 'full-review');
 
   const fullDisableRes = await jsonRequest(
-    `/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__mcp__odd__tool`,
+    `/api/mcp-connections/${oddConnectionId}/tools/mcp__${slug}__${own}`,
     'PUT',
     { is_disabled: true },
   );
   assert.equal(fullDisableRes.status, 200);
-  assert.equal((await fullDisableRes.json() as { tool_name: string }).tool_name, 'mcp__odd__tool');
+  assert.equal((await fullDisableRes.json() as { tool_name: string }).tool_name, own);
   assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['tool']);
 
-  // Switching plain tool off and back on does not switch mcp__odd__tool on
+  // Switching plain tool off and back on does not switch the prefixed one on
   await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/tool`, 'PUT', { is_disabled: true });
   await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/tool`, 'PUT', { is_disabled: false });
   assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['tool']);
-  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, own, employeeId)).reason, 'operation_unavailable');
+
+  // Without the mark the name could mean either tool: neither is changed
+  const unclear = await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/${own}`, 'PUT', { is_disabled: false });
+  assert.equal(unclear.status, 409);
+  assert.equal((await unclear.json() as { code: string }).code, 'AMBIGUOUS_TOOL_NAME');
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['tool']);
+
+  // The mark decides, not the kept tool list: an old page cannot reach the other tool
+  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/tool`, 'PUT', { is_disabled: true });
+  await db.update(mcpConnections).set({ tools_cache: [] }).where(eq(mcpConnections.id, oddConnectionId));
+  const marked = await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/${own}`, 'PUT', { name_is_original: true, is_disabled: false });
+  assert.equal(marked.status, 200);
+  assert.equal((await marked.json() as { tool_name: string }).tool_name, own);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slug, 'tool', employeeId)).reason, 'operation_unavailable');
 });
 
 test('switching off a prefixed tool on one connection leaves the same tool on another connection enabled', async (t) => {
@@ -895,7 +912,7 @@ test('switching off a prefixed tool on one connection leaves the same tool on an
   assert.equal((await app.request(`/api/mcp-connections/${connAId}/refresh-tools`, { method: 'POST' })).status, 200);
   assert.equal((await app.request(`/api/mcp-connections/${connBId}/refresh-tools`, { method: 'POST' })).status, 200);
   assert.equal(
-    (await jsonRequest(`/api/mcp-connections/${connAId}/tools/mcp__odd__tool`, 'PUT', { is_disabled: true })).status,
+    (await jsonRequest(`/api/mcp-connections/${connAId}/tools/mcp__odd__tool`, 'PUT', { name_is_original: true, is_disabled: true })).status,
     201,
   );
 
@@ -979,6 +996,12 @@ test('old earlier-slug disabled override keeps blocking and collapses to one row
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.tool_name, 'delete_contact');
   assert.equal(rows[0]?.is_disabled, true);
+
+  // A full name with an earlier slug still switches off the tool it names
+  const earlierRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__earlier-slug__read_status`, 'PUT', { is_disabled: true });
+  assert.equal(earlierRes.status, 201);
+  assert.equal((await earlierRes.json() as { tool_name: string }).tool_name, 'read_status');
+  assert.deepEqual(await getMCPToolsForAgent(ORG_ID, employeeId), []);
 });
 
 test('old plain tool row stays off and untouched when mcp__odd__tool settings change through the page', async (t) => {
@@ -1045,6 +1068,7 @@ test('old plain tool row stays off and untouched when mcp__odd__tool settings ch
 
   // Save switch off, approval setting, and switch on for mcp__odd__tool through the page
   const offRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     is_disabled: true,
   });
   assert.equal(offRes.status, 201);
@@ -1052,11 +1076,13 @@ test('old plain tool row stays off and untouched when mcp__odd__tool settings ch
   assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).reason, 'operation_unavailable');
 
   const tierRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     trust_tier_override: 'quick',
   });
   assert.equal(tierRes.status, 200);
 
   const onRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    name_is_original: true,
     is_disabled: false,
   });
   assert.equal(onRes.status, 200);

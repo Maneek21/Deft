@@ -247,7 +247,7 @@ export async function getMCPToolsForAgent(
     activeConnections = activeConnections.filter((c) => allowedIds.has(c.id));
     // A "Post messages only" employee gets no connector tools (lib/agent-posting-only.ts).
     if (isPostMessagesOnly(employee.disabled_tools)) return [];
-    employeeDisabledTools = new Set((employee.disabled_tools ?? []).flatMap(mcpToolNameForms));
+    employeeDisabledTools = new Set(employee.disabled_tools ?? []);
   }
 
   if (activeConnections.length === 0) return [];

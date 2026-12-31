@@ -2422,4 +2422,10 @@ test('tool server settings match overrides by originalName rather than full tool
   assert.equal(plainSwitch().getAttribute('aria-checked'), 'true');
   assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__mcp__odd__tool"]') as any).value, 'auto');
   assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__tool"]') as any).value, 'quick');
+
+  // The page says that it sends the tool's own name.
+  prefixedSwitch().click();
+  await page.until('the change is sent', () => page.calls.some((call) => call.method === 'PUT'));
+  assert.deepEqual(page.calls.filter((call) => call.method === 'PUT').map((call) => call.path), ['/api/mcp-connections/c1/tools/mcp__odd__tool']);
+  assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false, name_is_original: true }]);
 });

@@ -122,6 +122,8 @@ const updateSchema = z.object({
 const toolOverrideSchema = z.object({
   trust_tier_override: z.enum(['auto', 'quick', 'full']).nullable().optional(),
   is_disabled: z.boolean().optional(),
+  // The name in the address is the tool's own name, not `mcp__<connection>__<tool>`.
+  name_is_original: z.boolean().optional(),
 });
 
 // GET / — List org's MCP connections
@@ -502,28 +504,10 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
   }
 });
 
-/** Resolve the connection-local tool name from the locked connection's cached
- * list first, then a matching `mcp__<slug>__` prefix, else the name as sent. */
-function resolveRequestedToolName(
-  connectionSlug: string,
-  toolsCache: unknown,
-  requestedToolName: string,
-): string {
-  if (
-    Array.isArray(toolsCache)
-    && toolsCache.some((entry) => (
-      entry !== null
-      && typeof entry === 'object'
-      && (entry as { originalName?: unknown }).originalName === requestedToolName
-    ))
-  ) {
-    return requestedToolName;
-  }
-  const prefix = `mcp__${connectionSlug}__`;
-  if (requestedToolName.startsWith(prefix) && requestedToolName.length > prefix.length) {
-    return requestedToolName.slice(prefix.length);
-  }
-  return requestedToolName;
+/** Whether the connection offers a tool under exactly this name of its own. */
+function offersToolNamed(toolsCache: unknown, name: string): boolean {
+  return Array.isArray(toolsCache)
+    && toolsCache.some((entry) => (entry as { originalName?: unknown } | null)?.originalName === name);
 }
 
 // PUT /:id/tools/:toolName — Create or update tool override
@@ -546,7 +530,9 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
     return c.json({ error: 'At least one tool setting must be provided', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  if (!requestedToolName.trim()) {
+  // Without the mark a prefixed name is a full name, as it always was.
+  const toolName = data.name_is_original ? requestedToolName : canonicalMcpToolName(requestedToolName);
+  if (!toolName.trim() || (!data.name_is_original && requestedToolName.startsWith('mcp__') && toolName === requestedToolName)) {
     return c.json({ error: 'Invalid tool name', code: 'VALIDATION_ERROR' }, 400);
   }
 
@@ -567,7 +553,10 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
 
     if (!connection) return null;
 
-    const toolName = resolveRequestedToolName(connection.slug, connection.tools_cache, requestedToolName);
+    // A full name that is also a tool's own name could mean either: change neither.
+    if (toolName !== requestedToolName && offersToolNamed(connection.tools_cache, requestedToolName)) {
+      return { ambiguous: true as const };
+    }
     const storedToolName = storedMcpToolName(connection.slug, toolName);
 
     // Read all rows so historical legacy-prefixed duplicates are merged with
@@ -629,6 +618,9 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
 
   if (!result) {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
+  }
+  if ('ambiguous' in result) {
+    return c.json({ error: 'This name fits two tools. Reload the page and try again.', code: 'AMBIGUOUS_TOOL_NAME' }, 409);
   }
 
   await mcpClientManager.disconnect(connectionId);
