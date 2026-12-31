@@ -148,7 +148,7 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
   }, [safeIndex]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
     if (event.key === ' ' || event.code === 'Space') {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, [role="button"]')) return;

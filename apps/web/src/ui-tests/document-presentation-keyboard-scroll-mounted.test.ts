@@ -88,26 +88,14 @@ for (const [label, viewport] of [
     assert.ok(metrics.scrollHeight > metrics.clientHeight, `slide must overflow (${metrics.scrollHeight} <= ${metrics.clientHeight})`);
     assert.equal(metrics.scrollTop, 0);
 
-    // Try scrolling directly with ArrowDown, then Tabbing through all focusable controls to reach the scrollable stage.
+    // Focus starts on the dialog itself; ArrowDown must scroll directly via our handler (not via Tabbing into the stage).
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'DIALOG');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
-    let scrolled = await stage.evaluate((el: HTMLElement) => el.scrollTop);
-    if (scrolled === 0) {
-      for (let i = 0; i < 6; i += 1) {
-        await page.keyboard.press('Tab');
-        const stageFocused = await stage.evaluate((el: HTMLElement) => document.activeElement === el);
-        if (stageFocused) {
-          await page.keyboard.press('ArrowDown');
-          await page.keyboard.press('ArrowDown');
-          scrolled = await stage.evaluate((el: HTMLElement) => el.scrollTop);
-          break;
-        }
-      }
-    }
-
+    const scrolled = await stage.evaluate((el: HTMLElement) => el.scrollTop);
     assert.ok(
       scrolled > 0,
-      `expected keyboard ArrowDown or Tab+ArrowDown to scroll the overflowing slide on ${label}, scrollTop remained ${scrolled}`,
+      `expected ArrowDown with focus on the dialog to scroll the overflowing slide on ${label}, scrollTop remained ${scrolled}`,
     );
 
     // No extra tab stop is added to the slide stage.
@@ -117,6 +105,24 @@ for (const [label, viewport] of [
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     assert.equal(await stage.evaluate((el: HTMLElement) => el.scrollTop), 0, 'ArrowUp scrolls back to the top');
+
+    // A keydown already handled by a child (defaultPrevented) does not scroll the slide.
+    await page.evaluate(() => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('aria-label', 'Prevented control');
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') e.preventDefault();
+      });
+      document.querySelectorAll('dialog')[0]?.appendChild(btn);
+      btn.focus();
+    });
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await stage.evaluate((el: HTMLElement) => el.scrollTop), 0, 'defaultPrevented ArrowDown does not scroll the slide');
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('button[aria-label="Prevented control"]')) el.remove();
+      (document.querySelectorAll('dialog')[0] as HTMLElement | undefined)?.focus();
+    });
 
     // Focus inside a field does not scroll the slide on ArrowDown.
     await page.evaluate(() => {
@@ -140,6 +146,10 @@ for (const [label, viewport] of [
     await page.keyboard.press('ArrowUp');
     assert.equal(await slideTwo.evaluate((el: HTMLElement) => el.scrollTop), 0, 'a slide that fits does not scroll');
     await page.keyboard.press('PageUp');
+    await stage.waitFor();
+    await page.keyboard.press('PageDown');
+    await slideTwo.waitFor();
+    await page.keyboard.press('Home');
     await stage.waitFor();
     await page.keyboard.press('End');
     await slideTwo.waitFor();
