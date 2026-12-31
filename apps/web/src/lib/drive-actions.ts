@@ -47,20 +47,29 @@ export function useRefreshDrive(driveId: string, viewer: RefreshViewer) {
 }
 
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code: string | null = null) { super(message); }
 }
 
 /** 403 and 404 both mean the drive is no longer (or never was) the caller's to see. */
 export const isNoAccess = (error: unknown) => error instanceof HttpError && (error.status === 403 || error.status === 404);
 
+async function errorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
+  const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+  const message = typeof body?.error === 'string' && body.error.trim() ? body.error : fallback;
+  const code = typeof body?.code === 'string' ? body.code : null;
+  return { message, code };
+}
+
 async function errorMessage(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => null) as { error?: unknown } | null;
-  return typeof body?.error === 'string' && body.error.trim() ? body.error : fallback;
+  return (await errorDetails(res, fallback)).message;
 }
 
 export async function fetchJson<T>(path: string): Promise<T> {
   const res = await api.get(path);
-  if (!res.ok) throw new HttpError(res.status, await errorMessage(res, `Request failed (${res.status})`));
+  if (!res.ok) {
+    const { message, code } = await errorDetails(res, `Request failed (${res.status})`);
+    throw new HttpError(res.status, message, code);
+  }
   return res.json() as Promise<T>;
 }
 

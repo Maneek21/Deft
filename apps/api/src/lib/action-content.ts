@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
+import { withAgentsTold } from './agent-action-people.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { ONE_SNAPSHOT, readActionRuleScope } from './agent-action-rule-scope.js';
 import { db } from './db.js';
@@ -78,12 +79,16 @@ export async function contentVisibleActionIds(viewer: Viewer, actionIds: readonl
   return told(await db.transaction((tx) => readActionContentAnswers(tx, viewer, actionIds, options), ONE_SNAPSHOT));
 }
 
-/** Each action with `content_visible`, for `redactActionContent`. An action the check does not name is held back. */
+/**
+ * Each action with `content_visible`, for `redactActionContent`, and of its
+ * agent what the viewer is told (`withAgentsTold`). An action the check does
+ * not name is held back.
+ */
 export async function withContentVisible<T extends { id: string }>(
   viewer: Viewer, rows: readonly T[], options?: Options,
 ): Promise<Array<T & { content_visible: boolean }>> {
   const visible = await contentVisibleActionIds(viewer, rows.map((row) => row.id), options);
-  return rows.map((row) => ({ ...row, content_visible: visible.has(row.id) }));
+  return (await withAgentsTold(viewer, rows)).map((row) => ({ ...row, content_visible: visible.has(row.id) }));
 }
 
 /**
@@ -97,6 +102,7 @@ export async function listWithContent<T extends { id: string }>(
   return db.transaction(async (tx) => {
     const rows = await list(tx);
     const answers = await readActionContentAnswers(tx, viewer, rows.map((row) => row.id), options);
-    return { rows: rows.map((row) => ({ ...row, content_visible: answers.get(row.id)?.visible === true })), answers };
+    const told = await withAgentsTold(viewer, rows, tx);
+    return { rows: told.map((row) => ({ ...row, content_visible: answers.get(row.id)?.visible === true })), answers };
   }, ONE_SNAPSHOT);
 }

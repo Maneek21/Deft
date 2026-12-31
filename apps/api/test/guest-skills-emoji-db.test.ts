@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { closeDb } from '../src/lib/db.js';
-import { emojiRoutes } from '../src/routes/emoji.js';
+import { emojiFiles } from '../src/lib/uploaded-media.js';
+import { emojiFileRoutes, emojiRoutes } from '../src/routes/emoji.js';
 import { skillsRoutes } from '../src/routes/skills.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -26,7 +27,7 @@ const A = { a: id(), b: id(), elsewhere: id() };
 const employee = { a: id(), b: id(), elsewhere: id() };
 const S = { a: id(), both: id(), b: id(), nobody: id(), shadow: id(), builtIn: id(), elsewhere: id() };
 type Skill = keyof typeof S;
-const slug = (key: Skill) => (key === 'shadow' ? slug('builtIn') : `gse-${key.toLowerCase()}-${run}`);
+const slug = (key: Skill): string => (key === 'shadow' ? slug('builtIn') : `gse-${key.toLowerCase()}-${run}`);
 
 before(async () => {
   if (skip) return;
@@ -72,15 +73,23 @@ after(async () => {
   await closeDb();
 });
 
-async function get(person: string, path: string, method = 'GET') {
+async function requestRawAs(person: string, path: string, options: { method?: string; orgId?: string; body?: BodyInit } = {}) {
   const app = new Hono();
   // The session claims 'member': only org_members says who is a guest.
-  app.use('*', async (ctx, next) => { ctx.set('user', { id: person, org_id: org, email: 'x@test.local', sid: 's', role: 'member' } as never); await next(); });
+  app.use('*', async (ctx, next) => {
+    ctx.set('user', { id: person, org_id: options.orgId ?? org, email: 'x@test.local', sid: 's', role: 'member' } as never);
+    await next();
+  });
   app.route('/api/skills', skillsRoutes);
   app.route('/api/emoji', emojiRoutes);
-  const response = await app.request(path, { method });
+  app.route('/api/files/emoji', emojiFileRoutes);
+  return app.request(path, { method: options.method ?? 'GET', body: options.body });
+}
+async function requestAs(person: string, path: string, options: { method?: string; orgId?: string; body?: BodyInit } = {}) {
+  const response = await requestRawAs(person, path, options);
   return { status: response.status, body: await response.json() as any };
 }
+const get = (person: string, path: string, method = 'GET') => requestAs(person, path, { method });
 const listed = async (person: string, query = '') => {
   const { body } = await get(person, `/api/skills${query}`);
   return (Object.keys(S) as Skill[]).filter((key) => body.some((row: { id: string }) => row.id === S[key])).sort();
@@ -127,4 +136,122 @@ test('custom emoji are listed for everyone but a guest', { skip }, async () => {
   // Nor does deleting one by its number say that there is one.
   const { rows: [{ id: party }] } = await c.query('SELECT id FROM custom_emoji WHERE org_id = $1', [org]);
   assert.deepEqual(await get(guest, `/api/emoji/${party}`, 'DELETE'), await get(guest, `/api/emoji/${id()}`, 'DELETE'));
+});
+
+test('guest POST /api/emoji returns 403 and creates no row', { skip }, async () => {
+  const name = `guest_fox_${run}`;
+  const body = new FormData();
+  body.set('name', name);
+  body.set('file', new Blob([new Uint8Array(Buffer.from('89504e470d0a1a0a', 'hex'))], { type: 'image/png' }), 'fox.png');
+  try {
+    const res = await requestAs(guest, '/api/emoji', { method: 'POST', body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.code, 'FORBIDDEN');
+    const { rows } = await c.query('SELECT id FROM custom_emoji WHERE org_id = $1 AND name = $2', [org, name]);
+    assert.equal(rows.length, 0);
+  } finally {
+    await c.query('DELETE FROM custom_emoji WHERE org_id = $1 AND name = $2', [org, name]).catch(() => {});
+  }
+});
+
+test('custom emoji files deny guests and immediately deny demoted members with private no-store headers', { skip }, async () => {
+  const validPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const emojiId = id();
+  const filename = `${randomUUID()}.png`;
+  const imageUrl = `/api/files/emoji/${filename}`;
+  await emojiFiles.put(filename, validPng);
+  await c.query(
+    `INSERT INTO custom_emoji (id, org_id, name, image_url, uploaded_by) VALUES ($1, $2, $3, $4, $5)`,
+    [emojiId, org, `file_check_${run}`, imageUrl, member],
+  );
+  try {
+    const guestListRes = await requestRawAs(guest, '/api/emoji');
+    assert.equal(guestListRes.status, 200);
+    assert.equal(guestListRes.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await guestListRes.json(), []);
+
+    const missingFileRes = await requestRawAs(member, `/api/files/emoji/${randomUUID()}.png`);
+    assert.equal(missingFileRes.status, 404);
+    assert.equal(missingFileRes.headers.get('cache-control'), 'private, no-store');
+    const missingFileBody = await missingFileRes.json();
+
+    const guestFileRes = await requestRawAs(guest, imageUrl);
+    assert.equal(guestFileRes.status, 404);
+    assert.equal(guestFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+    assert.deepEqual(await guestFileRes.json(), missingFileBody);
+
+    const memberFileRes = await requestRawAs(member, imageUrl);
+    assert.equal(memberFileRes.status, 200);
+    assert.equal(memberFileRes.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await memberFileRes.arrayBuffer()), validPng);
+
+    // Demote member in org_members while session still claims 'member': delivery and list drop immediately.
+    await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+    try {
+      const demotedFileRes = await requestRawAs(member, imageUrl);
+      assert.equal(demotedFileRes.status, 404);
+      assert.equal(demotedFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+      assert.deepEqual(await demotedFileRes.json(), missingFileBody);
+
+      const demotedListRes = await requestRawAs(member, '/api/emoji');
+      assert.equal(demotedListRes.status, 200);
+      assert.equal(demotedListRes.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await demotedListRes.json(), []);
+    } finally {
+      await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+    }
+  } finally {
+    await c.query('DELETE FROM custom_emoji WHERE id = $1', [emojiId]).catch(() => {});
+    await emojiFiles.delete(filename).catch(() => {});
+  }
+});
+
+test('custom emoji enforces two-org isolation and member-vs-creator/admin/owner delete permissions', { skip }, async () => {
+  const secondMember = id();
+  const otherOrgMember = id();
+  const e1 = id(), e2 = id(), e3 = id(), otherEmoji = id();
+  const createdEmojiIds = [e1, e2, e3, otherEmoji];
+  const createdUserIds = [secondMember, otherOrgMember];
+  try {
+    for (const [person, where] of [[secondMember, org], [otherOrgMember, otherOrg]] as const) {
+      await c.query(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'gse extra member', 'human', false)`, [person, `gse-${person}@test.local`]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`, [where, person]);
+    }
+    for (const [emojiId, where, name, uploader] of [
+      [e1, org, `m_del_${run}`, member],
+      [e2, org, `a_del_${run}`, member],
+      [e3, org, `o_del_${run}`, member],
+      [otherEmoji, otherOrg, `other_org_${run}`, otherOrgMember],
+    ] as const) {
+      await c.query(`INSERT INTO custom_emoji (id, org_id, name, image_url, uploaded_by) VALUES ($1, $2, $3, '/fixture.png', $4)`, [emojiId, where, name, uploader]);
+    }
+
+    // Two-org isolation: otherOrg cannot list org emoji or delete org emoji by ID.
+    const otherList = await requestAs(otherOrgMember, '/api/emoji', { orgId: otherOrg });
+    assert.equal(otherList.status, 200);
+    assert.deepEqual(otherList.body.map((row: { id: string }) => row.id), [otherEmoji]);
+    const crossOrgDelete = await requestAs(otherOrgMember, `/api/emoji/${e1}`, { method: 'DELETE', orgId: otherOrg });
+    assert.equal(crossOrgDelete.status, 404);
+
+    // Non-creator member receives 403 and row stays intact.
+    const memberDenied = await requestAs(secondMember, `/api/emoji/${e1}`, { method: 'DELETE', orgId: org });
+    assert.equal(memberDenied.status, 403);
+    assert.equal(memberDenied.body.code, 'FORBIDDEN');
+    assert.equal((await c.query('SELECT id FROM custom_emoji WHERE id = $1', [e1])).rows.length, 1);
+
+    // Creator, admin, and owner can delete.
+    for (const [actor, target] of [[member, e1], [admin, e2], [owner, e3]] as const) {
+      const deleted = await requestAs(actor, `/api/emoji/${target}`, { method: 'DELETE', orgId: org });
+      assert.equal(deleted.status, 200);
+      assert.deepEqual(deleted.body, { success: true });
+      assert.equal((await c.query('SELECT id FROM custom_emoji WHERE id = $1', [target])).rows.length, 0);
+    }
+  } finally {
+    await c.query('DELETE FROM custom_emoji WHERE id = ANY($1)', [createdEmojiIds]).catch(() => {});
+    await c.query('DELETE FROM org_members WHERE user_id = ANY($1)', [createdUserIds]).catch(() => {});
+    await c.query('DELETE FROM users WHERE id = ANY($1)', [createdUserIds]).catch(() => {});
+  }
 });

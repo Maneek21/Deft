@@ -77,9 +77,13 @@ function toKnowledgeEntry(row: any) {
   };
 }
 
-function cleanMetadata(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+function cleanMetadata(value: unknown): { ok: true; value: Record<string, unknown> | null } | { ok: false } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: true, value: null };
+  const record = value as Record<string, unknown>;
+  if ('url' in record && record.url !== undefined && record.url !== null && typeof record.url !== 'string') {
+    return { ok: false };
+  }
+  return { ok: true, value: record };
 }
 
 async function latestMessageCitation(
@@ -348,12 +352,17 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     const body = await c.req.json();
     const { type, title, source_message_id } = body;
     let content = body.content;
-    const metadata = cleanMetadata(body.metadata);
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
+
+    const cleanedMetadata = cleanMetadata(body.metadata);
+    if (!cleanedMetadata.ok) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const metadata = cleanedMetadata.value;
 
     if (!type || !title) {
       return c.json({ error: 'type and title are required', code: 'VALIDATION_ERROR' }, 400);
@@ -466,6 +475,8 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
 
     const content = entryContentSchema.safeParse(body.content);
     if (!content.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    const cleanedMetadata = body.metadata === undefined ? null : cleanMetadata(body.metadata);
+    if (cleanedMetadata && !cleanedMetadata.ok) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     const emptied = content.data !== undefined && !content.data?.trim();
     if (emptied || isKnowledgePageTooLong(body.content)) {
       const [stored] = await db.select({ content: wikiPages.content }).from(wikiPages)
@@ -492,7 +503,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     const updates: Record<string, unknown> = {};
     if (body.title !== undefined) updates.title = body.title;
     if (body.content !== undefined) updates.content = body.content;
-    if (body.metadata !== undefined) updates.metadata = cleanMetadata(body.metadata);
+    if (cleanedMetadata) updates.metadata = cleanedMetadata.value;
     if (body.type !== undefined) {
       const wikiType = LEGACY_TO_WIKI[body.type] || (WIKI_TYPES.includes(body.type as WikiType) ? body.type : null);
       if (wikiType) updates.type = wikiType;

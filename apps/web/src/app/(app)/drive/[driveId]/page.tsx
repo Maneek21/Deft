@@ -19,11 +19,31 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import {
-  driveKey, driveMembersKey, driveTrashKey, driveTreeKey, driveWrite, fetchJson, isNoAccess, pageAccess, useRefreshDrive, type MemberRole,
+  driveKey,
+  driveMembersKey,
+  driveTrashKey,
+  driveTreeKey,
+  driveWrite,
+  fetchJson,
+  HttpError,
+  isNoAccess,
+  pageAccess,
+  useRefreshDrive,
+  type MemberRole,
 } from '@/lib/drive-actions';
 import { ROLE_LABEL } from '@/lib/document-copy';
 import { namesWithDefty } from '@/lib/collab-people';
-import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveListItem, type DriveSort, type DriveTab } from '@/lib/drive-tree';
+import {
+  allowedDriveTab,
+  buildDriveTree,
+  driveAccessLine,
+  driveLabel,
+  searchDriveTree,
+  type DocumentDto,
+  type DriveListItem,
+  type DriveSort,
+  type DriveTab,
+} from '@/lib/drive-tree';
 import { EmptyState } from '@/components/empty-state';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -97,7 +117,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   const { driveId } = useParams<{ driveId: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, org, sessionCacheScope } = useAuth();
+  const { user, org, paused, sessionCacheScope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
   const refreshDrive = useRefreshDrive(driveId, { role: user?.role, scope: sessionCacheScope });
   const drive = useSWR<{ drive: DriveDetail }>(driveKey(driveId), fetchJson);
@@ -145,7 +165,15 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
   /** The document whose Move or Delete dialog is open, from its row menu. */
-  const [moving, setMoving] = useState<string | null>(null);
+  const [moving, setMoving] = useState<DocumentDto | null>(null);
+  const treeRevoked = tree.error instanceof HttpError
+    && (tree.error.status === 401 || tree.error.status === 403 || tree.error.status === 404);
+  const movingDoc = moving !== null && !treeRevoked
+    ? tree.data?.documents.find((doc) => doc.id === moving.id) ?? moving
+    : null;
+  useEffect(() => {
+    if (treeRevoked) setMoving(null);
+  }, [treeRevoked]);
   const [deleting, setDeleting] = useState<string | null>(null);
   /** The folder whose Rename, Move or Delete dialog is open, from its row menu. */
   const [folderDialog, setFolderDialog] = useState<{ kind: 'rename' | 'move' | 'delete'; id: string } | null>(null);
@@ -196,7 +224,10 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
     if (settled && requested !== null && requested !== tab) router.replace(base);
   }, [settled, requested, tab, base, router]);
   // A tab the person picks is a navigation: Back returns to the one before.
-  const selectTab = (next: DriveTab) => router.push(next === 'documents' ? base : `${base}?tab=${next}`);
+  const selectTab = (next: DriveTab) => {
+    setMoving(null);
+    router.push(next === 'documents' ? base : `${base}?tab=${next}`);
+  };
 
   const run = async (write: () => Promise<{ ok: boolean; message?: string }>) => {
     if (busy) return;
@@ -427,7 +458,15 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                 </form>
               )}
               {tree.error || (filesOn && driveFiles.error) ? (
-                <LoadError onRetry={() => { void tree.mutate(); if (filesOn) void driveFiles.mutate(); }} />
+                <LoadError
+                  onRetry={() => {
+                    setMoving(null);
+                    void tree.mutate();
+                    if (filesOn) {
+                      void driveFiles.mutate();
+                    }
+                  }}
+                />
               ) : !tree.data || (filesOn && !driveFiles.data) ? (
                 <DriveTableSkeleton />
               ) : nodes.length === 0 ? (
@@ -467,7 +506,12 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                   ) : (
                     <DriveTable
                       title={title} nodes={nodes} names={names} kinds={kinds} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
-                      onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
+                      onMove={canEdit
+                        ? (id) => {
+                          setMoving(tree.data?.documents.find((doc) => doc.id === id) ?? null);
+                        }
+                        : undefined}
+                      onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
                       onFileMove={canEdit ? (id) => { setMessage(null); setMovingFile(fileById(id)); } : undefined}
                       onFileShare={canEdit && fileCaps.linksOutside && user && user.role !== 'guest' ? (id) => setSharingFile(fileById(id)) : undefined}
@@ -517,12 +561,19 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
           )}
         </div>
       </div>
-      {moving !== null && canEdit && (
+      {movingDoc !== null && canEdit && (
         <DocumentMoveDialog
-          documentId={moving}
+          documentId={movingDoc.id}
           scope={sessionCacheScope}
           currentDriveId={driveId}
-          onMoved={(linksWorkAgain) => { setNotice(linksWorkAgain ? LINKS_WORK_AGAIN : null); void refreshDrive(); }}
+          currentFolderId={movingDoc.folder_id}
+          currentParentDocumentId={movingDoc.parent_document_id}
+          kind={movingDoc.kind ?? 'document'}
+          paused={Boolean(paused)}
+          onMoved={(linksWorkAgain) => {
+            setNotice(linksWorkAgain ? LINKS_WORK_AGAIN : null);
+            void refreshDrive();
+          }}
           onClose={() => setMoving(null)}
         />
       )}

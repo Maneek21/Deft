@@ -277,15 +277,19 @@ async function storedResource(orgId: string, type: ResourceType, id: string): Pr
   return documentId ? { type: 'document', id: documentId } : null;
 }
 
-/** `viewerId`, when given, must be able to see the resource; a hidden one answers like a missing one. */
-/** Whether there is such a thing here. For a guest who leads a team a room, a feed or an agent that is not theirs answers like none. */
-async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id: string) {
+/**
+ * Whether there is such a thing here for this person: one they may not open answers like none. Owners and admins
+ * set teams up for everybody, so they name any room and any calendar feed; whoever only leads the team names the rooms
+ * they can read and their own feeds.
+ */
+async function resourceBelongsToOrg(user: AuthUser, viewer: PeopleViewer, type: ResourceType, id: string) {
   const { orgId, userId: viewerId } = viewer;
+  const namesAny = isAdminOrOwner(user);
   switch (type) {
     case 'space': {
       const [row] = await db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, id),
         // By value: inside the rule `spaces` is its own.
-        viewer.guest ? readableSpaceSql(viewerId, sql`${id}`, sql`${orgId}`) : undefined)).limit(1);
+        namesAny ? undefined : readableSpaceSql(viewerId, sql`${id}`, sql`${orgId}`))).limit(1);
       return Boolean(row);
     }
     case 'project': {
@@ -319,7 +323,7 @@ async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id
       const [row] = await db
         .select({ id: icsSubscriptions.id })
         .from(icsSubscriptions)
-        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id), viewer.guest ? eq(icsSubscriptions.user_id, viewerId) : undefined))
+        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id), namesAny ? undefined : eq(icsSubscriptions.user_id, viewerId)))
         .limit(1);
       return Boolean(row);
     }
@@ -773,7 +777,7 @@ teamRoutes.post('/', async (c) => {
   const refused = await refusePersonalAgents(c, user, memberIds);
   if (refused) return refused;
 
-  if (parsed.data.default_space_id && !(await resourceBelongsToOrg(viewer, 'space', parsed.data.default_space_id))) {
+  if (parsed.data.default_space_id && !(await resourceBelongsToOrg(user, viewer, 'space', parsed.data.default_space_id))) {
     return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
   }
 
@@ -983,10 +987,13 @@ teamRoutes.patch('/:id', async (c) => {
 
   if (parsed.data.default_space_id !== undefined) {
     const spaceId = parsed.data.default_space_id ?? null;
-    if (spaceId && !(await resourceBelongsToOrg(manager.viewer, 'space', spaceId))) {
+    // The room it has already may stay: a member who leads the team is told of it, also when they are not in there.
+    // Then it isn't written, so what somebody else chooses meanwhile stays too.
+    const kept = !manager.viewer.guest && spaceId === manager.team.default_space_id;
+    if (spaceId && !kept && !(await resourceBelongsToOrg(user, manager.viewer, 'space', spaceId))) {
       return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
     }
-    updates.default_space_id = spaceId;
+    if (!kept) updates.default_space_id = spaceId;
   }
 
   const saved = await unlessHandleTaken(updateTeam(user, manager.team.id, updates));
@@ -1123,7 +1130,7 @@ teamRoutes.post('/:id/resources', async (c) => {
     return c.json({ error: 'Invalid resource payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const resource = await storedResource(user.org_id, parsed.data.resource_type, parsed.data.resource_id);
-  if (!resource || !(await resourceBelongsToOrg(manager.viewer, resource.type, resource.id))) {
+  if (!resource || !(await resourceBelongsToOrg(user, manager.viewer, resource.type, resource.id))) {
     return c.json({ error: 'Resource must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
   }
 

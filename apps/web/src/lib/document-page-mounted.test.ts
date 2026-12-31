@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
@@ -78,6 +78,8 @@ import { LostChangesNotice } from ${JSON.stringify(path.join(web, 'src/component
 import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-by-hand.tsx'))};
 import { Sidebar } from ${JSON.stringify(path.join(web, 'src/components/sidebar.tsx'))};
 import { useAuth } from ${JSON.stringify(auth)};
+import { getSocket } from ${JSON.stringify(path.join(web, 'src/lib/socket.ts'))};
+window.__deftGetSocket = getSocket;
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Menu = () => { const [mobileOpen, setMobileOpen] = useState(false); window.__deftOpenMenu = () => setMobileOpen(true); return useAuth().user && window.__deftSideMenu ? createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen, setMobileOpen }) : null; };
@@ -334,6 +336,8 @@ type Options = {
   drivesReply?: () => Reply | Promise<Reply>;
   /** GET /api/drives/:id/tree response. */
   driveTree?: (driveId: string) => Reply | Promise<Reply>;
+  /** Color theme for appHtml. Default: 'dark'. */
+  theme?: 'dark' | 'light';
   /** POST /api/documents response. */
   createDocument?: (body: unknown) => Reply | Promise<Reply>;
 };
@@ -399,7 +403,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) =>
       route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) });
     if (url.origin !== ORIGIN) return route.abort();
-    if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: options.theme ?? 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
       return send(200, {
         user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' },
@@ -4228,6 +4232,177 @@ test('mounted: subpages handles tree 403/404, transient retry, workspace pause a
     assert.equal(await pausedRefusal.tab.evaluate(() => window.location.pathname), '/d/doc1');
     assert.deepEqual(pausedRefusal.errors, []);
     await pausedRefusal.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: subpages live-refreshes on document:updated for its drive, ignores other drives and closed state, and coalesces bursts', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    let subpages = [treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 })];
+    let treeReads = 0;
+    const opened = await open(browser, 1280, {
+      driveTree: () => {
+        treeReads += 1;
+        return {
+          status: 200,
+          body: { folders: [], documents: [treeDocRow({}), ...subpages] },
+        };
+      },
+    });
+    const emitUpdated = (payload: Record<string, unknown>) => opened.tab.evaluate((p: Record<string, unknown>) => {
+      const token = localStorage.getItem('deft-access-token') || '';
+      const socket = (window as any).__deftGetSocket(token);
+      for (const listener of socket.listeners('document:updated').slice()) listener(p);
+    }, payload);
+    const updatedListenerCount = () => opened.tab.evaluate(() => {
+      const token = localStorage.getItem('deft-access-token') || '';
+      return (window as any).__deftGetSocket(token).listeners('document:updated').length as number;
+    });
+
+    const section = opened.tab.getByRole('region', { name: 'Subpages' });
+    const toggle = section.getByRole('button', { name: 'Subpages' });
+
+    // Closed: no extra listener and no reads on document:updated.
+    const closedListeners = await updatedListenerCount();
+    await emitUpdated({ id: 'sub-2', drive_id: 'd1' });
+    await opened.tab.waitForTimeout(1_300);
+    assert.equal(treeReads, 0, 'closed subpages reads nothing on document:updated');
+
+    // Open: subscribes and loads once.
+    await toggle.click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor();
+    assert.equal(treeReads, 1);
+    assert.equal(await updatedListenerCount(), closedListeners + 1, 'open subpages attaches one socket listener');
+
+    // Event for another drive does not re-read.
+    await emitUpdated({ id: 'sub-other', drive_id: 'd-other' });
+    await opened.tab.waitForTimeout(1_300);
+    assert.equal(treeReads, 1, 'other drive event does not trigger a tree read');
+
+    // Event for this drive re-reads and shows the new subpage.
+    subpages = [
+      treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs (v2)', position: 0 }),
+      treeDocRow({ id: 'sub-2', parent_document_id: 'doc1', title: 'Timeline', position: 1 }),
+    ];
+    await emitUpdated({ id: 'sub-2', drive_id: 'd1' });
+    await section.getByRole('link', { name: 'Timeline' }).waitFor();
+    await section.getByRole('link', { name: 'Costs (v2)' }).waitFor();
+    const afterSingleEvent = treeReads;
+    assert.equal(afterSingleEvent, 2);
+
+    // Burst of 10 events in one moment produces only 1 or 2 reads.
+    subpages = [
+      ...subpages,
+      treeDocRow({ id: 'sub-3', parent_document_id: 'doc1', title: 'Risks', position: 2 }),
+    ];
+    await opened.tab.evaluate(() => {
+      const token = localStorage.getItem('deft-access-token') || '';
+      const socket = (window as any).__deftGetSocket(token);
+      const listeners = socket.listeners('document:updated').slice();
+      for (let i = 0; i < 10; i += 1) {
+        for (const listener of listeners) listener({ id: `burst-${i}`, drive_id: 'd1' });
+      }
+    });
+    await section.getByRole('link', { name: 'Risks' }).waitFor();
+    await opened.tab.waitForTimeout(1_300);
+    const burstReads = treeReads - afterSingleEvent;
+    assert.ok(burstReads >= 1 && burstReads <= 2, `10 burst events cause 1-2 tree reads (got ${burstReads})`);
+
+    // Closing removes the listener and stops further reads.
+    // A change just before the list is closed and opened again is read.
+    subpages = [treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs (v3)', position: 0 })];
+    await emitUpdated({ id: 'sub-1', drive_id: 'd1' });
+    await toggle.click();
+    await toggle.click();
+    await section.getByRole('link', { name: 'Costs (v3)' }).waitFor({ timeout: 5_000 });
+
+    await toggle.click();
+    assert.equal(await updatedListenerCount(), closedListeners, 'closing subpages removes its socket listener');
+    const readsAtClose = treeReads;
+    await emitUpdated({ id: 'sub-4', drive_id: 'd1' });
+    await opened.tab.waitForTimeout(1_300);
+    assert.equal(treeReads, readsAtClose, 'closed subpages stops reading on document:updated');
+
+    assert.deepEqual(opened.errors, []);
+    await opened.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: subpages shows access note linked via aria-describedby only with + Add subpage at 1280px and 390px (light and dark)', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  const shotDir = process.env.DEFT_SUBPAGES_SHOTS;
+  if (shotDir) mkdirSync(shotDir, { recursive: true });
+  try {
+    // 1. Editable page on unfrozen editable drive: note appears when expanded, linked by aria-describedby, fits 1280 & 390 light/dark.
+    for (const theme of ['light', 'dark'] as const) {
+      for (const width of [1280, 390] as const) {
+        const opened = await open(browser, width, {
+          theme,
+          touch: width === 390,
+          mobile: width === 390,
+          driveTree: () => ({
+            status: 200,
+            body: {
+              folders: [],
+              documents: [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+                treeDocRow({ id: 'sub-2', parent_document_id: 'doc1', title: 'Timeline', position: 1 }),
+              ],
+            },
+          }),
+        });
+        const section = opened.tab.getByRole('region', { name: 'Subpages' });
+        const toggle = section.getByRole('button', { name: 'Subpages' });
+        // Collapsed: no button and no note.
+        assert.equal(await section.getByText("Starts with this page's access").count(), 0);
+
+        await toggle.click();
+        const addButton = section.getByRole('button', { name: '+ Add subpage' });
+        await addButton.waitFor();
+        const describedBy = await addButton.getAttribute('aria-describedby');
+        assert.ok(describedBy, `${width}/${theme}: + Add subpage has aria-describedby`);
+        const note = opened.tab.locator(`[id="${describedBy}"]`);
+        assert.equal(await note.textContent(), "Starts with this page's access");
+        assert.equal(await inside(opened.tab, note), true, `${width}/${theme}: note fits inside viewport`);
+        assert.equal(await inside(opened.tab, addButton), true, `${width}/${theme}: button fits inside viewport`);
+        const overflow = await opened.tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        assert.ok(overflow <= 0, `${width}/${theme}: no horizontal overflow (${overflow}px)`);
+
+        if (shotDir) {
+          await section.scrollIntoViewIfNeeded();
+          await section.screenshot({ path: path.join(shotDir, `${width}-${theme}.png`) });
+        }
+        assert.deepEqual(opened.errors, []);
+        await opened.tab.close();
+      }
+    }
+
+    // 2. Read-only viewer: no "+ Add subpage", so no access note.
+    const viewer = await open(browser, 1280, {
+      document: { role: 'view' },
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const viewerSection = viewer.tab.getByRole('region', { name: 'Subpages' });
+    await viewerSection.getByRole('button', { name: 'Subpages' }).click();
+    await viewerSection.getByRole('link', { name: 'Costs' }).waitFor();
+    assert.equal(await viewerSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await viewerSection.getByText("Starts with this page's access").count(), 0);
+    assert.deepEqual(viewer.errors, []);
+    await viewer.tab.close();
   } finally {
     await browser.close();
   }

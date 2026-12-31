@@ -6,7 +6,7 @@ import { api } from '@/lib/api';
 import { onConnectionReturn } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from '@/lib/task-event-refetch';
-import { getUserTimezone } from '@/lib/time';
+import { dateKeyInUserTimezone, getUserTimezone } from '@/lib/time';
 import { changeShownTask } from '@/lib/change-task';
 import { formatDueDate } from '@/lib/due-date';
 import { changedMeanwhileText } from '@/lib/task-change';
@@ -33,8 +33,12 @@ const SHOWN_TASK_FIELDS = ['title', 'status', 'priority', 'due_date', 'assignee_
 /** The element that holds the open view, for the view tabs. */
 const VIEW_PANEL = 'calendar-view';
 
+function todayInUserTimezone(): Date {
+  return parseCalendarDateParam(dateKeyInUserTimezone(new Date())) ?? new Date();
+}
+
 function anchorFromParams(viewParam: CalendarView, dateParam: Date | null): Date {
-  const base = dateParam ?? new Date();
+  const base = dateParam ?? todayInUserTimezone();
   if (viewParam === 'month') {
     return new Date(base.getFullYear(), base.getMonth(), 1);
   }
@@ -113,7 +117,8 @@ export default function CalendarPage() {
     const { from, to } = getDateRangeForView(view, anchor);
     const began = taskChangeSent();
     try {
-      const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
+      // As days, not moments: the browser's midnight may be another day in the person's time zone.
+      const res = await api.get(`/api/calendar?from=${toDateKey(from)}&to=${toDateKey(to)}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       const data = await res.json() as CalendarData;
       if (read <= calShown.current) return;
@@ -262,8 +267,7 @@ export default function CalendarPage() {
   }, [view, setQuery]);
 
   const goToday = useCallback(() => {
-    const now = new Date();
-    const nextAnchor = view === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : now;
+    const nextAnchor = anchorFromParams(view, null);
     setAnchor(nextAnchor);
     setQuery(view, nextAnchor);
     setSelectedDay(null);
@@ -273,7 +277,7 @@ export default function CalendarPage() {
   const handleViewChange = useCallback((v: CalendarView) => {
     if (v === view) return;
     const chosen = parseCalendarDateParam(selectedDay);
-    const day = chosen ?? (view === 'month' ? dayInMonth(anchor, [dayBefore.current, new Date()]) : anchor);
+    const day = chosen ?? (view === 'month' ? dayInMonth(anchor, [dayBefore.current, todayInUserTimezone()]) : anchor);
     if (v === 'month') dayBefore.current = day;
     const nextAnchor = v === 'month' ? new Date(day.getFullYear(), day.getMonth(), 1) : day;
     setView(v);

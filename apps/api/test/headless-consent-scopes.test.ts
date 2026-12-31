@@ -39,6 +39,7 @@ test('rotation copies only the stored permissions, including older narrow grants
     if (text.includes('from "oauth_refresh_tokens"')) {
       return { rows: [row(getTableColumns(oauthRefreshTokens), { id: 'old', grant_id: 'grant', expires_at: expiry })] };
     }
+    if (text.includes('update "oauth_refresh_tokens"')) return { rows: [['old']] };
     if (text.includes('from "oauth_grants"')) {
       return { rows: [row(getTableColumns(oauthGrants), {
         id: 'grant', client_id: 'client', user_id: 'user', org_id: 'org', scopes,

@@ -181,7 +181,12 @@ export async function loadVisibleTaskAssigneeRows(
         FROM candidate_links cl
         INNER JOIN visible_people vp ON vp.user_id = cl.user_id
       ) needed_tasks
-      INNER JOIN ${tasks} ON ${tasks.id} = needed_tasks.task_id
+      CROSS JOIN LATERAL (
+        SELECT *
+        FROM ${tasks}
+        WHERE ${tasks.id} = needed_tasks.task_id
+        LIMIT 1
+      ) ${tasks}
       WHERE ${and(...taskConditions)}
     )
     SELECT

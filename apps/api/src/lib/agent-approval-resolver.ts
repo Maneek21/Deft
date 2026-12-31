@@ -1,4 +1,5 @@
 import { logId } from './log-metadata.js';
+import { ALREADY_DISMISSED_MESSAGE, alreadyApprovedMessage, EXPIRED_APPROVAL_MESSAGE, NOT_WAITING_APPROVAL_MESSAGE, REQUEST_CHANGED_MESSAGE } from './approval-decision-words.js';
 import type { AppRunTransaction } from './app-run-repository.js';
 /**
  * Phase 6.5 — approval resolver.
@@ -1425,7 +1426,7 @@ async function approveActionLocked(
     return {
       status: 'error',
       code: 'INVALID_STATE',
-      message: `action ${actionId} changed while its interrupted approval was being settled; retry`,
+      message: REQUEST_CHANGED_MESSAGE,
     };
   }
 
@@ -1447,7 +1448,7 @@ async function approveActionLocked(
     }
     return {
       status: 'approved',
-      decidedElsewhere: true, message: 'already approved',
+      decidedElsewhere: true, message: alreadyApprovedMessage(row.approved_by_user_id, approverUserId),
       result: row.result ?? undefined,
     };
   }
@@ -1455,7 +1456,7 @@ async function approveActionLocked(
     if (isModuleMutation) await repairRejectedModuleTerminalState(row);
     return {
       status: 'rejected',
-      decidedElsewhere: true, message: 'already rejected',
+      decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE,
     };
   }
   if (row.approval_status === 'expired') {
@@ -1470,14 +1471,14 @@ async function approveActionLocked(
     return {
       status: 'error',
       code: 'NOT_FOUND',
-      message: `action ${actionId} has expired`,
+      message: EXPIRED_APPROVAL_MESSAGE,
     };
   }
   if (row.approval_status !== 'pending' && !resumesApprovedModule) {
     return {
       status: 'error',
       code: 'INVALID_STATE',
-      message: `action ${actionId} is not pending`,
+      message: NOT_WAITING_APPROVAL_MESSAGE,
     };
   }
 
@@ -1516,7 +1517,7 @@ async function approveActionLocked(
           return {
             status: 'approved',
             decidedElsewhere: true,
-            message: 'already approved (lost race)',
+            message: alreadyApprovedMessage(winner.approved_by_user_id, approverUserId),
             result: winner.result ?? undefined,
           };
         }
@@ -1524,14 +1525,14 @@ async function approveActionLocked(
           return {
             status: 'rejected',
             decidedElsewhere: true,
-            message: 'already rejected (lost race)',
+            message: ALREADY_DISMISSED_MESSAGE,
           };
         }
         if (winner?.approval_status === 'expired') {
           return {
             status: 'error',
             code: 'NOT_FOUND',
-            message: `action ${actionId} has expired`,
+            message: EXPIRED_APPROVAL_MESSAGE,
           };
         }
         if (winner?.approval_status === 'pending') {
@@ -1558,7 +1559,7 @@ async function approveActionLocked(
         return {
           status: 'error',
           code: 'INVALID_STATE',
-          message: `action ${actionId} is no longer pending`,
+          message: NOT_WAITING_APPROVAL_MESSAGE,
         };
       }
       return { status: 'error', code: authResult.code, message: authResult.reason };
@@ -1602,7 +1603,7 @@ async function approveActionLocked(
     ? await currentClaimToken(row.id, row.org_id)
     : null;
   if (resumesApprovedModule && !claimToken) {
-    return { status: 'error', code: 'INVALID_STATE', message: `action ${actionId} approval changed; retry to resume` };
+    return { status: 'error', code: 'INVALID_STATE', message: REQUEST_CHANGED_MESSAGE };
   }
 
   if (resumesApprovedModule) {
@@ -1734,26 +1735,26 @@ async function approveActionLocked(
           return {
             status: 'error',
             code: 'INVALID_STATE',
-            message: `action ${actionId} approval changed while it was being claimed; retry to resume`,
+            message: `${alreadyApprovedMessage(winner.approved_by_user_id, approverUserId)} Try again if it has not finished.`,
           };
         }
         if (isModuleMutation || isModuleTaskLink) await ensureApprovedModuleReceipt(winner);
         return {
           status: 'approved',
-          decidedElsewhere: true, message: 'already approved (lost race)',
+          decidedElsewhere: true, message: alreadyApprovedMessage(winner.approved_by_user_id, approverUserId),
           result: winner.result ?? undefined,
         };
       }
       if (winner?.approval_status === 'rejected') {
         if (isModuleMutation) await repairRejectedModuleTerminalState(winner);
-        return { status: 'rejected', decidedElsewhere: true, message: 'already rejected (lost race)' };
+        return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
       }
       if (winner?.approval_status === 'expired') {
         if (isModuleMutation) await repairExpiredModuleTerminalState(winner);
         return {
           status: 'error',
           code: 'NOT_FOUND',
-          message: `action ${actionId} has expired`,
+          message: EXPIRED_APPROVAL_MESSAGE,
         };
       }
       // Still pending: the claim's source rule failed in the statement (for
@@ -1762,7 +1763,7 @@ async function approveActionLocked(
       return {
         status: 'error',
         code: 'INVALID_STATE',
-        message: `action ${actionId} is no longer pending`,
+        message: NOT_WAITING_APPROVAL_MESSAGE,
       };
     }
   } else {
@@ -2076,15 +2077,15 @@ async function resolveRecordMirrorNominationAction(
     const [winner] = await db.select().from(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, row.org_id))).limit(1);
     if (winner?.approval_status === 'approved') {
       if (winner.result != null) {
-        return { status: 'approved', decidedElsewhere: true, message: 'already approved', result: winner.result ?? undefined };
+        return { status: 'approved', decidedElsewhere: true, message: alreadyApprovedMessage(winner.approved_by_user_id, approverUserId), result: winner.result ?? undefined };
       }
       return { status: 'error', code: 'EXECUTE_FAILED', message: winner.error ? winner.error.slice(0, 2000) : 'earlier approval attempt failed' };
     }
-    if (winner?.approval_status === 'rejected') return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+    if (winner?.approval_status === 'rejected') return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
     if (winner?.approval_status === 'expired') {
       return { status: 'error', code: 'EXECUTE_FAILED', message: winner.error ? winner.error.slice(0, 2000) : 'nomination can no longer be approved' };
     }
-    return { status: 'error', code: 'INVALID_STATE', message: `action ${row.id} is no longer pending` };
+    return { status: 'error', code: 'INVALID_STATE', message: NOT_WAITING_APPROVAL_MESSAGE };
   }
 
   const approver = { org_id: row.org_id, user_id: approverUserId, sid: session.id, access_expires_at: session.expires_at.getTime() };
@@ -2262,12 +2263,12 @@ async function rejectActionOnce(
 
   if (row.approval_status === 'rejected') {
     if (isModuleMutation) await repairRejectedModuleTerminalState(row);
-    return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+    return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
   }
   if (row.approval_status === 'approved') {
     return {
       status: 'approved',
-      decidedElsewhere: true, message: 'already approved — cannot reject after approval',
+      decidedElsewhere: true, message: alreadyApprovedMessage(row.approved_by_user_id, rejecterUserId, true),
       result: row.result ?? undefined,
     };
   }
@@ -2276,7 +2277,7 @@ async function rejectActionOnce(
     return {
       status: 'error',
       code: 'NOT_FOUND',
-      message: `action ${actionId} has expired`,
+      message: EXPIRED_APPROVAL_MESSAGE,
     };
   }
 
@@ -2371,26 +2372,26 @@ async function rejectActionOnce(
     if (winner?.approval_status === 'approved') {
       return {
         status: 'approved',
-        decidedElsewhere: true, message: 'already approved — cannot reject after approval',
+        decidedElsewhere: true, message: alreadyApprovedMessage(winner.approved_by_user_id, rejecterUserId, true),
         result: winner.result ?? undefined,
       };
     }
     if (winner?.approval_status === 'rejected') {
       if (isModuleMutation) await repairRejectedModuleTerminalState(winner);
-      return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+      return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
     }
     if (winner?.approval_status === 'expired') {
       if (isModuleMutation) await repairExpiredModuleTerminalState(winner);
       return {
         status: 'error',
         code: 'NOT_FOUND',
-        message: `action ${actionId} has expired`,
+        message: EXPIRED_APPROVAL_MESSAGE,
       };
     }
     return {
       status: 'error',
       code: 'INVALID_STATE',
-      message: `action ${actionId} is no longer pending`,
+      message: NOT_WAITING_APPROVAL_MESSAGE,
     };
   }
 

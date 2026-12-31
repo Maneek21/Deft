@@ -175,6 +175,9 @@ clipRoutes.post(
     };
     const refusal = await spaceRefusal();
     if (refusal) return refusal;
+    if (contextType === 'space' && contextId !== targetSpaceId) {
+      return c.json({ error: 'Clip context is not in this space', code: 'VALIDATION_ERROR' }, 400);
+    }
     // A message is not found either when the space was archived, or the seat lost, since the check above: that answer goes first.
     if (contextType === 'thread') {
       const parent = await canAccessMessage(contextId, user.org_id, user.id);

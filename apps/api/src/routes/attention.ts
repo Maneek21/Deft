@@ -144,7 +144,9 @@ async function hydrateApprovals(
     .where(and(
       theseActions,
       currentApprovalRecipientSql(viewer.id, await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${theseActions}`)),
-    )), { isolationLevel: 'repeatable read', accessMode: 'read only' }))).map(redactActionContent);
+    )), { isolationLevel: 'repeatable read', accessMode: 'read only' }))).map((action) =>
+      // D-003 last, so it always wins, as on the other lists.
+      redactActionContent(documentTextParamsForViewer(action, viewer.id)));
   // Whether this viewer may approve or reject, as the approve and reject routes
   // answer; `viewer_can_approve` is absent when only the App Run approval path
   // can tell. The ids keep the page's order.
@@ -155,8 +157,7 @@ async function hydrateApprovals(
   // What was decided says who did it, to what and when, as the same line does in its room.
   const receipts = await agentActionReceipts(viewer, actions.filter((action) => action.approval_status !== 'pending').map((action) => action.id));
   const byId = new Map(actions.map((action) => {
-    // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-    const { user_id: _requester, ...shown } = documentTextParamsForViewer(action, viewer.id);
+    const { user_id: _requester, ...shown } = action;
     return [action.id, { ...shown, ...facts.get(action.id), ...reviewAuthority.get(action.id), receipt: receipts.get(action.id) ?? null }] as const;
   }));
   // The words of a request only for whom its card is told in full; a draft's item body only for its requester

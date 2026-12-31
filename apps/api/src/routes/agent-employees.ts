@@ -73,6 +73,7 @@ import {
   wikiPages,
 } from '@deft/db/schema';
 import { contentVisibleActionIds } from '../lib/action-content.js';
+import { receiptTold } from '../lib/agent-action-people.js';
 import { redactReceiptContent, visibleReceiptActionSql } from '../lib/module-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
@@ -743,7 +744,8 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     // M7 fix round 5: a draft tool's receipt names the document and sizes, whenever it was signed.
     // D-003 last, so it always wins: content the reader may not read is redacted.
     const contentVisible = await contentVisibleActionIds(user, [row.action_id]);
-    return c.json({ receipt: redactReceiptContent(receiptForViewer(row), contentVisible.has(row.action_id)), verified, action_id: row.action_id });
+    const { receipt } = await receiptTold(user, receiptForViewer(row));
+    return c.json({ receipt: redactReceiptContent(receipt, contentVisible.has(row.action_id)), verified, action_id: row.action_id });
   } catch (err) {
     console.error('Failed to fetch turn receipt:');
     return c.json({ error: 'Failed to fetch turn receipt', code: 'INTERNAL_ERROR' }, 500);

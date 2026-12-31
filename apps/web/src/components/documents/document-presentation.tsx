@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { isComposingKey } from '@/lib/composing-key';
+import { NativeReferenceName } from '@/components/native-reference-chip';
 import type { InlineRun, Slide, SlideBlock } from '@/lib/document-slides';
 
 const BACKDROP = 'bg-[var(--surface)] [.light_&]:bg-[color-mix(in_srgb,var(--on-surface)_42%,black)]';
@@ -19,6 +20,8 @@ function Runs({ runs }: { runs: readonly InlineRun[] }) {
     <>
       {runs.map((run, i) => (
         run.kind === 'break' ? <br key={i} />
+          // By what it names, so that the next slide never shows the name of this one.
+          : run.kind === 'mention' ? <NativeReferenceName key={`${i}:${run.of}:${run.id}`} kind={run.of} id={run.id} />
           : run.kind === 'code'
             ? <code key={i} className="rounded bg-[var(--surface-container-high)] px-1.5 py-0.5 text-[14px] min-[728px]:text-[24px]" style={{ fontFamily: 'var(--font-mono)' }}>{run.text}</code>
             : <Fragment key={i}>{run.text}</Fragment>
@@ -80,6 +83,7 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
   const total = Math.max(1, slides.length);
   const safeIndex = Math.min(Math.max(0, index), total - 1);
   const slide = slides[safeIndex] ?? { title: 'Untitled', blocks: [] };
+  const title = slide.titleRuns ? <Runs runs={slide.titleRuns} /> : slide.title;
   const go = useCallback((next: number) => setIndex(Math.min(Math.max(0, next), total - 1)), [total]);
   const close = useCallback(() => {
     if (closingRef.current) return;
@@ -167,7 +171,7 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
               className="light overflow-y-auto overflow-x-hidden rounded-lg bg-[var(--surface)] text-[var(--on-surface)] [overflow-wrap:anywhere] min-[728px]:rounded-xl"
               style={{ width: 'min(1200px, 100cqw, calc(100cqh * 16 / 9))', aspectRatio: '16 / 9' }}>
               <div className={`flex min-h-full w-full flex-col p-4 min-[728px]:p-[6%] ${slide.blocks.length === 0 ? 'justify-center' : 'justify-start'}`}>
-                <h1 className="m-0 font-normal text-[22px] leading-[26px] text-[var(--on-surface)] min-[728px]:text-[48px] min-[728px]:leading-[56px]" style={{ fontFamily: 'var(--font-display)', fontOpticalSizing: 'auto' }}>{slide.title}</h1>
+                <h1 className="m-0 font-normal text-[22px] leading-[26px] text-[var(--on-surface)] min-[728px]:text-[48px] min-[728px]:leading-[56px]" style={{ fontFamily: 'var(--font-display)', fontOpticalSizing: 'auto' }}>{title}</h1>
                 {slide.blocks.length > 0 && (
                   <div className="mt-3 space-y-2.5 text-[16px] leading-[22px] text-[var(--on-surface)] min-[728px]:mt-6 min-[728px]:space-y-4 min-[728px]:text-[28px] min-[728px]:leading-[38px]"><Blocks blocks={slide.blocks} /></div>
                 )}
@@ -184,7 +188,7 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
           </div>
           <button type="button" onClick={close} className={`${CTRL_BTN} justify-self-end gap-1.5 px-3 text-[14px] leading-5`}><span>Exit</span><X size={16} aria-hidden="true" /></button>
         </div>
-        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{`Slide ${safeIndex + 1} of ${total}: ${slide.title}`}</div>
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{`Slide ${safeIndex + 1} of ${total}: `}{title}</div>
       </div>
     </dialog>
   );

@@ -42,6 +42,8 @@ import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
+import { parseCustomEmojiToken, useCustomEmoji } from '@/hooks/use-custom-emoji';
+import { CustomEmojiReaction } from './custom-emoji';
 import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
 import { RichComposer, type SendTurn } from './rich-composer';
@@ -400,6 +402,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   repliesRef.current = replies;
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
+  const hasCustomReaction = useMemo(
+    () =>
+      [shownParent, ...shownReplies].some((m) =>
+        m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null),
+      ),
+    [shownParent, shownReplies],
+  );
+  const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
   const shownRepliesRef = useRef(shownReplies);
   shownRepliesRef.current = shownReplies;
   // A deleted reply keeps its place and is not counted, as under the message in the room.
@@ -1369,7 +1379,17 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         aria-pressed={userReacted}
                         className="deft-chip justify-center"
                       >
-                        <span>{displayEmoji(reaction.emoji)}</span>
+                        {parseCustomEmojiToken(reaction.emoji) ? (
+                          <CustomEmojiReaction
+                            token={reaction.emoji}
+                            customById={customEmojiById}
+                            size={18}
+                            sessionScope={sessionCacheScope}
+                            role={user?.role}
+                          />
+                        ) : (
+                          <span>{displayEmoji(reaction.emoji)}</span>
+                        )}
                         <span className="deft-num">{reaction.count}</span>
                       </button>
                     );
@@ -1386,6 +1406,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     </button>
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
+                        enableCustomEmoji
                         onSelect={(emoji) => handleReaction(msg.id, emoji)}
                         // Without a reaction the button beside it goes too, and the focus with it.
                         onClose={() => { setEmojiPickerMsgId(null); focusMenuButton(msg.id); }}

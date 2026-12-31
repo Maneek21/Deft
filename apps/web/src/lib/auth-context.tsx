@@ -7,7 +7,14 @@ import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
-import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import {
+  createSessionCacheScope,
+  getActiveSessionCacheScope,
+  onActiveSessionRoleChange,
+  sessionSWRKey,
+  setActiveSessionCacheScope,
+  setActiveSessionRole,
+} from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
 import { leaveAddressApps, signOutWaits } from './address-app-leave';
@@ -266,6 +273,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const ownSignIns = useRef(0);
 
   const { mutate: mutateCache } = useSWRConfig();
+
+  useEffect(() => onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+    if (!scope || nextRole === 'owner' || nextRole === 'admin' || nextRole === 'member') return;
+    const emojiKey = sessionSWRKey(scope, '/api/emoji');
+    if (emojiKey) void mutateCache(emojiKey, undefined, { revalidate: false });
+  }), [mutateCache]);
   /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
   const cacheDropped = useRef(false);
   // Every end or change of the signed-in session (sign-out, sign-in, a refused identity check, another tab's switch)
@@ -278,6 +291,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!keepAppKeys) void endAppSession();
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
+    setActiveSessionRole(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
     // another tab, has already said that no draft may stay.
     clearSessionLocalData({ keepDrafts: true });
@@ -337,6 +351,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        setActiveSessionRole(data.user?.role ?? null);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
@@ -679,6 +694,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // A profile saved under a sign-in that has since gone is not the person now here.
     const signedInAs = signedInUserId();
     if (signedInAs && signedInAs !== nextUser.id) return;
+    setActiveSessionRole(nextUser.role ?? null);
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);
     const storedTz = nextUser.timezone;

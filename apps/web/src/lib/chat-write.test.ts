@@ -10,7 +10,7 @@ test('a pin that is there already is done', async () => {
 
 test('an archived space takes no pin: the write is not done and the server\'s sentence is kept', async () => {
   assert.deepEqual(await tryChatWrite(answer(409, { error: 'This space is archived', code: 'SPACE_ARCHIVED' }), [409]),
-    { done: false, said: 'This space is archived' });
+    { done: false, said: 'This space is archived', archived: true });
 });
 
 test('an answer of a settled kind without a body is done', async () => {

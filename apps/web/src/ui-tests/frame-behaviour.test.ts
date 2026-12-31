@@ -72,6 +72,21 @@ for (const known of [true, false]) test(`in the phone app the shell looks after 
   assert.equal(calls.length > 0, known, calls.join(', '));
 });
 
+test('while the workspace is paused, the sidebar omits Online while keeping Do Not Disturb', async (t) => {
+  const app = await open(t, { before(window) { window.__deftTestPaused = { reason: 'restore_review' }; } });
+  await settle();
+  assert.equal(app.aside().textContent.includes('Online'), false, 'sidebar must not say Online while paused');
+  assert.equal(app.aside().querySelectorAll('[style*="--status-green"]').length, 0, 'sidebar must not show the green online dot while paused');
+
+  const dndApp = await open(t, {
+    user: { status_text: 'Do Not Disturb', status_emoji: '🌙' },
+    before(window) { window.__deftTestPaused = { reason: 'emergency_stop' }; },
+  });
+  await settle();
+  assert.equal(dndApp.aside().textContent.includes('Online'), false);
+  assert.equal(dndApp.aside().textContent.includes('Do Not Disturb'), true);
+});
+
 test('Do Not Disturb shows one moon and the words once, and Clear in the menu ends it everywhere', async (t) => {
   const app = await open(t);
   assert.equal(app.moons(), 0);

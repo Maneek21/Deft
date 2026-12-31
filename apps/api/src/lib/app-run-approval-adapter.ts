@@ -1,4 +1,5 @@
 import { personalWorkAllowedSql } from './agent-personal-work.js';
+import { ALREADY_DISMISSED_MESSAGE, alreadyApprovedMessage } from './approval-decision-words.js';
 import {
   APP_RUN_CONTRACT_VERSIONS,
   AppRunSafeOutcomeSchema,
@@ -182,18 +183,18 @@ export class PostgresAppRunApprovalResolver {
           run.execution_released_at ?? this.now(),
         );
         await this.attemptScheduler.scheduleInTransaction(tx, run, this.now());
-        return { status: 'approved', decidedElsewhere: true, message: 'already approved', result: this.#safeResult(run, true) };
+        return { status: 'approved', decidedElsewhere: true, message: alreadyApprovedMessage(action.approved_by_user_id, approverUserId), result: this.#safeResult(run, true) };
       }
       if (step === 'replay_rejected') {
         await this.#markRejected(tx, action.id);
-        return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+        return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
       }
       if (step === 'terminal') {
         await this.#markExpired(tx, action.id);
         return { status: 'error', code: 'INVALID_STATE', message: 'App Run approval is no longer valid' };
       }
       if (step === 'rejected') {
-        return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+        return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
       }
       if (step === 'expired') {
         return { status: 'error', code: 'INVALID_STATE', message: 'App Run approval is no longer valid' };
@@ -248,11 +249,11 @@ export class PostgresAppRunApprovalResolver {
       const step = appRunRejectStep(run, action);
       if (step === 'replay_approved') {
         await this.#markApproved(tx, action.id, action.approved_by_user_id ?? rejecterUserId, run, action.approved_at ?? undefined);
-        return { status: 'approved', decidedElsewhere: true, message: 'already approved', result: this.#safeResult(run, true) };
+        return { status: 'approved', decidedElsewhere: true, message: alreadyApprovedMessage(action.approved_by_user_id, rejecterUserId, true), result: this.#safeResult(run, true) };
       }
       if (step === 'replay_rejected') {
         await this.#markRejected(tx, action.id);
-        return { status: 'rejected', decidedElsewhere: true, message: 'already rejected' };
+        return { status: 'rejected', decidedElsewhere: true, message: ALREADY_DISMISSED_MESSAGE };
       }
       if (step === 'invalid') {
         await this.#markExpired(tx, action.id);
