@@ -8,6 +8,7 @@ import {
   isUnchangedPlacement,
   movePayloadOf,
   movingSubtreeIds,
+  pickChatFolderProbeId,
   placeKeyOf,
   TOP_PLACE,
   type DocumentPlacement,
@@ -228,4 +229,22 @@ test('document-place: detects stale places, unchanged no-op moves, and builds ex
     assert.deepEqual(Object.keys(payload).sort(), ['drive_id', 'folder_id', 'parent_document_id']);
     assert.equal('position' in payload, false);
   }
+});
+
+test('document-place: picks a stable leaf folder id to inspect drive chat-folder links', () => {
+  assert.equal(pickChatFolderProbeId([]), null);
+  assert.equal(pickChatFolderProbeId([folder('f-only', 'Only')]), 'f-only');
+
+  const nested = [
+    folder('f-specs', 'Specs', null, 0),
+    folder('f-2026', '2026', 'f-specs', 0),
+    folder('f-archive', 'Archive', null, 1),
+  ];
+  assert.equal(pickChatFolderProbeId(nested), 'f-2026');
+
+  const cyclic = [
+    folder('f-a', 'Loop A', 'f-b', 0),
+    folder('f-b', 'Loop B', 'f-a', 1),
+  ];
+  assert.equal(pickChatFolderProbeId(cyclic), 'f-a');
 });

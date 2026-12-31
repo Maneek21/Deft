@@ -176,3 +176,18 @@ export function movePayloadOf(
     parent_document_id: null,
   };
 }
+
+/** Picks one stable folder id (preferring a leaf folder) to inspect drive-level chat-folder links. */
+export function pickChatFolderProbeId(folders: readonly FolderDto[]): string | null {
+  if (folders.length === 0) {
+    return null;
+  }
+  const parentIds = new Set<string>();
+  for (const folder of folders) {
+    if (folder.parent_folder_id) {
+      parentIds.add(folder.parent_folder_id);
+    }
+  }
+  const leaf = folders.find((folder) => !parentIds.has(folder.id));
+  return (leaf ?? folders[0])!.id;
+}
