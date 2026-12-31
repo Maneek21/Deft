@@ -103,7 +103,7 @@ test('TagPicker tells the user when creating a new tag fails with 503', async ()
     const input = page.getByRole('textbox', { name: 'Search or create tag' });
     await input.fill('release-blocker');
     await page.getByRole('button', { name: /Create “#release-blocker”/ }).click();
-    await page.waitForTimeout(150);
+    await page.locator('[role="alert"]').first().waitFor();
     assert.equal(await page.evaluate(() => (window as any).__tagPosts), 1);
     assert.equal(await input.inputValue(), 'release-blocker', 'typed tag name stays in the input');
     const alerts = await page.evaluate(() => document.querySelectorAll('[role="alert"], [role="status"]').length);
@@ -128,7 +128,7 @@ test('TagPicker catches network errors and does not throw unhandled rejections o
     const input = page.getByRole('textbox', { name: 'Search or create tag' });
     await input.fill('offline-tag');
     await page.getByRole('button', { name: /Create “#offline-tag”/ }).click();
-    await page.waitForTimeout(150);
+    await page.locator('[role="alert"]').first().waitFor();
     assert.equal(await page.evaluate(() => (window as any).__tagPosts), 1);
     const alerts = await page.evaluate(() => document.querySelectorAll('[role="alert"], [role="status"]').length);
     assert.deepEqual(errors, [], `unexpected unhandled error: ${errors.join('; ')}`);

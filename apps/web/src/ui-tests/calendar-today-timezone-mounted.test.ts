@@ -128,7 +128,7 @@ test('Today button in Day view jumps to 2026-12-31 when user timezone is America
   });
   try {
     await page.getByRole('button', { name: 'Today' }).click();
-    await page.waitForTimeout(100);
+    await page.waitForURL(/date=2026-12-31/);
     const url = page.url();
     assert.match(url, /date=2026-12-31/, `expected Today in America/New_York to jump to 2026-12-31, got ${url}`);
     assert.deepEqual(errors, []);
