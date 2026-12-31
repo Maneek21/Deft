@@ -84,7 +84,7 @@ import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange }
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
-import { blockersByTask, tellLinkChanged } from '../lib/task-blockers.js';
+import { blockersOfTasks, tellLinkChanged } from '../lib/task-blockers.js';
 import { signOffsIfOpen } from '../lib/task-sign-offs.js';
 import { taskTimeIfOpen } from '../lib/task-time.js';
 import { additionalAssigneesByTask, hydrateTaskListAvatars, listTaskAssignees, withAdditionalAssignees } from '../lib/task-additional-assignees.js';
@@ -431,9 +431,8 @@ taskRoutes.get('/my', async (c) => {
       getLabelsForTasks(taskIds),
       additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c }),
     ]);
-    const [blockerRows, subtaskCounts] = await Promise.all([
-      db.select()
-        .from(blockersByTask(user, (id) => sql`${id} = ANY(${sql.param(taskIds)}::text[])`)),
+    const [blockers, subtaskCounts] = await Promise.all([
+      blockersOfTasks(user, taskIds),
       db.select({
         parent_task_id: tasks.parent_task_id,
         total: sql<number>`count(*)::int`,
@@ -450,7 +449,6 @@ taskRoutes.get('/my', async (c) => {
         )
         .groupBy(tasks.parent_task_id),
     ]);
-    const blockers = new Map(blockerRows.map((row) => [row.task_id, row.blockers]));
     const subtaskCountMap = new Map(
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }]),
     );
