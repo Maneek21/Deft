@@ -1,9 +1,11 @@
 import type { JSONContent } from '@tiptap/core';
 
-export type InlineRun = { kind: 'text' | 'code'; text: string } | { kind: 'break' };
-export type SlideListItem = { checked?: boolean; blocks: SlideBlock[] };
+export type InlineRun = { kind: 'text'; text: string } | { kind: 'code'; text: string } | { kind: 'break' };
+export type SlideListItem = { checked?: boolean; value?: number; blocks: SlideBlock[] };
 export type SlideBlock =
-  | { kind: 'paragraph' | 'subheading' | 'toggle'; runs: InlineRun[] }
+  | { kind: 'paragraph'; runs: InlineRun[] }
+  | { kind: 'subheading'; runs: InlineRun[] }
+  | { kind: 'toggle'; runs: InlineRun[] }
   | { kind: 'list'; style: 'bullet' | 'ordered' | 'task'; start?: number; items: SlideListItem[] }
   | { kind: 'quote'; blocks: SlideBlock[] }
   | { kind: 'code'; text: string }
@@ -11,6 +13,7 @@ export type SlideBlock =
 export type Slide = { title: string; blocks: SlideBlock[] };
 
 const MAX_DEPTH = 16;
+const MAX_START = 2_147_483_647;
 const EXIT_NOTE = 'Exit to view in the document.';
 const MENTION_LABELS = new Map([['person', '@Person'], ['task', '@Task'], ['document', '@Document'], ['wiki_page', '@Wiki']]);
 const LIST_STYLES = new Map<string, 'bullet' | 'ordered' | 'task'>([['bulletList', 'bullet'], ['orderedList', 'ordered'], ['taskList', 'task']]);
@@ -29,7 +32,9 @@ function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): 
   for (const node of nodes) {
     if (!node || typeof node !== 'object') continue;
     if (node.type === 'text') {
-      if (typeof node.text === 'string' && node.text) runs.push({ kind: Array.isArray(node.marks) && node.marks.some((m) => m?.type === 'code') ? 'code' : 'text', text: node.text });
+      if (typeof node.text === 'string' && node.text) {
+        runs.push(Array.isArray(node.marks) && node.marks.some((m) => m?.type === 'code') ? { kind: 'code', text: node.text } : { kind: 'text', text: node.text });
+      }
     } else if (node.type === 'hardBreak') runs.push({ kind: 'break' });
     else if (node.type === 'nativeMention' || node.type === 'mention') runs.push({ kind: 'text', text: mentionLabel(node) });
     else if (node.type === 'tableOfContents') continue;
@@ -49,15 +54,18 @@ const projectChildren = (nodes: readonly JSONContent[] | undefined, depth: numbe
 
 function projectList(node: JSONContent, style: 'bullet' | 'ordered' | 'task', depth: number): SlideBlock[] {
   if (!Array.isArray(node.content) || depth > MAX_DEPTH) return [];
+  const raw = node.attrs?.start;
+  const start = typeof raw === 'number' && Number.isInteger(raw) && raw >= -MAX_START && raw <= MAX_START ? raw : 1;
   const items: SlideListItem[] = [];
-  for (const item of node.content) {
+  let skipped = false;
+  for (const [idx, item] of node.content.entries()) {
     const blocks = item && typeof item === 'object' ? projectChildren(item.content, depth + 1) : [];
-    if (blocks.length > 0) items.push(style === 'task' ? { checked: item.attrs?.checked === true, blocks } : { blocks });
+    if (blocks.length === 0) { skipped = true; continue; }
+    items.push(style === 'task' ? { checked: item.attrs?.checked === true, blocks }
+      : style === 'ordered' && skipped ? { value: start + idx, blocks } : { blocks });
   }
   if (items.length === 0) return [];
-  if (style !== 'ordered') return [{ kind: 'list', style, items }];
-  const raw = node.attrs?.start;
-  return [{ kind: 'list', style, start: typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 9999 ? raw : 1, items }];
+  return [style === 'ordered' ? { kind: 'list', style, start, items } : { kind: 'list', style, items }];
 }
 
 function projectBlock(node: JSONContent | null | undefined, depth: number): SlideBlock[] {
@@ -71,7 +79,7 @@ function projectBlock(node: JSONContent | null | undefined, depth: number): Slid
   if (listStyle) return projectList(node, listStyle, depth);
   if (type === 'paragraph' || type === 'heading' || type === 'text') {
     const runs = extractRuns(type === 'text' ? [node] : node.content, depth + 1);
-    return hasText(runs) ? [{ kind: type === 'heading' ? 'subheading' : 'paragraph', runs }] : [];
+    return hasText(runs) ? [type === 'heading' ? { kind: 'subheading', runs } : { kind: 'paragraph', runs }] : [];
   }
   if (type === 'blockquote' || type === 'callout') {
     const blocks = projectChildren(node.content, depth + 1);

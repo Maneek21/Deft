@@ -781,7 +781,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, [driveId, scope, mutateCache]);
   const accessDenied = !scope || lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access';
   const presentKey = !accessDenied && document && !isSpreadsheet && panel !== 'changes' && !reviewing
-    ? `${scope}\u0000${document.role}\u0000${documentId}`
+    ? `${scope}\u0000${document.role}\u0000${content.data?.document.role ?? document.role}\u0000${documentId}`
     : null;
   const activePresentation = presentation && presentKey && presentation.key === presentKey ? presentation : null;
   useEffect(() => {

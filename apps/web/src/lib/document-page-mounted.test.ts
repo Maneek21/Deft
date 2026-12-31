@@ -3739,7 +3739,12 @@ const PRESENT_THREE_SLIDES = {
   ],
 };
 
+async function ensureNameGuard(tab: any) {
+  await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
+}
+
 async function installIntervalTracker(tab: any) {
+  await ensureNameGuard(tab);
   await tab.evaluate(() => {
     const realSet = window.setInterval.bind(window);
     const realClear = window.clearInterval.bind(window);
@@ -3789,7 +3794,7 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     await tab.evaluate(() => {
       (window as any).__fsTargetTag = null;
       (window as any).__fsInsideDialog = false;
-      HTMLElement.prototype.requestFullscreen = function requestFullscreen() {
+      HTMLElement.prototype.requestFullscreen = function () {
         (window as any).__fsTargetTag = this.tagName;
         (window as any).__fsInsideDialog = this.tagName !== 'DIALOG' && Boolean(this.closest('dialog'));
         return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
@@ -3818,25 +3823,53 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     const stageBox = (await stage.boundingBox())!;
     assert.ok(Math.abs(stageBox.width - 1200) <= 1.5 && Math.abs(stageBox.height - 675) <= 1.5, `desktop 16:9 stage: ${JSON.stringify(stageBox)}`);
     const looks = await tab.evaluate(() => {
+      const rgbOf = (css: string) => {
+        const srgb = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(css);
+        if (srgb) return [srgb[1], srgb[2], srgb[3]].map((v) => Math.round(Number(v) * 255));
+        const rgb = /^rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(css);
+        return rgb ? [rgb[1], rgb[2], rgb[3]].map((v) => Math.round(Number(v))) : [];
+      };
       const dlg = document.querySelector('dialog')!;
       const sec = dlg.querySelector('section')!;
+      const inset = sec.firstElementChild as HTMLElement;
       const h1 = sec.querySelector('h1')!;
       const li = sec.querySelector('li')!;
-      return {
-        backdrop: getComputedStyle(dlg).backgroundColor,
-        stage: getComputedStyle(sec).backgroundColor,
+      const exitBtn = [...dlg.querySelectorAll('button')].at(-1)!;
+      const dark = {
+        backdrop: rgbOf(getComputedStyle(dlg).backgroundColor),
+        stage: rgbOf(getComputedStyle(sec).backgroundColor),
+        inset: getComputedStyle(inset).paddingTop,
         h1Size: getComputedStyle(h1).fontSize,
         h1Font: getComputedStyle(h1).fontFamily,
         bodySize: getComputedStyle(li).fontSize,
         bodyFont: getComputedStyle(li).fontFamily,
+        ctrlInk: rgbOf(getComputedStyle(exitBtn).color),
       };
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+      const light = {
+        backdrop: rgbOf(getComputedStyle(dlg).backgroundColor),
+        shell: rgbOf(getComputedStyle(dlg.firstElementChild as HTMLElement).backgroundColor),
+        stage: rgbOf(getComputedStyle(sec).backgroundColor),
+        stageInk: rgbOf(getComputedStyle(sec).color),
+        ctrlInk: rgbOf(getComputedStyle(exitBtn).color),
+      };
+      document.documentElement.classList.remove('light');
+      document.documentElement.classList.add('dark');
+      return { dark, light };
     });
-    assert.equal(looks.backdrop, 'rgb(15, 14, 13)');
-    assert.equal(looks.stage, 'rgb(251, 250, 247)');
-    assert.equal(looks.h1Size, '48px');
-    assert.match(looks.h1Font, /Literata/i);
-    assert.equal(looks.bodySize, '28px');
-    assert.match(looks.bodyFont, /Instrument Sans/i);
+    assert.deepEqual(looks.dark.backdrop, [15, 14, 13]);
+    assert.deepEqual(looks.dark.stage, [251, 250, 247]);
+    assert.equal(looks.dark.inset, '72px', '6% of 1200px stage width');
+    assert.equal(looks.dark.h1Size, '48px');
+    assert.match(looks.dark.h1Font, /Literata/i);
+    assert.equal(looks.dark.bodySize, '28px');
+    assert.match(looks.dark.bodyFont, /Instrument Sans/i);
+    assert.deepEqual(looks.light.backdrop, [15, 14, 13], 'light theme keeps #0F0E0D backdrop');
+    assert.deepEqual(looks.light.shell, [15, 14, 13], 'light theme keeps #0F0E0D shell');
+    assert.deepEqual(looks.light.stage, [251, 250, 247], 'light theme keeps #FBFAF7 stage');
+    assert.deepEqual(looks.light.stageInk, [36, 34, 31], 'light theme keeps #24221F stage ink');
+    assert.deepEqual(looks.light.ctrlInk, looks.dark.ctrlInk, 'light theme keeps control ink parity');
 
     const prev = dialog.getByRole('button', { name: 'Previous slide' });
     const next = dialog.getByRole('button', { name: 'Next slide' });
@@ -3899,7 +3932,7 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     await tab.evaluate(() => {
       let current: Element | null = null;
       Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current });
-      HTMLElement.prototype.requestFullscreen = function requestFullscreen() {
+      HTMLElement.prototype.requestFullscreen = function () {
         current = this;
         document.dispatchEvent(new Event('fullscreenchange'));
         return Promise.resolve();
@@ -3934,6 +3967,7 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
       taskRows: [],
       ready: 'Friday, 10 am',
     });
+    await ensureNameGuard(phone.tab);
     await phone.tab.getByRole('button', { name: 'More actions' }).click();
     const sheet = phone.tab.getByRole('dialog', { name: 'Document actions' });
     await sheet.waitFor({ timeout: 5_000 });
@@ -3948,11 +3982,12 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     const pMetrics = await phone.tab.evaluate(() => {
       const dlg = document.querySelector('dialog')!;
       const sec = dlg.querySelector('section')!;
+      const inset = sec.firstElementChild as HTMLElement;
       const h1 = sec.querySelector('h1')!;
       const li = sec.querySelector('li')!;
       const bar = dlg.querySelector('time')!.parentElement!.getBoundingClientRect();
       return {
-        padding: getComputedStyle(sec).paddingTop,
+        padding: getComputedStyle(inset).paddingTop,
         h1Size: getComputedStyle(h1).fontSize,
         h1Line: getComputedStyle(h1).lineHeight,
         bodySize: getComputedStyle(li).fontSize,
@@ -3985,6 +4020,65 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     assert.deepEqual((await midSheet.getByRole('menuitem').allTextContents()).slice(0, 2), ['Copy link', 'Present']);
     assert.deepEqual(phone.errors, []);
     await phone.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: phone 390x844 live editor captures latest keystroke with fullscreen denial and resumes editing after Exit', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const doc = jsonToYDoc(PRESENT_THREE_SLIDES as never);
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true, mobile: true,
+      document: { live: true, title: 'Launch review', content_json: undefined },
+      collab: { mode: 'sync', doc },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await ensureNameGuard(tab);
+    await tab.evaluate(() => {
+      (window as any).__fsInsideDialog = false;
+      HTMLElement.prototype.requestFullscreen = function () {
+        (window as any).__fsInsideDialog = this.tagName !== 'DIALOG' && Boolean(this.closest('dialog'));
+        return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+      };
+    });
+
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' mobile');
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    const sheet = tab.getByRole('dialog', { name: 'Document actions' });
+    await sheet.waitFor({ timeout: 5_000 });
+    await sheet.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal(await tab.evaluate(() => (window as any).__fsInsideDialog), true, 'fullscreen requested on inner shell');
+
+    const stageBox = (await dialog.getByRole('region', { name: 'Slide 1 of 3' }).boundingBox())!;
+    assert.ok(Math.abs(stageBox.width - 374) <= 1.5 && Math.abs(stageBox.height - 210.4) <= 1.5, `live phone stage: ${JSON.stringify(stageBox)}`);
+    const barHeight = await tab.evaluate(() => document.querySelector('dialog time')!.parentElement!.getBoundingClientRect().height);
+    assert.ok(Math.abs(barHeight - 48) <= 1.5, `live phone 48px control row: ${barHeight}`);
+    for (const name of ['Previous slide', 'Next slide', 'Exit']) {
+      const size = await tapSize(dialog.getByRole('button', { name }));
+      assert.ok(size && size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${name}: ${JSON.stringify(size)}`);
+    }
+
+    await dialog.getByRole('button', { name: 'Next slide' }).click();
+    await dialog.getByText('Friday, 10 am mobile').waitFor({ timeout: 3_000 });
+    await dialog.getByRole('button', { name: 'Exit' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am mobile').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' edited');
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am mobile edited').waitFor({ timeout: 3_000 });
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Friday, 10 am mobile edited'), 'live edit persisted after Exit', 5_000);
+    assert.deepEqual(errors, []);
+    await tab.close();
   } finally {
     await browser.close();
   }
@@ -4118,15 +4212,19 @@ test('mounted: mid-slide 403/404, live 4403 revocation, and session loss discard
     // 403 and 404 mid-slide on stored fallback.
     for (const status of [403, 404] as const) {
       let lost = false;
+      let contentReads = 0;
       const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       await context.clock.install({ time: CLOCK_START });
       const secretBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Confidential ${status} slide` }] }] };
       const { tab, errors, requests } = await open({ newPage: () => context.newPage() }, 1280, {
         document: { live: true, content_json: undefined },
         collab: { mode: 'close', code: 4503, reason: 'paused' },
-        content: () => (lost
-          ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } }
-          : { status: 200, body: { document: { ...DOCUMENT, live: true, content_json: secretBody } } }),
+        content: () => {
+          contentReads += 1;
+          return lost
+            ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } }
+            : { status: 200, body: { document: { ...DOCUMENT, live: true, content_json: secretBody } } };
+        },
         ready: `Confidential ${status} slide`,
       });
       await installIntervalTracker(tab);
@@ -4136,9 +4234,12 @@ test('mounted: mid-slide 403/404, live 4403 revocation, and session loss discard
       const dialog = tab.getByRole('dialog', { name: 'Presentation' });
       await dialog.getByText(`Confidential ${status} slide`).waitFor({ timeout: 3_000 });
 
+      const beforeReads = contentReads;
       lost = true;
-      await tab.clock.runFor(6_000);
       await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await tab.clock.runFor(16_000);
+      await eventually(() => contentReads > beforeReads, `${status}: fallback revalidation requested`, 5_000);
+      assert.ok(contentReads > beforeReads, `${status}: revalidation counter incremented`);
       await tab.getByText("You don't have access to this document").waitFor({ timeout: 5_000 });
       assert.equal(await tab.locator('dialog').count(), 0, `${status}: presentation removed`);
       assert.equal((await tab.content()).includes(`Confidential ${status} slide`), false, `${status}: zero residual content`);
@@ -4200,13 +4301,17 @@ test('mounted: mid-slide 403/404, live 4403 revocation, and session loss discard
 test('mounted: role change and leaving the document discard the presentation snapshot and clear its timer', { timeout: 30_000 }, async () => {
   const browser = await launch();
   try {
-    // Role change (edit -> view) discards snapshot and never reopens if role changes back.
+    // Metadata role change (edit -> view) discards snapshot and never reopens if role changes back.
     let role: 'edit' | 'view' = 'edit';
+    let docReads = 0;
     const roleBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Role gated slide' }] }] };
     const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     await context.clock.install({ time: CLOCK_START });
     const gated = await open({ newPage: () => context.newPage() }, 1280, {
-      documentReply: () => ({ status: 200, body: { document: { ...DOCUMENT, live: false, role, content_json: roleBody } } }),
+      documentReply: () => {
+        docReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: false, role, content_json: roleBody } } };
+      },
       ready: 'Role gated slide',
     });
     await installIntervalTracker(gated.tab);
@@ -4215,18 +4320,54 @@ test('mounted: role change and leaving the document discard the presentation sna
     await gated.tab.getByRole('menuitem', { name: 'Present' }).click();
     await gated.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
 
+    const beforeView = docReads;
     role = 'view';
-    await gated.tab.clock.runFor(6_000);
     await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.clock.runFor(16_000);
+    await eventually(() => docReads > beforeView, 'metadata role downgrade revalidation requested', 5_000);
+    assert.ok(docReads > beforeView);
     await gated.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await activePresentTimers(gated.tab), 0, 'role change: timer cleared');
+    const beforeEdit = docReads;
     role = 'edit';
-    await gated.tab.clock.runFor(6_000);
     await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.clock.runFor(16_000);
+    await eventually(() => docReads > beforeEdit, 'metadata role restore revalidation requested', 5_000);
     await gated.tab.getByRole('button', { name: 'Share' }).waitFor({ timeout: 3_000 });
     assert.equal(await gated.tab.locator('dialog').count(), 0, 'discarded snapshot stays closed');
     assert.deepEqual(gated.errors, []);
     await context.close();
+
+    // Fallback 200 refresh role change (content?1 role edit -> view while metadata stays edit) closes presentation.
+    let fallbackRole: 'edit' | 'view' = 'edit';
+    let fallbackReads = 0;
+    const fbContext = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await fbContext.clock.install({ time: CLOCK_START });
+    const fb = await open({ newPage: () => fbContext.newPage() }, 1280, {
+      document: { live: true, role: 'edit', content_json: undefined },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => {
+        fallbackReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: true, role: fallbackRole, content_json: roleBody } } };
+      },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(fb.tab);
+    await pauseFakeClock(fb.tab);
+    await fb.tab.getByRole('button', { name: 'More actions' }).click();
+    await fb.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await fb.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    const beforeFallback = fallbackReads;
+    fallbackRole = 'view';
+    await fb.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await fb.tab.clock.runFor(16_000);
+    await eventually(() => fallbackReads > beforeFallback, 'fallback role change revalidation requested', 5_000);
+    assert.ok(fallbackReads > beforeFallback);
+    await fb.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(fb.tab), 0, 'fallback role change: timer cleared');
+    assert.deepEqual(fb.errors, []);
+    await fbContext.close();
 
     // Unmount (navigating to another page) closes presentation and clears timer.
     const nav = await open(browser, 1280, {

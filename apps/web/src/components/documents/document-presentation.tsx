@@ -53,10 +53,12 @@ function Blocks({ blocks }: { blocks: readonly SlideBlock[] }) {
             ))}
           </ul>
         );
-        const items = block.items.map((item, j) => <li key={j} className="space-y-1.5 min-[728px]:space-y-2.5"><Blocks blocks={item.blocks} /></li>);
+        const renderItems = (ordered: boolean) => block.items.map((item, j) => (
+          <li key={j} value={ordered ? item.value : undefined} className="space-y-1.5 min-[728px]:space-y-2.5"><Blocks blocks={item.blocks} /></li>
+        ));
         return block.style === 'ordered'
-          ? <ol key={i} start={block.start} className={`${LIST_SPACE} list-decimal pl-6 min-[728px]:pl-9`}>{items}</ol>
-          : <ul key={i} className={`${LIST_SPACE} list-disc pl-6 min-[728px]:pl-9`}>{items}</ul>;
+          ? <ol key={i} start={block.start} className={`${LIST_SPACE} list-decimal pl-6 min-[728px]:pl-9`}>{renderItems(true)}</ol>
+          : <ul key={i} className={`${LIST_SPACE} list-disc pl-6 min-[728px]:pl-9`}>{renderItems(false)}</ul>;
       })}
     </>
   );
@@ -157,12 +159,14 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
         <div className="flex min-h-0 w-full flex-1 px-2 py-2 min-[728px]:px-6 min-[728px]:py-4">
           <div className="flex h-full w-full items-center justify-center [container-type:size]">
             <section ref={stageRef} aria-label={`Slide ${safeIndex + 1} of ${total}`}
-              className={`light flex flex-col overflow-y-auto overflow-x-hidden rounded-lg bg-[var(--surface)] p-4 text-[var(--on-surface)] [overflow-wrap:anywhere] min-[728px]:rounded-xl min-[728px]:p-[6%] ${slide.blocks.length === 0 ? 'justify-center' : 'justify-start'}`}
+              className="light overflow-y-auto overflow-x-hidden rounded-lg bg-[var(--surface)] text-[var(--on-surface)] [overflow-wrap:anywhere] min-[728px]:rounded-xl"
               style={{ width: 'min(1200px, 100cqw, calc(100cqh * 16 / 9))', aspectRatio: '16 / 9' }}>
-              <h1 className="m-0 font-normal text-[22px] leading-[26px] text-[var(--on-surface)] min-[728px]:text-[48px] min-[728px]:leading-[56px]" style={{ fontFamily: 'var(--font-display)', fontOpticalSizing: 'auto' }}>{slide.title}</h1>
-              {slide.blocks.length > 0 && (
-                <div className="mt-3 space-y-2.5 text-[16px] leading-[22px] text-[var(--on-surface)] min-[728px]:mt-6 min-[728px]:space-y-4 min-[728px]:text-[28px] min-[728px]:leading-[38px]"><Blocks blocks={slide.blocks} /></div>
-              )}
+              <div className={`flex min-h-full w-full flex-col p-4 min-[728px]:p-[6%] ${slide.blocks.length === 0 ? 'justify-center' : 'justify-start'}`}>
+                <h1 className="m-0 font-normal text-[22px] leading-[26px] text-[var(--on-surface)] min-[728px]:text-[48px] min-[728px]:leading-[56px]" style={{ fontFamily: 'var(--font-display)', fontOpticalSizing: 'auto' }}>{slide.title}</h1>
+                {slide.blocks.length > 0 && (
+                  <div className="mt-3 space-y-2.5 text-[16px] leading-[22px] text-[var(--on-surface)] min-[728px]:mt-6 min-[728px]:space-y-4 min-[728px]:text-[28px] min-[728px]:leading-[38px]"><Blocks blocks={slide.blocks} /></div>
+                )}
+              </div>
             </section>
           </div>
         </div>

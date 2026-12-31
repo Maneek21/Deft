@@ -215,7 +215,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
       {
         type: 'orderedList',
         attrs: { start: 2_000_000_000 },
-        content: [{ type: 'listItem', content: [paragraph(text('Clamped start'))] }],
+        content: [{ type: 'listItem', content: [paragraph(text('Large valid start'))] }],
       },
       {
         type: 'taskList',
@@ -282,7 +282,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
     start: 3,
     items: [{ blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Third step' }] }] }],
   });
-  assert.equal(blocks[3]?.kind === 'list' ? blocks[3].start : 0, 1);
+  assert.equal(blocks[3]?.kind === 'list' ? blocks[3].start : 0, 2_000_000_000);
   assert.deepEqual(blocks[4], {
     kind: 'list',
     style: 'task',
@@ -312,4 +312,66 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
   ]) {
     assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
   }
+});
+
+test('ordered lists preserve valid starts up to 2147483647 and keep numbering across skipped empty items', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Numbering'),
+      {
+        type: 'orderedList',
+        attrs: { start: 10_000 },
+        content: [{ type: 'listItem', content: [paragraph(text('Ten thousand'))] }],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 2_147_483_648 },
+        content: [{ type: 'listItem', content: [paragraph(text('Out of range falls back'))] }],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 5 },
+        content: [
+          { type: 'listItem', content: [{ type: 'paragraph', content: [text('   ')] }] },
+          { type: 'listItem', content: [paragraph(text('Sixth'))] },
+          { type: 'listItem', content: [paragraph(text('Seventh'))] },
+        ],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 1 },
+        content: [
+          { type: 'listItem', content: [paragraph(text('First'))] },
+          { type: 'listItem', content: [{ type: 'tableOfContents' }] },
+          { type: 'listItem', content: [paragraph(text('Third'))] },
+          { type: 'listItem', content: [paragraph(text('Fourth'))] },
+        ],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  const blocks = slides[0]!.blocks;
+  assert.equal(blocks[0]?.kind === 'list' ? blocks[0].start : 0, 10_000);
+  assert.equal(blocks[1]?.kind === 'list' ? blocks[1].start : 0, 1);
+  assert.deepEqual(blocks[2], {
+    kind: 'list',
+    style: 'ordered',
+    start: 5,
+    items: [
+      { value: 6, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Sixth' }] }] },
+      { value: 7, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Seventh' }] }] },
+    ],
+  });
+  assert.deepEqual(blocks[3], {
+    kind: 'list',
+    style: 'ordered',
+    start: 1,
+    items: [
+      { blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'First' }] }] },
+      { value: 3, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Third' }] }] },
+      { value: 4, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Fourth' }] }] },
+    ],
+  });
 });
