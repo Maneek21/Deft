@@ -70,10 +70,10 @@ import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/h
 import { CustomEmojiReaction } from './custom-emoji';
 import {
   buildCustomEmojiByName,
-  handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   isNonForwardedMessageMetadata,
+  useDocumentCustomEmojiCopy,
   type ChatCustomEmojiContext,
 } from './chat-emoji-text';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
@@ -625,6 +625,7 @@ export function SpaceChat({
   threadNoteEmployeeIds?: readonly string[];
 }) {
   const { user, org, sessionCacheScope } = useAuth();
+  useDocumentCustomEmojiCopy();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
@@ -2015,7 +2016,6 @@ export function SpaceChat({
         <div
           className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`}
           ref={scrollContainerRef}
-          onCopy={handleCustomEmojiCopy}
         >
           <div ref={listContentRef}>
           {recapSummary && (

@@ -4,6 +4,7 @@ import {
   Fragment,
   cloneElement,
   isValidElement,
+  useEffect,
   type ClipboardEvent as ReactClipboardEvent,
   type ReactNode,
 } from 'react';
@@ -137,22 +138,6 @@ export function findPlainUrlRanges(text: string): Array<[number, number]> {
     re.lastIndex = i;
   }
   return ranges;
-}
-
-export function isInsideRanges(
-  start: number,
-  end: number,
-  ranges: readonly (readonly [number, number])[],
-): boolean {
-  for (const [rStart, rEnd] of ranges) {
-    if (start < rEnd && end > rStart) {
-      return true;
-    }
-    if (rStart >= end) {
-      break;
-    }
-  }
-  return false;
 }
 
 export function hasCustomShortcodeCandidate(text: string): boolean {
@@ -323,14 +308,17 @@ function isInterBlockWhitespace(node: Text): boolean {
   return prevIsBlockOrEdge && nextIsBlockOrEdge && (isBlockElement(prev) || isBlockElement(next));
 }
 
+function isTableCell(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  return tag === 'td' || tag === 'th';
+}
+
 function isIntrinsicBoundaryContent(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
   return (
     tag === 'br' ||
     tag === 'img' ||
     tag === 'hr' ||
-    tag === 'td' ||
-    tag === 'th' ||
     el.hasAttribute('data-custom-emoji')
   );
 }
@@ -355,6 +343,9 @@ function pruneEdge(parent: Element, edge: 'start' | 'end'): void {
       break;
     }
     pruneEdge(el, edge);
+    if (isTableCell(el)) {
+      break;
+    }
     if (el.firstChild === null) {
       parent.removeChild(el);
       continue;
@@ -464,7 +455,7 @@ function wrapFragmentWithContext(
   fragment: DocumentFragment,
   commonAncestor: Node,
   doc: Document,
-  hostContainer: Node | null = null,
+  stopAt: Node | null = doc.body,
 ): Node {
   let current: Node = fragment;
   let ancestor: Element | null =
@@ -473,7 +464,11 @@ function wrapFragmentWithContext(
       : commonAncestor.parentElement;
 
   while (ancestor) {
-    if (ancestor === hostContainer || ancestor.classList.contains('message-content')) {
+    if (
+      ancestor === stopAt ||
+      ancestor === doc.body ||
+      ancestor.classList.contains('message-content')
+    ) {
       break;
     }
     const tag = ancestor.tagName.toLowerCase();
@@ -495,7 +490,7 @@ function wrapFragmentWithContext(
     ancestor = ancestor.parentElement;
   }
 
-  if (ancestor && ancestor !== hostContainer) {
+  if (ancestor && ancestor !== stopAt && ancestor !== doc.body) {
     const tag = ancestor.tagName.toLowerCase();
     if (tag === 'ul' || tag === 'ol') {
       const listClone = doc.importNode(ancestor, false) as Element;
@@ -503,7 +498,7 @@ function wrapFragmentWithContext(
       current = listClone;
     } else if (TABLE_SHELL_TAGS.has(tag)) {
       let tableAncestor: Element | null = ancestor;
-      while (tableAncestor && tableAncestor !== hostContainer) {
+      while (tableAncestor && tableAncestor !== stopAt && tableAncestor !== doc.body) {
         const tTag = tableAncestor.tagName.toLowerCase();
         if (!TABLE_SHELL_TAGS.has(tTag)) {
           break;
@@ -684,45 +679,105 @@ export function serializeFragmentPlainText(root: Node): string {
   return chunks.join('');
 }
 
-function isEditableNode(node: Node | null): boolean {
-  if (!node) {
+function isExplicitlyEditable(el: Element): boolean {
+  if (!el.hasAttribute('contenteditable')) {
     return false;
+  }
+  const value = (el.getAttribute('contenteditable') ?? '').trim().toLowerCase();
+  return value === '' || value === 'true' || value === 'plaintext-only';
+}
+
+function isExplicitlyNonEditable(el: Element): boolean {
+  if (!el.hasAttribute('contenteditable')) {
+    return false;
+  }
+  return (el.getAttribute('contenteditable') ?? '').trim().toLowerCase() === 'false';
+}
+
+function closestEditableHost(node: Node | null): HTMLElement | null {
+  if (!node) {
+    return null;
   }
   const element =
     node.nodeType === Node.ELEMENT_NODE
       ? (node as Element)
       : node.parentElement;
   if (!element) {
-    return false;
+    return null;
   }
-  if (element instanceof HTMLElement && element.isContentEditable) {
-    return true;
+  const formControl = element.closest<HTMLElement>('input, textarea, select');
+  if (formControl) {
+    return formControl;
   }
-  if (element.closest('input, textarea, select')) {
-    return true;
-  }
-  const editableAncestor = element.closest('[contenteditable]');
-  if (editableAncestor) {
-    const value = (editableAncestor.getAttribute('contenteditable') ?? '').trim().toLowerCase();
-    if (value !== 'false') {
-      return true;
+  let cur: Element | null = element;
+  let rootHost: HTMLElement | null = null;
+  while (cur) {
+    if (isExplicitlyNonEditable(cur)) {
+      return rootHost;
     }
+    if (isExplicitlyEditable(cur) && cur instanceof HTMLElement) {
+      rootHost = cur;
+    }
+    cur = cur.parentElement;
   }
-  return false;
+  return rootHost;
 }
 
-function fragmentHasEditableElement(fragment: DocumentFragment): boolean {
-  for (const el of fragment.querySelectorAll('input, textarea, select, [contenteditable]')) {
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      return true;
-    }
-    const value = (el.getAttribute('contenteditable') ?? '').trim().toLowerCase();
-    if (value !== 'false') {
-      return true;
+function isWholeSelectionInSingleEditable(
+  selection: Selection,
+  target: EventTarget | null,
+): boolean {
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  ) {
+    return true;
+  }
+  if (selection.rangeCount === 0) {
+    return false;
+  }
+  const firstHost = closestEditableHost(selection.getRangeAt(0).startContainer);
+  if (!firstHost) {
+    return false;
+  }
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    const range = selection.getRangeAt(i);
+    if (
+      closestEditableHost(range.startContainer) !== firstHost ||
+      closestEditableHost(range.endContainer) !== firstHost
+    ) {
+      return false;
     }
   }
-  return false;
+  return true;
+}
+
+let documentCopyRefCount = 0;
+let documentCopyListenerCount = 0;
+
+export function getDocumentCustomEmojiCopyListenerCount(): number {
+  return documentCopyListenerCount;
+}
+
+export function useDocumentCustomEmojiCopy(): void {
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    documentCopyRefCount += 1;
+    if (documentCopyRefCount === 1) {
+      document.addEventListener('copy', handleCustomEmojiCopy);
+      documentCopyListenerCount += 1;
+    }
+    return () => {
+      documentCopyRefCount = Math.max(0, documentCopyRefCount - 1);
+      if (documentCopyRefCount === 0 && documentCopyListenerCount > 0) {
+        document.removeEventListener('copy', handleCustomEmojiCopy);
+        documentCopyListenerCount -= 1;
+      }
+    };
+  }, []);
 }
 
 function stripTransparentChromeStyles(root: Element): void {
@@ -752,53 +807,29 @@ export function handleCustomEmojiCopy(
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return;
   }
-  if (isEditableNode(event.target instanceof Node ? event.target : null)) {
-    return;
-  }
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
     return;
   }
+  if (isWholeSelectionInSingleEditable(selection, event.target)) {
+    return;
+  }
 
-  const hostContainer = event.currentTarget instanceof Node ? event.currentTarget : null;
   const doc = document;
+  const stopAt = event.currentTarget instanceof Element ? event.currentTarget : doc.body;
   const container = doc.createElement('div');
 
   for (let i = 0; i < selection.rangeCount; i += 1) {
-    const rawRange = selection.getRangeAt(i);
-    if (
-      hostContainer &&
-      (!hostContainer.contains(rawRange.startContainer) ||
-        !hostContainer.contains(rawRange.endContainer))
-    ) {
-      return;
-    }
-    if (isEditableNode(rawRange.startContainer) || isEditableNode(rawRange.endContainer)) {
-      return;
-    }
-    const range = normalizeRangeForCustomEmoji(rawRange);
+    const range = normalizeRangeForCustomEmoji(selection.getRangeAt(i));
     if (!range) {
       continue;
     }
-    if (
-      hostContainer &&
-      (!hostContainer.contains(range.startContainer) ||
-        !hostContainer.contains(range.endContainer))
-    ) {
-      return;
-    }
-    if (isEditableNode(range.startContainer) || isEditableNode(range.endContainer)) {
-      return;
-    }
     const fragment = range.cloneContents();
-    if (fragmentHasEditableElement(fragment)) {
-      return;
-    }
     const wrapped = wrapFragmentWithContext(
       fragment,
       range.commonAncestorContainer,
       doc,
-      hostContainer,
+      stopAt,
     );
     if (selection.rangeCount > 1) {
       const segment = doc.createElement('div');

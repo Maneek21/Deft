@@ -745,7 +745,7 @@ export function CustomEmojiImage({
       return (
         <span
           aria-label={`:${emoji.name}:`}
-          className="inline rounded-[var(--radius-sm)] align-baseline"
+          className="inline pointer-events-none rounded-[var(--radius-sm)] align-baseline"
           style={{
             paddingInline: '0.5em',
             background: 'var(--surface-container)',
@@ -773,7 +773,7 @@ export function CustomEmojiImage({
         width={size}
         height={size}
         draggable={false}
-        className="inline object-contain align-baseline"
+        className="inline pointer-events-none object-contain align-baseline"
         style={{ width: '1em', height: '1em', verticalAlign: 'baseline' }}
         onError={() => {
           if (sessionScope) {

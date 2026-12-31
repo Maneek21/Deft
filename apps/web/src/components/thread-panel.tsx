@@ -48,10 +48,10 @@ import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
 import {
   buildCustomEmojiByName,
-  handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   isNonForwardedMessageMetadata,
+  useDocumentCustomEmojiCopy,
   type ChatCustomEmojiContext,
 } from './chat-emoji-text';
 import { RichComposer, type SendTurn } from './rich-composer';
@@ -464,6 +464,7 @@ type Props = {
 };
 
 export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, highlightMessageId, onClose }: Props) {
+  useDocumentCustomEmojiCopy();
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -1592,7 +1593,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       <NoticeSlot listRef={listRef} />
 
       {/* Content */}
-      <div ref={listRef} className="flex-1 overflow-y-auto px-4" onCopy={handleCustomEmojiCopy}>
+      <div ref={listRef} className="flex-1 overflow-y-auto px-4">
         <div ref={listContentRef}>
         {loading ? (
           <div className="flex items-center justify-center py-12">

@@ -60,21 +60,25 @@ import { ThreadMessageContent, ThreadPanel } from './src/components/thread-panel
 import { MESSAGE_TEXT } from './src/components/message-text';
 import {
   CUSTOM_SHORTCODE_RE,
+  InlineCustomEmoji,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   buildCustomEmojiByName,
   findPlainUrlRanges,
+  getDocumentCustomEmojiCopyListenerCount,
   handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   renderCustomEmojiChildren,
   serializeFragmentPlainText,
   splitCustomEmojiText,
+  useDocumentCustomEmojiCopy,
 } from './src/components/chat-emoji-text';
 
 window.__emojiTextHelpers = {
   CUSTOM_SHORTCODE_RE,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   findPlainUrlRanges,
+  getDocumentCustomEmojiCopyListenerCount,
   hasCustomShortcodeCandidate,
   buildCustomEmojiByName,
   splitCustomEmojiText,
@@ -87,7 +91,8 @@ function makeToken(userId, orgId, sid) {
   return 'h.' + btoa(JSON.stringify({ id: userId, org_id: orgId, sid })) + '.s';
 }
 
-function ChatSurface({ roomKey, messages, reactions, showComposer, composerCustomEmoji, showDirectChildren, onSent }) {
+function ChatSurface({ roomKey, messages, reactions, showComposer, composerCustomEmoji, showDirectChildren, showInlineLink, onSent }) {
+  useDocumentCustomEmojiCopy();
   const deftyUserId = 'u-defty';
   const hasCustomReaction = useMemo(
     () => reactions.some((r) => parseCustomEmojiToken(r.emoji) !== null),
@@ -103,7 +108,7 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
     [messages],
   );
   const { byId, items, canUse, sessionCacheScope, role } = useCustomEmoji({
-    enabled: hasCustomReaction || hasCustomShortcode,
+    enabled: hasCustomReaction || hasCustomShortcode || Boolean(showInlineLink),
   });
   const customEmojiContext = useMemo(
     () =>
@@ -120,7 +125,7 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
 
   return (
     <div data-room-key={roomKey} style={{ fontSize: '16px', lineHeight: '24px' }}>
-      <div data-testid="messages" onCopy={handleCustomEmojiCopy}>
+      <div data-testid="messages">
         {messages.map((msg) => {
           const sender = messageSender(msg, deftyUserId);
           const eligible = isEligibleCustomEmojiMessage(msg, sender) ? customEmojiContext : null;
@@ -152,11 +157,44 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
       {reactions.length > 0 && (
         <div data-testid="reactions" className="mt-2 flex gap-1.5">
           {reactions.map((r) => (
-            <button key={r.emoji} type="button" className="deft-chip" data-reaction-token={r.emoji}>
+            <button
+              key={r.emoji}
+              type="button"
+              className="deft-chip"
+              data-reaction-token={r.emoji}
+              onClick={() => {
+                window.__reactionClicks = [...(window.__reactionClicks || []), r.emoji];
+              }}
+            >
               <CustomEmojiReaction token={r.emoji} customById={byId} size={18} sessionScope={sessionCacheScope} role={role} />
               <span>{r.count}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {showInlineLink && customEmojiContext && customEmojiContext.byName.get('party_fox') && (
+        <div data-testid="inline-link-wrap" className="mt-2">
+          <a
+            data-testid="inline-emoji-link"
+            href="#inline-link-target"
+            onClick={(e) => {
+              e.preventDefault();
+              window.__inlineLinkEvents = [
+                ...(window.__inlineLinkEvents || []),
+                { type: 'click', targetTag: e.target instanceof Element ? e.target.tagName.toLowerCase() : '' },
+              ];
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              window.__inlineLinkEvents = [
+                ...(window.__inlineLinkEvents || []),
+                { type: 'contextmenu', targetTag: e.target instanceof Element ? e.target.tagName.toLowerCase() : '' },
+              ];
+            }}
+          >
+            Link <InlineCustomEmoji emoji={customEmojiContext.byName.get('party_fox')} context={customEmojiContext} /> end
+          </a>
         </div>
       )}
 
@@ -202,6 +240,84 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
   );
 }
 
+function RealChatSurface({ activeSurface, activeSpaceId, roomMountKey, threadOpen, activeThreadParent }) {
+  const [threadMessage, setThreadMessage] = useState(activeThreadParent ?? null);
+  const allSpaces = useMemo(() => {
+    const ids = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11'];
+    if (!ids.includes(activeSpaceId)) ids.push(activeSpaceId);
+    return ids.map((id) => ({
+      id,
+      name: id === 's1' ? 'launch' : 'room-' + id,
+      type: 'public',
+      is_member: true,
+      can_rename: false,
+    }));
+  }, [activeSpaceId]);
+  const chatValue = useMemo(() => ({
+    spaces: allSpaces,
+    activeSpaceId,
+    setActiveSpaceId: () => {},
+    syncActiveSpaceIdFromUrl: () => {},
+    presence: new Map(),
+    threadMessage,
+    setThreadMessage,
+    unreadCounts: new Map(),
+    mentionCounts: new Map(),
+    markSpaceRead: () => {},
+    refreshSpaces: () => {},
+    orgMembers: [{ id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', avatar_url: null, kind: 'human' }],
+    openDmWith: async () => false,
+    startHuddle: async () => {},
+    joinHuddleBySpace: async () => {},
+    huddleSpaceId: null,
+    huddleBusy: false,
+    huddleError: null,
+    clearHuddleError: () => {},
+    activeHuddles: new Map(),
+  }), [allSpaces, activeSpaceId, threadMessage]);
+
+  const spaceName = activeSpaceId === 's1' ? 'launch' : 'room-' + activeSpaceId;
+
+  return (
+    <ChatContext.Provider value={chatValue}>
+      {activeSurface === 'room' ? (
+        <div data-testid="real-room" style={{ height: 800, display: 'flex', flexDirection: 'column' }}>
+          <SpaceChat key={roomMountKey} spaceId={activeSpaceId} spaceName={spaceName} spaceType="public" />
+        </div>
+      ) : activeSurface === 'room-and-thread' ? (
+        <div data-testid="real-room-and-thread" style={{ height: 800, display: 'flex', gap: 16 }}>
+          <div data-testid="real-room" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+            <SpaceChat key={roomMountKey} spaceId={activeSpaceId} spaceName={spaceName} spaceType="public" />
+          </div>
+          {threadOpen && activeThreadParent && (
+            <div data-testid="real-thread" style={{ width: 420, display: 'flex' }}>
+              <ThreadPanel
+                parentMessage={activeThreadParent}
+                spaceId={activeSpaceId}
+                spaceName={spaceName}
+                isDm={false}
+                broadcasts
+                onClose={() => {}}
+              />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div data-testid="real-thread" style={{ height: 800, display: 'flex' }}>
+          <ThreadPanel
+            parentMessage={activeThreadParent}
+            spaceId={activeSpaceId}
+            spaceName={spaceName}
+            isDm={false}
+            broadcasts
+            onClose={() => {}}
+          />
+        </div>
+      )}
+    </ChatContext.Provider>
+  );
+}
+
 function Harness() {
   const initial = window.__initConfig || {};
   const [auth, setAuth] = useState(() => {
@@ -230,6 +346,13 @@ function Harness() {
     };
   });
   const [roomKey, setRoomKey] = useState(initial.roomKey ?? 'space-1');
+  const [surface, setSurface] = useState(initial.surface ?? 'synthetic');
+  const [realSpaceId, setRealSpaceId] = useState(initial.spaceId ?? 's1');
+  const [realRoomMountKey, setRealRoomMountKey] = useState(0);
+  const [showThread, setShowThread] = useState(
+    initial.surface === 'thread' || initial.surface === 'room-and-thread',
+  );
+  const [threadParent, setThreadParent] = useState(initial.threadParent ?? null);
   const [messages, setMessages] = useState(initial.messages ?? []);
   const [reactions, setReactions] = useState(initial.reactions ?? []);
   const [sent, setSent] = useState([]);
@@ -260,6 +383,21 @@ function Harness() {
     setRoomKey(next) {
       setRoomKey(next);
     },
+    setSurface(next) {
+      setSurface(next);
+    },
+    setRealSpace(nextSpaceId, remount = false) {
+      setRealSpaceId(nextSpaceId);
+      if (remount) {
+        setRealRoomMountKey((n) => n + 1);
+      }
+    },
+    setShowThread(next, parent) {
+      if (parent !== undefined) {
+        setThreadParent(parent);
+      }
+      setShowThread(Boolean(next));
+    },
     setMessages(next) {
       setMessages(next);
     },
@@ -268,58 +406,24 @@ function Harness() {
     },
   };
 
-function RealChatSurface({ surface, threadParent }) {
-  const [threadMessage, setThreadMessage] = useState(threadParent ?? null);
-  const chatValue = useMemo(() => ({
-    spaces: [{ id: 's1', name: 'launch', type: 'public', is_member: true, can_rename: false }],
-    activeSpaceId: 's1',
-    setActiveSpaceId: () => {},
-    syncActiveSpaceIdFromUrl: () => {},
-    presence: new Map(),
-    threadMessage,
-    setThreadMessage,
-    unreadCounts: new Map(),
-    mentionCounts: new Map(),
-    markSpaceRead: () => {},
-    refreshSpaces: () => {},
-    orgMembers: [{ id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', avatar_url: null, kind: 'human' }],
-    openDmWith: async () => false,
-    startHuddle: async () => {},
-    joinHuddleBySpace: async () => {},
-    huddleSpaceId: null,
-    huddleBusy: false,
-    huddleError: null,
-    clearHuddleError: () => {},
-    activeHuddles: new Map(),
-  }), [threadMessage]);
-
-  return (
-    <ChatContext.Provider value={chatValue}>
-      {surface === 'room' ? (
-        <div data-testid="real-room" style={{ height: 800, display: 'flex', flexDirection: 'column' }}>
-          <SpaceChat spaceId="s1" spaceName="launch" spaceType="public" />
-        </div>
-      ) : (
-        <div data-testid="real-thread" style={{ height: 800, display: 'flex' }}>
-          <ThreadPanel
-            parentMessage={threadParent}
-            spaceId="s1"
-            spaceName="launch"
-            isDm={false}
-            broadcasts
-            onClose={() => {}}
-          />
-        </div>
-      )}
-    </ChatContext.Provider>
-  );
-}
-
   return (
     <AuthContext.Provider value={auth}>
       <main data-ready style={{ position: 'relative', minHeight: 844, padding: 16 }}>
-        {initial.surface === 'room' || initial.surface === 'thread' ? (
-          <RealChatSurface surface={initial.surface} threadParent={initial.threadParent} />
+        {initial.pageTitle && (
+          <h1 data-testid="page-title" style={{ fontSize: '20px', fontWeight: 600, marginBottom: 12 }}>
+            {initial.pageTitle}
+          </h1>
+        )}
+        {surface === 'none' ? (
+          <div data-testid="left-chat">Settings</div>
+        ) : surface === 'room' || surface === 'thread' || surface === 'room-and-thread' ? (
+          <RealChatSurface
+            activeSurface={surface}
+            activeSpaceId={realSpaceId}
+            roomMountKey={realRoomMountKey}
+            threadOpen={showThread}
+            activeThreadParent={threadParent}
+          />
         ) : (
           <ChatSurface
             key={roomKey}
@@ -329,6 +433,7 @@ function RealChatSurface({ surface, threadParent }) {
             showComposer={Boolean(initial.showComposer)}
             composerCustomEmoji={initial.composerCustomEmoji !== false}
             showDirectChildren={Boolean(initial.showDirectChildren)}
+            showInlineLink={Boolean(initial.showInlineLink)}
             onSent={(entry) => setSent((prev) => [...prev, entry])}
           />
         )}
@@ -352,7 +457,25 @@ const SPY_INIT_SCRIPT = `
   const revokedUrls = [];
   const copyEvents = [];
   const pasteEvents = [];
+  const documentCopyAdds = [];
+  const documentCopyRemoves = [];
   let unavailableAppearances = 0;
+  const origDocAdd = Document.prototype.addEventListener;
+  const origDocRemove = Document.prototype.removeEventListener;
+  Document.prototype.addEventListener = function(type, listener, options) {
+    if (this === document && type === 'copy') {
+      const capture = typeof options === 'boolean' ? options : Boolean(options && options.capture);
+      documentCopyAdds.push({ capture });
+    }
+    return origDocAdd.apply(this, arguments);
+  };
+  Document.prototype.removeEventListener = function(type, listener, options) {
+    if (this === document && type === 'copy') {
+      const capture = typeof options === 'boolean' ? options : Boolean(options && options.capture);
+      documentCopyRemoves.push({ capture });
+    }
+    return origDocRemove.apply(this, arguments);
+  };
   window.addEventListener('copy', (e) => {
     copyEvents.push({ defaultPrevented: e.defaultPrevented });
   });
@@ -388,6 +511,8 @@ const SPY_INIT_SCRIPT = `
     revokedUrls,
     copyEvents,
     pasteEvents,
+    documentCopyAdds,
+    documentCopyRemoves,
     getUnavailableAppearances: () => unavailableAppearances,
   };
 
@@ -795,7 +920,9 @@ test('composer picker with enableCustomEmoji inserts plain :party_fox: text at c
 
   await editor.click();
   await keyType(page, 'Ready !');
+  await waitForFrames(page);
   await keyPress(page, 'ArrowLeft');
+  await waitForFrames(page);
 
   const emojiLoaded = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await page.locator('[data-testid="composer-wrap"] button[title="Emoji"]').click();
@@ -2295,14 +2422,14 @@ function createRoomThreadRouteHandler(options: {
         body: VALID_PNG_A,
       });
     }
-    if (url.pathname === '/api/messages/s1' && method === 'GET') {
+    if (/^\/api\/messages\/[^/]+$/.test(url.pathname) && method === 'GET') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ messages }),
       });
     }
-    if (url.pathname === '/api/messages/s1' && method === 'POST') {
+    if (/^\/api\/messages\/[^/]+$/.test(url.pathname) && method === 'POST') {
       const body = (route.request().postDataJSON?.() ?? {}) as { content?: string; parent_id?: string };
       options.posted.push({ content: body.content ?? '', parent_id: body.parent_id });
       const created = makeRoomMessage(`m-sent-${seq++}`, body.content ?? '', 60 + seq, {
@@ -2329,20 +2456,20 @@ function createRoomThreadRouteHandler(options: {
     if (/^\/api\/messages\/[^/]+\/thread-read$/.test(url.pathname) && method === 'POST') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
     }
-    if (url.pathname === '/api/spaces/s1/read' && method === 'POST') {
+    if (/^\/api\/spaces\/[^/]+\/read$/.test(url.pathname) && method === 'POST') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
     }
-    if (url.pathname === '/api/spaces/s1/members' && method === 'GET') {
+    if (/^\/api\/spaces\/[^/]+\/members$/.test(url.pathname) && method === 'GET') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify([{ id: 'u-member', name: 'Mira Chen', avatar_url: null, kind: 'human' }]),
       });
     }
-    if (url.pathname === '/api/spaces/s1/pins' && method === 'GET') {
+    if (/^\/api\/spaces\/[^/]+\/pins$/.test(url.pathname) && method === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
     }
-    if (url.pathname === '/api/spaces/s1/documents' && method === 'GET') {
+    if (/^\/api\/spaces\/[^/]+\/documents$/.test(url.pathname) && method === 'GET') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -2449,7 +2576,7 @@ test('copy, paste, and send preserves "Copy :party_fox: tail" in both a room (Sp
   await roomPage.getByRole('button', { name: 'Send message from composer toolbar' }).click();
   await roomPostRes;
   assert.equal(roomPosted.length, 1);
-  assert.equal(roomPosted[0]!.content.replace(/<[^>]+>/g, ''), 'Copy :party_fox: tail');
+  assert.equal(roomPosted[0]!.content, '<p>Copy :party_fox: tail</p>');
   assert.ok(!roomPosted[0]!.content.includes('<img'), `saved room HTML has no <img>: ${roomPosted[0]!.content}`);
   assert.deepEqual(roomErrors, []);
 
@@ -2489,7 +2616,7 @@ test('copy, paste, and send preserves "Copy :party_fox: tail" in both a room (Sp
   await threadPostRes;
   assert.equal(threadPosted.length, 1);
   assert.equal(threadPosted[0]!.parent_id, 'm-thread-root');
-  assert.equal(threadPosted[0]!.content.replace(/<[^>]+>/g, ''), 'Copy :party_fox: tail');
+  assert.equal(threadPosted[0]!.content, '<p>Copy :party_fox: tail</p>');
   assert.ok(!threadPosted[0]!.content.includes('<img'), `saved thread HTML has no <img>: ${threadPosted[0]!.content}`);
   assert.deepEqual(threadErrors, []);
 });
@@ -3078,7 +3205,7 @@ test('balanced-paren URLs keep shortcodes inside URLs literal while unmatched cl
   assert.deepEqual(pageErrors, []);
 });
 
-test('copy preserves empty table cells, enclosing inline formatting through span, editable/containment/malformed guards, and linear deep-wrapper pruning', async (t) => {
+test('copy preserves empty table cells, prunes empty partial-cell list items, preserves inline formatting through span, guards single-editable and malformed nodes, and stays linear on deep wrappers', async (t) => {
   const { page, pageErrors } = await mountPage(t, {
     initConfig: {
       showComposer: true,
@@ -3090,6 +3217,13 @@ test('copy preserves empty table cells, enclosing inline formatting through span
           user_id: 'u-member',
           user_kind: 'human',
           content: '<table><tbody><tr><td></td><td>:party_fox:</td><td></td></tr></tbody></table>',
+        },
+        {
+          id: 'm-table-partial',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<table><tbody><tr><td><ul><li>old</li><li>:party_fox:</li></ul></td><td>next</td></tr></tbody></table>',
         },
         {
           id: 'm-em-span',
@@ -3117,11 +3251,16 @@ test('copy preserves empty table cells, enclosing inline formatting through span
 
   await page.waitForFunction(() => {
     const tableImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-table"] img[alt=":party_fox:"]');
+    const partialImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-table-partial"] img[alt=":party_fox:"]');
     const emImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-em-span"] img[alt=":party_fox:"]');
-    return Boolean(tableImg?.getAttribute('src')?.startsWith('blob:') && emImg?.getAttribute('src')?.startsWith('blob:'));
+    return Boolean(
+      tableImg?.getAttribute('src')?.startsWith('blob:') &&
+      partialImg?.getAttribute('src')?.startsWith('blob:') &&
+      emImg?.getAttribute('src')?.startsWith('blob:'),
+    );
   });
 
-  // 1. Empty leading/trailing <td> cells preserve tab alignment (\t:party_fox:\t).
+  // 1a. Empty leading/trailing <td> cells preserve tab alignment (\t:party_fox:\t).
   await selectNodeContents(page, '[data-msg-id="m-table"] tr');
   const tableClip = await copyAndPasteIntoComposer(page);
   assert.equal(tableClip.defaultPrevented, true);
@@ -3129,6 +3268,36 @@ test('copy preserves empty table cells, enclosing inline formatting through span
   assertCleanClipboardHtml(tableClip.html, 'empty table cells copy');
   assert.equal((tableClip.html.match(/<td\b/gi) ?? []).length, 3, `expected 3 <td> cells in clipboard HTML: ${tableClip.html}`);
   assert.ok(tableClip.html.includes(':party_fox:'));
+
+  // 1b. Partial cross-cell selection inside <td><ul><li>old</li><li>:party_fox:</li></ul></td> prunes the empty leading <li> while keeping <td>.
+  await evalBounded(page, () => {
+    const oldLi = document.querySelector('[data-msg-id="m-table-partial"] li')!;
+    const cells = document.querySelectorAll('[data-msg-id="m-table-partial"] td');
+    const nextCell = cells[1]!;
+    const range = document.createRange();
+    range.setStart(oldLi.firstChild!, oldLi.firstChild!.textContent!.length);
+    range.setEnd(nextCell.firstChild!, nextCell.firstChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const partialTableClip = await copyAndPasteIntoComposer(page);
+  assert.equal(partialTableClip.defaultPrevented, true);
+  assert.equal(partialTableClip.plain, ':party_fox:\tnext', 'partial cross-cell copy omits empty leading list item and keeps cell tab');
+  assertCleanClipboardHtml(partialTableClip.html, 'partial cross-cell list copy');
+  const partialCellCheck = await evalBounded(page, (html: string) => {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    const tds = [...div.querySelectorAll('td')];
+    const lis = [...div.querySelectorAll('li')];
+    return {
+      tdCount: tds.length,
+      liCount: lis.length,
+      liTexts: lis.map((li) => li.textContent ?? ''),
+    };
+  }, partialTableClip.html);
+  assert.equal(partialCellCheck.tdCount, 2, `partial cross-cell html preserves both <td> cells (got: ${partialTableClip.html})`);
+  assert.deepEqual(partialCellCheck.liTexts, [':party_fox:'], `partial cross-cell html prunes empty leading <li> (got: ${partialTableClip.html})`);
 
   // 2. Selection inside <em><span>... :party_fox: ...</span></em> preserves <em> in clipboard text/html.
   await selectNodeContents(page, '[data-msg-id="m-em-span"] em > span');
@@ -3177,16 +3346,18 @@ test('copy preserves empty table cells, enclosing inline formatting through span
     cePlain.append('Plain ', makeEmojiSpan('party_fox'), ' end');
     messagesHost.appendChild(cePlain);
 
-    // Non-editable sibling immediately before an editable element (selection intersects editable child).
+    // Non-editable sibling across an embedded input + textarea (cross-area selection must preserve :party_fox: without leaking .value).
     const crossEditableWrap = document.createElement('div');
     crossEditableWrap.setAttribute('data-testid', 'cross-editable');
     const preP = document.createElement('p');
     preP.append('Before ', makeEmojiSpan('party_fox'));
     const input = document.createElement('input');
-    input.value = 'secret';
+    input.value = 'secret-input-val';
+    const textarea = document.createElement('textarea');
+    textarea.value = 'secret-textarea-val';
     const postP = document.createElement('p');
     postP.textContent = 'After';
-    crossEditableWrap.append(preP, input, postP);
+    crossEditableWrap.append(preP, input, textarea, postP);
     messagesHost.appendChild(crossEditableWrap);
 
     // Malformed / empty data-custom-emoji attributes alone.
@@ -3240,7 +3411,7 @@ test('copy preserves empty table cells, enclosing inline formatting through span
     assert.equal(prevented, false, `${label}: must leave native copy untouched (!defaultPrevented)`);
   };
 
-  // 3. Bare contenteditable, contenteditable="plaintext-only", editable-intersecting range, and out-of-container selections.
+  // 3. Wholly inside bare contenteditable or contenteditable="plaintext-only" stays native; cross-area selections across form inputs or outside the message list rewrite :party_fox: without leaking form .value.
   await copyExpectNative(() => {
     const el = document.querySelector<HTMLElement>('[data-testid="ce-bare"]')!;
     el.focus();
@@ -3261,16 +3432,16 @@ test('copy preserves empty table cells, enclosing inline formatting through span
     sel.addRange(range);
   }, 'contenteditable="plaintext-only"');
 
-  await copyExpectNative(() => {
-    const el = document.querySelector<HTMLElement>('[data-testid="cross-editable"]')!;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const sel = window.getSelection()!;
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }, 'selection intersecting editable element');
+  await selectNodeContents(page, '[data-testid="cross-editable"]');
+  const crossFormClip = await copyAndPasteIntoComposer(page);
+  assert.equal(crossFormClip.defaultPrevented, true, 'cross-area selection spanning embedded form controls rewrites custom emoji');
+  assert.equal(crossFormClip.plain, 'Before :party_fox:\n\nAfter');
+  assert.ok(!crossFormClip.plain.includes('secret-input-val') && !crossFormClip.plain.includes('secret-textarea-val'), 'cross-area copy must not leak form .value into text/plain');
+  assert.ok(!crossFormClip.html.includes('secret-input-val') && !crossFormClip.html.includes('secret-textarea-val'), 'cross-area copy must not leak form .value into text/html');
+  assert.ok(crossFormClip.html.includes('Before :party_fox:') && crossFormClip.html.includes('After'));
+  assertCleanClipboardHtml(crossFormClip.html, 'cross-editable form controls copy');
 
-  await copyExpectNative(() => {
+  await evalBounded(page, () => {
     const startEl = document.querySelector('[data-msg-id="m-em-span"] em > span')!;
     const outsideEl = document.querySelector('[data-testid="outside-host"]')!;
     const range = document.createRange();
@@ -3279,22 +3450,14 @@ test('copy preserves empty table cells, enclosing inline formatting through span
     const sel = window.getSelection()!;
     sel.removeAllRanges();
     sel.addRange(range);
-  }, 'selection extending outside host container');
-
-  const outsideDirectPrevented = await evalBounded(page, () => {
-    const host = document.querySelector<HTMLElement>('[data-testid="messages"]')!;
-    const outside = document.querySelector<HTMLElement>('[data-testid="outside-host"]')!;
-    const range = document.createRange();
-    range.selectNodeContents(outside);
-    const sel = window.getSelection()!;
-    sel.removeAllRanges();
-    sel.addRange(range);
-    const dt = new DataTransfer();
-    const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
-    host.dispatchEvent(ev);
-    return ev.defaultPrevented;
   });
-  assert.equal(outsideDirectPrevented, false, 'out-of-container selection dispatched on host leaves copy untouched');
+  const outsideCrossClip = await copyAndPasteIntoComposer(page);
+  assert.equal(outsideCrossClip.defaultPrevented, true, 'document copy handler rewrites selections extending outside message list');
+  assert.ok(
+    outsideCrossClip.plain.includes('Inside :party_fox: emphasis') && outsideCrossClip.plain.includes('Outside :party_fox: text'),
+    `cross-boundary plain text preserves shortcodes (got: ${JSON.stringify(outsideCrossClip.plain)})`,
+  );
+  assertCleanClipboardHtml(outsideCrossClip.html, 'selection extending outside message list');
 
   // 4. Malformed / empty data-custom-emoji attributes alone leave native copy untouched.
   await copyExpectNative(() => {
@@ -3439,5 +3602,687 @@ test('cross-message copy removes clickable ProtectedImage blob attachments even 
   );
   assert.ok(!/blob:/i.test(clip.plain), `text/plain contains zero blob: URLs (got: ${JSON.stringify(clip.plain)})`);
   assertCleanClipboardHtml(clip.html, 'clickable attachment vs CustomEmojiReaction copy');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('document copy handles message-to-composer and composer-to-message selections, Ctrl+X in composer, page-title-to-message, and Ctrl+A', async (t) => {
+  const roomMsg = makeRoomMessage('m-closing', '<p>closing :party_fox: line</p>', 0);
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: { surface: 'room', pageTitle: 'Launch Plan' },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [roomMsg],
+      posted: [],
+    }),
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-message-id="m-closing"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  const editor = page.locator('.deft-composer-editor').first();
+  const resetComposerText = async (value: string) => {
+    await editor.click();
+    await keyPress(page, 'ControlOrMeta+a');
+    await keyPress(page, 'Backspace');
+    if (value) {
+      await keyType(page, value);
+    }
+    await page.waitForFunction(
+      (expected: string) => (document.querySelector('.deft-composer-editor')?.textContent ?? '').trim() === expected,
+      value,
+    );
+  };
+
+  // 1. Message list -> composer below ("closing :party_fox: line" -> composer).
+  await resetComposerText('draft words');
+  await evalBounded(page, () => {
+    const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
+    const composerP = document.querySelector('.deft-composer-editor p')!;
+    const range = document.createRange();
+    range.setStart(msgP.firstChild!, 0);
+    range.setEnd(composerP.firstChild!, 5);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const forwardClip = await copyAndPasteIntoComposer(page);
+  assert.equal(forwardClip.defaultPrevented, true, 'message-to-composer copy handles custom emoji');
+  assert.ok(
+    forwardClip.plain.includes('closing :party_fox: line') && forwardClip.plain.includes('draft'),
+    `message-to-composer plain text preserves shortcode and composer tail (got: ${JSON.stringify(forwardClip.plain)})`,
+  );
+  assert.ok(forwardClip.html.includes(':party_fox:'), `message-to-composer html includes :party_fox: (got: ${forwardClip.html})`);
+  assertCleanClipboardHtml(forwardClip.html, 'message-to-composer copy');
+
+  // 2. Reverse direction: anchor inside composer (.ProseMirror) -> focus inside message list, with copy event.target inside contenteditable.
+  await resetComposerText('draft words');
+  const reverseSetup = await evalBounded(page, () => {
+    const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
+    const composer = document.querySelector<HTMLElement>('.deft-composer-editor')!;
+    const composerP = composer.querySelector('p')!;
+    const sel = window.getSelection()!;
+    sel.setBaseAndExtent(composerP.firstChild!, 5, msgP.firstChild!, 0);
+    // Blur after setting selection so ProseMirror's focus timer does not overwrite the DOM range before Ctrl+C.
+    composer.blur();
+    (window as any).__reverseCopyTargetInEditable = false;
+    document.addEventListener(
+      'copy',
+      (e) => {
+        const target = e.target instanceof Node ? e.target : null;
+        (window as any).__reverseCopyTargetInEditable = Boolean(target && composer.contains(target));
+      },
+      { capture: true, once: true },
+    );
+    return {
+      anchorInComposer: Boolean(sel.anchorNode && composer.contains(sel.anchorNode)),
+      focusInMsg: Boolean(sel.focusNode && msgP.contains(sel.focusNode)),
+    };
+  });
+  assert.equal(reverseSetup.anchorInComposer, true, 'reverse selection anchor starts inside composer');
+  assert.equal(reverseSetup.focusInMsg, true, 'reverse selection focus ends inside message list');
+  const reverseClip = await copyAndPasteIntoComposer(page);
+  const reverseTargetInEditable = await evalBounded(page, () => Boolean((window as any).__reverseCopyTargetInEditable));
+  assert.equal(reverseTargetInEditable, true, 'reverse copy event.target was inside contenteditable composer');
+  assert.equal(reverseClip.defaultPrevented, true, 'composer-to-message copy handles custom emoji even when event.target is inside contenteditable');
+  assert.ok(
+    reverseClip.plain.includes('closing :party_fox: line') && reverseClip.plain.includes('draft'),
+    `composer-to-message plain text preserves shortcode and composer text (got: ${JSON.stringify(reverseClip.plain)})`,
+  );
+  assert.ok(reverseClip.html.includes(':party_fox:'), `composer-to-message html includes :party_fox: (got: ${reverseClip.html})`);
+  assertCleanClipboardHtml(reverseClip.html, 'composer-to-message copy');
+
+  // 2b. Focused contenteditable above message list -> ending inside message list (range.startContainer in contenteditable, range.endContainer in message list).
+  const topEditableSetup = await evalBounded(page, () => {
+    const title = document.querySelector('[data-testid="page-title"]')!;
+    const topCe = document.createElement('div');
+    topCe.setAttribute('data-testid', 'top-editable');
+    topCe.setAttribute('contenteditable', 'true');
+    const topP = document.createElement('p');
+    topP.textContent = 'top editable note';
+    topCe.appendChild(topP);
+    title.insertAdjacentElement('afterend', topCe);
+    topCe.focus();
+    const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(topP.firstChild!, 0);
+    range.setEnd(msgP.lastChild!, msgP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    (window as any).__topCeCopyTargetInEditable = false;
+    document.addEventListener(
+      'copy',
+      (e) => {
+        const target = e.target instanceof Node ? e.target : null;
+        (window as any).__topCeCopyTargetInEditable = Boolean(target && topCe.contains(target));
+      },
+      { capture: true, once: true },
+    );
+    return document.activeElement === topCe;
+  });
+  assert.equal(topEditableSetup, true, 'top contenteditable is focused');
+  const topEditableClip = await copyAndPasteIntoComposer(page);
+  const topTargetInEditable = await evalBounded(page, () => {
+    const hit = Boolean((window as any).__topCeCopyTargetInEditable);
+    document.querySelector('[data-testid="top-editable"]')?.remove();
+    return hit;
+  });
+  assert.equal(topTargetInEditable, true, 'top-editable copy event.target was inside focused contenteditable');
+  assert.equal(topEditableClip.defaultPrevented, true, 'selection starting in focused contenteditable and ending in message list rewrites custom emoji');
+  assert.ok(
+    topEditableClip.plain.includes('top editable note') && topEditableClip.plain.includes('closing :party_fox: line'),
+    `top-editable-to-message plain text preserves both regions (got: ${JSON.stringify(topEditableClip.plain)})`,
+  );
+  assert.ok(topEditableClip.html.includes(':party_fox:'), `top-editable-to-message html includes :party_fox: (got: ${topEditableClip.html})`);
+  assertCleanClipboardHtml(topEditableClip.html, 'top-editable-to-message copy');
+
+  // 3. Ctrl+X wholly inside composer still cuts natively.
+  await resetComposerText('draft words');
+  await evalBounded(page, () => {
+    const composer = document.querySelector<HTMLElement>('.deft-composer-editor')!;
+    const composerP = composer.querySelector('p')!;
+    composer.focus();
+    const range = document.createRange();
+    range.setStart(composerP.firstChild!, 0);
+    range.setEnd(composerP.firstChild!, 5);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  await keyPress(page, 'ControlOrMeta+x');
+  await page.waitForFunction(
+    () => (document.querySelector('.deft-composer-editor')?.textContent ?? '').trim() === 'words',
+  );
+  const beforeCutPaste = await evalBounded(page, () => (window as any).__spies.pasteEvents.length);
+  await keyPress(page, 'ControlOrMeta+v');
+  await page.waitForFunction((n: number) => (window as any).__spies.pasteEvents.length > n, beforeCutPaste);
+  const cutPaste = await evalBounded(page, () => {
+    const events = (window as any).__spies.pasteEvents;
+    return events[events.length - 1].plain as string;
+  });
+  assert.equal(cutPaste, 'draft', 'Ctrl+X inside composer places cut text on clipboard');
+
+  // 4. Selection from page title into a message.
+  await evalBounded(page, () => {
+    const title = document.querySelector('[data-testid="page-title"]')!;
+    const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(title.firstChild!, 0);
+    range.setEnd(msgP.lastChild!, msgP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const titleClip = await copyAndPasteIntoComposer(page);
+  assert.equal(titleClip.defaultPrevented, true, 'page-title-to-message copy handles custom emoji');
+  assert.ok(
+    titleClip.plain.includes('Launch Plan') && titleClip.plain.includes('closing :party_fox: line'),
+    `page-title-to-message plain text preserves title and shortcode (got: ${JSON.stringify(titleClip.plain)})`,
+  );
+  assert.ok(
+    titleClip.html.includes('Launch Plan') && titleClip.html.includes(':party_fox:'),
+    `page-title-to-message html preserves title and shortcode (got: ${titleClip.html})`,
+  );
+  assertCleanClipboardHtml(titleClip.html, 'page-title-to-message copy');
+
+  // 5. Ctrl+A across the page preserves :party_fox: cleanly in both text/html and text/plain.
+  await resetComposerText('');
+  await page.locator('[data-testid="page-title"]').click();
+  await keyPress(page, 'ControlOrMeta+a');
+  const selectedAllText = await evalBounded(page, () => window.getSelection()?.toString() ?? '');
+  assert.ok(
+    selectedAllText.includes('Launch Plan') && selectedAllText.includes('closing'),
+    `Ctrl+A selected across the whole page (got: ${JSON.stringify(selectedAllText.slice(0, 120))})`,
+  );
+  const allClip = await copyAndPasteIntoComposer(page);
+  assert.equal(allClip.defaultPrevented, true, 'Ctrl+A page copy handles custom emoji');
+  assert.ok(
+    allClip.plain.includes('Launch Plan') && allClip.plain.includes('closing :party_fox: line'),
+    `Ctrl+A text/plain preserves page title and :party_fox: (got: ${JSON.stringify(allClip.plain)})`,
+  );
+  assert.ok(
+    allClip.html.includes('Launch Plan') && allClip.html.includes(':party_fox:'),
+    `Ctrl+A text/html preserves page title and :party_fox: (got: ${allClip.html})`,
+  );
+  assert.ok(!/<img\b/i.test(allClip.html) && !/blob:/i.test(allClip.html), `Ctrl+A html has no <img> or blob: (got: ${allClip.html})`);
+  assert.ok(!/blob:/i.test(allClip.plain), `Ctrl+A text/plain has no blob: (got: ${JSON.stringify(allClip.plain)})`);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('document copy listener is ref-counted across room + thread, 10 room switches, and leaving chat, and preserves cross-surface room-to-thread shortcodes once', async (t) => {
+  const threadParent = makeRoomMessage('m-rt-parent', '<p>Thread root</p>', 0, { reply_count: 1 });
+  const roomMsg = makeRoomMessage('m-rt-room', '<p>Room :party_fox: message</p>', 5);
+  const replyMsg = makeRoomMessage('r-rt-reply', '<p>Thread :parrot: reply</p>', 10, { parent_id: 'm-rt-parent' });
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      surface: 'room-and-thread',
+      threadParent,
+    },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [threadParent, roomMsg],
+      threadParent,
+      threadReplies: [replyMsg],
+      posted: [],
+    }),
+  });
+
+  await page.waitForFunction(() => {
+    const roomImg = document.querySelector<HTMLImageElement>('[data-testid="real-room"] [data-message-id="m-rt-room"] img[alt=":party_fox:"]');
+    const threadImg = document.querySelector<HTMLImageElement>('[data-testid="real-thread"] [data-thread-reply="r-rt-reply"] img[alt=":parrot:"]');
+    return Boolean(roomImg?.getAttribute('src')?.startsWith('blob:') && threadImg?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  const initialListenerState = await evalBounded(page, () => {
+    const spies = (window as any).__spies;
+    return {
+      count: (window as any).__emojiTextHelpers.getDocumentCustomEmojiCopyListenerCount(),
+      adds: [...spies.documentCopyAdds],
+      removes: [...spies.documentCopyRemoves],
+    };
+  });
+  assert.equal(initialListenerState.count, 1, 'room + thread open together share 1 document copy listener');
+  assert.equal(initialListenerState.adds.length, 1, 'document.addEventListener("copy") called once on 0 -> 1');
+  assert.equal(initialListenerState.adds[0].capture, false, 'document copy listener registers in bubble phase');
+  assert.equal(initialListenerState.removes.length, 0);
+
+  // Cross-surface selection from room message into thread reply preserves each shortcode exactly once.
+  await evalBounded(page, () => {
+    const roomP = document.querySelector('[data-testid="real-room"] [data-message-id="m-rt-room"] .message-content p')!;
+    const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-rt-reply"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(roomP.firstChild!, 0);
+    range.setEnd(replyP.lastChild!, replyP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const crossSurfaceClip = await copyAndPasteIntoComposer(page);
+  assert.equal(crossSurfaceClip.defaultPrevented, true);
+  assert.ok(
+    crossSurfaceClip.plain.includes('Room :party_fox: message') &&
+      crossSurfaceClip.plain.includes('Thread :parrot: reply'),
+    `cross-surface plain text includes both room and thread messages (got: ${JSON.stringify(crossSurfaceClip.plain)})`,
+  );
+  assert.equal((crossSurfaceClip.plain.match(/:party_fox:/g) ?? []).length, 1, 'room :party_fox: preserved exactly once in text/plain');
+  assert.equal((crossSurfaceClip.plain.match(/:parrot:/g) ?? []).length, 1, 'thread :parrot: preserved exactly once in text/plain');
+  assert.equal((crossSurfaceClip.html.match(/:party_fox:/g) ?? []).length, 1, 'room :party_fox: preserved exactly once in text/html');
+  assert.equal((crossSurfaceClip.html.match(/:parrot:/g) ?? []).length, 1, 'thread :parrot: preserved exactly once in text/html');
+  assertCleanClipboardHtml(crossSurfaceClip.html, 'room-to-thread cross-surface copy');
+
+  // Closing thread while room stays open keeps count at 1 without removing listener.
+  await evalBounded(page, () => (window as any).__harness.setShowThread(false));
+  await page.locator('[data-testid="real-thread"]').waitFor({ state: 'detached' });
+  const afterCloseThread = await evalBounded(page, () => ({
+    count: (window as any).__emojiTextHelpers.getDocumentCustomEmojiCopyListenerCount(),
+    removes: (window as any).__spies.documentCopyRemoves.length,
+  }));
+  assert.equal(afterCloseThread.count, 1, 'closing thread while room stays open keeps listener count at 1');
+  assert.equal(afterCloseThread.removes, 0, 'closing thread does not remove document copy listener while room is open');
+
+  // 10 room switches (mixing prop updates and full SpaceChat remounts) keep listener count at 1.
+  for (let i = 2; i <= 11; i += 1) {
+    const remount = i % 2 === 0;
+    await evalBounded(page, ({ id, shouldRemount }: { id: string; shouldRemount: boolean }) => {
+      (window as any).__harness.setRealSpace(id, shouldRemount);
+    }, { id: `s${i}`, shouldRemount: remount });
+    await waitForFrames(page);
+    const count = await evalBounded(page, () => (window as any).__emojiTextHelpers.getDocumentCustomEmojiCopyListenerCount());
+    assert.equal(count, 1, `listener count stays 1 after room switch #${i - 1} (space=s${i}, remount=${remount})`);
+  }
+
+  // Leaving chat drops listener count to 0 and balances addEventListener/removeEventListener.
+  await evalBounded(page, () => (window as any).__harness.setSurface('none'));
+  await page.locator('[data-testid="left-chat"]').waitFor();
+  const afterLeave = await evalBounded(page, () => {
+    const spies = (window as any).__spies;
+    return {
+      count: (window as any).__emojiTextHelpers.getDocumentCustomEmojiCopyListenerCount(),
+      adds: spies.documentCopyAdds.length,
+      removes: spies.documentCopyRemoves.length,
+    };
+  });
+  assert.equal(afterLeave.count, 0, 'leaving chat drops document copy listener count to 0');
+  assert.equal(afterLeave.removes, afterLeave.adds, 'every registered document copy listener was removed on unmount');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('document copy leaves zero-emoji pages, pre-handled defaultPrevented events, and single-editable selections untouched', async (t) => {
+  // 1. Page with zero custom emoji anywhere leaves native copy untouched.
+  const plainMsg = makeRoomMessage('m-zero-emoji', '<p>Plain room message without emoji</p>', 0);
+  const { page: plainPage, pageErrors: plainErrors } = await mountPage(t, {
+    initConfig: { surface: 'room', pageTitle: 'Plain Room' },
+    onApiRoute: createRoomThreadRouteHandler({ messages: [plainMsg], posted: [] }),
+  });
+  await plainPage.locator('[data-message-id="m-zero-emoji"] .message-content p').waitFor();
+  await selectNodeContents(plainPage, '[data-message-id="m-zero-emoji"] .message-content p');
+  const beforePlainCopy = await evalBounded(plainPage, () => (window as any).__spies.copyEvents.length);
+  await keyPress(plainPage, 'ControlOrMeta+c');
+  await plainPage.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, beforePlainCopy);
+  const plainPrevented = await evalBounded(plainPage, () => {
+    const events = (window as any).__spies.copyEvents;
+    return Boolean(events[events.length - 1].defaultPrevented);
+  });
+  assert.equal(plainPrevented, false, 'zero custom emoji anywhere leaves native copy untouched');
+  assert.deepEqual(plainErrors, []);
+
+  // 2. Pre-handled defaultPrevented event + all single-editable kinds (input, textarea, contenteditable="true", bare contenteditable, plaintext-only, .ProseMirror).
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-prehandled', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Prehandled :party_fox: line</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-prehandled"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  // Pre-handled bubble-phase copy listener on the message runs before document bubble listener and is left untouched.
+  await evalBounded(page, () => {
+    const msg = document.querySelector<HTMLElement>('[data-msg-id="m-prehandled"]')!;
+    msg.addEventListener('copy', (e) => {
+      e.clipboardData?.setData('text/plain', 'PREHANDLED_COPY');
+      e.clipboardData?.setData('text/html', '<b>PREHANDLED_COPY</b>');
+      e.preventDefault();
+    });
+  });
+  await selectNodeContents(page, '[data-msg-id="m-prehandled"] p');
+  const prehandledClip = await copyAndPasteIntoComposer(page);
+  assert.equal(prehandledClip.defaultPrevented, true);
+  assert.equal(prehandledClip.plain, 'PREHANDLED_COPY', 'pre-handled defaultPrevented copy is not overwritten by document listener');
+  assert.ok(prehandledClip.html.includes('PREHANDLED_COPY') && !prehandledClip.html.includes(':party_fox:'), `pre-handled html untouched (got: ${prehandledClip.html})`);
+
+  // Create single-editable fixtures: input, textarea, contenteditable="true" (with nested contenteditable="true"), bare contenteditable, plaintext-only.
+  await evalBounded(page, () => {
+    const main = document.querySelector('main')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-prehandled"] img[alt=":party_fox:"]')?.getAttribute('src') ??
+      'blob:http://127.0.0.1/test-blob';
+
+    const makeEmoji = () => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', 'party_fox');
+      const img = document.createElement('img');
+      img.src = blobSrc;
+      img.alt = ':party_fox:';
+      span.appendChild(img);
+      return span;
+    };
+
+    const input = document.createElement('input');
+    input.setAttribute('data-testid', 'edit-input');
+    input.value = 'Input :party_fox: text';
+
+    const textarea = document.createElement('textarea');
+    textarea.setAttribute('data-testid', 'edit-textarea');
+    textarea.value = 'Textarea :party_fox: text';
+
+    const ceTrue = document.createElement('div');
+    ceTrue.setAttribute('data-testid', 'edit-ce-true');
+    ceTrue.setAttribute('contenteditable', 'true');
+    const nestedCe = document.createElement('span');
+    nestedCe.setAttribute('contenteditable', 'true');
+    nestedCe.append('nested ', makeEmoji());
+    ceTrue.append('Outer ', nestedCe, ' end');
+
+    const ceBare = document.createElement('div');
+    ceBare.setAttribute('data-testid', 'edit-ce-bare');
+    ceBare.setAttribute('contenteditable', '');
+    ceBare.append('Bare ', makeEmoji(), ' end');
+
+    const cePlain = document.createElement('div');
+    cePlain.setAttribute('data-testid', 'edit-ce-plain');
+    cePlain.setAttribute('contenteditable', 'plaintext-only');
+    cePlain.append('Plain ', makeEmoji(), ' end');
+
+    main.append(input, textarea, ceTrue, ceBare, cePlain);
+  });
+
+  const assertSingleEditableNative = async (setupFn: () => void, label: string) => {
+    await evalBounded(page, setupFn);
+    const before = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+    await keyPress(page, 'ControlOrMeta+c');
+    await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, before);
+    const prevented = await evalBounded(page, () => {
+      const events = (window as any).__spies.copyEvents;
+      return Boolean(events[events.length - 1].defaultPrevented);
+    });
+    assert.equal(prevented, false, `${label}: copy wholly inside one editable field must stay native (!defaultPrevented)`);
+  };
+
+  await assertSingleEditableNative(() => {
+    const input = document.querySelector<HTMLInputElement>('[data-testid="edit-input"]')!;
+    input.focus();
+    input.select();
+  }, 'input');
+
+  await assertSingleEditableNative(() => {
+    const textarea = document.querySelector<HTMLTextAreaElement>('[data-testid="edit-textarea"]')!;
+    textarea.focus();
+    textarea.select();
+  }, 'textarea');
+
+  await assertSingleEditableNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="edit-ce-true"]')!;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'contenteditable="true" with nested contenteditable');
+
+  await assertSingleEditableNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="edit-ce-bare"]')!;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'bare contenteditable');
+
+  await assertSingleEditableNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="edit-ce-plain"]')!;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'contenteditable="plaintext-only"');
+
+  // .ProseMirror composer copy: ProseMirror handles its own copy (writing data-pm-slice), and handleCustomEmojiCopy itself bails out on a single .ProseMirror editing host.
+  const editor = page.locator('.deft-composer-editor').first();
+  await editor.click();
+  await keyPress(page, 'ControlOrMeta+a');
+  await keyPress(page, 'Backspace');
+  await keyType(page, 'Composer :party_fox: text');
+  await keyPress(page, 'ControlOrMeta+a');
+  const pmClip = await copyAndPasteIntoComposer(page);
+  assert.equal(pmClip.plain, 'Composer :party_fox: text', '.ProseMirror native copy preserves text');
+  assert.ok(pmClip.html.includes('data-pm-slice'), `.ProseMirror own copy payload stays untouched (got: ${pmClip.html})`);
+
+  const pmHandlerPrevented = await evalBounded(page, () => {
+    const pm = document.querySelector<HTMLElement>('.ProseMirror')!;
+    pm.focus();
+    const range = document.createRange();
+    range.selectNodeContents(pm);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+    Object.defineProperty(ev, 'target', { value: pm.firstElementChild ?? pm });
+    (window as any).__emojiTextHelpers.handleCustomEmojiCopy(ev);
+    return ev.defaultPrevented;
+  });
+  assert.equal(pmHandlerPrevented, false, 'handleCustomEmojiCopy leaves selection wholly inside .ProseMirror untouched (!defaultPrevented)');
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('inline custom emoji uses pointer-events: none for loading placeholder, triple-click, click, and right-click while reaction img stays clickable', async (t) => {
+  let sawImage!: () => void;
+  const imageArrived = new Promise<void>((resolve) => {
+    sawImage = resolve;
+  });
+  let releaseImage!: () => void;
+  const imageHold = new Promise<void>((resolve) => {
+    releaseImage = resolve;
+  });
+  t.after(() => {
+    releaseImage();
+  });
+
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      showInlineLink: true,
+      messages: [
+        { id: 'm-pe-line', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Copy :party_fox: tail</p>' },
+      ],
+      reactions: [{ emoji: 'custom:ce-fox-v1', count: 1, users: ['u-member'] }],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        sawImage();
+        await withTimeout(imageHold, 'pointer-events image hold', 15_000).catch(() => {});
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // 1. Inline loading placeholder has pointer-events: none.
+  await withTimeout(imageArrived, 'pointer-events image fetch', 15_000);
+  await page.waitForFunction(() =>
+    Boolean(document.querySelector('[data-msg-id="m-pe-line"] [data-custom-emoji="party_fox"] > span[aria-label=":party_fox:"]')),
+  );
+  const placeholderPointerEvents = await evalBounded(page, () => {
+    const el = document.querySelector<HTMLElement>(
+      '[data-msg-id="m-pe-line"] [data-custom-emoji="party_fox"] > span[aria-label=":party_fox:"]',
+    )!;
+    return getComputedStyle(el).pointerEvents;
+  });
+  assert.equal(placeholderPointerEvents, 'none', 'inline loading placeholder uses pointer-events: none');
+
+  // 2. Release image -> inline img has pointer-events: none while reaction img keeps pointer-events !== none.
+  const imgRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
+  releaseImage();
+  await imgRes;
+  await page.waitForFunction(() => {
+    const inlineImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-pe-line"] img[alt=":party_fox:"]');
+    const linkImg = document.querySelector<HTMLImageElement>('[data-testid="inline-emoji-link"] img[alt=":party_fox:"]');
+    const rxImg = document.querySelector<HTMLImageElement>('[data-reaction-token="custom:ce-fox-v1"] img[alt=":party_fox:"]');
+    return Boolean(
+      inlineImg?.getAttribute('src')?.startsWith('blob:') &&
+      linkImg?.getAttribute('src')?.startsWith('blob:') &&
+      rxImg?.getAttribute('src')?.startsWith('blob:'),
+    );
+  });
+
+  const pointerStyles = await evalBounded(page, () => {
+    const inlineImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-pe-line"] img[alt=":party_fox:"]')!;
+    const rxImg = document.querySelector<HTMLImageElement>('[data-reaction-token="custom:ce-fox-v1"] img[alt=":party_fox:"]')!;
+    return {
+      inline: getComputedStyle(inlineImg).pointerEvents,
+      reaction: getComputedStyle(rxImg).pointerEvents,
+    };
+  });
+  assert.equal(pointerStyles.inline, 'none', 'inline custom emoji img has pointer-events: none');
+  assert.notEqual(pointerStyles.reaction, 'none', 'reaction custom emoji img keeps pointer-events enabled');
+
+  // 3. Clicking & right-clicking directly on the center of the inline img hits the enclosing row/text and link (never the img).
+  await evalBounded(page, () => {
+    const row = document.querySelector<HTMLElement>('[data-msg-id="m-pe-line"]')!;
+    (window as any).__rowHitEvents = [];
+    row.addEventListener('click', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      (window as any).__rowHitEvents.push({
+        type: 'click',
+        tag: target?.tagName.toLowerCase() ?? '',
+        inParagraph: Boolean(target?.closest('[data-msg-id="m-pe-line"] p')),
+      });
+    });
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const target = e.target instanceof Element ? e.target : null;
+      (window as any).__rowHitEvents.push({
+        type: 'contextmenu',
+        tag: target?.tagName.toLowerCase() ?? '',
+        inParagraph: Boolean(target?.closest('[data-msg-id="m-pe-line"] p')),
+      });
+    });
+  });
+
+  const inlineBox = await withTimeout<any>(
+    page.locator('[data-msg-id="m-pe-line"] img[alt=":party_fox:"]').boundingBox(),
+    'inlineImg.boundingBox',
+    15_000,
+  );
+  assert.ok(inlineBox && inlineBox.width > 0 && inlineBox.height > 0, 'inline img has non-zero bounding box');
+  const inlineCx = inlineBox.x + inlineBox.width / 2;
+  const inlineCy = inlineBox.y + inlineBox.height / 2;
+
+  const elementAtInline = await evalBounded(page, ({ x, y }: { x: number; y: number }) => {
+    const hit = document.elementFromPoint(x, y);
+    return {
+      tag: hit?.tagName.toLowerCase() ?? '',
+      inParagraph: Boolean(hit?.closest('[data-msg-id="m-pe-line"] p')),
+    };
+  }, { x: inlineCx, y: inlineCy });
+  assert.notEqual(elementAtInline.tag, 'img', 'elementFromPoint at inline img center passes through img');
+  assert.equal(elementAtInline.inParagraph, true, 'elementFromPoint at inline img center hits enclosing message paragraph');
+
+  await page.mouse.click(inlineCx, inlineCy);
+  await page.mouse.click(inlineCx, inlineCy, { button: 'right' });
+  const rowHits = await evalBounded(page, () => (window as any).__rowHitEvents);
+  assert.equal(rowHits.length, 2, 'click and right-click on inline img reached enclosing message row');
+  assert.equal(rowHits[0].type, 'click');
+  assert.notEqual(rowHits[0].tag, 'img');
+  assert.equal(rowHits[0].inParagraph, true);
+  assert.equal(rowHits[1].type, 'contextmenu');
+  assert.notEqual(rowHits[1].tag, 'img');
+  assert.equal(rowHits[1].inParagraph, true);
+
+  // Also check click & right-click on an inline emoji inside an enclosing link.
+  const linkImgBox = await withTimeout<any>(
+    page.locator('[data-testid="inline-emoji-link"] img[alt=":party_fox:"]').boundingBox(),
+    'linkImg.boundingBox',
+    15_000,
+  );
+  assert.ok(linkImgBox && linkImgBox.width > 0 && linkImgBox.height > 0, 'link inline img has bounding box');
+  const linkCx = linkImgBox.x + linkImgBox.width / 2;
+  const linkCy = linkImgBox.y + linkImgBox.height / 2;
+  await page.mouse.click(linkCx, linkCy);
+  await page.mouse.click(linkCx, linkCy, { button: 'right' });
+  const linkHits = await evalBounded(page, () => (window as any).__inlineLinkEvents ?? []);
+  assert.equal(linkHits.length, 2, 'click and right-click on inline img inside link hit enclosing link');
+  assert.equal(linkHits[0].type, 'click');
+  assert.notEqual(linkHits[0].targetTag, 'img');
+  assert.equal(linkHits[1].type, 'contextmenu');
+  assert.notEqual(linkHits[1].targetTag, 'img');
+
+  // 4. Triple-clicking directly on the center of the inline img selects the full line and copies :party_fox:.
+  await page.mouse.click(inlineCx, inlineCy, { clickCount: 3 });
+  const tripleSelected = await evalBounded(page, () => window.getSelection()?.toString() ?? '');
+  assert.ok(
+    tripleSelected.includes('Copy') && tripleSelected.includes('tail'),
+    `triple-click on inline img center selects the full line (got: ${JSON.stringify(tripleSelected)})`,
+  );
+  const tripleClip = await copyAndPasteIntoComposer(page);
+  assert.equal(tripleClip.defaultPrevented, true);
+  assert.equal(tripleClip.plain, 'Copy :party_fox: tail');
+  assert.ok(tripleClip.html.includes(':party_fox:'));
+  assertCleanClipboardHtml(tripleClip.html, 'triple-click on inline img center copy');
+
+  // 5. Reaction img keeps pointer-events enabled and clicking its center fires the reaction button click.
+  const rxBox = await withTimeout<any>(
+    page.locator('[data-reaction-token="custom:ce-fox-v1"] img[alt=":party_fox:"]').boundingBox(),
+    'rxImg.boundingBox',
+    15_000,
+  );
+  assert.ok(rxBox && rxBox.width > 0 && rxBox.height > 0, 'reaction img has non-zero bounding box');
+  const rxCx = rxBox.x + rxBox.width / 2;
+  const rxCy = rxBox.y + rxBox.height / 2;
+  const elementAtRx = await evalBounded(page, ({ x, y }: { x: number; y: number }) => {
+    const hit = document.elementFromPoint(x, y);
+    return {
+      tag: hit?.tagName.toLowerCase() ?? '',
+      alt: hit?.getAttribute('alt') ?? '',
+    };
+  }, { x: rxCx, y: rxCy });
+  assert.equal(elementAtRx.tag, 'img', 'reaction img still receives pointer hit-testing');
+  assert.equal(elementAtRx.alt, ':party_fox:');
+  await page.mouse.click(rxCx, rxCy);
+  const reactionClicks = await evalBounded(page, () => (window as any).__reactionClicks ?? []);
+  assert.deepEqual(reactionClicks, ['custom:ce-fox-v1'], 'clicking directly on reaction img fires reaction button click');
   assert.deepEqual(pageErrors, []);
 });
