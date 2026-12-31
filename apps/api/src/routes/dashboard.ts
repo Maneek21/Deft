@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gte, inArray, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, gte, inArray, type SQL } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
@@ -23,6 +23,7 @@ import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
+import { countedMessageSql } from '../lib/thread-turns.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
@@ -160,12 +161,11 @@ dashboardRoutes.get('/', async (c) => {
         // One statement for the chats with unread ones: each one's count and its last message. A chat with nothing
         // unread has no row. The chats' ids go as one value, so the statement is the same at any number of chats.
         // A message carries its chat's workspace, which leads the index both reads of a chat use
-        // (message_top_level_org_space_created_idx).
+        // (message_counted_org_space_created_idx).
         const inChat = and(
           eq(messages.org_id, user.org_id),
           eq(messages.space_id, spaceMembers.space_id),
-          eq(messages.is_deleted, false),
-          isNull(messages.parent_id),
+          countedMessageSql(),
         );
         // Only messages after the read marker are read. It is compared in SQL to keep its microseconds, and without
         // one the whole chat is unread, as roomReadMarker (lib/room-read-marker.ts) has it.

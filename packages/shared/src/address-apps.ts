@@ -31,6 +31,7 @@ export type AddressApp = {
   };
 };
 
+export const EMAIL_VERSION = '0.2.0';
 const EMAIL_GUIDE = 'https://github.com/Maneek21/deft-email/blob/main/mail/README.md';
 
 export const ADDRESS_APPS: readonly AddressApp[] = [
@@ -43,7 +44,7 @@ export const ADDRESS_APPS: readonly AddressApp[] = [
     start: {
       guide: `${EMAIL_GUIDE}#for-whoever-runs-it-for-a-team`,
       lines: ({ deft, api, origin, workspace }) => [
-        'git clone https://github.com/Maneek21/deft-email',
+        `git clone -c advice.detachedHead=false --branch mail-v${EMAIL_VERSION} https://github.com/Maneek21/deft-email`,
         'cd deft-email/mail',
         `echo DEFT_URL=${deft} >> .env`,
         ...(api ? [`echo DEFT_API_URL=${api} >> .env`] : []),

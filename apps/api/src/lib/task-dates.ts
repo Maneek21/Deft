@@ -50,6 +50,26 @@ function safeTz(tz: string | null | undefined): string {
   return isValidTimezone(tz) ? tz : DEFAULT_TZ;
 }
 
+const wallClockFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getWallClockFormatter(tz: string): Intl.DateTimeFormat {
+  let formatter = wallClockFormatters.get(tz);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (wallClockFormatters.size >= 500) wallClockFormatters.clear();
+    wallClockFormatters.set(tz, formatter);
+  }
+  return formatter;
+}
+
 /**
  * Format a Date into its wall-clock Y/M/D/H/m components in the given tz.
  */
@@ -60,15 +80,7 @@ function wallClock(d: Date, tz: string): {
   h: number;
   min: number;
 } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(d);
+  const parts = getWallClockFormatter(tz).formatToParts(d);
   let y = 0;
   let m = 0;
   let day = 0;
@@ -89,33 +101,48 @@ function wallClockYMD(d: Date, tz: string): { y: number; m: number; day: number 
   return { y: wc.y, m: wc.m, day: wc.day };
 }
 
+function dayStamp(wc: { y: number; m: number; day: number }): number {
+  return wc.y * 10_000 + wc.m * 100 + wc.day;
+}
+
 /**
- * Returns the UTC instant corresponding to local midnight (00:00) on the
- * given Y/M/D in the given tz. Handles DST transitions correctly:
- *   1. Guess UTC = Date.UTC(Y, M-1, D).
- *   2. Probe the tz at that guess; the wall-clock hour/minute at the probe
- *      reveal the tz offset (e.g. in LA in July, UTC midnight reads as
- *      17:00 the previous day, meaning offset = -7h).
- *   3. Subtract the offset to get the true UTC midnight.
- *   4. Iterate once more in case DST changes across the adjustment.
+ * Returns the earliest UTC instant on the given local calendar date (Y/M/D)
+ * in `tz`. On ordinary days this is local 00:00; when clocks spring forward
+ * across midnight (e.g. Africa/Cairo, Asia/Beirut, America/Santiago) it is
+ * the first moment of that day (e.g. 01:00 local).
  */
 function utcInstantForLocalMidnight(y: number, m: number, day: number, tz: string): Date {
   const targetMs = Date.UTC(y, m - 1, day, 0, 0, 0, 0);
+  const norm = new Date(targetMs);
+  const targetDay = norm.getUTCFullYear() * 10_000 + (norm.getUTCMonth() + 1) * 100 + norm.getUTCDate();
   let utcMs = targetMs;
   for (let i = 0; i < 3; i++) {
-    const probe = new Date(utcMs);
-    const wc = wallClock(probe, tz);
-    // The wall-clock of `probe` in `tz` is (wc.y-wc.m-wc.day wc.h:wc.min).
+    const wc = wallClock(new Date(utcMs), tz);
+    // The wall-clock of `utcMs` in `tz` is (wc.y-wc.m-wc.day wc.h:wc.min).
     // Treat that wall-clock as if it were UTC to compute offset:
     //   offsetMs = wallClockAsUtcMs - utcMs.
     // Then true local-midnight UTC = targetMs - offsetMs.
     const wcAsUtc = Date.UTC(wc.y, wc.m - 1, wc.day, wc.h, wc.min, 0, 0);
     const offsetMs = wcAsUtc - utcMs;
     const next = targetMs - offsetMs;
-    if (next === utcMs) return new Date(utcMs);
+    if (next === utcMs) {
+      if (dayStamp(wallClock(new Date(utcMs - 60_000), tz)) < targetDay) {
+        return new Date(utcMs);
+      }
+      break;
+    }
     utcMs = next;
   }
-  return new Date(utcMs);
+  // Midnight was skipped or repeated across a clock change: binary-search for the
+  // earliest minute whose local calendar date is at least targetDay.
+  let lo = targetMs - 18 * 3_600_000;
+  let hi = targetMs + 18 * 3_600_000;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (dayStamp(wallClock(new Date(mid), tz)) < targetDay) lo = mid;
+    else hi = mid;
+  }
+  return new Date(hi);
 }
 
 /**

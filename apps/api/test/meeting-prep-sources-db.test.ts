@@ -700,3 +700,36 @@ test('a guest organizer in no room gets their own tasks into the brief when they
   const { rows: [row] } = await q('SELECT output FROM automation_runs WHERE id = $1', [run!.id]);
   assert.ok((row.output.evidence as Array<{ source_id: string }>).some((item) => item.source_id === `task:${own}`));
 });
+
+test('a meeting brief keeps the plain words of a chat message, says what a mention is and not its name, and cuts on whole characters', { skip }, async () => {
+  const stranger = randomUUID();
+  await person(stranger, 'HiddenColleague', 'member');
+  const htmlMsg = `<p>Review <strong>Q&amp;A</strong> with [[deft:person:${ana}]] and [[deft:person:${stranger}]] about [[deft:task:${randomUUID()}]]</p>`;
+  // 238 ASCII chars plus a 2-unit emoji (🚀) and trailing words inside HTML tags: a raw slice(0, 240) keeps <p> and splits inside markup/surrogates.
+  const longHtmlMsg = `<p>${'a'.repeat(238)}🚀 trailing words <em>never shown</em></p>`;
+
+  for (const role of ['guest', 'member'] as const) {
+    const m = await meetingOf(role);
+    const secondMsg = randomUUID();
+    await q('UPDATE messages SET content = $1 WHERE id = $2', [htmlMsg, m.message]);
+    await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [secondMsg, org, m.room, ana, longHtmlMsg]);
+
+    const { brief, run } = await generateMeetingPrep(m.event);
+    assert.ok(brief && run, `${role}: brief created`);
+    const { rows: [runRow] } = await q('SELECT output FROM automation_runs WHERE id = $1', [run!.id]);
+    const evidence = (runRow.output?.evidence ?? []) as Array<{ source_id: string; text: string }>;
+    const firstText = evidence.find((item) => item.source_id === `message:${m.message}`)?.text ?? '';
+    const longText = evidence.find((item) => item.source_id === `message:${secondMsg}`)?.text ?? '';
+
+    assert.doesNotMatch(firstText, /<\/?(?:p|strong|em)\b|&amp;|\[\[deft:/, `${role}: no raw HTML or mention tokens`);
+    // A brief is stored, and a name may be told only when it is looked up at the moment of reading.
+    assert.ok(firstText.endsWith(': Review Q&A with @Person and @Person about @Task'), `${role}: plain words, each mention as its kind (${firstText})`);
+
+    assert.doesNotMatch(longText, /<\/?(?:p|em)\b/, `${role}: long message strips HTML before cutting`);
+    const body = longText.slice(longText.indexOf(': ') + 2);
+    assert.ok(body.endsWith('…'), `${role}: cut preview ends with ellipsis (${body.slice(-10)})`);
+    assert.ok(Array.from(body).length <= 240, `${role}: cut preview respects 240 whole characters`);
+    assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(body), false, `${role}: cut preview never leaves a lone surrogate`);
+    assert.doesNotMatch(brief!.brief_text, /<\/?(?:p|strong|em)\b|\[\[deft:/, `${role}: rendered brief has no raw HTML or mention tokens`);
+  }
+});

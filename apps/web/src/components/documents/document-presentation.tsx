@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { api, hasStoredSessionChanged, readStoredAccessToken, readStoredRefreshToken } from '@/lib/api';
 import { isComposingKey } from '@/lib/composing-key';
+import { isEditableEventTarget } from '@/lib/global-shortcuts';
 import { NativeReferenceName } from '@/components/native-reference-chip';
 import { outsideImageSrc, type InlineRun, type Slide, type SlideBlock, type SlideImageBlock, type SlideTableCell, type SlideTableRow } from '@/lib/document-slides';
 import { protectedFilePath } from '@/lib/protected-file';
@@ -467,11 +468,20 @@ export function DocumentPresentation({ slides, startedAt, sessionScope, returnFo
   }, [safeIndex]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || isComposingKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
     if (event.key === ' ' || event.code === 'Space') {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, [role="button"]')) return;
       event.preventDefault(); go(safeIndex + 1); return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (isEditableEventTarget(event.target)) return;
+      const stage = stageRef.current;
+      if (!stage || stage.scrollHeight <= stage.clientHeight) return;
+      event.preventDefault();
+      const step = Math.max(48, Math.round(stage.clientHeight * 0.25));
+      stage.scrollTop += event.key === 'ArrowDown' ? step : -step;
+      return;
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       const tableScroller = event.target instanceof Element ? event.target.closest('[data-slide-table-scroll]') : null;
