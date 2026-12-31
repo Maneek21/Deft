@@ -20,7 +20,9 @@ export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 
 export async function maintainAttentionSystem(
   now = new Date(),
+  options?: { runRetention?: boolean },
 ): Promise<{ expired: number; unsnoozed: number; redacted: number; cleaned: number }> {
+  const runRetention = options?.runRetention ?? true;
   const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);
 
   // DFX2 sweep: pending assistant actions whose requester lost a room they
@@ -200,46 +202,70 @@ export async function maintainAttentionSystem(
     });
   }
 
-  const summaryRetentionCutoff = new Date(now.getTime() - 180 * 24 * 60 * 60_000);
-  const redacted = await db
-    .update(attentionItems)
-    .set({
-      title: 'Resolved attention item',
-      body: null,
-      link: null,
-      metadata: { retention_redacted_at: now.toISOString() },
-      updated_at: now,
-    })
-    .where(and(
-      inArray(attentionItems.state, ['resolved', 'expired', 'superseded']),
-      lt(attentionItems.resolved_at, summaryRetentionCutoff),
-      sql`NOT (${attentionItems.metadata} ? 'retention_redacted_at')`,
-    ))
-    .returning({ id: attentionItems.id });
+  let redactedCount = 0;
+  let cleanedCount = 0;
+  if (runRetention) {
+    const summaryRetentionCutoff = new Date(now.getTime() - 180 * 24 * 60 * 60_000);
+    const redacted = await db
+      .update(attentionItems)
+      .set({
+        title: 'Resolved attention item',
+        body: null,
+        link: null,
+        metadata: { retention_redacted_at: now.toISOString() },
+        updated_at: now,
+      })
+      .where(and(
+        inArray(attentionItems.state, ['resolved', 'expired', 'superseded']),
+        lt(attentionItems.resolved_at, summaryRetentionCutoff),
+        sql`NOT (${attentionItems.metadata} ? 'retention_redacted_at')`,
+      ))
+      .returning({ id: attentionItems.id });
 
-  // The notices of an item that goes count as read, in the same statement: the item's events, the record that they
-  // were shown, go with it, and an unread notice without one is raised as new (ensureAttentionBackfillForUser).
-  // A published tag's event names its delivery, and the notice has the delivery's id (native-mentions.ts).
-  // `updated_at` stays, so that old-records-retention.ts sees how old the notice is. Run again when somebody marks
-  // the same notices read at that moment, in another order.
-  const eventRetentionCutoff = new Date(now.getTime() - 365 * 24 * 60 * 60_000);
-  const cleaned = await againAfterDeadlock(() => db.execute(sql`WITH gone AS (
-      DELETE FROM attention_items WHERE state IN ('resolved', 'expired', 'superseded')
-        AND resolved_at < ${eventRetentionCutoff.toISOString()}::timestamp RETURNING id, org_id, user_id
-    ), settled AS (
-      UPDATE notifications n SET is_read = true FROM gone JOIN attention_events ae ON ae.attention_item_id = gone.id AND ae.event_type = 'source_event'
-      WHERE (ae.source_event_id LIKE 'notification:%' OR ae.source_event_id LIKE 'native-mention:%')
-        AND n.id = substring(ae.source_event_id from position(':' in ae.source_event_id) + 1)
-        AND n.org_id = gone.org_id AND n.user_id = gone.user_id AND NOT n.is_read
-    )
-    SELECT id FROM gone`));
+    // The notices of an item that goes count as read, in the same statement: the item's events, the record that they
+    // were shown, go with it, and an unread notice without one is raised as new (ensureAttentionBackfillForUser).
+    // A published tag's event names its delivery, and the notice has the delivery's id (native-mentions.ts).
+    // `updated_at` stays, so that old-records-retention.ts sees how old the notice is. Run again when somebody marks
+    // the same notices read at that moment, in another order.
+    const eventRetentionCutoff = new Date(now.getTime() - 365 * 24 * 60 * 60_000);
+    const cleaned = await againAfterDeadlock(() => db.execute(sql`WITH gone AS (
+        DELETE FROM attention_items WHERE state IN ('resolved', 'expired', 'superseded')
+          AND resolved_at < ${eventRetentionCutoff.toISOString()}::timestamp RETURNING id, org_id, user_id
+      ), settled AS (
+        UPDATE notifications n SET is_read = true FROM gone JOIN attention_events ae ON ae.attention_item_id = gone.id AND ae.event_type = 'source_event'
+        WHERE (ae.source_event_id LIKE 'notification:%' OR ae.source_event_id LIKE 'native-mention:%')
+          AND n.id = substring(ae.source_event_id from position(':' in ae.source_event_id) + 1)
+          AND n.org_id = gone.org_id AND n.user_id = gone.user_id AND NOT n.is_read
+      )
+      SELECT id FROM gone`));
+    redactedCount = redacted.length;
+    cleanedCount = cleaned.rows.length;
+  }
 
   return {
     expired: expired.length + expiredModuleActionCount + expiredExternalDecisions.length,
     unsnoozed: dueSnoozes.length,
-    redacted: redacted.length,
-    cleaned: cleaned.rows.length,
+    redacted: redactedCount,
+    cleaned: cleanedCount,
   };
 }
 
-export const expireStaleApprovalActions = maintainAttentionSystem;
+const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
+let lastAttentionRetentionAt = 0;
+
+/**
+ * Scheduled 15m maintenance entrypoint: runs the 180d/365d attention_items
+ * retention sweeps at most once per 24 hours instead of every 15 minutes.
+ */
+export async function expireStaleApprovalActions(now = new Date()) {
+  const runRetention = lastAttentionRetentionAt === 0
+    || now.getTime() < lastAttentionRetentionAt
+    || now.getTime() - lastAttentionRetentionAt >= RETENTION_INTERVAL_MS;
+  const result = await maintainAttentionSystem(now, { runRetention });
+  if (runRetention) lastAttentionRetentionAt = now.getTime();
+  return result;
+}
+
+export function _resetAttentionRetentionScheduleForTest(): void {
+  lastAttentionRetentionAt = 0;
+}

@@ -1511,6 +1511,12 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     'lib/task-rules.ts': ['wake', 'wake'],
     // the `applied` mark on its own running row (no run time changes).
     'workers/handlers/workflow-execute.ts': ['none'],
+    // batched web-push delivery enqueue with min(run_at) wake notice per queue.
+    'lib/web-push.ts': ['wake'],
+    // batched startup rehydration (chunked INSERT + failed re-arm UPDATE), each waking min(run_at).
+    'workers/handlers/reminder-fire.ts': ['wake', 'wake'],
+    // batched startup rehydration (chunked INSERT + failed re-arm UPDATE), each waking min(run_at).
+    'workers/handlers/scheduled-message-send.ts': ['wake', 'wake'],
   };
   assert.deepEqual(found, expected);
 });

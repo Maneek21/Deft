@@ -6,6 +6,9 @@ export type QueueWorkerStatus = {
   startedAt: Date | string | null;
   lastPollAt: Date | string | null;
   inFlight: number;
+  listenState?: string | null;
+  lastPingAt?: Date | string | null;
+  lastTickAt?: Date | string | null;
 };
 
 type QueueHealthRow = {
@@ -34,17 +37,22 @@ export type QueueHealthSnapshot = {
     heartbeat_age_seconds: number | null;
     heartbeat_stale: boolean;
     in_flight: number;
+    listen_state?: string | null;
+    last_ping_at?: string | null;
+    last_tick_at?: string | null;
   };
 };
 
 export const QUEUE_WORKER_STALE_AFTER_MS = 15_000;
+/** When LISTEN is connected and verified by self-ping (30s interval + 5s timeout), tolerate up to 45s between pings. */
+export const QUEUE_WORKER_LISTENING_STALE_AFTER_MS = 45_000;
 
 function numeric(value: number | string | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
 }
 
-function dateOrNull(value: Date | string | null): Date | null {
+function dateOrNull(value: Date | string | null | undefined): Date | null {
   if (!value) return null;
   const parsed = value instanceof Date ? value : new Date(value);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
@@ -60,13 +68,30 @@ export function summarizeQueueHealth(
   now = new Date(),
 ): QueueHealthSnapshot {
   const lastPollAt = dateOrNull(workerStatus.lastPollAt);
+  const lastPingAt = dateOrNull(workerStatus.lastPingAt);
+  const lastTickAt = dateOrNull(workerStatus.lastTickAt);
   const startedAt = dateOrNull(workerStatus.startedAt);
-  const heartbeatAgeSeconds = lastPollAt
-    ? Math.max(0, (now.getTime() - lastPollAt.getTime()) / 1000)
+  const isListening = workerStatus.listenState === 'listening';
+
+  // Prefer the freshest liveness signal: poll, tick, or (only while LISTEN is active) self-ping.
+  const candidates: Date[] = [];
+  if (lastPollAt) candidates.push(lastPollAt);
+  if (lastTickAt) candidates.push(lastTickAt);
+  if (isListening && lastPingAt) candidates.push(lastPingAt);
+  const effectiveHeartbeatAt = candidates.length > 0
+    ? new Date(Math.max(...candidates.map((d) => d.getTime())))
     : null;
+
+  const heartbeatAgeSeconds = effectiveHeartbeatAt
+    ? Math.max(0, (now.getTime() - effectiveHeartbeatAt.getTime()) / 1000)
+    : null;
+  const pingFresh = isListening
+    && lastPingAt !== null
+    && Math.max(0, now.getTime() - lastPingAt.getTime()) <= QUEUE_WORKER_LISTENING_STALE_AFTER_MS;
+  const staleAfterMs = pingFresh ? QUEUE_WORKER_LISTENING_STALE_AFTER_MS : QUEUE_WORKER_STALE_AFTER_MS;
   const heartbeatStale = !workerStatus.running
     || heartbeatAgeSeconds === null
-    || heartbeatAgeSeconds * 1000 > QUEUE_WORKER_STALE_AFTER_MS;
+    || heartbeatAgeSeconds * 1000 > staleAfterMs;
   const expiredLeases = numeric(row?.expired_leases);
 
   return {
@@ -85,6 +110,9 @@ export function summarizeQueueHealth(
       heartbeat_age_seconds: heartbeatAgeSeconds,
       heartbeat_stale: heartbeatStale,
       in_flight: numeric(workerStatus.inFlight),
+      ...(workerStatus.listenState !== undefined ? { listen_state: workerStatus.listenState } : {}),
+      ...(workerStatus.lastPingAt !== undefined ? { last_ping_at: lastPingAt?.toISOString() ?? null } : {}),
+      ...(workerStatus.lastTickAt !== undefined ? { last_tick_at: lastTickAt?.toISOString() ?? null } : {}),
     },
   };
 }

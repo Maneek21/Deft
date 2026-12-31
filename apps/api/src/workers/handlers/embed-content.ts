@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: embed-content — generates vector embeddings for wiki pages and tasks
@@ -11,6 +12,26 @@ import { embed, EMBED_DIMS } from '../../lib/embed.js';
 interface EmbedContentJobData {
   source_type: string;
   source_id: string;
+}
+
+const MAX_HASH_CACHE_ENTRIES = 5_000;
+const embeddedContentHashes = new Map<string, string>();
+
+function hashEmbeddingInput(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function rememberEmbeddedHash(key: string, hash: string): void {
+  if (embeddedContentHashes.has(key)) embeddedContentHashes.delete(key);
+  embeddedContentHashes.set(key, hash);
+  if (embeddedContentHashes.size > MAX_HASH_CACHE_ENTRIES) {
+    const oldest = embeddedContentHashes.keys().next().value;
+    if (oldest !== undefined) embeddedContentHashes.delete(oldest);
+  }
+}
+
+export function _clearEmbedContentHashCacheForTest(): void {
+  embeddedContentHashes.clear();
 }
 
 export async function handleEmbedContent(job: JobData): Promise<void> {
@@ -34,7 +55,7 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
 
   // Fetch the wiki page (with org_id so embed() can pick the right provider).
   const rows = await db.execute(
-    sql`SELECT id, org_id, title, summary, content
+    sql`SELECT id, org_id, title, summary, content, (embedding IS NOT NULL) AS has_embedding
         FROM wiki_pages
         WHERE id = ${source_id}
           AND is_deleted = false
@@ -56,6 +77,7 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
     title: string;
     summary: string | null;
     content: string;
+    has_embedding?: boolean;
   };
 
   if (!page.content?.trim() && !page.summary?.trim()) {
@@ -63,6 +85,11 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
   }
 
   const inputText = `${page.title}\n\n${page.summary ?? ''}\n\n${page.content}`.trim();
+  const cacheKey = `wiki_pages:${page.id}`;
+  const inputHash = hashEmbeddingInput(inputText);
+  if (page.has_embedding && embeddedContentHashes.get(cacheKey) === inputHash) {
+    return;
+  }
 
   // embed() throws on provider error → job retries automatically.
   // Returns null when the org has disabled embeddings or no key is set;
@@ -74,6 +101,7 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
   }
 
   await writeEmbedding('wiki_pages', page.id, embedding);
+  rememberEmbeddedHash(cacheKey, inputHash);
 
   console.log(`[embed-content] wrote <redacted>-dim embedding for wiki_page ${logId(page.id)} (job ${logId(job.id)})`
   );
@@ -81,7 +109,7 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
 
 async function embedTask(job: JobData, source_id: string): Promise<void> {
   const rows = await db.execute(
-    sql`SELECT id, org_id, title, description
+    sql`SELECT id, org_id, title, description, (embedding IS NOT NULL) AS has_embedding
         FROM tasks
         WHERE id = ${source_id}
           AND is_deleted = false
@@ -102,6 +130,7 @@ async function embedTask(job: JobData, source_id: string): Promise<void> {
     org_id: string;
     title: string;
     description: string | null;
+    has_embedding?: boolean;
   };
 
   if (!task.title?.trim() && !task.description?.trim()) {
@@ -110,6 +139,12 @@ async function embedTask(job: JobData, source_id: string): Promise<void> {
   }
 
   const inputText = `${task.title}\n${taskDescriptionText(task.description)}`.trim();
+  const cacheKey = `tasks:${task.id}`;
+  const inputHash = hashEmbeddingInput(inputText);
+  if (task.has_embedding && embeddedContentHashes.get(cacheKey) === inputHash) {
+    return;
+  }
+
   const embedding = await embed(inputText, task.org_id, { signal: job.signal });
   if (!embedding) {
     console.warn(`[embed-content] embedding provider unavailable for org ${logId(task.org_id)} — skipping task ${logId(task.id)}`);
@@ -117,6 +152,7 @@ async function embedTask(job: JobData, source_id: string): Promise<void> {
   }
 
   await writeEmbedding('tasks', task.id, embedding);
+  rememberEmbeddedHash(cacheKey, inputHash);
 
   console.log(`[embed-content] wrote <redacted>-dim embedding for task ${logId(task.id)} (job ${logId(job.id)})`
   );

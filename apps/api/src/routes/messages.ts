@@ -20,7 +20,7 @@ import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, holdRoomForMember, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
-import { enqueueChatObservation } from '../lib/chat-observation.js';
+import { enqueueChatObservation, explicitObservationIgnoreReason } from '../lib/chat-observation.js';
 import { agentsNotInRoom, mentionNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
@@ -681,8 +681,10 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // A notice (lib/message-notice.ts) records what someone did and asks
     // nothing: it is not observed, so the passive classifier never reads it
-    // (CONN-A final review M1; the backfill leaves it out too).
-    if (!isAgentSilentNotice(notice)) {
+    // (CONN-A final review M1; the backfill leaves it out too). Also skip
+    // messages that the classifier itself would immediately ignore (acks,
+    // short messages, explicit no-action directives).
+    if (!isAgentSilentNotice(notice) && !explicitObservationIgnoreReason(normalizedContent)) {
       try {
         await enqueueChatObservation({
           orgId: user.org_id,

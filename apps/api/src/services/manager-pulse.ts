@@ -1,7 +1,7 @@
 // Service: Manager Pulse — generates team health cards, action items, and summary for managers
 import { db } from '../lib/db.js';
 import { llm } from '../lib/llm.js';
-import { getOrgAIConfig } from '../lib/org-ai-config.js';
+import { getOrgAIConfig, hasAnyAIProvider } from '../lib/org-ai-config.js';
 import {
   tasks,
   messages,
@@ -9,7 +9,7 @@ import {
   managerSettings,
   teamHealthSnapshots,
 } from '@deft/db/schema';
-import { eq, and, gte, sql } from 'drizzle-orm';
+import { eq, and, gte, inArray, sql } from 'drizzle-orm';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { teamPeople, workloadByPerson, workloadDays } from '../lib/team-workload.js';
@@ -34,6 +34,11 @@ interface ActionItem {
   urgency: 'high' | 'medium' | 'low';
 }
 
+export type ManagerPulseOptions = {
+  settings?: typeof managerSettings.$inferSelect | null;
+  signal?: AbortSignal;
+};
+
 /**
  * The pulse is written for one owner or admin (`managerId`). Every number in
  * it, and everything sent to the model, comes only from content that person
@@ -45,19 +50,26 @@ interface ActionItem {
 export async function generateManagerPulse(
   managerId: string,
   orgId: string,
+  opts?: ManagerPulseOptions,
 ): Promise<{ healthCards: HealthCard[]; actionItems: ActionItem[]; wins: string[]; summary: string }> {
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('manager-pulse aborted');
+  }
   // Get manager settings (or defaults)
-  const [settings] = await db
-    .select()
-    .from(managerSettings)
-    .where(and(eq(managerSettings.user_id, managerId), eq(managerSettings.org_id, orgId)))
-    .limit(1);
+  const settings = opts?.settings !== undefined
+    ? opts.settings
+    : (await db
+      .select()
+      .from(managerSettings)
+      .where(and(eq(managerSettings.user_id, managerId), eq(managerSettings.org_id, orgId)))
+      .limit(1))[0] ?? null;
 
   const overloadThreshold = settings?.overload_threshold ?? 6;
 
   // Everyone but the manager, in a fixed order, or the cards, actions, wins and
   // model prompt can change order between two runs over the same data.
   const members = await teamPeople(orgId, managerId);
+  const memberIds = members.map((m) => m.userId);
 
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -65,9 +77,59 @@ export async function generateManagerPulse(
   // The health word stands beside the numbers of the Team card, so it goes by
   // the same tasks and the same days, the workspace's (lib/team-workload.ts).
   // Only tasks the manager may see (lib/task-visibility.ts), each for everyone it is assigned to.
-  const workload = await workloadByPerson(orgId, {
-    readable: [visibleTaskCondition(managerId, orgId)], days: await workloadDays(orgId), finishedDays: 7,
-  });
+  const [workload, messageCountRows, blockerNudgeRows] = await Promise.all([
+    workloadByPerson(orgId, {
+      readable: [visibleTaskCondition(managerId, orgId)], days: await workloadDays(orgId), finishedDays: 7,
+    }),
+    memberIds.length === 0
+      ? Promise.resolve([])
+      : db
+        .select({
+          user_id: messages.user_id,
+          count: sql<number>`count(*)::int`.as('count'),
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.org_id, orgId),
+            inArray(messages.user_id, memberIds),
+            eq(messages.is_deleted, false),
+            gte(messages.created_at, yesterday),
+            readableSpaceSql(managerId, messages.space_id, messages.org_id),
+          ),
+        )
+        .groupBy(messages.user_id),
+    memberIds.length === 0
+      ? Promise.resolve([])
+      : db
+        .select({
+          user_id: agentNudges.user_id,
+          message: agentNudges.message,
+        })
+        .from(agentNudges)
+        .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
+        .where(
+          and(
+            eq(agentNudges.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            // Only nudges about tasks the manager may see (lib/task-visibility.ts).
+            visibleTaskSql(managerId),
+            inArray(agentNudges.user_id, memberIds),
+            eq(agentNudges.nudge_type, 'stalled'),
+            eq(agentNudges.is_dismissed, false),
+            gte(agentNudges.created_at, yesterday),
+          ),
+        ),
+  ]);
+
+  const messageCountByUser = new Map(messageCountRows.map((row) => [row.user_id, Number(row.count ?? 0)]));
+  const blockersByUser = new Map<string, string[]>();
+  for (const row of blockerNudgeRows) {
+    if (!row.user_id) continue;
+    const list = blockersByUser.get(row.user_id) ?? [];
+    list.push(row.message);
+    blockersByUser.set(row.user_id, list);
+  }
 
   const healthCards: HealthCard[] = [];
   const actionItems: ActionItem[] = [];
@@ -80,40 +142,11 @@ export async function generateManagerPulse(
     // 2. Overdue tasks
     const overdueTasks = workload.get(member.userId)?.overdue ?? 0;
 
-    // 3. Messages sent yesterday, in spaces the manager can read: a private
-    // room, DM or group DM they are not in counts for nothing.
-    const [msgRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.org_id, orgId),
-          eq(messages.user_id, member.userId),
-          eq(messages.is_deleted, false),
-          gte(messages.created_at, yesterday),
-          readableSpaceSql(managerId, messages.space_id, messages.org_id),
-        ),
-      );
-    const messageCount = Number(msgRow?.count ?? 0);
+    // 3. Messages sent yesterday, in spaces the manager can read
+    const messageCount = messageCountByUser.get(member.userId) ?? 0;
 
-    // 4. Blocked signals — check for stalled nudges in last 24h
-    const blockerNudges = await db
-      .select({ message: agentNudges.message })
-      .from(agentNudges)
-      .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
-      .where(
-        and(
-          eq(agentNudges.org_id, orgId),
-          eq(tasks.is_deleted, false),
-          // Only nudges about tasks the manager may see (lib/task-visibility.ts).
-          visibleTaskSql(managerId),
-          eq(agentNudges.user_id, member.userId),
-          eq(agentNudges.nudge_type, 'stalled'),
-          eq(agentNudges.is_dismissed, false),
-          gte(agentNudges.created_at, yesterday),
-        ),
-      );
-    const blockers = blockerNudges.map((n) => n.message);
+    // 4. Blocked signals — stalled nudges in last 24h
+    const blockers = blockersByUser.get(member.userId) ?? [];
 
     // 5. Classify health
     let yellowSignals = 0;
@@ -201,10 +234,16 @@ export async function generateManagerPulse(
     }
   }
 
-  // --- 3C: Generate summary via LLM ---
+  // --- 3C: Generate summary via LLM (gated on configured AI provider) ---
   let summary: string;
-  try {
-    const prompt = `You are Deft, an AI workspace assistant helping a manager understand their team's health.
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('manager-pulse aborted');
+  }
+  if (!(await hasAnyAIProvider(orgId))) {
+    summary = buildFallbackSummary(healthCards, actionItems, wins);
+  } else {
+    try {
+      const prompt = `You are Deft, an AI workspace assistant helping a manager understand their team's health.
 
 Here are the team health cards:
 ${JSON.stringify(healthCards, null, 2)}
@@ -222,18 +261,19 @@ Write a concise (3-5 sentence) daily team pulse summary for the manager. Highlig
 
 Be direct and helpful. Use a warm but professional tone.`;
 
-    const orgConfig = await getOrgAIConfig(orgId);
-    const response = await llm({
-      task: 'reason',
-      messages: [{ role: 'user', content: prompt }],
-      maxTokens: 500,
-      orgConfig,
-    });
+      const orgConfig = await getOrgAIConfig(orgId);
+      const response = await llm({
+        task: 'reason',
+        messages: [{ role: 'user', content: prompt }],
+        maxTokens: 500,
+        orgConfig,
+      });
 
-    summary = response.text || buildFallbackSummary(healthCards, actionItems, wins);
-  } catch (err) {
-    console.error('[manager-pulse] LLM error, using fallback summary:');
-    summary = buildFallbackSummary(healthCards, actionItems, wins);
+      summary = response.text || buildFallbackSummary(healthCards, actionItems, wins);
+    } catch (err) {
+      console.error('[manager-pulse] LLM error, using fallback summary:');
+      summary = buildFallbackSummary(healthCards, actionItems, wins);
+    }
   }
 
   // Store in teamHealthSnapshots

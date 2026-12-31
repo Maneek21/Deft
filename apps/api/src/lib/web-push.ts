@@ -30,7 +30,8 @@ import type { MentionLabelResolver } from './mention-preview-text.js';
 import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { isPhoneEndpoint, pushAgentFor } from './push-endpoint.js';
-import { enqueue, enqueueMany, QUEUE_NAMES } from './queues.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
+import { queueWakeNotify } from './queue-wake-sql.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
 import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-notice-ids.js';
@@ -582,15 +583,27 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[], { room
       .values(deliveryValues.map(({ delay: _delay, ...value }) => value))
       .onConflictDoNothing()
       .returning();
-    await enqueueMany(
-      QUEUE_NAMES.SCHEDULED_JOBS,
-      'attention-delivery',
-      deliveries.map((delivery) => ({
-        data: { delivery_id: delivery.id },
-        delay: delayByItem.get(delivery.attention_item_id) ?? 0,
-      })),
-      { maxAttempts: PUSH_MAX_ATTEMPTS, executor: tx },
-    );
+    if (deliveries.length === 0) return deliveries;
+    // Batched INSERT (<=500 rows per statement) with org_id and one wake notification for the earliest run_at.
+    for (let i = 0; i < deliveries.length; i += 500) {
+      const batch = deliveries.slice(i, i + 500);
+      const jobValueRows = batch.map((delivery) => {
+        const delay = Math.max(0, delayByItem.get(delivery.attention_item_id) ?? 0);
+        return sql`(${crypto.randomUUID()}, ${delivery.org_id}, ${QUEUE_NAMES.SCHEDULED_JOBS}, 'attention-delivery', ${JSON.stringify({ delivery_id: delivery.id })}::jsonb, 'pending', ${PUSH_MAX_ATTEMPTS}, now() + (${delay} * interval '1 millisecond'), NULL)`;
+      });
+      await tx.execute(sql`
+        WITH queued AS (
+          INSERT INTO job_queue (
+            id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
+          ) VALUES ${sql.join(jobValueRows, sql`, `)}
+          ON CONFLICT DO NOTHING
+          RETURNING queue, run_at
+        ), earliest AS (
+          SELECT queue, min(run_at) AS run_at FROM queued GROUP BY queue
+        )
+        SELECT ${queueWakeNotify(sql`earliest.queue`, sql`earliest.run_at`)} AS woke FROM earliest
+      `);
+    }
     return deliveries;
   });
 }

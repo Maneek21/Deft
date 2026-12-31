@@ -24,7 +24,7 @@ import {
   taskRelationships, orgMembers, projects,
 } from '@deft/db/schema';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, inArray, or, sql } from 'drizzle-orm';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
@@ -280,28 +280,58 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 results.push({ kind: 'unblock_dependents', ok: true });
                 break;
               }
+              const dependentIds = [...new Set(edges.map((e) => e.dependent_id))];
+              const depRows = await tx
+                .select({
+                  id: tasks.id,
+                  title: tasks.title,
+                  status: tasks.status,
+                  assignee_id: tasks.assignee_id,
+                  number: tasks.number,
+                  prefix: projects.prefix,
+                })
+                .from(tasks)
+                .innerJoin(projects, eq(tasks.project_id, projects.id))
+                .where(and(
+                  inArray(tasks.id, dependentIds),
+                  eq(tasks.org_id, rule.org_id),
+                  writableTaskCondition(),
+                ));
+              const candidates = depRows.filter((dep) =>
+                dep.assignee_id && dep.status !== 'done' && dep.status !== 'cancelled');
+              if (candidates.length === 0) {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
+                break;
+              }
+              const depById = new Map(candidates.map((dep) => [dep.id, dep]));
+              const assigneeIds = [...new Set(candidates.map((dep) => dep.assignee_id!))];
+              // Batch active membership + unblocker visibility + fullWorkspaceView for all assignees in one query.
+              const visibilityRows = await tx
+                .select({
+                  user_id: orgMembers.user_id,
+                  unblocker: visibleTaskSql(orgMembers.user_id).mapWith(Boolean),
+                  member: fullWorkspaceViewSql(orgMembers.user_id, tasks.org_id).mapWith(Boolean),
+                })
+                .from(tasks)
+                .innerJoin(orgMembers, and(
+                  eq(orgMembers.org_id, rule.org_id),
+                  eq(orgMembers.is_active, true),
+                  inArray(orgMembers.user_id, assigneeIds),
+                ))
+                .where(eq(tasks.id, task.id));
+              const visibilityByUser = new Map(visibilityRows.map((row) => [row.user_id, row]));
+
               let notified = 0;
               for (const edge of edges) {
-                const [dep] = await tx
-                  .select({
-                    id: tasks.id, title: tasks.title, status: tasks.status,
-                    assignee_id: tasks.assignee_id,
-                  })
-                  .from(tasks)
-                  .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id), writableTaskCondition()))
-                  .limit(1);
-                if (!dep || !dep.assignee_id) continue;
-                if (dep.status === 'done' || dep.status === 'cancelled') continue;
-                if (!(await isActiveMember(rule.org_id, dep.assignee_id, tx))) continue;
+                const dep = depById.get(edge.dependent_id);
+                if (!dep?.assignee_id) continue;
                 // The assignee may not see the finished task (restricted, or for a
                 // guest outside their projects: task-visibility.ts): then the note
                 // does not name it, and a guest gets none.
-                const [seen] = await tx.select({
-                  unblocker: visibleTaskSql(dep.assignee_id).mapWith(Boolean),
-                  member: fullWorkspaceViewSql(dep.assignee_id, tasks.org_id).mapWith(Boolean),
-                }).from(tasks).where(eq(tasks.id, task.id)).limit(1);
-                const unblockerVisible = seen?.unblocker ?? false;
-                if (!unblockerVisible && !seen?.member) continue;
+                const seen = visibilityByUser.get(dep.assignee_id);
+                if (!seen) continue;
+                const unblockerVisible = seen.unblocker ?? false;
+                if (!unblockerVisible && !seen.member) continue;
                 const notif = await createNotificationIfAllowed({
                   org_id: rule.org_id,
                   user_id: dep.assignee_id,
@@ -310,7 +340,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                   body: unblockerVisible
                     ? `"${task.title}" is done — you can start on this now.`
                     : 'A task blocking this one is done — you can start on this now.',
-                  link: await taskLink(rule.org_id, dep.id, tx),
+                  link: `/tasks?task=${dep.prefix}-${dep.number}`,
                   metadata: {
                     workflow_id,
                     task_id: dep.id,

@@ -231,10 +231,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         outcome: 'skipped_unhealthy',
         outcomeReason: employee.unhealthy_reason ?? 'unhealthy flag set',
       });
-      await db
-        .update(agentEmployees)
-        .set({ last_heartbeat_at: new Date() })
-        .where(eq(agentEmployees.id, employee.id));
       continue;
     }
 
@@ -248,10 +244,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         outcome: 'skipped_budget',
         outcomeReason: `daily_action_count ${employee.daily_action_count}/${employee.max_daily_actions}`,
       });
-      await db
-        .update(agentEmployees)
-        .set({ last_heartbeat_at: new Date() })
-        .where(eq(agentEmployees.id, employee.id));
       continue;
     }
 
@@ -268,10 +260,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         outcome: 'skipped_budget',
         outcomeReason: `daily_cost_cents ${employee.daily_cost_cents}/${employee.daily_budget_cents}`,
       });
-      await db
-        .update(agentEmployees)
-        .set({ last_heartbeat_at: new Date() })
-        .where(eq(agentEmployees.id, employee.id));
       continue;
     }
 
@@ -296,10 +284,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
           outcome: 'skipped_idempotent',
           outcomeReason: 'prompt unchanged since last no_op',
         });
-        await db
-          .update(agentEmployees)
-          .set({ last_heartbeat_at: new Date() })
-          .where(eq(agentEmployees.id, employee.id));
         continue;
       }
 
@@ -366,11 +350,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         actionCount: 1,
         summary: prompt.slice(0, 200),
       });
-
-      await db
-        .update(agentEmployees)
-        .set({ last_heartbeat_at: new Date() })
-        .where(eq(agentEmployees.id, employee.id));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error("[heartbeat] Error for <redacted>:");
@@ -382,12 +361,6 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         outcome: 'error',
         outcomeReason: msg.slice(0, 500),
       });
-
-      // Still stamp last_heartbeat_at to prevent retry storms.
-      await db
-        .update(agentEmployees)
-        .set({ last_heartbeat_at: new Date() })
-        .where(eq(agentEmployees.id, employee.id));
     }
   }
 }
