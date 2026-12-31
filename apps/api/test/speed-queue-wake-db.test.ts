@@ -2151,13 +2151,22 @@ test('REGRESSION 2: a lease reported by the startup claim wakes the waiting repl
   const org = randomUUID();
   const space = randomUUID();
   t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
-  await insertReply(org, space, 'running', 1_800);
+  const holder = await insertReply(org, space, 'running', 1_800);
+  const heldEnd = await leaseEnd(holder.id);
   await insertReply(org, space, 'pending');
-  const startedAt = performance.now();
+  const seen = reports.length;
   const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
   waker.start();
   try {
-    await eventually(() => deadlineIn(polls, startedAt + 1_700, startedAt + 2_600), 'woken at the lease end', 4_000);
+    let reported: (typeof reports)[number] | undefined;
+    await eventually(() => {
+      reported = reportsSince(seen, QUEUE_NAMES.AGENT_JOBS).find((r) => r.nextMs !== null && r.nextMs <= heldEnd);
+      return reported !== undefined;
+    }, 'startup claim reported the holder lease end (or nearer)');
+    const waitMs = Math.max(0, heldEnd - reported!.dbNowMs);
+    const sentAt = reported!.sentAt ?? reported!.at;
+    const receivedAt = reported!.receivedAt ?? reported!.at;
+    await eventually(() => deadlineIn(polls, sentAt + waitMs - 100, receivedAt + waitMs + 800), 'woken at the lease end', 4_000);
     assert.ok(await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org }), 'claimable');
   } finally {
     await waker.stop();
