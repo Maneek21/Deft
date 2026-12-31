@@ -2585,6 +2585,7 @@ export async function executeAction(
         let assigneeChanged = false;
         let lockedTaskFound = false;
         let nextAssignmentRevisionId: string | null = null;
+        let removedAdditionalAssignee = false;
         await db.transaction(async (tx) => {
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
@@ -2608,7 +2609,10 @@ export async function executeAction(
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
           }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
           if (newAssigneeId) {
-            await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, newAssigneeId)));
+            const removed = await tx.delete(taskAssignees)
+              .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, newAssigneeId)))
+              .returning({ id: taskAssignees.id });
+            removedAdditionalAssignee = removed.length > 0;
           }
           await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
@@ -2640,7 +2644,11 @@ export async function executeAction(
           .update(agentActions)
           .set({
             result: { task_id: taskId, assignee_id: newAssigneeId },
-            before_state: { assignee_id: oldAssigneeId, task_id: taskId },
+            before_state: {
+              assignee_id: oldAssigneeId,
+              task_id: taskId,
+              ...(removedAdditionalAssignee ? { removed_additional_assignee_id: newAssigneeId } : {}),
+            },
             after_state: { assignee_id: newAssigneeId, task_id: taskId },
             executed_at: new Date(),
           })

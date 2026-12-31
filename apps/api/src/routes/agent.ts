@@ -80,6 +80,7 @@ import {
   viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { activeInOrgSql, mayAssign } from '../lib/resolve-assignee.js';
 import { actionsInRoomSql } from '../lib/agent-action-placement.js';
 import { pendingApprovalSql, waitingApprovalSql } from '../lib/pending-approval-audience.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
@@ -2305,6 +2306,9 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'assign_task': {
           const oldAssigneeId = beforeState?.assignee_id ?? null;
+          const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+            ? beforeState.removed_additional_assignee_id
+            : null;
           await tx.update(tasks).set({
             assignee_id: oldAssigneeId,
             updated_at: new Date(),
@@ -2316,6 +2320,16 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           if (oldAssigneeId) {
             await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, targetId), eq(taskAssignees.user_id, oldAssigneeId)));
+          }
+          if (restoredAdditionalAssigneeId && restoredAdditionalAssigneeId !== oldAssigneeId) {
+            const [stillActive] = await tx.select({ id: users.id }).from(users)
+              .where(and(eq(users.id, restoredAdditionalAssigneeId), activeInOrgSql(user.org_id, users.id)))
+              .limit(1);
+            if (stillActive && await mayAssign(restoredAdditionalAssigneeId, user.org_id, { visibleTo: user.id }, tx)) {
+              await tx.insert(taskAssignees)
+                .values({ task_id: targetId!, user_id: restoredAdditionalAssigneeId })
+                .onConflictDoNothing();
+            }
           }
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
