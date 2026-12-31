@@ -157,6 +157,27 @@ test('when Lea leaves, the owner and admins decide her task step and only Adam d
   await absentFromLists([forTask, inRoom, assigned]);
 });
 
+test('an owner or admin who decides on somebody\'s plan is answered with its id and status, its maker with the plan', { skip }, async (t) => {
+  const steps = JSON.stringify([{ id: 'one', tool: 'create_task', description: words, params: { title: words, resolved_project_id: project }, status: 'pending' }]);
+  // Una is in neither the room nor the task, Theo is not in the room, Adam cannot open the task.
+  for (const [origin, name] of [['room', 'una'], ['room', 'theo'], ['message', 'una'], ['task', 'una'], ['task', 'adam'], ['hall', 'olive']] as const) await t.test(`${origin}, ${name}`, async () => {
+    const plan = randomUUID();
+    const { conversation, context } = origins[origin];
+    await q(`INSERT INTO agent_plans(id,org_id,user_id,conversation_id,title,description,steps,status,current_step,error,context)
+      VALUES($1,$2,$3,$4,$5,$5,$6,'paused',0,$5,$7)`, [plan, org, people.mia.id, conversation, words, steps, JSON.stringify(context)]);
+    for (const [verb, status] of [['approve', 'approved'], ['abort', 'failed']] as const) {
+      const answer = await post(name, `/api/agent-plans/${plan}/${verb}`);
+      assert.equal(answer.status, 200, await answer.clone().text());
+      assert.deepEqual(await answer.json(), { id: plan, status }, verb);
+    }
+    await q("UPDATE agent_plans SET status='paused' WHERE id=$1", [plan]);
+    for (const verb of ['approve', 'abort'] as const) {
+      const answer = await (await post('mia', `/api/agent-plans/${plan}/${verb}`)).json() as { title: string; steps: { description: string }[] };
+      assert.deepEqual([answer.title, answer.steps[0]?.description], [words, words], verb);
+    }
+  });
+});
+
 test('Mia and Theo read the steps of child plans made for the restricted task', { skip }, async () => {
   const write = { id: 'order', tool: 'create_task', description: 'Order', params: { title: words, resolved_project_id: project } };
   const child = (steps: unknown[]) => ({ id: 'next', tool: 'create_plan', description: 'Plan',
