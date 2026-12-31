@@ -72,8 +72,16 @@ for (const type of ['private', 'group_dm'] as const) {
     await ws.join(id, mira);
     const row = await listed(mira, id);
     assert.deepEqual([row!.can_rename, row!.can_remove_members], [type === 'private', true]);
-    for (const [method, path, body] of everything(id, theo)) assert.equal((await as(mira, method, path, body)).status, 200, `${method} ${path}`);
-    assert.deepEqual(await room(id), { name: 'Renamed', topic: 'New', is_archived: true, people: 2 });
+    for (const [method, path, body] of everything(id, theo)) {
+      const expectedStatus = type === 'group_dm' && method === 'PATCH' ? 403 : 200;
+      assert.equal((await as(mira, method, path, body)).status, expectedStatus, `${method} ${path}`);
+    }
+    assert.deepEqual(
+      await room(id),
+      type === 'private'
+        ? { name: 'Renamed', topic: 'New', is_archived: true, people: 2 }
+        : { name: before!.name, topic: before!.topic, is_archived: true, people: 2 },
+    );
   });
 }
 

@@ -835,19 +835,17 @@ messageRoutes.delete('/:id', async (c) => {
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
         removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       });
-    const unpinned = await tx.delete(pinnedMessages)
-      .where(and(eq(pinnedMessages.message_id, messageId), eq(pinnedMessages.space_id, existing.space_id)))
-      .returning({ id: pinnedMessages.id });
+    await tx.delete(pinnedMessages)
+      .where(and(eq(pinnedMessages.message_id, messageId), eq(pinnedMessages.space_id, existing.space_id)));
     return {
       status: 'ok' as const,
       deleted,
-      unpinned: unpinned.length > 0,
       closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId),
     };
   }));
   if (outcome.status === 'not_found') return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
   if (outcome.status === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
-  const { deleted, unpinned, closedProposals } = outcome;
+  const { deleted, closedProposals } = outcome;
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
   if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });
@@ -855,9 +853,6 @@ messageRoutes.delete('/:id', async (c) => {
   const io = getIO();
   if (io) {
     io.to(`space:${existing.space_id}`).emit('message:deleted', { id: messageId, space_id: existing.space_id });
-    if (unpinned) {
-      io.to(`space:${existing.space_id}`).emit('pins:updated', { space_id: existing.space_id });
-    }
     if (deleted?.parent_id) {
       const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
       io.to(`space:${existing.space_id}`).emit('thread:updated', {
