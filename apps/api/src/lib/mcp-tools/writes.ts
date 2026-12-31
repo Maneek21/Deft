@@ -62,11 +62,12 @@ import {
 } from '../employee-chat-post-guard.js';
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
-import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
+import { holdAccounts } from '../task-held.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
-import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId, resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
@@ -299,6 +300,7 @@ type AccessibleTaskSnapshot = {
   assignee_id: string | null;
   due_date: Date | null;
   project_id: string;
+  recurrence: string | null;
   updated_at: Date;
 };
 
@@ -318,6 +320,7 @@ export async function loadAccessibleTaskForEmployee(
       assignee_id: tasks.assignee_id,
       due_date: tasks.due_date,
       project_id: tasks.project_id,
+      recurrence: tasks.recurrence,
       updated_at: tasks.updated_at,
     })
     .from(tasks)
@@ -874,9 +877,16 @@ export async function executeTaskUpdate(
     let updatedRow: typeof tasks.$inferSelect | null = null;
     let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     const editedMeanwhile: { task: typeof tasks.$inferSelect | null } = { task: null };
+    let assigneeRefused: string | null = null;
+    let accessLost = false;
 
     if (typeof update.description === 'string' || typeof update.status === 'string' || 'assignee_id' in update || (opts?.basis && Object.keys(update).length > 0)) {
       const txResult = await db.transaction(async (tx) => {
+        // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
+        const recurrenceAssigneeId = typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && existingTask.recurrence
+          ? existingTask.assignee_id
+          : null;
+        await holdAccounts(tx, [shadowUserId, typeof update.assignee_id === 'string' ? update.assignee_id : null, recurrenceAssigneeId]);
         const lockQuery = tx.select().from(tasks)
           .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
         const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
@@ -884,6 +894,11 @@ export async function executeTaskUpdate(
           ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
           : await lockQuery;
         if (!before || before.is_deleted) return { row: null, updated: null };
+        const liveAccess = await loadEmployeeProjectAccess(ctx, tx);
+        if (!employeeProjectAccessAllows(liveAccess, before.project_id)) {
+          accessLost = true;
+          return { row: null, updated: null };
+        }
         // An edit that was being saved while this waited for the row.
         if (editedSince(opts?.basis, before, patch, opts?.review).length > 0) {
           editedMeanwhile.task = before;
@@ -933,6 +948,11 @@ export async function executeTaskUpdate(
             const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
           } else {
+            if (typeof update.assignee_id === 'string' && update.assignee_id
+              && !(await resolveAssignableAssigneeId(update.assignee_id, ctx.org_id, giver, tx))) {
+              assigneeRefused = update.assignee_id;
+              return { row: null, updated: null };
+            }
             const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedEntry) assignedEntry.old_value = before.assignee_id ?? null;
           }
@@ -965,6 +985,11 @@ export async function executeTaskUpdate(
       });
       const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
       if (refused) return refused;
+      if (accessLost) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
+      if (assigneeRefused) {
+        const { body } = await assigneeRefusal(assigneeRefused, ctx.org_id, giver, `assignee_id ${assigneeRefused} not found in caller's org`);
+        return errorResult(`task_update: ${body.error}`);
+      }
       if (invalidStatusTransition.value) return refuseMove(invalidStatusTransition.value);
       row = txResult.row;
       updatedRow = txResult.updated;
