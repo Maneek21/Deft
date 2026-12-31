@@ -180,15 +180,15 @@ function planWorkAllowedSql() {
   })})`;
 }
 
-async function planMayRun(orgId: string, planId: string): Promise<boolean> {
-  const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
+async function planMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const [permitted] = await executor.select({ id: agentPlans.id }).from(agentPlans).where(and(
     eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
   ));
   return permitted !== undefined;
 }
 
-export async function assertPlanMayRun(orgId: string, planId: string) {
-  if (!await planMayRun(orgId, planId)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+export async function assertPlanMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db) {
+  if (!await planMayRun(orgId, planId, executor)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**

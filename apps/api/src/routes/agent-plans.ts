@@ -94,6 +94,9 @@ async function approveCheckedPlan(plan: typeof agentPlans.$inferSelect, approver
       .returning();
     if (!updated) return null;
     if (resume) {
+      // Check the newly stamped plan on the same transaction before enqueue so
+      // any refusal rolls back the status and step stamps together.
+      if (updated.agent_employee_id) await assertPlanMayRun(plan.org_id, plan.id, tx);
       // A resume and its job must commit together.
       await enqueue(QUEUE_NAMES.AGENT_JOBS, 'plan-executor', {
         planId: plan.id, orgId: plan.org_id, userId: plan.user_id,
@@ -539,6 +542,8 @@ agentPlanRoutes.post('/:id/resume', async (c) => {
         400,
       );
     }
+
+    await assertPlanStepsAllowedFor(plan.org_id, plan.user_id, plan.steps, plan.agent_employee_id);
 
     const updated = await approveCheckedPlan(plan, user.id, true);
     if (!updated) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
