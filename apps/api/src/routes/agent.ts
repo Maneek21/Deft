@@ -59,6 +59,14 @@ import {
 import { logAuditEvent } from '../lib/audit.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import {
+  alreadyApprovedMessage,
+  ALREADY_DISMISSED_MESSAGE,
+  ALREADY_RUNNING_MESSAGE,
+  EXPIRED_APPROVAL_MESSAGE,
+  NOT_WAITING_APPROVAL_MESSAGE,
+  SUPERSEDED_APPROVAL_MESSAGE,
+} from '../lib/approval-decision-words.js';
+import {
   approveAction as resolveApproveAction,
   approvalEmployeeContext,
   APPROVAL_RESOLVER_ACTION_NAMES,
@@ -1566,7 +1574,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     if (result.status === 'error' && result.code === 'LEASE_LOST') {
       // The action stays claimed; recovery settles it and the card follows
       // the server status from there. No bookkeeping happens here.
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     if (result.status === 'error') {
       // A settled failure still gets its decision, Attention, receipt and
@@ -1673,7 +1681,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     if (!current) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
     if (current.approval_status === 'pending'
       || (current.approval_status === 'approved' && current.executed_at === null)) {
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     return settledApprovalResponse(c, user, current);
   }
@@ -1754,11 +1762,11 @@ async function settledApprovalResponse(c: Context, user: ActionReviewer, row: ty
   if (row.approval_status === 'approved') {
     if (row.error) return approvalFailureResponse(c, user, row.id, approvedButFailedBody(row.error, row.action, row.result));
     // M7 fix round 5: a draft tool's result as references, whenever it was stored.
-    return approvalResultResponse(c, user, row, { status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
+    return approvalResultResponse(c, user, row, { status: 'approved', message: alreadyApprovedMessage(row.approved_by_user_id, user.id), result: draftOutcomeReferences(row.action, row.result) ?? undefined });
   }
-  if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: 'already rejected' });
-  if (row.approval_status === 'expired') return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
-  return c.json({ error: 'Action is no longer pending', code: 'INVALID_STATE' }, 409);
+  if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: ALREADY_DISMISSED_MESSAGE });
+  if (row.approval_status === 'expired') return c.json({ error: EXPIRED_APPROVAL_MESSAGE, code: 'NOT_FOUND' }, 404);
+  return c.json({ error: NOT_WAITING_APPROVAL_MESSAGE, code: 'INVALID_STATE' }, 409);
 }
 
 /**
@@ -1813,7 +1821,7 @@ async function approveOrdinaryActionLeased(
     if (recovery.kind === 'lease_lost' || lease.lost) {
       // Claimed and not settled: recovery settles it later. Answer before any
       // settled-state response or bookkeeping.
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     if (recovery.kind === 'not_interrupted') {
       // Repairs bookkeeping that a crash after the outcome write left undone.
@@ -1871,11 +1879,11 @@ async function ownedApprovalResponse(
   if (outcome.kind === 'lease_lost') {
     // Nothing was recorded; recovery settles the action once it can tell
     // this request is gone.
-    return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+    return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
   }
   if (outcome.kind === 'superseded') {
     return c.json({
-      error: 'This approval was settled by another request while it ran',
+      error: SUPERSEDED_APPROVAL_MESSAGE,
       code: 'APPROVAL_SUPERSEDED',
     }, 409);
   }
@@ -2017,21 +2025,21 @@ export async function rejectActionAsReviewer(
       resolution: result.status,
       ...await resolutionActor(actionId, user, result, 'rejected'),
     });
-    return c.json({ status: result.status });
+    return c.json({ status: result.status, ...('decidedElsewhere' in result && result.decidedElsewhere ? { message: result.message } : {}) });
   }
 
   if (action.approval_status === 'rejected') {
     await recordRejectedActionDecisionContext(action, user.id);
-    return c.json({ success: true, status: 'rejected', message: 'already rejected' });
+    return c.json({ success: true, status: 'rejected', message: ALREADY_DISMISSED_MESSAGE });
   }
   if (action.approval_status === 'approved') {
-    return c.json({ success: true, status: 'approved', message: 'already approved - cannot reject after approval' });
+    return c.json({ success: true, status: 'approved', message: alreadyApprovedMessage(action.approved_by_user_id, user.id, true) });
   }
   if (action.approval_status === 'expired') {
-    return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
+    return c.json({ error: EXPIRED_APPROVAL_MESSAGE, code: 'NOT_FOUND' }, 404);
   }
   if (action.approval_status !== 'pending') {
-    return c.json({ error: 'Action is not pending', code: 'INVALID_STATE' }, 409);
+    return c.json({ error: NOT_WAITING_APPROVAL_MESSAGE, code: 'INVALID_STATE' }, 409);
   }
 
   // A bulk create and a task link keep the digests of their key and content, so the same call hears that it was rejected.
@@ -2079,7 +2087,11 @@ export async function rejectActionAsReviewer(
   if (!updatedAction) {
     const latest = await loadReviewableAction(actionId, user);
     if (!latest || latest.approval_status === 'pending') return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return c.json({ error: 'Action is no longer pending', code: 'INVALID_STATE' }, 409);
+    const error = latest.approval_status === 'approved' ? alreadyApprovedMessage(latest.approved_by_user_id, user.id, true)
+      : latest.approval_status === 'rejected' ? ALREADY_DISMISSED_MESSAGE
+      : latest.approval_status === 'expired' ? EXPIRED_APPROVAL_MESSAGE
+      : NOT_WAITING_APPROVAL_MESSAGE;
+    return c.json({ error, code: 'INVALID_STATE' }, 409);
   }
   await recordActionApproverDecision({
     orgId: user.org_id,
