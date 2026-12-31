@@ -60,7 +60,7 @@ import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { lockTaskPlaceAfter, newTaskPlaceSql, visibleMovedPlaces, writeMovedPlaces } from '../lib/task-place.js';
-import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
+import { activeInOrgSql, assigneeRefusal, AssigneeRefusedError, mayAssign, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
@@ -1104,9 +1104,10 @@ taskRoutes.post('/:id/assignees', async (c) => {
     if (!parsed.success) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
     const { user_id } = parsed.data;
 
+    const unknownAssignee = 'This person or agent can’t be assigned to this task.';
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
-      const refusal = await assigneeRefusal(user_id, user.org_id, { visibleTo: user.id }, 'This person or agent can’t be assigned to this task.');
+      const refusal = await assigneeRefusal(user_id, user.org_id, { visibleTo: user.id }, unknownAssignee);
       return c.json(refusal.body, refusal.status);
     }
 
@@ -1142,6 +1143,13 @@ taskRoutes.post('/:id/assignees', async (c) => {
         .for('no key update');
       if (!locked || locked.is_deleted) return 'not_found' as const;
       if (locked.assignee_id && locked.assignee_id === assigneeId) return 'already_primary' as const;
+      const [stillActive] = await tx.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, assigneeId), activeInOrgSql(user.org_id, users.id)))
+        .limit(1);
+      if (!stillActive) return 'invalid_assignee' as const;
+      if (!(await mayAssign(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
+        return 'refused_assignee' as const;
+      }
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
@@ -1162,6 +1170,13 @@ taskRoutes.post('/:id/assignees', async (c) => {
         error: 'User is already the primary assignee for this task',
         code: 'ALREADY_PRIMARY_ASSIGNEE',
       }, 409);
+    }
+    if (outcome === 'invalid_assignee') {
+      return c.json({ error: unknownAssignee, code: 'INVALID_ASSIGNEE' }, 400);
+    }
+    if (outcome === 'refused_assignee') {
+      const refusal = await assigneeRefusal(assigneeId, user.org_id, { visibleTo: user.id }, unknownAssignee);
+      return c.json(refusal.body, refusal.status);
     }
     return c.json({ success: true });
   } catch (err) {
