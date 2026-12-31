@@ -7,6 +7,20 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.180
+
+This release has no database upgrade of its own. Coming from 178 or older, stop the old app, make a backup and run the upgrade of preview.179.
+
+- Snoozed messages have their own tab on the Reminders page, and "Pause for…" switches Do Not Disturb on for the time you choose.
+- Code blocks in documents have colours, a choice of language and a Copy button.
+- An archived room takes nothing new, and it says so.
+- Several messages forwarded into one room at the same moment all arrive.
+- A plan step that waits for a yes closes when the person whose plan it is loses access.
+- Documents have a table of contents (type /toc), subpages, and a Present view that shows them as slides.
+- Templates can be applied and saved on a project's task page, and Cancelled is in the Status menu for several tasks at once.
+- Everybody assigned to a task is on its card, and Defty and connected assistants see them too.
+- A repeating event reminds you of the date that is on or comes next after Deft was stopped for a while.
+
 ## What changed in preview.179
 
 This release has one database upgrade. It adds five indexes and changes nothing you have. Stop the old app, make a backup, then run it.
@@ -107,7 +121,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.179** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.180** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -120,7 +134,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.179 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.180 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |
