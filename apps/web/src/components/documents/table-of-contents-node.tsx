@@ -99,7 +99,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
   const [, setToggleRev] = useState(0);
   const docSnapshotRef = useRef<PmNode>(docSnapshot);
   const ownCleanupRef = useRef<(() => void) | null>(null);
-  const pendingEnterRef = useRef<number | null>(null);
+  const pendingEnterRef = useRef<{ pos: number; node: PmNode } | null>(null);
 
   const scheduleOwnCleanup = useCallback(() => { if (ownCleanupRef.current) queueMicrotask(ownCleanupRef.current); }, []);
   useEffect(() => scheduleOwnCleanup, [scheduleOwnCleanup]);
@@ -182,10 +182,42 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
               <li key={row.pos} className="[&&]:my-0! [&&]:p-0!">
                 <button
                   type="button"
-                  onClick={(event) => { pendingEnterRef.current = null; onJump(row, event.detail === 0); }}
-                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!event.repeat) pendingEnterRef.current = row.pos; } }}
-                  onKeyUp={(event) => { if (event.key === 'Enter' && pendingEnterRef.current === row.pos) { pendingEnterRef.current = null; event.preventDefault(); onJump(row, true); } }}
-                  onBlur={() => { if (pendingEnterRef.current === row.pos) pendingEnterRef.current = null; }}
+                  onClick={(event) => {
+                    pendingEnterRef.current = null;
+                    onJump(row, event.detail === 0);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+                      pendingEnterRef.current = null;
+                      return;
+                    }
+                    if (!event.repeat) {
+                      pendingEnterRef.current = { pos: row.pos, node: row.node };
+                    }
+                  }}
+                  onKeyUp={(event) => {
+                    if (event.key !== 'Enter') return;
+                    const pending = pendingEnterRef.current;
+                    pendingEnterRef.current = null;
+                    if (
+                      pending &&
+                      pending.pos === row.pos &&
+                      pending.node === row.node &&
+                      !event.altKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault();
+                      onJump(row, true);
+                    }
+                  }}
+                  onBlur={() => {
+                    pendingEnterRef.current = null;
+                  }}
                   style={{ paddingLeft: `${(row.level - 1) * 16}px` }}
                   className="group flex min-h-[32px] w-full min-w-0 cursor-pointer items-center rounded-[var(--radius-sm)] py-1.5 text-left text-[14px] leading-5 text-[var(--primary)] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary-container)] max-[720px]:min-h-[44px] pointer-coarse:min-h-[44px]"
                 >

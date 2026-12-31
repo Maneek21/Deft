@@ -892,36 +892,84 @@ test('duplicate headings jump by position, ProseMirror-safe keyboard focus persi
   await focusEl(buttons.nth(0), 'blur h-first');
   assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex')), null);
 
-  // Held Enter does not focus or decorate the heading until keyup.
+  // Held Enter (including repeat keydown) does not scroll, focus, or decorate the heading until keyup.
+  await evalBounded(page, () => { (window as any).scrollCalls = []; });
   await focusEl(buttons.nth(1), 'focus second button for held Enter');
   await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter)');
+  await evalBounded(page, () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+    );
+  });
   await nextFrames(page);
   const whileEnterHeld = await evalBounded(page, () => ({
+    scrollCount: (window as any).scrollCalls.length,
     activeId: document.activeElement?.getAttribute('data-id') ?? null,
     secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
   }));
+  assert.equal(whileEnterHeld.scrollCount, 0, 'held Enter does not scroll before keyup');
   assert.notEqual(whileEnterHeld.activeId, 'h-second', 'held Enter does not focus heading before keyup');
   assert.equal(whileEnterHeld.secondTabIndex, null, 'held Enter does not set tabindex before keyup');
   await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter)');
   await nextFrames(page);
-  assert.equal(await evalBounded(page, () => document.activeElement?.getAttribute('data-id')), 'h-second');
-  assert.equal(await evalBounded(page, () => document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex')), '-1');
+  const afterEnterRelease = await evalBounded(page, () => ({
+    scrollCount: (window as any).scrollCalls.length,
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+  }));
+  assert.equal(afterEnterRelease.scrollCount, 1);
+  assert.equal(afterEnterRelease.activeId, 'h-second');
+  assert.equal(afterEnterRelease.secondTabIndex, '-1');
 
   // Blurring the TOC button while Enter is held cancels the jump on keyup.
+  await evalBounded(page, () => { (window as any).scrollCalls = []; });
   await focusEl(buttons.nth(1), 'focus second button for cancelled Enter');
   await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) before blur');
   await focusEl(buttons.nth(0), 'move focus to first button before Enter keyup');
   await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) after blur');
   await nextFrames(page);
   const afterCancelledEnter = await evalBounded(page, () => ({
+    scrollCount: (window as any).scrollCalls.length,
     activeId: document.activeElement?.getAttribute('data-id') ?? null,
     firstTabIndex: document.querySelector('[data-id="h-first"]')?.getAttribute('tabindex'),
     secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
   }));
+  assert.equal(afterCancelledEnter.scrollCount, 0);
   assert.notEqual(afterCancelledEnter.activeId, 'h-second');
   assert.notEqual(afterCancelledEnter.activeId, 'h-first');
   assert.equal(afterCancelledEnter.firstTabIndex, null);
   assert.equal(afterCancelledEnter.secondTabIndex, null);
+
+  // Adding a modifier before Enter keyup cancels the pending jump.
+  await evalBounded(page, () => { (window as any).scrollCalls = []; });
+  await focusEl(buttons.nth(1), 'focus second button for modified Enter release');
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) before Shift');
+  await withTimeout(page.keyboard.down('Shift'), BOUND_MS, 'keyboard.down(Shift)');
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) with Shift');
+  await withTimeout(page.keyboard.up('Shift'), BOUND_MS, 'keyboard.up(Shift)');
+  await nextFrames(page);
+  const afterModifiedRelease = await evalBounded(page, () => ({
+    scrollCount: (window as any).scrollCalls.length,
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+  }));
+  assert.equal(afterModifiedRelease.scrollCount, 0);
+  assert.notEqual(afterModifiedRelease.activeId, 'h-second');
+  assert.equal(afterModifiedRelease.secondTabIndex, null);
+
+  // Modified Enter (Shift+Enter) does not trigger a synthetic click or jump.
+  await evalBounded(page, () => { (window as any).scrollCalls = []; });
+  await focusEl(buttons.nth(1), 'focus second button for Shift+Enter');
+  await pressKey(page, 'Shift+Enter');
+  await nextFrames(page);
+  const afterShiftEnter = await evalBounded(page, () => ({
+    scrollCount: (window as any).scrollCalls.length,
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    secondTabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex'),
+  }));
+  assert.equal(afterShiftEnter.scrollCount, 0);
+  assert.notEqual(afterShiftEnter.activeId, 'h-second');
+  assert.equal(afterShiftEnter.secondTabIndex, null);
 
   // Independent ProseMirror decoration plugin sets tabindex="0"; TOC leaves it intact before, during focus, after blur, and after TOC unmount.
   await evalBounded(page, () => { (window as any).registerHeadingTabIndexPlugin('h-first', '0'); });
