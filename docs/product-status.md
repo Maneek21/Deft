@@ -7,6 +7,19 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.181
+
+This release has no database upgrade of its own. Coming from 178 or older, stop the old app, make a backup and run the upgrade of preview.179.
+
+- A document can be moved to its exact place: the drive, and then the top of it, a folder or a page.
+- Your team's own emoji are in the emoji picker, and you can react with them.
+- Slides name the people, tasks and pages that a document mentions, for each reader by what they may see.
+- A guest reads an agent's name only when they share a room with it, and links pages of the rooms they write in.
+- The action log in Settings names who asked for each action.
+- A project opens fast right after many tasks were made at once, and so do the task lists of very large projects.
+- The calendar opens on today in the time zone of your profile, however many invitations you have accepted.
+- Home shows today's standup to teammates in every time zone.
+
 ## What changed in preview.180
 
 This release has no database upgrade of its own. From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, of preview.179). From 173 or older, read "Before you upgrade" of preview.174 in the [changelog](../CHANGELOG.md) first.
@@ -121,7 +134,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.180** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.181** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -134,7 +147,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.180 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.181 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |
