@@ -20,7 +20,7 @@ type Token =
   | { kind: 'word'; text: string; quoted?: true }
   | { kind: 'string'; value: string; escaped?: true }
   | { kind: 'body'; value: string }
-  | { kind: 'punct'; text: string };
+  | { kind: 'punct'; text: string; joined?: true };
 
 const DOLLAR = String.fromCharCode(36);
 const isWordStart = (ch: string) => /[A-Za-z_]/u.test(ch) || ch.charCodeAt(0) > 127;
@@ -39,6 +39,7 @@ function dollarTag(sql: string, index: number): string | null {
 export function tokenizeSql(sql: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
+  let signEnd = -1; // where the last single sign ended: the next one right there is part of the same operator
   while (i < sql.length) {
     const ch = sql[i]!;
     const next = sql[i + 1];
@@ -121,8 +122,9 @@ export function tokenizeSql(sql: string): Token[] {
       i = end;
       continue;
     }
-    tokens.push({ kind: 'punct', text: ch });
+    tokens.push(signEnd === i ? { kind: 'punct', text: ch, joined: true } : { kind: 'punct', text: ch });
     i += 1;
+    signEnd = i;
   }
   return tokens;
 }
@@ -221,12 +223,13 @@ function jsonKeyTest(t: Token[], at: number): number {
 
 /** `col ->> 'key' IS [NOT] DISTINCT FROM 'text'` or `col -> 'key' IS [NOT] DISTINCT FROM 'json'::jsonb` at `at`:
  * the index after it, or -1. Reading a key and comparing it cannot fail on any row; a literal PostgreSQL cannot
- * read would fail the upgrade itself, so it must be JSON without a backslash or an exponent, and no E'' string. */
+ * read would fail the upgrade itself, so it must be short JSON without a backslash or an exponent, and no E'' string. */
 function jsonKeyDistinctTest(t: Token[], at: number): number {
   const plain = (token: Token | undefined) => (token?.kind === 'string' && !token.escaped ? token.value : null);
+  const joined = (token: Token | undefined, text: string) => token?.kind === 'punct' && token.text === text && token.joined === true;
   if (!word(t[at]) || word(t[at], 'NOT', 'IS', 'AND', 'OR', 'IN', 'NULL', 'TRUE', 'FALSE')
-    || !punct(t[at + 1], '-') || !punct(t[at + 2], '>')) return -1;
-  const asText = punct(t[at + 3], '>');
+    || !punct(t[at + 1], '-') || !joined(t[at + 2], '>')) return -1;
+  const asText = joined(t[at + 3], '>');
   let i = at + (asText ? 4 : 3);
   if (plain(t[i]) === null || !word(t[i + 1], 'IS')) return -1;
   i += word(t[i + 2], 'NOT') ? 3 : 2;
@@ -234,7 +237,8 @@ function jsonKeyDistinctTest(t: Token[], at: number): number {
   if (!word(t[i], 'DISTINCT') || !word(t[i + 1], 'FROM') || literal === null) return -1;
   i += 3;
   if (asText) return i;
-  if (!punct(t[i], ':') || !punct(t[i + 1], ':') || !word(t[i + 2], 'JSONB') || /\\|[0-9]e/iu.test(literal)) return -1;
+  if (!punct(t[i], ':') || !joined(t[i + 1], ':') || !word(t[i + 2], 'JSONB')) return -1;
+  if (literal.length > 200 || literal.includes('\\') || /[0-9]e/iu.test(literal.replace(/"[^"]*"/gu, '""'))) return -1;
   try { JSON.parse(literal); } catch { return -1; }
   return i + 3;
 }

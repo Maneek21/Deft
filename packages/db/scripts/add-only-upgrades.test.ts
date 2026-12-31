@@ -94,6 +94,11 @@ const refused: Array<[string, string, string]> = [
     ['a jsonb literal with an escape jsonb cannot hold', "metadata -> 'hidden' IS DISTINCT FROM '\"\\u0000\"'::jsonb"],
     ['a jsonb literal with a number jsonb cannot hold', "metadata -> 'hidden' IS DISTINCT FROM '1e999999'::jsonb"],
     ['a jsonb literal with a line break inside its text', "metadata -> 'hidden' IS DISTINCT FROM E'\"a\\nb\"'::jsonb"],
+    ['a jsonb literal with more digits than jsonb can hold', `metadata -> 'hidden' IS DISTINCT FROM '0.${'0'.repeat(16_384)}1'::jsonb`],
+    ['a jsonb number with an exponent inside a list', "metadata -> 'hidden' IS DISTINCT FROM '[\"a\", 1E999999]'::jsonb"],
+    ['an operator written apart', "metadata -> > 'kind' IS DISTINCT FROM 'a'"],
+    ['an operator with a comment inside', "metadata -/**/> 'hidden' IS DISTINCT FROM 'true'::jsonb"],
+    ['a cast written apart', "metadata -> 'hidden' IS DISTINCT FROM 'true': :jsonb"],
     ['an escape string on the right of distinct', "metadata ->> 'kind' IS DISTINCT FROM E'\\xff'"],
     ['an escape string as the key', "metadata ->> E'\\xff' IS DISTINCT FROM 'a'"],
     ['a second key before distinct', "metadata -> 'a' ->> 'b' IS DISTINCT FROM 'c'"],
@@ -140,6 +145,7 @@ const additive = `
   CREATE INDEX tasks_repeating ON tasks (org_id) WHERE jsonb_typeof(metadata -> 'repeat') = 'object';
   CREATE INDEX tasks_no_note ON tasks (org_id) WHERE metadata ->> 'kind' IS DISTINCT FROM 'system_note';
   CREATE INDEX tasks_note ON tasks (org_id) WHERE metadata->>'kind' IS NOT DISTINCT FROM 'system_note';
+  CREATE INDEX tasks_code ON tasks (org_id) WHERE metadata -> 'code' IS DISTINCT FROM '"1e5"' :: jsonb;
   CREATE INDEX tasks_shown ON tasks (org_id) WHERE metadata -> 'hidden' IS DISTINCT FROM 'true'::jsonb;
   CREATE INDEX tasks_hidden ON tasks (org_id) WHERE (metadata->'hidden' IS NOT DISTINCT FROM 'true'::jsonb OR metadata -> 'a' IS DISTINCT FROM '{"b": [1, null]}'::jsonb);
   CREATE INDEX tasks_both ON tasks (org_id) WHERE done IS NULL AND (metadata -> 'a' = '1'::jsonb OR jsonb_typeof(metadata -> 'b') = 'array');
