@@ -2021,12 +2021,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           actorUserId: userId,
           messageId,
           promptContent,
+          readers: audience,
         });
         compiledActionDraft ??= await compileMessageModuleCsvImport({
           orgId,
           userId,
           messageId,
           promptContent,
+          audience,
         });
       } catch (err) {
         console.warn('[agent-reply] Deterministic module CSV compiler failed; using the general reasoning path');
