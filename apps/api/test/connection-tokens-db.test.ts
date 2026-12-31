@@ -15,7 +15,7 @@ const clientId = `ct-client-${run}`;
 const app = new Hono();
 app.route('/oauth', oauthPublicRoutes);
 
-async function postOAuth(path: string, body: Record<string, unknown>) {
+async function postForm(path: string, body: Record<string, unknown>) {
   const res = await app.request(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -89,7 +89,7 @@ after(async () => {
 
 test('eight concurrent renewals of one refresh token: one 200, seven 400 invalid_grant, two pairs stored', async () => {
   const { grantId, tokens } = await createGrant();
-  const answers = await Promise.all(Array.from({ length: 8 }, () => postOAuth('/oauth/token', {
+  const answers = await Promise.all(Array.from({ length: 8 }, () => postForm('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: clientId,
     refresh_token: tokens.refresh_token,
@@ -109,7 +109,7 @@ test('a refused renewal keeps the refresh token usable once membership is active
   const { tokens } = await createGrant();
   await c.query(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
   try {
-    const refused = await postOAuth('/oauth/token', {
+    const refused = await postForm('/oauth/token', {
       grant_type: 'refresh_token',
       client_id: clientId,
       refresh_token: tokens.refresh_token,
@@ -119,7 +119,7 @@ test('a refused renewal keeps the refresh token usable once membership is active
   } finally {
     await c.query(`UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
   }
-  const resumed = await postOAuth('/oauth/token', {
+  const resumed = await postForm('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: clientId,
     refresh_token: tokens.refresh_token,
@@ -129,7 +129,7 @@ test('a refused renewal keeps the refresh token usable once membership is active
 
 test('revoking with a live refresh token ends the connection once and refuses the access token', async () => {
   const { grantId, tokens } = await createGrant();
-  const first = await postOAuth('/oauth/revoke', { token: tokens.refresh_token });
+  const first = await postForm('/oauth/revoke', { token: tokens.refresh_token });
   assert.equal(first.status, 200);
   assert.deepEqual(first.json, { ok: true });
 
@@ -138,7 +138,7 @@ test('revoking with a live refresh token ends the connection once and refuses th
   assert.equal(state.revoked, true, 'grant is ended');
   assert.equal(state.revokeAudits, 1, 'one grant_revoked audit event written');
 
-  const second = await postOAuth('/oauth/revoke', { token: tokens.refresh_token });
+  const second = await postForm('/oauth/revoke', { token: tokens.refresh_token });
   assert.equal(second.status, 200);
   assert.deepEqual(second.json, { ok: true });
   assert.equal((await grantState(grantId)).revokeAudits, 1, 'no second audit event');
@@ -146,7 +146,7 @@ test('revoking with a live refresh token ends the connection once and refuses th
 
 test('revoking with the current access token ends the connection and refuses the refresh token', async () => {
   const { grantId, tokens } = await createGrant();
-  const revoked = await postOAuth('/oauth/revoke', { token: tokens.access_token });
+  const revoked = await postForm('/oauth/revoke', { token: tokens.access_token });
   assert.equal(revoked.status, 200);
   assert.deepEqual(revoked.json, { ok: true });
 
@@ -154,7 +154,7 @@ test('revoking with the current access token ends the connection and refuses the
   assert.equal(state.revoked, true, 'grant is ended');
   assert.equal(state.revokeAudits, 1);
 
-  const refreshAttempt = await postOAuth('/oauth/token', {
+  const refreshAttempt = await postForm('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: clientId,
     refresh_token: tokens.refresh_token,
@@ -165,7 +165,7 @@ test('revoking with the current access token ends the connection and refuses the
 
 test('revoking an earlier access token or a spent refresh token leaves the renewed pair working; unknown token is 200; other connection untouched', async () => {
   const { grantId, tokens: first } = await createGrant();
-  const renewed = await postOAuth('/oauth/token', {
+  const renewed = await postForm('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: clientId,
     refresh_token: first.refresh_token,
@@ -174,15 +174,15 @@ test('revoking an earlier access token or a spent refresh token leaves the renew
   const second = renewed.json as { access_token: string; refresh_token: string };
 
   // Revoke earlier access token: old access fails, new pair keeps working.
-  assert.equal((await postOAuth('/oauth/revoke', { token: first.access_token })).status, 200);
+  assert.equal((await postForm('/oauth/revoke', { token: first.access_token })).status, 200);
   await assert.rejects(() => resolveOAuthAccessToken(first.access_token));
   assert.equal((await resolveOAuthAccessToken(second.access_token)).grant_id, grantId);
   assert.equal((await grantState(grantId)).revoked, false);
 
   // Revoke spent refresh token: new pair keeps working.
-  assert.equal((await postOAuth('/oauth/revoke', { token: first.refresh_token })).status, 200);
+  assert.equal((await postForm('/oauth/revoke', { token: first.refresh_token })).status, 200);
   assert.equal((await resolveOAuthAccessToken(second.access_token)).grant_id, grantId);
-  const third = await postOAuth('/oauth/token', {
+  const third = await postForm('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: clientId,
     refresh_token: second.refresh_token,
@@ -190,7 +190,7 @@ test('revoking an earlier access token or a spent refresh token leaves the renew
   assert.equal(third.status, 200);
 
   // Unknown token returns 200.
-  const unknown = await postOAuth('/oauth/revoke', { token: `unknown-${randomUUID()}` });
+  const unknown = await postForm('/oauth/revoke', { token: `unknown-${randomUUID()}` });
   assert.equal(unknown.status, 200);
   assert.deepEqual(unknown.json, { ok: true });
 
@@ -203,14 +203,14 @@ test('ending with the access token of a renewed pair ends the connection', async
   const { grantId, tokens } = await createGrant();
   const renewed = await renew(tokens.refresh_token);
   assert.equal(renewed.status, 200);
-  assert.equal((await postOAuth('/oauth/revoke', { token: renewed.json.access_token })).status, 200);
+  assert.equal((await postForm('/oauth/revoke', { token: renewed.json.access_token })).status, 200);
   assert.deepEqual(await ended(grantId), [true, 0, 0, 1]);
 });
 
 test('a pair stored in two steps, the refresh token a moment later, ends as one', async () => {
   const { grantId, tokens } = await createGrant();
   await c.query(`UPDATE oauth_refresh_tokens SET created_at = created_at + interval '5 milliseconds' WHERE grant_id = $1`, [grantId]);
-  assert.equal((await postOAuth('/oauth/revoke', { token: tokens.access_token })).status, 200);
+  assert.equal((await postForm('/oauth/revoke', { token: tokens.access_token })).status, 200);
   assert.deepEqual(await ended(grantId), [true, 0, 0, 1]);
 });
 
@@ -221,7 +221,7 @@ for (const kind of ['refresh_token', 'access_token'] as const) {
     try {
       const renewing = renew(tokens.refresh_token);
       await holder.untilWaiting(1);
-      const ending = postOAuth('/oauth/revoke', { token: tokens[kind] });
+      const ending = postForm('/oauth/revoke', { token: tokens[kind] });
       await holder.untilWaiting(2);
       await holder.letGo();
       assert.deepEqual([(await renewing).status, (await ending).status], [200, 200]);
@@ -231,7 +231,7 @@ for (const kind of ['refresh_token', 'access_token'] as const) {
 }
 
 for (const [way, end] of [
-  ['the app', (_grantId: string, token: string) => postOAuth('/oauth/revoke', { token }).then((answer) => answer.status === 200)],
+  ['the app', (_grantId: string, token: string) => postForm('/oauth/revoke', { token }).then((answer) => answer.status === 200)],
   ['Settings', (grantId: string) => revokeGrant(grantId, orgId, userId)],
 ] as const) {
   test(`ending by ${way} waits for a change of the person's role and then goes through`, async () => {
@@ -250,7 +250,7 @@ for (const [way, end] of [
 }
 
 function renew(refreshToken: string) {
-  return postOAuth('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken });
+  return postForm('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken });
 }
 
 /** Whether the connection ended, how many of its tokens still work, and how often its end was written down. */
