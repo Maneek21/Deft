@@ -205,4 +205,122 @@ test('nested setActiveSessionRole transitions are delivered in chronological ord
   ]);
 });
 
+test('a throwing listener is isolated and does not block subsequent listeners or queued transitions', (t) => {
+  setActiveSessionCacheScope('scope-1');
+  const seenScope: string[] = [];
+  const seenRole: string[] = [];
+
+  const unsubThrowingScope = onActiveSessionCacheScopeChange((nextScope) => {
+    if (nextScope === 'scope-2') {
+      setActiveSessionCacheScope('scope-3');
+      throw new Error('scope listener failure');
+    }
+  });
+  const unsubHealthyScope = onActiveSessionCacheScopeChange((nextScope, prevScope) => {
+    seenScope.push(`${String(prevScope)}->${String(nextScope)}`);
+  });
+  const unsubThrowingRole = onActiveSessionRoleChange((nextRole) => {
+    if (nextRole === 'member') {
+      setActiveSessionRole('guest');
+      throw new Error('role listener failure');
+    }
+  });
+  const unsubHealthyRole = onActiveSessionRoleChange((nextRole, prevRole, scope) => {
+    seenRole.push(`${String(prevRole)}->${String(nextRole)}@${String(scope)}`);
+  });
+  t.after(() => {
+    unsubThrowingScope();
+    unsubHealthyScope();
+    unsubThrowingRole();
+    unsubHealthyRole();
+    setActiveSessionCacheScope(null);
+    setActiveSessionRole(null);
+  });
+
+  setActiveSessionCacheScope('scope-2');
+  assert.equal(getActiveSessionCacheScope(), 'scope-3');
+  assert.deepEqual(seenScope, ['scope-1->scope-2', 'scope-2->scope-3']);
+
+  setActiveSessionRole('member');
+  assert.equal(getActiveSessionRole(), 'guest');
+  assert.deepEqual(seenRole, [
+    'null->member@scope-3',
+    'member->guest@scope-3',
+  ]);
+});
+
+test('nested role-inside-scope and scope-inside-role transitions stay strictly chronological without overtaking each other', (t) => {
+  // 1. Role change queued inside scope listener must run after current scope delivery and before later queued scope.
+  setActiveSessionCacheScope('scope-a');
+  const roleInsideScopeLog: string[] = [];
+
+  const unsubS1 = onActiveSessionCacheScopeChange((nextScope, prevScope) => {
+    roleInsideScopeLog.push(`scope1:${String(prevScope)}->${String(nextScope)}`);
+    if (nextScope === 'scope-b') {
+      setActiveSessionRole('member');
+      setActiveSessionCacheScope('scope-c');
+    }
+  });
+  const unsubS2 = onActiveSessionCacheScopeChange((nextScope, prevScope) => {
+    roleInsideScopeLog.push(`scope2:${String(prevScope)}->${String(nextScope)}`);
+  });
+  const unsubR1 = onActiveSessionRoleChange((nextRole, prevRole, scope) => {
+    roleInsideScopeLog.push(`role1:${String(prevRole)}->${String(nextRole)}@${String(scope)}`);
+  });
+  t.after(() => {
+    unsubS1();
+    unsubS2();
+    unsubR1();
+    setActiveSessionCacheScope(null);
+    setActiveSessionRole(null);
+  });
+
+  setActiveSessionCacheScope('scope-b');
+  assert.deepEqual(roleInsideScopeLog, [
+    'scope1:scope-a->scope-b',
+    'scope2:scope-a->scope-b',
+    'role1:null->member@scope-b',
+    'scope1:scope-b->scope-c',
+    'scope2:scope-b->scope-c',
+  ]);
+
+  unsubS1();
+  unsubS2();
+  unsubR1();
+
+  // 2. Scope change queued inside role listener must run after current role delivery and before later queued role.
+  setActiveSessionCacheScope('scope-1');
+  const scopeInsideRoleLog: string[] = [];
+
+  const unsubRoleA = onActiveSessionRoleChange((nextRole, prevRole, scope) => {
+    scopeInsideRoleLog.push(`roleA:${String(prevRole)}->${String(nextRole)}@${String(scope)}`);
+    if (nextRole === 'member') {
+      setActiveSessionCacheScope('scope-2');
+      setActiveSessionRole('guest');
+    }
+  });
+  const unsubRoleB = onActiveSessionRoleChange((nextRole, prevRole, scope) => {
+    scopeInsideRoleLog.push(`roleB:${String(prevRole)}->${String(nextRole)}@${String(scope)}`);
+  });
+  const unsubScopeA = onActiveSessionCacheScopeChange((nextScope, prevScope) => {
+    scopeInsideRoleLog.push(`scopeA:${String(prevScope)}->${String(nextScope)}`);
+  });
+  t.after(() => {
+    unsubRoleA();
+    unsubRoleB();
+    unsubScopeA();
+    setActiveSessionCacheScope(null);
+    setActiveSessionRole(null);
+  });
+
+  setActiveSessionRole('member');
+  assert.deepEqual(scopeInsideRoleLog, [
+    'roleA:null->member@scope-1',
+    'roleB:null->member@scope-1',
+    'scopeA:scope-1->scope-2',
+    'roleA:null->guest@scope-2',
+    'roleB:null->guest@scope-2',
+  ]);
+});
+
 const INFINITE_PREFIX = '$inf$';

@@ -7,27 +7,64 @@ type SessionClaims = Readonly<{
   sessionId: string | null;
 }>;
 
-type ScopeTransition = {
-  nextScope: string | null;
-  prevScope: string | null;
-};
-
-type RoleTransition = {
-  nextRole: string | null;
-  prevRole: string | null;
-  scope: string | null;
-};
+type SessionTransition =
+  | {
+      kind: 'scope';
+      nextScope: string | null;
+      prevScope: string | null;
+    }
+  | {
+      kind: 'role';
+      nextRole: string | null;
+      prevRole: string | null;
+      scope: string | null;
+    };
 
 let activeSessionCacheScope: string | null = null;
 let activeSessionRole: string | null = null;
 const scopeChangeListeners = new Set<(nextScope: string | null, prevScope: string | null) => void>();
-const pendingScopeTransitions: ScopeTransition[] = [];
-let dispatchingScopeTransitions = false;
 const roleChangeListeners = new Set<
   (nextRole: string | null, prevRole: string | null, scope: string | null) => void
 >();
-const pendingRoleTransitions: RoleTransition[] = [];
-let dispatchingRoleTransitions = false;
+const pendingTransitions: SessionTransition[] = [];
+let dispatchingTransitions = false;
+
+function dispatchTransitions(): void {
+  if (dispatchingTransitions) {
+    return;
+  }
+  dispatchingTransitions = true;
+  try {
+    while (pendingTransitions.length > 0) {
+      const transition = pendingTransitions.shift()!;
+      if (transition.kind === 'scope') {
+        for (const listener of [...scopeChangeListeners]) {
+          if (!scopeChangeListeners.has(listener)) {
+            continue;
+          }
+          try {
+            listener(transition.nextScope, transition.prevScope);
+          } catch {
+            // Isolate listener errors so remaining listeners and queued transitions still run.
+          }
+        }
+      } else {
+        for (const listener of [...roleChangeListeners]) {
+          if (!roleChangeListeners.has(listener)) {
+            continue;
+          }
+          try {
+            listener(transition.nextRole, transition.prevRole, transition.scope);
+          } catch {
+            // Isolate listener errors so remaining listeners and queued transitions still run.
+          }
+        }
+      }
+    }
+  } finally {
+    dispatchingTransitions = false;
+  }
+}
 
 export function onActiveSessionCacheScopeChange(
   listener: (nextScope: string | null, prevScope: string | null) => void,
@@ -95,24 +132,12 @@ export function setActiveSessionCacheScope(scope: string | null): void {
     return;
   }
   activeSessionRole = null;
-  pendingScopeTransitions.push({ nextScope: scope, prevScope: prev });
-  if (dispatchingScopeTransitions) {
-    return;
-  }
-  dispatchingScopeTransitions = true;
-  try {
-    while (pendingScopeTransitions.length > 0) {
-      const transition = pendingScopeTransitions.shift()!;
-      for (const listener of [...scopeChangeListeners]) {
-        if (scopeChangeListeners.has(listener)) {
-          listener(transition.nextScope, transition.prevScope);
-        }
-      }
-    }
-  } finally {
-    pendingScopeTransitions.length = 0;
-    dispatchingScopeTransitions = false;
-  }
+  pendingTransitions.push({
+    kind: 'scope',
+    nextScope: scope,
+    prevScope: prev,
+  });
+  dispatchTransitions();
 }
 
 export function setActiveSessionRole(role: string | null): void {
@@ -121,28 +146,13 @@ export function setActiveSessionRole(role: string | null): void {
   if (prev === role) {
     return;
   }
-  pendingRoleTransitions.push({
+  pendingTransitions.push({
+    kind: 'role',
     nextRole: role,
     prevRole: prev,
     scope: activeSessionCacheScope,
   });
-  if (dispatchingRoleTransitions) {
-    return;
-  }
-  dispatchingRoleTransitions = true;
-  try {
-    while (pendingRoleTransitions.length > 0) {
-      const transition = pendingRoleTransitions.shift()!;
-      for (const listener of [...roleChangeListeners]) {
-        if (roleChangeListeners.has(listener)) {
-          listener(transition.nextRole, transition.prevRole, transition.scope);
-        }
-      }
-    }
-  } finally {
-    pendingRoleTransitions.length = 0;
-    dispatchingRoleTransitions = false;
-  }
+  dispatchTransitions();
 }
 
 export function getActiveSessionRole(): string | null {

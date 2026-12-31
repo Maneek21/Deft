@@ -272,23 +272,39 @@ const SPY_INIT_SCRIPT = `
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
     const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
     const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
-    fetches.push({
+    const record = {
       url,
       method,
       cache: init?.cache ?? null,
       auth: headers.get('authorization'),
-    });
-    const res = await origFetch(input, init);
-    if (window.__stallNextUpload403Body && method === 'POST' && new URL(url, location.href).pathname === '/api/emoji' && res.status === 403) {
-      window.__stallNextUpload403Body = false;
-      let release;
-      const bodyHold = new Promise((resolve) => { release = resolve; });
-      const timer = setTimeout(() => release(), 5000);
-      window.__releaseStalled403Body = () => { clearTimeout(timer); release(); };
-      const origJson = res.json.bind(res);
-      res.json = async () => { await bodyHold; return origJson(); };
+      settled: false,
+    };
+    fetches.push(record);
+    try {
+      const res = await origFetch(input, init);
+      if (window.__stallNextUpload403Body && method === 'POST' && new URL(url, location.href).pathname === '/api/emoji' && res.status === 403) {
+        window.__stallNextUpload403Body = false;
+        let release;
+        const bodyHold = new Promise((resolve) => {
+          release = resolve;
+        });
+        const timer = setTimeout(() => {
+          release();
+        }, 5000);
+        window.__releaseStalled403Body = () => {
+          clearTimeout(timer);
+          release();
+        };
+        const origJson = res.json.bind(res);
+        res.json = async () => {
+          await bodyHold;
+          return origJson();
+        };
+      }
+      return res;
+    } finally {
+      record.settled = true;
     }
-    return res;
   };
 
   const origCreate = URL.createObjectURL.bind(URL);
@@ -1955,8 +1971,9 @@ test('same-scope role demotion via AuthProvider revokes idle cached blobs immedi
 });
 
 test('in-flight image fetch held across scope change, role demotion, and deletion creates zero blob URLs on late resolution', async (t) => {
-  // 1. Held across scope change.
+  // 1. Held across scope change while the reaction stays mounted.
   {
+    let catalog = [FOX_ITEM];
     let sawFetch!: () => void;
     const fetchArrived = new Promise<void>((resolve) => {
       sawFetch = resolve;
@@ -1964,6 +1981,10 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
     let releaseFetch!: () => void;
     const fetchHold = new Promise<void>((resolve) => {
       releaseFetch = resolve;
+    });
+    let markFulfillDone!: () => void;
+    const fulfillDone = new Promise<void>((resolve) => {
+      markFulfillDone = resolve;
     });
     t.after(() => {
       releaseFetch();
@@ -1980,28 +2001,36 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify([FOX_ITEM]),
+            body: JSON.stringify(catalog),
           });
         }
         if (url.pathname === FOX_ITEM.image_url) {
           sawFetch();
           await withTimeout(fetchHold, 'held scope-change image fetch', 5_000).catch(() => {});
-          return route
-            .fulfill({
+          try {
+            await route.fulfill({
               status: 200,
               headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
               body: VALID_PNG,
-            })
-            .catch(() => {});
+            });
+          } catch {
+            // Request was already aborted in the browser on scope switch.
+          } finally {
+            markFulfillDone();
+          }
+          return;
         }
         return route.fulfill({ status: 404, body: '' });
       },
     });
 
     await withTimeout(fetchArrived, 'in-flight fox fetch before scope change', 5_000);
-    await evalBounded(page, () => {
-      (window as any).__harness.setShowReactions(false);
-    });
+    // Keep the reaction mounted while switching to org-2 (whose catalog does not contain org-1's emoji).
+    catalog = [];
+    const scope2CatalogRes = page.waitForResponse(
+      (res: any) => new URL(res.url()).pathname === '/api/emoji',
+      { timeout: 5_000 },
+    );
     await evalBounded(page, () => {
       (window as any).__harness.setAuthState({
         sessionCacheScope: 'org-2:u-other:s2:2',
@@ -2009,7 +2038,15 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
         user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
       });
     });
+    await scope2CatalogRes;
     releaseFetch();
+    await withTimeout(fulfillDone, 'held scope-change route settlement', 5_000);
+    await page.waitForFunction((imagePath: string) => {
+      const imgFetches = (window as any).__spies.fetches.filter(
+        (f: any) => new URL(f.url, location.href).pathname === imagePath,
+      );
+      return imgFetches.length === 1 && imgFetches.every((f: any) => f.settled);
+    }, FOX_ITEM.image_url);
     await waitForFrames(page);
     const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
     assert.equal(createdCount, 0, 'late response after scope change must create 0 blob URLs');
@@ -2025,6 +2062,10 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
     let releaseFetch!: () => void;
     const fetchHold = new Promise<void>((resolve) => {
       releaseFetch = resolve;
+    });
+    let markFulfillDone!: () => void;
+    const fulfillDone = new Promise<void>((resolve) => {
+      markFulfillDone = resolve;
     });
     t.after(() => {
       releaseFetch();
@@ -2047,13 +2088,18 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
         if (url.pathname === FOX_ITEM.image_url) {
           sawFetch();
           await withTimeout(fetchHold, 'held demotion image fetch', 5_000).catch(() => {});
-          return route
-            .fulfill({
+          try {
+            await route.fulfill({
               status: 200,
               headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
               body: VALID_PNG,
-            })
-            .catch(() => {});
+            });
+          } catch {
+            // Request was already aborted in the browser on role demotion.
+          } finally {
+            markFulfillDone();
+          }
+          return;
         }
         return route.fulfill({ status: 404, body: '' });
       },
@@ -2066,6 +2112,13 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
       });
     });
     releaseFetch();
+    await withTimeout(fulfillDone, 'held demotion route settlement', 5_000);
+    await page.waitForFunction((imagePath: string) => {
+      const imgFetches = (window as any).__spies.fetches.filter(
+        (f: any) => new URL(f.url, location.href).pathname === imagePath,
+      );
+      return imgFetches.length === 1 && imgFetches.every((f: any) => f.settled);
+    }, FOX_ITEM.image_url);
     await waitForFrames(page);
     const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
     assert.equal(createdCount, 0, 'late response after role demotion must create 0 blob URLs');
@@ -2082,6 +2135,10 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
     let releaseFetch!: () => void;
     const fetchHold = new Promise<void>((resolve) => {
       releaseFetch = resolve;
+    });
+    let markFulfillDone!: () => void;
+    const fulfillDone = new Promise<void>((resolve) => {
+      markFulfillDone = resolve;
     });
     t.after(() => {
       releaseFetch();
@@ -2113,13 +2170,18 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
         if (url.pathname === FOX_ITEM.image_url) {
           sawFetch();
           await withTimeout(fetchHold, 'held deletion image fetch', 5_000).catch(() => {});
-          return route
-            .fulfill({
+          try {
+            await route.fulfill({
               status: 200,
               headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
               body: VALID_PNG,
-            })
-            .catch(() => {});
+            });
+          } catch {
+            // Request was already aborted in the browser on deletion.
+          } finally {
+            markFulfillDone();
+          }
+          return;
         }
         return route.fulfill({ status: 404, body: '' });
       },
@@ -2139,6 +2201,13 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
     await picker.getByRole('button', { name: 'Delete', exact: true }).click();
     await deleteRes;
     releaseFetch();
+    await withTimeout(fulfillDone, 'held deletion route settlement', 5_000);
+    await page.waitForFunction((imagePath: string) => {
+      const imgFetches = (window as any).__spies.fetches.filter(
+        (f: any) => new URL(f.url, location.href).pathname === imagePath,
+      );
+      return imgFetches.length === 1 && imgFetches.every((f: any) => f.settled);
+    }, FOX_ITEM.image_url);
     await waitForFrames(page);
     const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
     assert.equal(createdCount, 0, 'late response after deletion must create 0 blob URLs');
@@ -2148,22 +2217,6 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
 
 test('image fetch passes once: true so network errors make strictly 1 HTTP attempt before focus and 1 on focus retry', async (t) => {
   let foxAttempts = 0;
-  let notifyAttempt: (() => void) | null = null;
-  const waitForAttempts = (target: number) =>
-    withTimeout(
-      new Promise<void>((resolve) => {
-        const check = () => {
-          if (foxAttempts >= target) {
-            notifyAttempt = null;
-            resolve();
-          }
-        };
-        notifyAttempt = check;
-        check();
-      }),
-      `fox attempt count ${target}`,
-      5_000,
-    );
 
   const { page, pageErrors } = await mountPage(t, {
     useClock: true,
@@ -2182,9 +2235,9 @@ test('image fetch passes once: true so network errors make strictly 1 HTTP attem
       }
       if (url.pathname === FOX_ITEM.image_url) {
         foxAttempts += 1;
-        notifyAttempt?.();
         if (foxAttempts <= 2) {
-          return route.abort('failed');
+          await route.abort('failed');
+          return;
         }
         return route.fulfill({
           status: 200,
@@ -2196,17 +2249,36 @@ test('image fetch passes once: true so network errors make strictly 1 HTTP attem
     },
   });
 
-  await waitForAttempts(1);
+  // Wait for attempt 1 to actually fail and settle before advancing clock.
+  await page.waitForFunction((imagePath: string) => {
+    const imgFetches = (window as any).__spies.fetches.filter(
+      (f: any) => new URL(f.url, location.href).pathname === imagePath,
+    );
+    return imgFetches.length === 1 && imgFetches[0].settled;
+  }, FOX_ITEM.image_url);
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await waitForFrames(page);
   // Advance past api.fetchWithRetry's 1s + 2s backoff timers: with once: true, 0 automatic retries fire.
   await page.clock.fastForward(5_000);
   assert.equal(foxAttempts, 1, 'initial network error must make strictly 1 HTTP attempt');
 
-  // Focus retry also fails with network error: strictly 1 HTTP attempt (not 3).
+  // Focus retry also fails with network error: wait for requestfailed + settlement before advancing clock.
+  const secondFailed = page.waitForEvent(
+    'requestfailed',
+    (req: any) => new URL(req.url()).pathname === FOX_ITEM.image_url,
+  );
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
   });
-  await waitForAttempts(2);
+  await withTimeout(secondFailed, 'second aborted image fetch', 5_000);
+  await page.waitForFunction((imagePath: string) => {
+    const imgFetches = (window as any).__spies.fetches.filter(
+      (f: any) => new URL(f.url, location.href).pathname === imagePath,
+    );
+    return imgFetches.length === 2 && imgFetches.every((f: any) => f.settled);
+  }, FOX_ITEM.image_url);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await waitForFrames(page);
   await page.clock.fastForward(5_000);
   assert.equal(foxAttempts, 2, 'focus retry on network error must make strictly 1 HTTP attempt');
 
@@ -2304,6 +2376,26 @@ test('newly mounted consumer after transient failure adopts existing retry waite
 
 test('401 and 403 image responses immediately clear sibling cached blobs in the same scope', async (t) => {
   let parrotStatus = 403;
+  let refreshCalls = 0;
+  let parrot401Calls = 0;
+  const makeSessionJwt = (extra: Record<string, unknown> = {}) => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        id: 'u-member',
+        org_id: 'org-1',
+        sid: 'org-1:u-member:s1:1',
+        ...extra,
+      }),
+    ).toString('base64');
+    return `h.${payload}.s`;
+  };
+  const initialRefreshToken = makeSessionJwt({ kind: 'refresh-1' });
+  const freshAccessToken = makeSessionJwt({ kind: 'access-2' });
+  const freshRefreshToken = makeSessionJwt({ kind: 'refresh-2' });
+  let sawSecondParrot401!: () => void;
+  const secondParrot401Arrived = new Promise<void>((resolve) => {
+    sawSecondParrot401 = resolve;
+  });
 
   const { page, pageErrors } = await mountPage(t, {
     useClock: true,
@@ -2313,6 +2405,17 @@ test('401 and 403 image responses immediately clear sibling cached blobs in the 
       reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }],
     },
     onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/auth/refresh' && route.request().method() === 'POST') {
+        refreshCalls += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            accessToken: freshAccessToken,
+            refreshToken: freshRefreshToken,
+          }),
+        });
+      }
       if (url.pathname === '/api/emoji') {
         return route.fulfill({
           status: 200,
@@ -2328,6 +2431,12 @@ test('401 and 403 image responses immediately clear sibling cached blobs in the 
         });
       }
       if (url.pathname === PARROT_ITEM.image_url) {
+        if (parrotStatus === 401) {
+          parrot401Calls += 1;
+          if (parrot401Calls === 2) {
+            sawSecondParrot401();
+          }
+        }
         return route.fulfill({
           status: parrotStatus,
           contentType: 'application/json',
@@ -2362,11 +2471,11 @@ test('401 and 403 image responses immediately clear sibling cached blobs in the 
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.locator('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').waitFor();
 
-  // Remount fox fresh to load foxSrc2, then unmount it so foxSrc2 sits idle in the 45s TTL,
-  // and hit 401 on parrot -> immediate revoke of idle sibling foxSrc2.
-  await evalBounded(page, () => {
+  // Remount fox fresh to load foxSrc2, seed a valid refresh token, then unmount fox so foxSrc2 sits idle.
+  await evalBounded(page, (refreshToken: string) => {
+    localStorage.setItem('deft-refresh-token', refreshToken);
     (window as any).__harness.setShowReactions(false);
-  });
+  }, initialRefreshToken);
   await evalBounded(page, () => {
     (window as any).__harness.setReactions([{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }]);
     (window as any).__harness.setShowReactions(true);
@@ -2375,17 +2484,36 @@ test('401 and 403 image responses immediately clear sibling cached blobs in the 
   const foxSrc2 = await foxImg.getAttribute('src');
   assert.ok(foxSrc2?.startsWith('blob:') && foxSrc2 !== foxSrc1);
 
+  // Trigger 401 on parrot: /api/auth/refresh succeeds with a fresh access token, the retry ALSO returns 401,
+  // session stays intact (no redirect to /login?expired=1), and the image-specific 401 handler revokes foxSrc2.
   parrotStatus = 401;
-  const parrot401 = page.waitForResponse(
-    (res: any) => new URL(res.url()).pathname === PARROT_ITEM.image_url && res.status() === 401,
+  const refreshRes = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === '/api/auth/refresh' && res.status() === 200,
     { timeout: 5_000 },
   );
   await evalBounded(page, () => {
     (window as any).__harness.setReactions([{ emoji: 'custom:ce-parrot', count: 1, users: ['u-member'] }]);
   });
-  await parrot401;
+  await refreshRes;
+  await withTimeout(secondParrot401Arrived, 'post-refresh 401 parrot fetch', 5_000);
   await page.waitForFunction((url: string) => {
     return (window as any).__spies.revokedUrls.includes(url);
   }, foxSrc2);
+  await page.locator('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').waitFor();
+
+  const sessionState = await evalBounded(page, () => ({
+    pathname: window.location.pathname,
+    search: window.location.search,
+    accessToken: localStorage.getItem('deft-access-token'),
+    refreshToken: localStorage.getItem('deft-refresh-token'),
+    scope: (window as any).__harness.getActiveScope(),
+  }));
+  assert.equal(refreshCalls, 1, '401 interceptor refreshed once using seeded refresh token');
+  assert.equal(parrot401Calls, 2, 'parrot image received 401 before and after token refresh');
+  assert.equal(sessionState.pathname, '/', 'must not redirect to /login?expired=1');
+  assert.equal(sessionState.search, '', 'must not append ?expired=1');
+  assert.equal(sessionState.accessToken, freshAccessToken, 'session access token remained active');
+  assert.equal(sessionState.refreshToken, freshRefreshToken, 'session refresh token remained active');
+  assert.equal(sessionState.scope, 'org-1:u-member:s1:1', 'session scope remained intact');
   assert.deepEqual(pageErrors, []);
 });
