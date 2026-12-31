@@ -232,18 +232,16 @@ test('H-17: Soft-deleted thread root with live replies stays openable via /threa
   const placeholderAfter = listAfter.json.messages.find((m: any) => m.id === m1);
   assert.equal(placeholderAfter.has_unread_thread_replies, false);
 
-  // Replying via child M2 OR directly via deleted root M1 works consistently and shows up in /thread
+  // New replies to a deleted root are rejected consistently both via surviving child M2 and directly via M1
   const m3Res = await call(bob, 'POST', `/api/messages/${spaceId}`, { content: 'Reply via child', parent_id: m2 });
-  assert.equal(m3Res.status, 201, m3Res.text);
-  assert.equal(m3Res.json.parent_id, m1);
+  assert.equal(m3Res.status, 404, m3Res.text);
 
   const m4Res = await call(alice, 'POST', `/api/messages/${spaceId}`, { content: 'Reply via root', parent_id: m1 });
-  assert.equal(m4Res.status, 201, m4Res.text);
-  assert.equal(m4Res.json.parent_id, m1);
+  assert.equal(m4Res.status, 404, m4Res.text);
 
   const threadAfter = await call(alice, 'GET', `/api/messages/${m1}/thread`);
   assert.equal(threadAfter.status, 200);
-  assert.deepEqual(threadAfter.json.replies.map((r: any) => r.id), [m2, m3Res.json.id, m4Res.json.id]);
+  assert.deepEqual(threadAfter.json.replies.map((r: any) => r.id), [m2]);
 });
 
 test('M-1, L-1.6, L-1.9: Archived space blocks forward/edit/delete/reactions/pins/schedule; malformed emoji returns 400; deleted messages cannot be pinned and delete unpins', { skip }, async () => {

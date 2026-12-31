@@ -488,11 +488,18 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
-      const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id, 'member', undefined, { allowDeletedThreadRoot: true });
+      const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id);
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
-      parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
+      const rootId = await threadRootId(parentMsg.id, user.org_id);
+      if (rootId !== parentMsg.id) {
+        const rootMsg = await getVisibleMessage(rootId, user.org_id, user.id);
+        if (!rootMsg || rootMsg.space_id !== spaceId) {
+          return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
+        }
+      }
+      parsed.data.parent_id = rootId;
       reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content, user.id);
     }
 
