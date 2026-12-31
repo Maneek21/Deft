@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { bulkUpdateTasks } from '../src/lib/task-bulk-update.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -398,5 +399,40 @@ test('POST /:id/assignees refuses a guest who loses the last shared space with t
     await fx.client.query('DELETE FROM spaces WHERE id = $1', [sharedSpace]);
     await fx.client.query('DELETE FROM org_members WHERE user_id = $1', [guest]);
     await fx.client.query('DELETE FROM users WHERE id = $1', [guest]);
+  }
+});
+
+test('bulkUpdateTasks holds caller and new assignee accounts in ID order before tasks so removal does not deadlock', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  await fx.client.query('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [owner, taskId]);
+
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    // Member removal locks the target user's account before updating tasks.
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [member]);
+
+    const bulkPromise = bulkUpdateTasks(
+      { task_ids: [taskId], updates: { assignee_id: member } },
+      { orgId: fx.orgId, userId: owner },
+    );
+    const waitingPid = await Promise.race([
+      waitForBlockedPid(holderPid),
+      bulkPromise.then(() => null),
+    ]);
+    assert.ok(waitingPid !== null, 'bulkUpdateTasks waited on the new assignee account lock');
+
+    // Now lock the task row while still holding the account lock (no 40P01 deadlock).
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('ROLLBACK');
+
+    const result = await bulkPromise;
+    assert.deepEqual(result.updated_ids, [taskId]);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
   }
 });

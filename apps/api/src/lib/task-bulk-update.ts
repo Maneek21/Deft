@@ -16,7 +16,7 @@ import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
-import { holdAccount, tasksStillOpen } from './task-held.js';
+import { holdAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -252,7 +252,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
 
   let endTurn: (() => void) | undefined;
   await db.transaction(async (tx) => {
-    await holdAccount(tx, actor.userId);
+    await holdAccounts(tx, [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null]);
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
