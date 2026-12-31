@@ -9,7 +9,7 @@ import { pausedRefusalMessage } from './paused-notice';
 export async function tryChatWrite(
   write: () => Promise<Response>,
   settled: readonly number[] = [],
-): Promise<{ done: boolean; said: string | null; paused?: boolean }> {
+): Promise<{ done: boolean; said: string | null; paused?: boolean; archived?: boolean }> {
   try {
     const response = await write();
     if (response.ok) return { done: true, said: null };
@@ -18,7 +18,12 @@ export async function tryChatWrite(
     if (settled.includes(response.status) && body?.code !== 'SPACE_ARCHIVED') return { done: true, said: null };
     const paused = pausedRefusalMessage(body, response.status);
     if (paused) return { done: false, said: paused, paused: true };
-    return { done: false, said: typeof body?.error === 'string' && body.error.trim() ? body.error : null };
+    const archived = body?.code === 'SPACE_ARCHIVED';
+    return {
+      done: false,
+      said: typeof body?.error === 'string' && body.error.trim() ? body.error : null,
+      ...(archived ? { archived: true } : {}),
+    };
   } catch {
     return { done: false, said: null };
   }
