@@ -809,8 +809,13 @@ export function SpaceChat({
   useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
+  /** The messages being saved: a second save meanwhile would make a second page. */
+  const savingToKnowledge = useRef(new Set<string>());
   const saveMessageToKnowledge = async (msg: Message) => {
+    if (savingToKnowledge.current.has(msg.id)) return;
+    savingToKnowledge.current.add(msg.id);
     const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg)));
+    savingToKnowledge.current.delete(msg.id);
     if (done) {
       refreshKnowledgeDots();
       say(knowledgeSavedNotice(messageHasAttachments(msg)));

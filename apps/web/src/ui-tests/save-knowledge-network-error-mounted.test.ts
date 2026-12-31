@@ -72,6 +72,7 @@ const SERVER = `(() => {
     if (method === 'GET' && bare === '/api/messages/m1/thread') return { body: { parent: root, replies: [reply] } };
     if (method === 'POST' && bare === '/api/spaces/s1/knowledge') {
       window.__knowledgePosts += 1;
+      if (window.__holdSave) return new Promise((resolve) => { window.__saved = () => resolve({ status: 201, body: { id: 'k1' } }); });
       return 'network-error';
     }
     if (method === 'POST' && bare === '/api/spaces/s1/knowledge/capture-discussion') {
@@ -104,11 +105,9 @@ test('Save to knowledge in SpaceChat handles a network error and tells the user'
     await row.hover();
     await row.getByRole('button', { name: /More message actions/ }).click();
     await page.getByRole('menuitem', { name: /Save to knowledge/i }).click();
-    await page.waitForTimeout(150);
+    await page.getByText('Failed to save knowledge').waitFor();
     assert.equal(await page.evaluate(() => (window as any).__knowledgePosts), 1);
     assert.deepEqual(errors, [], `unexpected unhandled rejection: ${errors.join('; ')}`);
-    const alerts = await page.evaluate(() => document.querySelectorAll('[role="alert"], [role="status"]').length);
-    assert.ok(alerts > 0, `expected an error toast after network failure, found ${alerts}`);
   } finally {
     await close();
   }
@@ -121,11 +120,34 @@ test('Capture recent discussion in SpaceChat handles a network error and tells t
     await row.hover();
     await row.getByRole('button', { name: /More message actions/ }).click();
     await page.getByRole('menuitem', { name: /Capture recent discussion/i }).click();
-    await page.waitForTimeout(150);
+    await page.getByText('Failed to queue discussion capture').waitFor();
     assert.equal(await page.evaluate(() => (window as any).__capturePosts), 1);
     assert.deepEqual(errors, [], `unexpected unhandled rejection: ${errors.join('; ')}`);
-    const alerts = await page.evaluate(() => document.querySelectorAll('[role="alert"], [role="status"]').length);
-    assert.ok(alerts > 0, `expected an error toast after network failure, found ${alerts}`);
+  } finally {
+    await close();
+  }
+});
+
+test('A message is saved to knowledge once, also when it is asked for again meanwhile', async () => {
+  const { page, errors, close } = await openChat(false);
+  try {
+    await page.evaluate(() => { (window as any).__holdSave = true; });
+    const row = page.locator('[data-message-id="m1"]');
+    const save = async () => {
+      await row.hover();
+      await row.getByRole('button', { name: /More message actions/ }).click();
+      await page.getByRole('menuitem', { name: /Save to knowledge/i }).click();
+    };
+    await save();
+    await page.waitForFunction(() => (window as any).__saved);
+    await save();
+    await page.evaluate(() => (window as any).__saved());
+    await page.getByText('Saved to knowledge').waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__knowledgePosts), 1);
+    // Once it is saved, it can be saved again.
+    await save();
+    await page.waitForFunction(() => (window as any).__knowledgePosts === 2);
+    assert.deepEqual(errors, []);
   } finally {
     await close();
   }
