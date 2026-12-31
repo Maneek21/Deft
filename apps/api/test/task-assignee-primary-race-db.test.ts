@@ -251,3 +251,152 @@ test('DELETE /:id/assignees/:userId locks account then task before task_assignee
     await holder.end();
   }
 });
+
+test('POST and DELETE /:id/assignees return 404 when the caller loses visibility while waiting on the lock', { skip, timeout: 60_000 }, async () => {
+  const { owner, member, member2 } = fx.people;
+  const restrictedTask = randomUUID();
+  await fx.client.query(
+    `INSERT INTO tasks(id, org_id, project_id, number, title, status, created_by, assignee_id, metadata)
+     VALUES ($1, $2, $3, 91, 'Restricted access', 'todo', $4, $4, $5::jsonb)`,
+    [restrictedTask, fx.orgId, projectId, owner, JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner, member] })],
+  );
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    // 1. POST waits on task lock while member loses visibility -> 404 and no row inserted.
+    await holder.query('BEGIN');
+    const [{ pid: postHolderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [restrictedTask]);
+    await holder.query(
+      `UPDATE tasks SET metadata = $1::jsonb WHERE id = $2`,
+      [JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner] }), restrictedTask],
+    );
+    const postPromise = fx.request(member, 'POST', `/api/tasks/${restrictedTask}/assignees`, { user_id: member2 });
+    assert.ok((await Promise.race([waitForBlockedPid(postHolderPid), postPromise.then(() => null)])) !== null);
+    await holder.query('COMMIT');
+    const postRes = await postPromise;
+    assert.equal(postRes.status, 404, await postRes.clone().text());
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1', [restrictedTask])).rows.length, 0);
+
+    // 2. Restore visibility + add another assignee row, then revoke member's visibility while DELETE waits -> 404 and row stays.
+    await fx.client.query(
+      `UPDATE tasks SET metadata = $1::jsonb WHERE id = $2`,
+      [JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner, member] }), restrictedTask],
+    );
+    await fx.client.query('INSERT INTO task_assignees(id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), restrictedTask, member2]);
+    await holder.query('BEGIN');
+    const [{ pid: delHolderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [restrictedTask]);
+    await holder.query(
+      `UPDATE tasks SET metadata = $1::jsonb WHERE id = $2`,
+      [JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner] }), restrictedTask],
+    );
+    const delPromise = fx.request(member, 'DELETE', `/api/tasks/${restrictedTask}/assignees/${member2}`);
+    assert.ok((await Promise.race([waitForBlockedPid(delHolderPid), delPromise.then(() => null)])) !== null);
+    await holder.query('COMMIT');
+    const delRes = await delPromise;
+    assert.equal(delRes.status, 404, await delRes.clone().text());
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1 AND user_id = $2', [restrictedTask, member2])).rows.length, 1);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_activity WHERE task_id = $1', [restrictedTask]);
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [restrictedTask]);
+    await fx.client.query('DELETE FROM tasks WHERE id = $1', [restrictedTask]);
+  }
+});
+
+test('POST and DELETE /:id/assignees return 409 when the project is deleted while waiting on the lock', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const tempProj = randomUUID();
+  const tempTask = randomUUID();
+  await fx.client.query(`INSERT INTO projects(id, org_id, name, prefix) VALUES ($1, $2, 'Temp', 'TMP')`, [tempProj, fx.orgId]);
+  await fx.client.query(
+    `INSERT INTO tasks(id, org_id, project_id, number, title, status, created_by, assignee_id)
+     VALUES ($1, $2, $3, 1, 'Project gone', 'todo', $4, $4)`,
+    [tempTask, fx.orgId, tempProj, owner],
+  );
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    // 1. POST waits while project is soft-deleted -> 409 PROJECT_DELETED and no row inserted.
+    await holder.query('BEGIN');
+    const [{ pid: postHolderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [tempTask]);
+    await holder.query('UPDATE projects SET is_deleted = true WHERE id = $1', [tempProj]);
+    const postPromise = fx.request(owner, 'POST', `/api/tasks/${tempTask}/assignees`, { user_id: member });
+    assert.ok((await Promise.race([waitForBlockedPid(postHolderPid), postPromise.then(() => null)])) !== null);
+    await holder.query('COMMIT');
+    const postRes = await postPromise;
+    assert.equal(postRes.status, 409, await postRes.clone().text());
+    assert.equal((await postRes.json() as { code: string }).code, 'PROJECT_DELETED');
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1', [tempTask])).rows.length, 0);
+
+    // 2. Restore project + insert assignee row, then soft-delete project while DELETE waits -> 409 PROJECT_DELETED and row stays.
+    await fx.client.query('UPDATE projects SET is_deleted = false WHERE id = $1', [tempProj]);
+    await fx.client.query('INSERT INTO task_assignees(id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), tempTask, member]);
+    await holder.query('BEGIN');
+    const [{ pid: delHolderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [tempTask]);
+    await holder.query('UPDATE projects SET is_deleted = true WHERE id = $1', [tempProj]);
+    const delPromise = fx.request(owner, 'DELETE', `/api/tasks/${tempTask}/assignees/${member}`);
+    assert.ok((await Promise.race([waitForBlockedPid(delHolderPid), delPromise.then(() => null)])) !== null);
+    await holder.query('COMMIT');
+    const delRes = await delPromise;
+    assert.equal(delRes.status, 409, await delRes.clone().text());
+    assert.equal((await delRes.json() as { code: string }).code, 'PROJECT_DELETED');
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1 AND user_id = $2', [tempTask, member])).rows.length, 1);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_activity WHERE task_id = $1', [tempTask]);
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [tempTask]);
+    await fx.client.query('DELETE FROM tasks WHERE id = $1', [tempTask]);
+    await fx.client.query('DELETE FROM projects WHERE id = $1', [tempProj]);
+  }
+});
+
+test('POST /:id/assignees refuses a guest who loses the last shared space with the assignee while waiting', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const guest = randomUUID();
+  const sharedSpace = randomUUID();
+  const guestTask = randomUUID();
+  await fx.client.query(`INSERT INTO users(id, email, name) VALUES ($1, $2, 'Guest')`, [guest, `guest-${guest}@test.invalid`]);
+  await fx.client.query(`INSERT INTO org_members(id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'guest', true)`, [randomUUID(), fx.orgId, guest]);
+  await fx.client.query(`INSERT INTO spaces(id, org_id, name, type) VALUES ($1, $2, 'Guest Room', 'private')`, [sharedSpace, fx.orgId]);
+  await fx.client.query(`INSERT INTO space_members(id, space_id, user_id) VALUES ($1, $2, $3), ($4, $2, $5)`, [randomUUID(), sharedSpace, guest, randomUUID(), member]);
+  await fx.client.query(
+    `INSERT INTO tasks(id, org_id, project_id, number, title, status, created_by, assignee_id)
+     VALUES ($1, $2, $3, 92, 'Guest task', 'todo', $4, $5)`,
+    [guestTask, fx.orgId, projectId, owner, guest],
+  );
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [guestTask]);
+    await holder.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [sharedSpace, member]);
+
+    const postPromise = fx.request(guest, 'POST', `/api/tasks/${guestTask}/assignees`, { user_id: member });
+    assert.ok((await Promise.race([waitForBlockedPid(holderPid), postPromise.then(() => null)])) !== null);
+    await holder.query('COMMIT');
+
+    const postRes = await postPromise;
+    assert.equal(postRes.status, 400, await postRes.clone().text());
+    const body = await postRes.json() as { code: string; error: string };
+    assert.equal(body.code, 'INVALID_ASSIGNEE');
+    assert.equal(body.error, 'This person or agent can’t be assigned to this task.');
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1 AND user_id = $2', [guestTask, member])).rows.length, 0);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_activity WHERE task_id = $1', [guestTask]);
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [guestTask]);
+    await fx.client.query('DELETE FROM tasks WHERE id = $1', [guestTask]);
+    await fx.client.query('DELETE FROM space_members WHERE space_id = $1', [sharedSpace]);
+    await fx.client.query('DELETE FROM spaces WHERE id = $1', [sharedSpace]);
+    await fx.client.query('DELETE FROM org_members WHERE user_id = $1', [guest]);
+    await fx.client.query('DELETE FROM users WHERE id = $1', [guest]);
+  }
+});

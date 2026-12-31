@@ -60,7 +60,7 @@ import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { lockTaskPlaceAfter, newTaskPlaceSql, visibleMovedPlaces, writeMovedPlaces } from '../lib/task-place.js';
-import { activeInOrgSql, assigneeRefusal, AssigneeRefusedError, mayAssign, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
+import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
@@ -1141,14 +1141,12 @@ taskRoutes.post('/:id/assignees', async (c) => {
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
         .for('no key update');
-      if (!locked || locked.is_deleted) return 'not_found' as const;
+      const open = locked && !locked.is_deleted ? (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId) : undefined;
+      if (!locked || locked.is_deleted || !open) return 'not_found' as const;
+      if (open.project_deleted) return 'project_deleted' as const;
       if (locked.assignee_id && locked.assignee_id === assigneeId) return 'already_primary' as const;
-      const [stillActive] = await tx.select({ id: users.id }).from(users)
-        .where(and(eq(users.id, assigneeId), activeInOrgSql(user.org_id, users.id)))
-        .limit(1);
-      if (!stillActive) return 'invalid_assignee' as const;
-      if (!(await mayAssign(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
-        return 'refused_assignee' as const;
+      if (!(await resolveAssignableAssigneeId(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
+        return 'unassignable' as const;
       }
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
@@ -1165,16 +1163,14 @@ taskRoutes.post('/:id/assignees', async (c) => {
       return 'ok' as const;
     });
     if (outcome === 'not_found') return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    if (outcome === 'project_deleted') return c.json(PROJECT_DELETED, 409);
     if (outcome === 'already_primary') {
       return c.json({
         error: 'User is already the primary assignee for this task',
         code: 'ALREADY_PRIMARY_ASSIGNEE',
       }, 409);
     }
-    if (outcome === 'invalid_assignee') {
-      return c.json({ error: unknownAssignee, code: 'INVALID_ASSIGNEE' }, 400);
-    }
-    if (outcome === 'refused_assignee') {
+    if (outcome === 'unassignable') {
       const refusal = await assigneeRefusal(assigneeId, user.org_id, { visibleTo: user.id }, unknownAssignee);
       return c.json(refusal.body, refusal.status);
     }
@@ -1203,7 +1199,9 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
         .for('no key update');
-      if (!locked || locked.is_deleted) return 'task_not_found' as const;
+      const open = locked && !locked.is_deleted ? (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId) : undefined;
+      if (!locked || locked.is_deleted || !open) return 'task_not_found' as const;
+      if (open.project_deleted) return 'project_deleted' as const;
       const removed = await tx.delete(taskAssignees)
         .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
         .returning({ id: taskAssignees.id });
@@ -1216,6 +1214,9 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
     });
     if (outcome === 'task_not_found') {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (outcome === 'project_deleted') {
+      return c.json(PROJECT_DELETED, 409);
     }
     if (outcome === 'assignee_not_found') {
       return c.json({ error: 'Assignee not found', code: 'NOT_FOUND' }, 404);
