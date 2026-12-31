@@ -69,7 +69,7 @@ import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
-import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
+import { documentTitleKeys, driveTreeKey, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
@@ -88,6 +88,7 @@ import { LazyDocumentEditor, LazyDocumentReadOnly, LazySheetEditor, LazySheetRea
 import { DocumentRightPanel, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
+import { DocumentSubpages } from './document-subpages';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { markerIndexOf, suggestionMaker, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
@@ -768,10 +769,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, [router]);
   const driveId = document?.drive.id ?? null;
   const handleSubpageCreated = useCallback(() => {
-    if (driveId) {
-      const treeKey = driveTreeListKey(scope, driveId);
-      if (treeKey) void mutateCache(treeKey);
+    if (!driveId) {
+      return;
     }
+    const scopedTreeKey = driveTreeListKey(scope, driveId);
+    if (scopedTreeKey) {
+      void mutateCache(scopedTreeKey);
+    }
+    void mutateCache(driveTreeKey(driveId));
   }, [driveId, scope, mutateCache]);
 
   if (!scope) return <PageSkeleton />;
@@ -1057,6 +1062,20 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 />
               </div>
               <DocumentText key={documentId} history={history}>{body}</DocumentText>
+              {document.drive.name !== null && (
+                <div data-print-hide="" className="print:hidden">
+                  <DocumentSubpages
+                    key={`${scope ?? ''}:${documentId}:${document.drive.id}`}
+                    documentId={documentId}
+                    driveId={document.drive.id}
+                    scope={scope}
+                    canEdit={canEdit}
+                    paused={Boolean(paused)}
+                    onSubpageCreated={handleSubpageCreated}
+                    onNavigate={navigateDocument}
+                  />
+                </div>
+              )}
             </div>
           </main>
         )}

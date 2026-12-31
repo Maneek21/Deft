@@ -328,6 +328,14 @@ type Options = {
   sideMenu?: boolean;
   /** GET /api/documents/capabilities; not answered when not given. */
   capabilities?: unknown;
+  /** GET /api/auth/me paused notice. */
+  paused?: { reason: string } | null;
+  /** GET /api/drives response override. */
+  drivesReply?: () => Reply | Promise<Reply>;
+  /** GET /api/drives/:id/tree response. */
+  driveTree?: (driveId: string) => Reply | Promise<Reply>;
+  /** POST /api/documents response. */
+  createDocument?: (body: unknown) => Reply | Promise<Reply>;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -393,7 +401,11 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
+      return send(200, {
+        user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' },
+        org: { id: 'org', name: 'Acme', slug: 'acme' },
+        ...(options.paused ? { paused: options.paused } : {}),
+      });
     }
     if (url.pathname === '/api/documents/doc1' && method === 'GET') {
       if (url.searchParams.get('content') === '1') return options.content ? reply(options.content()) : send(200, { document });
@@ -419,7 +431,28 @@ async function open(browser: any, width: number, options: Options = {}) {
       }
       return send(200, { success: true });
     }
-    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    if (url.pathname === '/api/drives' && method === 'GET') {
+      if (options.drivesReply) {
+        return reply(await options.drivesReply());
+      }
+      return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    }
+    const driveTreeMatch = /^\/api\/drives\/([^/]+)\/tree$/.exec(url.pathname);
+    if (driveTreeMatch && method === 'GET' && options.driveTree) {
+      return reply(await options.driveTree(decodeURIComponent(driveTreeMatch[1]!)));
+    }
+    if (url.pathname === '/api/drive-files/capabilities' && method === 'GET' && options.driveTree) {
+      return send(200, { files_enabled: false });
+    }
+    if (url.pathname === '/api/documents' && method === 'POST' && options.createDocument) {
+      let body: unknown = null;
+      try {
+        body = request.postDataJSON();
+      } catch {
+        body = null;
+      }
+      return reply(await options.createDocument(body));
+    }
     if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
     if (url.pathname.startsWith('/api/documents/doc1/versions') && method === 'GET') versionPaths.push(url.pathname);
     const versions = (options.versions ?? VERSIONS) as Array<{ id: string }>;
@@ -3704,6 +3737,482 @@ test('where the text of a document can’t be shown the page stays, and an earli
       await again;
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+function treeDocRow(over: Record<string, unknown>) {
+  return {
+    id: 'doc1',
+    title: 'Launch spec',
+    icon: null,
+    folder_id: null,
+    parent_document_id: null,
+    position: 0,
+    updated_at: '2026-12-01T10:00:00.000Z',
+    ...over,
+  };
+}
+
+test('mounted: subpages stays collapsed until opened and is omitted for hidden drives and spreadsheets', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const visible = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+    });
+    const toggle = visible.tab.getByRole('button', { name: 'Subpages' });
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await visible.tab.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(
+      visible.requests.some((req) => req.path === '/api/drives/d1/tree' || req.path === '/api/drives'),
+      false,
+      'neither tree nor drives is fetched while collapsed',
+    );
+    assert.deepEqual(visible.errors, []);
+    await visible.tab.close();
+
+    const hidden = await open(browser, 1280, {
+      document: {
+        drive: { id: 'd-hidden', name: null, kind: null },
+        breadcrumb: [{ type: 'document', id: 'doc1', title: 'Launch spec' }],
+      },
+    });
+    assert.equal(await hidden.tab.getByRole('button', { name: 'Subpages' }).count(), 0);
+    assert.equal(
+      hidden.requests.some((req) => req.path.includes('/tree') || req.path === '/api/drives'),
+      false,
+    );
+    assert.deepEqual(hidden.errors, []);
+    await hidden.tab.close();
+
+    const snapshot = createEmptySnapshot();
+    const sheet = await open(browser, 1280, {
+      document: {
+        kind: 'spreadsheet',
+        live: false,
+        content_json: undefined,
+        sheet: {
+          snapshot,
+          computed: evaluateSheet(snapshot),
+          row_count: 1,
+          col_count: 1,
+          populated_cell_count: 0,
+        },
+      },
+      ready: null,
+    });
+    await sheet.tab.getByRole('gridcell').first().waitFor();
+    assert.equal(await sheet.tab.getByRole('button', { name: 'Subpages' }).count(), 0);
+    assert.deepEqual(sheet.errors, []);
+    await sheet.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: expanding subpages lists direct children in tree order as 44px links and shows empty text when none exist', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const populated = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [{ id: 'f1', parent_folder_id: null, name: 'Specs', position: 0 }],
+          documents: [
+            treeDocRow({ id: 'doc1', folder_id: 'f1', title: 'Launch spec', position: 0 }),
+            treeDocRow({ id: 'sib1', folder_id: 'f1', title: 'Sibling page', position: 1 }),
+            treeDocRow({ id: 'sub-b', parent_document_id: 'doc1', title: 'Costs', position: 2 }),
+            treeDocRow({ id: 'sub-a', parent_document_id: 'doc1', title: 'Architecture', position: 1 }),
+            treeDocRow({ id: 'sub-empty', parent_document_id: 'doc1', title: '   ', position: 3 }),
+            treeDocRow({ id: 'grand-1', parent_document_id: 'sub-a', title: 'Grandchild note', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const toggle = populated.tab.getByRole('button', { name: 'Subpages' });
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    const section = populated.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('link', { name: 'Architecture' }).waitFor();
+    const links = section.getByRole('link');
+    assert.equal(await links.count(), 3);
+    const titles = await links.evaluateAll((els: Element[]) => els.map((el) => el.textContent?.trim()));
+    assert.deepEqual(titles, ['Architecture', 'Costs', 'Untitled']);
+    const hrefs = await links.evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('href')));
+    assert.deepEqual(hrefs, ['/d/sub-a', '/d/sub-b', '/d/sub-empty']);
+    for (const link of await links.all()) {
+      const box = await link.boundingBox();
+      assert.ok(box !== null && box.height >= 43.5, `subpage link is at least 44px tall (got ${box?.height})`);
+    }
+    assert.equal(await section.getByText('Sibling page').count(), 0);
+    assert.equal(await section.getByText('Grandchild note').count(), 0);
+    assert.deepEqual(populated.errors, []);
+    await populated.tab.close();
+
+    const empty = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+    });
+    await empty.tab.getByRole('button', { name: 'Subpages' }).click();
+    const emptySection = empty.tab.getByRole('region', { name: 'Subpages' });
+    await emptySection.getByText('No subpages yet.').waitFor();
+    assert.equal(await emptySection.getByRole('link').count(), 0);
+    assert.deepEqual(empty.errors, []);
+    await empty.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: "+ Add subpage" appears only for editable pages on unfrozen editable drives and wraps cleanly at 390px', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const editablePhone = await open(browser, 390, {
+      touch: true,
+      mobile: true,
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const phoneSection = editablePhone.tab.getByRole('region', { name: 'Subpages' });
+    const phoneToggle = phoneSection.getByRole('button', { name: 'Subpages' });
+    await phoneToggle.click();
+    const addButton = phoneSection.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+    assert.equal(await addButton.isDisabled(), false);
+    assert.equal(await inside(editablePhone.tab, phoneToggle), true);
+    assert.equal(await inside(editablePhone.tab, addButton), true);
+    assert.ok((await tapSize(addButton)).height >= 44, 'touch target is at least 44px');
+    const overflow = await editablePhone.tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `no horizontal overflow at 390px (overflow ${overflow}px)`);
+    assert.deepEqual(editablePhone.errors, []);
+    await editablePhone.tab.close();
+
+    const viewer = await open(browser, 1280, {
+      document: { role: 'view' },
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const viewerSection = viewer.tab.getByRole('region', { name: 'Subpages' });
+    await viewerSection.getByRole('button', { name: 'Subpages' }).click();
+    await viewerSection.getByRole('link', { name: 'Costs' }).waitFor();
+    assert.equal(await viewerSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(
+      viewer.requests.some((req) => req.path === '/api/drives'),
+      false,
+      'read-only viewer never requests /api/drives',
+    );
+    assert.deepEqual(viewer.errors, []);
+    await viewer.tab.close();
+
+    for (const driveOverrides of [
+      { role: 'edit', frozen: true },
+      { role: 'view', frozen: false },
+    ]) {
+      let markDrivesAnswered!: () => void;
+      const drivesAnswered = new Promise<void>((resolve) => {
+        markDrivesAnswered = resolve;
+      });
+      const restricted = await open(browser, 1280, {
+        drivesReply: () => {
+          markDrivesAnswered();
+          return {
+            status: 200,
+            body: { notes_move_pending: false, drives: [driveRow(driveOverrides)] },
+          };
+        },
+        driveTree: async () => {
+          await drivesAnswered;
+          return {
+            status: 200,
+            body: { folders: [], documents: [treeDocRow({})] },
+          };
+        },
+      });
+      const section = restricted.tab.getByRole('region', { name: 'Subpages' });
+      await section.getByRole('button', { name: 'Subpages' }).click();
+      await section.getByText('No subpages yet.').waitFor();
+      assert.equal(
+        restricted.requests.some((req) => req.path === '/api/drives'),
+        true,
+        'editable page checks /api/drives before deciding editability',
+      );
+      assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+      assert.deepEqual(restricted.errors, []);
+      await restricted.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: "+ Add subpage" prevents double-tap, refreshes both tree keys, navigates cleanly and validates document.id', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    const bodyBefore = JSON.stringify(yDocToJson(doc));
+    const createdPayloads: unknown[] = [];
+    let createdInTree = false;
+    let markCreateStarted!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      markCreateStarted = resolve;
+    });
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    const opened = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      sideMenu: true,
+      drives: [
+        driveRow({ id: 'd-mine', name: 'My drive', kind: 'personal', is_mine: true, is_member: true }),
+        driveRow({ is_member: true }),
+      ],
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: createdInTree
+            ? [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub/new 1', parent_document_id: 'doc1', title: 'Fresh subpage', position: 0 }),
+              ]
+            : [treeDocRow({})],
+        },
+      }),
+      createDocument: async (body) => {
+        createdPayloads.push(body);
+        markCreateStarted();
+        await createGate;
+        createdInTree = true;
+        return {
+          status: 201,
+          body: { document: { id: 'sub/new 1' } },
+        };
+      },
+    });
+
+    await opened.tab.addStyleTag({ content: '#root { display: flex; height: 100vh }' });
+    const sidebar = opened.tab.locator('aside');
+    await sidebar.getByRole('button', { name: 'Expand Engineering' }).click();
+    await sidebar.getByRole('link', { name: 'Launch spec' }).waitFor();
+
+    const section = opened.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('button', { name: 'Subpages' }).click();
+    const addButton = section.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+
+    const treeFetchesBefore = opened.requests.filter(
+      (req) => req.method === 'GET' && req.path === '/api/drives/d1/tree',
+    ).length;
+
+    await addButton.evaluate((el: HTMLButtonElement) => {
+      el.click();
+      el.click();
+    });
+    await createStarted;
+    const addingButton = section.getByRole('button', { name: 'Adding…' });
+    await addingButton.waitFor();
+    assert.equal(await addingButton.isDisabled(), true);
+    assert.equal(await addingButton.getAttribute('aria-busy'), 'true');
+    releaseCreate();
+
+    await eventually(
+      () => opened.tab.evaluate(() => window.location.pathname === '/d/sub%2Fnew%201'),
+      'navigates to encoded created subpage id',
+    );
+    await eventually(
+      () => opened.requests.filter((req) => req.method === 'GET' && req.path === '/api/drives/d1/tree').length >= treeFetchesBefore + 2,
+      'refreshes both scoped and sidebar drive tree keys',
+    );
+    await sidebar.getByRole('link', { name: 'Fresh subpage' }).waitFor();
+    await section.getByRole('link', { name: 'Fresh subpage' }).waitFor();
+
+    assert.deepEqual(createdPayloads, [{ drive_id: 'd1', parent_document_id: 'doc1' }]);
+    assert.equal(JSON.stringify(yDocToJson(doc)), bodyBefore, 'parent document body is untouched');
+    assert.deepEqual(opened.errors, []);
+    await opened.tab.close();
+
+    const invalid = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 201,
+        body: { document: { id: '   ' } },
+      }),
+    });
+    const invalidSection = invalid.tab.getByRole('region', { name: 'Subpages' });
+    await invalidSection.getByRole('button', { name: 'Subpages' }).click();
+    await invalidSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await invalidSection.getByRole('alert').filter({ hasText: 'Could not open the new subpage.' }).waitFor();
+    assert.equal(await invalid.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(invalid.errors, []);
+    await invalid.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: subpages handles tree 403/404, transient retry, workspace pause and POST 403/503 PAUSED refusals', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // (a) Initial 404 access refusal: inline refusal, no links, no "+ Add subpage", no "Try again".
+    const missing = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 404,
+        body: { error: 'Drive not found', code: 'NOT_FOUND' },
+      }),
+    });
+    const missingSection = missing.tab.getByRole('region', { name: 'Subpages' });
+    await missingSection.getByRole('button', { name: 'Subpages' }).click();
+    await missingSection.getByRole('alert').filter({ hasText: "You don't have access to view subpages." }).waitFor();
+    assert.equal(await missingSection.getByRole('link').count(), 0);
+    assert.equal(await missingSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await missingSection.getByRole('button', { name: 'Try again' }).count(), 0);
+    assert.deepEqual(missing.errors, []);
+    await missing.tab.close();
+
+    // (b) Transient 500 followed by "Try again" reload.
+    let treeAttempts = 0;
+    const transient = await open(browser, 1280, {
+      driveTree: () => {
+        treeAttempts += 1;
+        if (treeAttempts === 1) {
+          return { status: 500, body: { error: 'Temporary failure' } };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({}),
+              treeDocRow({ id: 'sub-ok', parent_document_id: 'doc1', title: 'Recovered child', position: 0 }),
+            ],
+          },
+        };
+      },
+    });
+    const transientSection = transient.tab.getByRole('region', { name: 'Subpages' });
+    await transientSection.getByRole('button', { name: 'Subpages' }).click();
+    await transientSection.getByText("Couldn't load subpages.").waitFor();
+    assert.equal(await transientSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    await transientSection.getByRole('button', { name: 'Try again' }).click();
+    await transientSection.getByRole('link', { name: 'Recovered child' }).waitFor();
+    await transientSection.getByRole('button', { name: '+ Add subpage' }).waitFor();
+    assert.equal(treeAttempts, 2);
+    assert.deepEqual(transient.errors, []);
+    await transient.tab.close();
+
+    // (c) Paused workspace disables "+ Add subpage" and prevents writes.
+    const pausedPage = await open(browser, 1280, {
+      paused: { reason: 'restore_review' },
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 201,
+        body: { document: { id: 'should-not-create' } },
+      }),
+    });
+    const pausedSection = pausedPage.tab.getByRole('region', { name: 'Subpages' });
+    await pausedSection.getByRole('button', { name: 'Subpages' }).click();
+    const pausedAdd = pausedSection.getByRole('button', { name: '+ Add subpage' });
+    await pausedAdd.waitFor();
+    assert.equal(await pausedAdd.isDisabled(), true);
+    await pausedAdd.click({ force: true });
+    assert.equal(
+      pausedPage.requests.filter((req) => req.method === 'POST' && req.path === '/api/documents').length,
+      0,
+    );
+    assert.equal(await pausedPage.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(pausedPage.errors, []);
+    await pausedPage.tab.close();
+
+    // (d) POST 403 refusal renders inline without navigating, and tree revalidation 403 hides cached children + "+ Add subpage".
+    let treeRevoked = false;
+    const forbidden = await open(browser, 1280, {
+      driveTree: () => {
+        if (treeRevoked) {
+          return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({}),
+              treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: () => {
+        treeRevoked = true;
+        return {
+          status: 403,
+          body: { error: 'You cannot add subpages here.', code: 'FORBIDDEN' },
+        };
+      },
+    });
+    const forbiddenSection = forbidden.tab.getByRole('region', { name: 'Subpages' });
+    await forbiddenSection.getByRole('button', { name: 'Subpages' }).click();
+    await forbiddenSection.getByRole('link', { name: 'Costs' }).waitFor();
+    await forbiddenSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await forbiddenSection.getByRole('alert').filter({ hasText: 'You cannot add subpages here.' }).waitFor();
+    await forbiddenSection.getByRole('alert').filter({ hasText: "You don't have access to view subpages." }).waitFor();
+    assert.equal(await forbiddenSection.getByRole('link', { name: 'Costs' }).count(), 0);
+    assert.equal(await forbiddenSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await forbidden.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(forbidden.errors, []);
+    await forbidden.tab.close();
+
+    // (e) POST 503 PAUSED refusal renders calmed paused message inline without navigating.
+    const pausedRefusal = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 503,
+        body: { error: 'Operator maintenance pause', code: 'PAUSED' },
+      }),
+    });
+    const pausedRefusalSection = pausedRefusal.tab.getByRole('region', { name: 'Subpages' });
+    await pausedRefusalSection.getByRole('button', { name: 'Subpages' }).click();
+    await pausedRefusalSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await pausedRefusalSection.getByRole('alert').filter({
+      hasText: 'Nothing was changed: this workspace is paused. See the notice at the top of the page.',
+    }).waitFor();
+    assert.equal(await pausedRefusal.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(pausedRefusal.errors, []);
+    await pausedRefusal.tab.close();
   } finally {
     await browser.close();
   }
