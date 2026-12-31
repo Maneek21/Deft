@@ -1101,11 +1101,10 @@ mcpServerV1Routes.post('/', async (c) => {
             challengeScope,
           );
         }
-        const ctx = humanContext(c, principal);
         let knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
         if (!knownTool && requestMetadata.era === 'modern') {
           try {
-            const installed = await discoverPersonalInstalledTools(ctx, Object.keys(HUMAN_TOOLS));
+            const installed = await discoverPersonalInstalledTools(humanContext(c, principal), Object.keys(HUMAN_TOOLS));
             knownTool = installed.some((tool) => tool.name === canonicalToolName);
           } catch {
             knownTool = false;
@@ -1135,7 +1134,7 @@ mcpServerV1Routes.post('/', async (c) => {
             );
           }
         }
-        const result = await dispatchHumanTool(toolName, args, ctx);
+        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
