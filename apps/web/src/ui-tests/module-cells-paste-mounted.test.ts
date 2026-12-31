@@ -157,7 +157,7 @@ test('pasting spreadsheet cells on a writable records page shows the CSV guidanc
   const notices1 = await statusNotices(page);
   assert.equal(notices1.length, 1, 'shows one CSV guidance notice for tab-separated cells');
   assert.match(notices1[0]!, /CSV/);
-  assert.match(notices1[0]!, /Import CSV/);
+  assert.match(notices1[0]!, /Import CSV under Tools & saved views/);
 
   // Pasting again does not show the notice twice at once.
   await dispatchPaste(page, 'Row 1\nRow 2');
@@ -174,6 +174,16 @@ test('pasting spreadsheet cells on a writable records page shows the CSV guidanc
   await dispatchPaste(page, 'Line one\nLine two');
   const notices3 = await statusNotices(page);
   assert.equal(notices3.length, 1, 'notice shows again for multi-line cells after clearing');
+
+  // The sentence has done its work once the import is open.
+  await page.getByText('Tools & saved views', { exact: true }).click();
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  await page.locator('[aria-modal="true"]').waitFor();
+  assert.equal((await statusNotices(page)).length, 0, 'the sentence goes when the import opens');
+  await page.keyboard.press('Escape');
+  await page.locator('[aria-modal="true"]').waitFor({ state: 'detached' });
+  await dispatchPaste(page, 'Line one\nLine two');
+  assert.equal((await statusNotices(page)).length, 1);
 
   // The linked tasks of the app have no Import CSV: the sentence that names it goes with the list.
   await page.evaluate(() => {

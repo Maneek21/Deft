@@ -70,7 +70,7 @@ import { useAppNavigation } from '@/hooks/use-apps';
 import { moduleListControlsHref, moduleSearchHref, moduleSearchValue, reconcileModuleSearch, type ModuleSearchBuffer } from '@/lib/module-search-buffer';
 import { MODULE_SETTINGS_HREF } from '@/lib/module-navigation';
 
-const CELLS_PASTE_NOTICE = "Cells can't be pasted here. Save them as a CSV file and use Import CSV.";
+const CELLS_PASTE_NOTICE = "Cells can't be pasted here. Save them as a CSV file and use Import CSV under Tools & saved views.";
 
 function isEditableTarget(node: EventTarget | null): boolean {
   if (!(node instanceof Element)) return false;
@@ -397,7 +397,10 @@ export function ModuleWorkspace() {
             <div
               role={actionError ? 'alert' : 'status'}
               className="mb-4 rounded-lg px-3 py-2 text-[0.8125rem]"
-              style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'var(--status-done-bg)' }}
+              style={actionError ? { color: 'var(--error)', background: 'var(--danger-subtle)' }
+                // Nothing was done, so it isn't said in green.
+                : notice === CELLS_PASTE_NOTICE ? { color: 'var(--on-surface)', background: 'var(--surface-container-high)' }
+                  : { color: 'var(--status-green)', background: 'var(--status-done-bg)' }}
             >
               {actionError ?? notice}
             </div>
@@ -421,7 +424,8 @@ export function ModuleWorkspace() {
                 <div className="flex flex-wrap gap-2">
               {canWrite && <ModuleDuplicateReview key={`duplicates:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleArchiveDialog key={`archive:${collection.key}`} installedModule={installedModule} collection={collection} />}
-              {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
+              {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection}
+                onOpen={() => setNotice((shown) => (shown === CELLS_PASTE_NOTICE ? null : shown))} />}
               <TaskExportButton label="Export this list" what="List" className="deft-btn deft-btn-secondary"
                 path={`/api/modules/${encodeURIComponent(installedModule.slug)}/records/export`}
                 body={() => ({ collection_key: collection.key, ...shownQuery, search: shownQuery.search || undefined })} />
