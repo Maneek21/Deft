@@ -568,7 +568,10 @@ export function SpaceChat({
   const quotedMessage = outbox.read().quotes[0] ?? null;
   const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
   const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
-  const hasCustomReaction = useMemo(() => drawnMessages.some((m) => m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null)), [drawnMessages]);
+  const hasCustomReaction = useMemo(
+    () => drawnMessages.some((m) => m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null)),
+    [drawnMessages],
+  );
   const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
   // A saved message goes on in the row it was sent in: the id it was sent under, by the saved message's.
   const rowKeys = useRef(new Map<string, string>());
@@ -2553,7 +2556,8 @@ const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
-  orgMembers, customEmojiById, userId, userRole, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
+  orgMembers, customEmojiById, userId, userRole, sessionScope, spaceId, spaceName, isDm,
+  broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2673,7 +2677,8 @@ const MessageRow = memo(function MessageRow({
                 <Smile size={16} strokeWidth={1.5} />
               </button>
               {pickerOpen && (
-                <EmojiPicker enableCustomEmoji
+                <EmojiPicker
+                  enableCustomEmoji
                   onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
                   onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                 />
@@ -3200,9 +3205,17 @@ function MessageReactions({
             aria-pressed={userReacted}
             className="deft-chip justify-center"
           >
-            {parseCustomEmojiToken(reaction.emoji)
-              ? <CustomEmojiReaction token={reaction.emoji} customById={customEmojiById} size={18} sessionScope={sessionScope ?? null} role={userRole} />
-              : <span>{displayEmoji(reaction.emoji)}</span>}
+            {parseCustomEmojiToken(reaction.emoji) ? (
+              <CustomEmojiReaction
+                token={reaction.emoji}
+                customById={customEmojiById}
+                size={18}
+                sessionScope={sessionScope ?? null}
+                role={userRole}
+              />
+            ) : (
+              <span>{displayEmoji(reaction.emoji)}</span>
+            )}
             <span className="deft-num">{reaction.count}</span>
           </button>
         );
@@ -3218,7 +3231,8 @@ function MessageReactions({
           <Smile size={14} strokeWidth={1.7} aria-hidden />
         </button>
         {emojiPickerOpen && (
-          <EmojiPicker enableCustomEmoji
+          <EmojiPicker
+            enableCustomEmoji
             onSelect={onAdd}
             onClose={onCloseEmojiPicker}
           />

@@ -332,7 +332,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const [replies, setReplies] = useState<Message[]>([]);
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
-  const hasCustomReaction = useMemo(() => [shownParent, ...shownReplies].some((m) => m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null)), [shownParent, shownReplies]);
+  const hasCustomReaction = useMemo(
+    () =>
+      [shownParent, ...shownReplies].some((m) =>
+        m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null),
+      ),
+    [shownParent, shownReplies],
+  );
   const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
   // A deleted reply keeps its place and is not counted, as under the message in the room.
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
@@ -1082,9 +1088,17 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         aria-pressed={userReacted}
                         className="deft-chip justify-center"
                       >
-                        {parseCustomEmojiToken(reaction.emoji)
-                          ? <CustomEmojiReaction token={reaction.emoji} customById={customEmojiById} size={18} sessionScope={sessionCacheScope} role={user?.role} />
-                          : <span>{displayEmoji(reaction.emoji)}</span>}
+                        {parseCustomEmojiToken(reaction.emoji) ? (
+                          <CustomEmojiReaction
+                            token={reaction.emoji}
+                            customById={customEmojiById}
+                            size={18}
+                            sessionScope={sessionCacheScope}
+                            role={user?.role}
+                          />
+                        ) : (
+                          <span>{displayEmoji(reaction.emoji)}</span>
+                        )}
                         <span className="deft-num">{reaction.count}</span>
                       </button>
                     );

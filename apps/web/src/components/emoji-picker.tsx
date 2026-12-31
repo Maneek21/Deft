@@ -33,7 +33,9 @@ function getFrequentEmoji(): string[] {
 }
 
 function recordEmojiUse(emoji: string) {
-  if (emoji.startsWith('custom:')) return;
+  if (emoji.startsWith('custom:')) {
+    return;
+  }
   try {
     const data = JSON.parse(localStorage.getItem(FREQUENT_KEY) || '{}');
     data[emoji] = (data[emoji] || 0) + 1;
@@ -48,9 +50,25 @@ type Props = {
   enableCustomEmoji?: boolean;
 };
 
-export function EmojiPicker(props: Props) { return props.enableCustomEmoji ? <CustomEnabledEmojiPicker {...props} /> : <EmojiPickerInner {...props} custom={null} />; }
-function CustomEnabledEmojiPicker(props: Props) { const custom = useCustomEmoji({ enabled: true }); return <EmojiPickerInner {...props} custom={custom.canUse ? custom : null} />; }
-function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { custom: ReturnType<typeof useCustomEmoji> | null }) {
+export function EmojiPicker(props: Props) {
+  return props.enableCustomEmoji ? (
+    <CustomEnabledEmojiPicker {...props} />
+  ) : (
+    <EmojiPickerInner {...props} custom={null} />
+  );
+}
+
+function CustomEnabledEmojiPicker(props: Props) {
+  const custom = useCustomEmoji({ enabled: true });
+  return <EmojiPickerInner {...props} custom={custom.canUse ? custom : null} />;
+}
+
+function EmojiPickerInner({
+  onSelect,
+  onClose,
+  anchorRef,
+  custom,
+}: Props & { custom: ReturnType<typeof useCustomEmoji> | null }) {
   const ref = useRef<HTMLDivElement>(null);
   // The button that opened it, or the place that holds both.
   const placeRef = useRef<HTMLElement | null>(null);
@@ -86,10 +104,18 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
 
   // Search results: each symbol once, even if it sits in two categories.
   const searchResults = useMemo(
-    () => (search.trim() ? (searchIndex ? searchEmoji(search, categories, 50, searchIndex) : searchEmoji(search, categories)) : null),
+    () =>
+      search.trim()
+        ? searchIndex
+          ? searchEmoji(search, categories, 50, searchIndex)
+          : searchEmoji(search, categories)
+        : null,
     [search, categories, searchIndex],
   );
-  const customResults = useMemo(() => (custom && search.trim() ? searchCustomEmoji(search, custom.items) : []), [custom, search]);
+  const customResults = useMemo(
+    () => (custom && search.trim() ? searchCustomEmoji(search, custom.items) : []),
+    [custom, search],
+  );
 
   // Position: against its button, from a height that never changes, again when the window or a scroller moves it.
   useLayoutEffect(() => {
@@ -132,11 +158,19 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
   };
   const handleSelectCustom = (item: CustomEmojiItem) => onSelect(`custom:${item.id}`);
 
-  const effectiveView = custom ? view : 'grid', showingWorkspace = Boolean(custom) && activeCategory === WORKSPACE;
-  const effectiveCategory = showingWorkspace ? WORKSPACE : (categories[activeCategory] ? activeCategory : firstFilledCategory(categories));
+  const effectiveView = custom ? view : 'grid';
+  const showingWorkspace = Boolean(custom) && activeCategory === WORKSPACE;
+  const effectiveCategory = showingWorkspace
+    ? WORKSPACE
+    : categories[activeCategory]
+      ? activeCategory
+      : firstFilledCategory(categories);
   const displayEmoji = searchResults || (showingWorkspace ? [] : categories[effectiveCategory]?.emoji || []);
   const showFrequentTab = frequent.length > 0;
-  const gridClass = 'grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] gap-0.5 max-[720px]:grid-cols-[repeat(auto-fill,minmax(44px,1fr))] pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]';
+  const gridClass =
+    'grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] gap-0.5 ' +
+    'max-[720px]:grid-cols-[repeat(auto-fill,minmax(44px,1fr))] ' +
+    'pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]';
 
   // It draws on the page itself, not inside the message toolbar or composer: a clipped, transformed or
   // scrolling parent would otherwise move or cut it.
@@ -157,7 +191,25 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
         visibility: pos ? 'visible' : 'hidden',
       } as CSSProperties}
     >
-      {effectiveView !== 'grid' && custom ? <CustomEmojiManager mode={effectiveView} items={custom.items} canDelete={custom.canDelete} deletingId={custom.deletingId} sessionScope={custom.sessionCacheScope} role={custom.role} onUpload={custom.uploadCustomEmoji} onDelete={custom.deleteCustomEmoji} onBack={() => setView('grid')} onOpenAdd={() => setView('add')} onDone={() => { setActiveCategory(WORKSPACE); setView('grid'); }} /> : <>
+      {effectiveView !== 'grid' && custom ? (
+        <CustomEmojiManager
+          mode={effectiveView}
+          items={custom.items}
+          canDelete={custom.canDelete}
+          deletingId={custom.deletingId}
+          sessionScope={custom.sessionCacheScope}
+          role={custom.role}
+          onUpload={custom.uploadCustomEmoji}
+          onDelete={custom.deleteCustomEmoji}
+          onBack={() => setView('grid')}
+          onOpenAdd={() => setView('add')}
+          onDone={() => {
+            setActiveCategory(WORKSPACE);
+            setView('grid');
+          }}
+        />
+      ) : (
+        <>
       {/* Search input */}
       <div className="flex-shrink-0 px-2 pt-2">
         <input ref={searchRef}
@@ -189,7 +241,26 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
               </button>
             );
           })}
-          {custom && <button type="button" onClick={(e) => { e.stopPropagation(); setActiveCategory(WORKSPACE); }} className="deft-icon-button flex-shrink-0" style={showingWorkspace ? { background: 'var(--bg-active)', borderRadius: 'var(--radius-sm)' } : undefined} aria-pressed={showingWorkspace} aria-label={WORKSPACE} title={WORKSPACE}><Building size={15} strokeWidth={1.7} aria-hidden /></button>}
+          {custom && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveCategory(WORKSPACE);
+              }}
+              className="deft-icon-button flex-shrink-0"
+              style={
+                showingWorkspace
+                  ? { background: 'var(--bg-active)', borderRadius: 'var(--radius-sm)' }
+                  : undefined
+              }
+              aria-pressed={showingWorkspace}
+              aria-label={WORKSPACE}
+              title={WORKSPACE}
+            >
+              <Building size={15} strokeWidth={1.7} aria-hidden />
+            </button>
+          )}
         </div>
       )}
 
@@ -198,40 +269,132 @@ function EmojiPickerInner({ onSelect, onClose, anchorRef, custom }: Props & { cu
         {searchResults && searchResults.length === 0 && customResults.length === 0 && (
           <div className="py-4 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No emoji found</div>
         )}
-        {showingWorkspace && !searchResults && custom && (custom.items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
-            <p className="text-[13px]" style={{ color: 'var(--outline)' }}>No workspace emoji yet</p>
-            <button type="button" onClick={() => setView('add')} className="deft-btn deft-btn-primary deft-btn-sm">Add emoji</button>
-          </div>
-        ) : <div className={gridClass}>{custom.items.map((item) => (
-          <button key={item.id} type="button" onClick={(e) => { e.stopPropagation(); handleSelectCustom(item); }} aria-label={`:${item.name}:`} title={`:${item.name}:`} className="deft-control flex h-8 max-[720px]:h-11 pointer-coarse:h-11 items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--bg-hover)]"><CustomEmojiImage emoji={item} size={20} sessionScope={custom.sessionCacheScope} role={custom.role} /></button>
-        ))}</div>)}
-        {displayEmoji.length > 0 && <div className={gridClass}>
+        {showingWorkspace && !searchResults && custom && (
+          custom.items.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <p className="text-[13px]" style={{ color: 'var(--outline)' }}>
+                No workspace emoji yet
+              </p>
+              <button
+                type="button"
+                onClick={() => setView('add')}
+                className="deft-btn deft-btn-primary deft-btn-sm"
+              >
+                Add emoji
+              </button>
+            </div>
+          ) : (
+            <div className={gridClass}>
+              {custom.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectCustom(item);
+                  }}
+                  aria-label={`:${item.name}:`}
+                  title={`:${item.name}:`}
+                  className={
+                    'deft-control flex h-8 max-[720px]:h-11 pointer-coarse:h-11 ' +
+                    'items-center justify-center rounded-[var(--radius-sm)] ' +
+                    'transition-colors hover:bg-[var(--bg-hover)]'
+                  }
+                >
+                  <CustomEmojiImage
+                    emoji={item}
+                    size={20}
+                    sessionScope={custom.sessionCacheScope}
+                    role={custom.role}
+                  />
+                </button>
+              ))}
+            </div>
+          )
+        )}
+        {displayEmoji.length > 0 && (
+          <div className={gridClass}>
           {displayEmoji.map((emoji, i) => (
             <button key={`${emoji}-${i}`}
               type="button"
               onClick={(e) => { e.stopPropagation(); handleSelect(emoji); }}
-              className="deft-control flex h-8 max-[720px]:h-11 pointer-coarse:h-11 items-center justify-center rounded-[var(--radius-sm)] text-[18px] transition-colors hover:bg-[var(--bg-hover)]"
+              className={
+                'deft-control flex h-8 max-[720px]:h-11 pointer-coarse:h-11 ' +
+                'items-center justify-center rounded-[var(--radius-sm)] ' +
+                'text-[18px] transition-colors hover:bg-[var(--bg-hover)]'
+              }
             >
               {emoji}
             </button>
           ))}
-        </div>}
-        {searchResults && custom && customResults.length > 0 && <div className={searchResults.length > 0 ? 'mt-2 flex flex-col gap-0.5 pt-2' : 'flex flex-col gap-0.5'} style={searchResults.length > 0 ? { borderTop: '1px solid var(--ghost-border)' } : undefined}>
-          {customResults.map((item) => (
-            <button key={item.id} type="button" onClick={(e) => { e.stopPropagation(); handleSelectCustom(item); }} aria-label={`:${item.name}:`} title={`:${item.name}:`} className="deft-control flex min-h-8 max-[720px]:min-h-11 pointer-coarse:min-h-11 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[13px] transition-colors hover:bg-[var(--bg-hover)]">
-              <CustomEmojiImage emoji={item} size={20} sessionScope={custom.sessionCacheScope} role={custom.role} /><span className="min-w-0 truncate" style={{ color: 'var(--on-surface)' }}>:{item.name}:</span>
-            </button>
-          ))}
-        </div>}
+          </div>
+        )}
+        {searchResults && custom && customResults.length > 0 && (
+          <div
+            className={
+              searchResults.length > 0
+                ? 'mt-2 flex flex-col gap-0.5 pt-2'
+                : 'flex flex-col gap-0.5'
+            }
+            style={
+              searchResults.length > 0
+                ? { borderTop: '1px solid var(--ghost-border)' }
+                : undefined
+            }
+          >
+            {customResults.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSelectCustom(item);
+                }}
+                aria-label={`:${item.name}:`}
+                title={`:${item.name}:`}
+                className={
+                  'deft-control flex min-h-8 max-[720px]:min-h-11 pointer-coarse:min-h-11 ' +
+                  'w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 ' +
+                  'text-left text-[13px] transition-colors hover:bg-[var(--bg-hover)]'
+                }
+              >
+                <CustomEmojiImage
+                  emoji={item}
+                  size={20}
+                  sessionScope={custom.sessionCacheScope}
+                  role={custom.role}
+                />
+                <span className="min-w-0 truncate" style={{ color: 'var(--on-surface)' }}>
+                  :{item.name}:
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {showingWorkspace && !searchResults && custom && custom.items.length > 0 && (
-        <div className="flex flex-shrink-0 items-center justify-between gap-2 px-2 py-1.5" style={{ borderTop: '1px solid var(--ghost-border)' }}>
-          <button type="button" onClick={() => setView('add')} className="deft-btn deft-btn-secondary deft-btn-sm">Add emoji</button>
-          <button type="button" onClick={() => setView('manage')} className="deft-btn deft-btn-ghost deft-btn-sm">Manage</button>
+        <div
+          className="flex flex-shrink-0 items-center justify-between gap-2 px-2 py-1.5"
+          style={{ borderTop: '1px solid var(--ghost-border)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setView('add')}
+            className="deft-btn deft-btn-secondary deft-btn-sm"
+          >
+            Add emoji
+          </button>
+          <button
+            type="button"
+            onClick={() => setView('manage')}
+            className="deft-btn deft-btn-ghost deft-btn-sm"
+          >
+            Manage
+          </button>
         </div>
       )}
-      </>}
+        </>
+      )}
     </div>
   );
 
