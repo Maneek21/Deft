@@ -714,6 +714,17 @@ test('deferred highlighting catches up without Yjs writes, respects cap, cleans 
   await tier2Block.locator('.hljs-keyword', { hasText: 'let' }).first().waitFor();
   assert.equal(await evalBounded(page, () => (window as any).scheduled250.length), scheduledBeforeLang);
 
+  // Replacing a code block's content with identical text preserves rendered hljs spans.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    const firstBlock = ed.state.doc.child(0);
+    const sameText = firstBlock.textContent;
+    const tr = ed.state.tr.replaceWith(1, firstBlock.nodeSize - 1, ed.state.schema.text(sameText));
+    ed.view.dispatch(tr);
+  });
+  await sibBlock.locator('.hljs-keyword', { hasText: 'const' }).first().waitFor();
+  await sibBlock.locator('.hljs-string', { hasText: '"ok"' }).first().waitFor();
+
   // Converting sibling code block to paragraph leaks zero hljs-* spans in DOM.
   await evalBounded(page, () => {
     const ed = (window as any).editor;
