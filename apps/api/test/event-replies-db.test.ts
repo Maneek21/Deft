@@ -465,10 +465,10 @@ test('the answers are read only by who organizes the event now', async () => {
   assert.deepEqual(await reach(adam, id), { listed: false, counted: 0, push: 'source_access_revoked' });
 });
 
-test('somebody a guest who organizes may not see gets no buttons, and is not on the event for an answer', async () => {
+test('somebody a guest who organizes may not see does not see the event on their calendar, gets no buttons, and is not on the event for an answer', async () => {
   const id = await makeEvent([mia, noah], { organizer: gus });
-  const canReply = async (viewer: string) => (await call(viewer, 'GET', `/api/calendar?from=${at(0)}&to=${at(72)}`)).body.events.find((e: any) => e.id === id)?.viewer_can_reply;
-  assert.equal(await canReply(mia), false);
+  const seenOnCalendar = async (viewer: string) => (await call(viewer, 'GET', `/api/calendar?from=${at(0)}&to=${at(72)}`)).body.events.find((e: any) => e.id === id);
+  assert.equal(await seenOnCalendar(mia), undefined);
   const refused = await reply(mia, id, 'accepted');
   const stranger = await reply(adam, id, 'accepted');
   assert.deepEqual([refused.status, refused.body], [stranger.status, stranger.body]);
@@ -476,8 +476,8 @@ test('somebody a guest who organizes may not see gets no buttons, and is not on 
   assert.deepEqual(await stored(id), { Mia: null, Noah: null });
   assert.deepEqual(await items(gus, id), []);
   await sharingARoom([gus, mia], 'private', async () => {
-    assert.equal(await canReply(mia), true);
-    assert.equal(await canReply(noah), false);
+    assert.equal((await seenOnCalendar(mia))?.viewer_can_reply, true);
+    assert.equal(await seenOnCalendar(noah), undefined);
     assert.equal((await reply(mia, id, 'accepted')).status, 200);
     assert.equal((await reply(noah, id, 'accepted')).status, 404);
   });
