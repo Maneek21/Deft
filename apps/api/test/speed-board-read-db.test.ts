@@ -55,6 +55,6 @@ test('board reads creators with visible tasks and keeps labels and subtask count
     t.diagnostic('Board statements ' + statements.length);
     joins.push(statements.join(' ').match(/left join "users"/g)?.length ?? 0);
   }
-  assert.deepEqual(counts, [5, 5, 5], 'project, tasks with both names, labels, additional assignees, subtask counts');
+  assert.deepEqual(counts, [6, 6, 6], 'project, tasks with both names, labels, blockers, additional assignees, subtask counts');
   assert.deepEqual(joins, [2, 2, 2], 'both names are optional');
 });
