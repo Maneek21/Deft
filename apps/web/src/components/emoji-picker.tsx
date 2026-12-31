@@ -177,6 +177,21 @@ function EmojiPickerInner({
     'grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] gap-0.5 ' +
     'max-[720px]:grid-cols-[repeat(auto-fill,minmax(44px,1fr))] ' +
     'pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]';
+  const tabClass =
+    'inline-flex h-8 max-[720px]:h-11 max-[720px]:min-h-[44px] ' +
+    'pointer-coarse:h-11 pointer-coarse:min-h-[44px] min-w-[24px] flex-1 ' +
+    'items-center justify-center rounded-[var(--radius-sm)] text-[15px] leading-none ' +
+    'text-[var(--on-surface-variant)] transition-colors ' +
+    'hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] ' +
+    'aria-pressed:text-[var(--primary)] aria-pressed:hover:text-[var(--primary)] ' +
+    'forced-colors:aria-pressed:border-2 forced-colors:aria-pressed:border-[Highlight] ' +
+    'active:bg-[var(--surface-container-highest)] ' +
+    'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)] ' +
+    'forced-colors:focus-visible:outline-[3px]! forced-colors:focus-visible:outline-offset-[1px]! ' +
+    'forced-colors:focus-visible:outline-[CanvasText]!';
+  const activeTabStyle: CSSProperties = {
+    background: 'var(--bg-active)',
+  };
 
   // It draws on the page itself, not inside the message toolbar or composer: a clipped, transformed or
   // scrolling parent would otherwise move or cut it.
@@ -229,17 +244,27 @@ function EmojiPickerInner({
 
       {/* Category tabs (hidden during search) */}
       {!searchResults && (
-        <div className="no-scrollbar flex flex-shrink-0 items-center gap-0.5 overflow-x-auto px-2 py-1.5"
-          style={{ borderBottom: '1px solid var(--ghost-border)' }}>
+        <div
+          data-emoji-tabs
+          className="no-scrollbar flex flex-shrink-0 items-center gap-0.5 overflow-x-auto px-1.5 py-1.5"
+          style={{ borderBottom: '1px solid var(--ghost-border)' }}
+        >
           {categoryNames.map((cat) => {
-            if (cat === 'Frequent' && !showFrequentTab) return null;
+            if (cat === 'Frequent' && !showFrequentTab) {
+              return null;
+            }
+            const active = effectiveCategory === cat;
             return (
-              <button key={cat}
+              <button
+                key={cat}
                 type="button"
-                onClick={(e) => { e.stopPropagation(); setActiveCategory(cat); }}
-                className="deft-icon-button flex-shrink-0 text-[16px]"
-                style={effectiveCategory === cat ? { background: 'var(--bg-active)', borderRadius: 'var(--radius-sm)' } : undefined}
-                aria-pressed={effectiveCategory === cat}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveCategory(cat);
+                }}
+                className={tabClass}
+                style={active ? activeTabStyle : undefined}
+                aria-pressed={active}
                 aria-label={cat}
                 title={cat}
               >
@@ -254,12 +279,8 @@ function EmojiPickerInner({
                 e.stopPropagation();
                 setActiveCategory(WORKSPACE);
               }}
-              className="deft-icon-button flex-shrink-0"
-              style={
-                showingWorkspace
-                  ? { background: 'var(--bg-active)', borderRadius: 'var(--radius-sm)' }
-                  : undefined
-              }
+              className={tabClass}
+              style={showingWorkspace ? activeTabStyle : undefined}
               aria-pressed={showingWorkspace}
               aria-label={WORKSPACE}
               title={WORKSPACE}

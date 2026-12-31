@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { emojiFiles } from '../lib/uploaded-media.js';
 
-import { detectEmojiImage, emojiStoredFilename } from '../lib/emoji-image.js';
+import { detectEmojiImage, emojiStoredFilename, inspectEmojiImage } from '../lib/emoji-image.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 
@@ -16,9 +16,10 @@ export const emojiRoutes = new Hono();
 const NAME_REGEX = /^[a-zA-Z0-9_]+$/;
 const MAX_SIZE = 256 * 1024; // 256KB
 
-// GET /api/emoji — list all custom emoji for org. They belong to no room, so a
-// guest gets none by name; an image in a message they can read still loads.
+// GET /api/emoji — list all custom emoji for org. Custom emoji belong to no room,
+// so guests receive an empty list and cannot load custom emoji files.
 emojiRoutes.get('/', async (c) => {
+  c.header('Cache-Control', 'private, no-store');
   const user = c.get('user');
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
@@ -58,8 +59,16 @@ emojiRoutes.post('/', async (c) => {
   }
 
   const buffer = Buffer.from(await file.arrayBuffer());
-  const image = detectEmojiImage(buffer);
-  if (!image) return c.json({ error: 'Use a PNG, JPEG, GIF or WebP image', code: 'VALIDATION_ERROR' }, 400);
+  const image = inspectEmojiImage(buffer);
+  if (!image.ok) {
+    if (image.reason === 'dimensions') {
+      return c.json({ error: 'Image must be 1024 by 1024 pixels or smaller', code: 'VALIDATION_ERROR' }, 400);
+    }
+    if (image.reason === 'frames') {
+      return c.json({ error: 'Animated image has too many frames for its size', code: 'VALIDATION_ERROR' }, 400);
+    }
+    return c.json({ error: 'Use a PNG, JPEG, GIF or WebP image', code: 'VALIDATION_ERROR' }, 400);
+  }
 
   // Check name uniqueness within org
   const [existing] = await db.select({ id: customEmoji.id })
@@ -128,10 +137,13 @@ emojiRoutes.delete('/:id', async (c) => {
 
 
 // Mounted behind the same current web-session/membership auth as other file routes.
-// Guests can list org emoji, so they can also read these images.
+// Guests receive 404 here, matching the empty list returned by GET /api/emoji.
 emojiFileRoutes.get('/:filename', async c => {
   c.header('Cache-Control', 'private, no-store');
   const user = c.get('user');
+  if ((await peopleViewer(user.org_id, user.id)).guest) {
+    return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
+  }
   const [emoji] = await db.select().from(customEmoji).where(and(
     eq(customEmoji.org_id, user.org_id),
     eq(customEmoji.image_url, `/api/files/emoji/${c.req.param('filename')}`),

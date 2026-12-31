@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { closeDb } from '../src/lib/db.js';
-import { emojiRoutes } from '../src/routes/emoji.js';
+import { emojiFiles } from '../src/lib/uploaded-media.js';
+import { emojiFileRoutes, emojiRoutes } from '../src/routes/emoji.js';
 import { skillsRoutes } from '../src/routes/skills.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -26,7 +27,7 @@ const A = { a: id(), b: id(), elsewhere: id() };
 const employee = { a: id(), b: id(), elsewhere: id() };
 const S = { a: id(), both: id(), b: id(), nobody: id(), shadow: id(), builtIn: id(), elsewhere: id() };
 type Skill = keyof typeof S;
-const slug = (key: Skill) => (key === 'shadow' ? slug('builtIn') : `gse-${key.toLowerCase()}-${run}`);
+const slug = (key: Skill): string => (key === 'shadow' ? slug('builtIn') : `gse-${key.toLowerCase()}-${run}`);
 
 before(async () => {
   if (skip) return;
@@ -72,7 +73,7 @@ after(async () => {
   await closeDb();
 });
 
-async function requestAs(person: string, path: string, options: { method?: string; orgId?: string; body?: BodyInit } = {}) {
+async function requestRawAs(person: string, path: string, options: { method?: string; orgId?: string; body?: BodyInit } = {}) {
   const app = new Hono();
   // The session claims 'member': only org_members says who is a guest.
   app.use('*', async (ctx, next) => {
@@ -81,7 +82,11 @@ async function requestAs(person: string, path: string, options: { method?: strin
   });
   app.route('/api/skills', skillsRoutes);
   app.route('/api/emoji', emojiRoutes);
-  const response = await app.request(path, { method: options.method ?? 'GET', body: options.body });
+  app.route('/api/files/emoji', emojiFileRoutes);
+  return app.request(path, { method: options.method ?? 'GET', body: options.body });
+}
+async function requestAs(person: string, path: string, options: { method?: string; orgId?: string; body?: BodyInit } = {}) {
+  const response = await requestRawAs(person, path, options);
   return { status: response.status, body: await response.json() as any };
 }
 const get = (person: string, path: string, method = 'GET') => requestAs(person, path, { method });
@@ -146,6 +151,61 @@ test('guest POST /api/emoji returns 403 and creates no row', { skip }, async () 
     assert.equal(rows.length, 0);
   } finally {
     await c.query('DELETE FROM custom_emoji WHERE org_id = $1 AND name = $2', [org, name]).catch(() => {});
+  }
+});
+
+test('custom emoji files deny guests and immediately deny demoted members with private no-store headers', { skip }, async () => {
+  const validPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const emojiId = id();
+  const filename = `${randomUUID()}.png`;
+  const imageUrl = `/api/files/emoji/${filename}`;
+  await emojiFiles.put(filename, validPng);
+  await c.query(
+    `INSERT INTO custom_emoji (id, org_id, name, image_url, uploaded_by) VALUES ($1, $2, $3, $4, $5)`,
+    [emojiId, org, `file_check_${run}`, imageUrl, member],
+  );
+  try {
+    const guestListRes = await requestRawAs(guest, '/api/emoji');
+    assert.equal(guestListRes.status, 200);
+    assert.equal(guestListRes.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await guestListRes.json(), []);
+
+    const missingFileRes = await requestRawAs(member, `/api/files/emoji/${randomUUID()}.png`);
+    assert.equal(missingFileRes.status, 404);
+    assert.equal(missingFileRes.headers.get('cache-control'), 'private, no-store');
+    const missingFileBody = await missingFileRes.json();
+
+    const guestFileRes = await requestRawAs(guest, imageUrl);
+    assert.equal(guestFileRes.status, 404);
+    assert.equal(guestFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+    assert.deepEqual(await guestFileRes.json(), missingFileBody);
+
+    const memberFileRes = await requestRawAs(member, imageUrl);
+    assert.equal(memberFileRes.status, 200);
+    assert.equal(memberFileRes.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await memberFileRes.arrayBuffer()), validPng);
+
+    // Demote member in org_members while session still claims 'member': delivery and list drop immediately.
+    await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+    try {
+      const demotedFileRes = await requestRawAs(member, imageUrl);
+      assert.equal(demotedFileRes.status, 404);
+      assert.equal(demotedFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+      assert.deepEqual(await demotedFileRes.json(), missingFileBody);
+
+      const demotedListRes = await requestRawAs(member, '/api/emoji');
+      assert.equal(demotedListRes.status, 200);
+      assert.equal(demotedListRes.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await demotedListRes.json(), []);
+    } finally {
+      await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+    }
+  } finally {
+    await c.query('DELETE FROM custom_emoji WHERE id = $1', [emojiId]).catch(() => {});
+    await emojiFiles.delete(filename).catch(() => {});
   }
 });
 
