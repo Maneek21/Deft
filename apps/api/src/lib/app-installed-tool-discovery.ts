@@ -7,7 +7,10 @@ import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js
 export type InstalledToolCaller={kind:'personal_mcp'|'defty';org_id:string;user_id:string;token_id?:string;employee_id?:string;conversation_id?:string};
 export type InstalledToolSchema={name:string;description:string;inputSchema:Record<string,unknown>;annotations:{readOnlyHint:boolean}};
 type Candidate={installation_id:string;account_ref:string;declaration:AppIntegrationToolDeclaration};
-const unavailable=()=>Error('APP_INSTALLED_TOOL_UNAVAILABLE');
+export class InstalledToolNotFoundError extends Error{
+ constructor(){super('APP_INSTALLED_TOOL_UNAVAILABLE');this.name='InstalledToolNotFoundError';}
+}
+const unavailable=()=>new InstalledToolNotFoundError();
 const writeOperations=new Set(['record_create','record_save','prepare_action','prepare_resource_action','prepare_record_mirror']);
 export function installedToolIsWrite(declaration:AppIntegrationToolDeclaration){return declaration.data_operations.some(operation=>writeOperations.has(operation));}
 

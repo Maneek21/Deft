@@ -501,6 +501,9 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
   if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+  if (args.type != null && !validWikiType(args.type)) {
+    return errorResult(`type must be one of ${wikiPageTypeEnum.enumValues.join(', ')}`);
+  }
   const type = args.type ?? 'fact';
   const slugBase = args.title.toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
   const slug = `${slugBase || 'memory'}-${Math.random().toString(36).slice(2, 8)}`;

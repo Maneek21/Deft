@@ -883,21 +883,21 @@ async function dispatchHumanTool(
   toolName: string,
   args: Record<string, unknown>,
   ctx: HumanToolContext,
-): Promise<ToolResult> {
+): Promise<{ found: boolean; result: ToolResult }> {
   const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
   const handler = HUMAN_TOOLS[canonicalToolName];
   if (!handler) {
     return executePersonalInstalledTool(canonicalToolName, args, ctx);
   }
   if (!humanToolHasRequiredScope(ctx.scopes, canonicalToolName)) {
-    return { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] };
+    return { found: true, result: { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] } };
   }
   try {
-    return clientSafeToolResult(await handler(args, ctx), toolName);
+    return { found: true, result: clientSafeToolResult(await handler(args, ctx), toolName) };
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
-    return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] };
+    return { found: true, result: { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] } };
   }
 }
 
@@ -1101,8 +1101,9 @@ mcpServerV1Routes.post('/', async (c) => {
             challengeScope,
           );
         }
-        const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
-        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
+        // Carry found/not-found out of the single dispatch so listed installed
+        // App tools return their own answer without a second catalog lookup.
+        const { found, result } = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
@@ -1135,7 +1136,7 @@ mcpServerV1Routes.post('/', async (c) => {
                     : null,
           },
         });
-        if (requestMetadata.era === 'modern' && !knownTool) {
+        if (requestMetadata.era === 'modern' && !found) {
           throw new McpJsonRpcError(
             -32602,
             `Unknown tool: ${toolName}`,
@@ -1380,7 +1381,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
       );
     }
-    const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
+    const { result } = await dispatchHumanTool(toolName, args, humanContext(c, principal));
     await auditOAuth({
       orgId: principal.org_id,
       userId: principal.user_id,
