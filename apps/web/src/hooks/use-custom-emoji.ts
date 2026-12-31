@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import {
   getActiveSessionCacheScope,
+  onActiveSessionCacheScopeChange,
   onActiveSessionRoleChange,
   sessionSWRKey,
   sessionSWRScope,
@@ -66,8 +67,36 @@ const URL_RE = /^\/api\/files\/emoji\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const EMPTY_ITEMS: CustomEmojiItem[] = [];
 const EMPTY_MAP: ReadonlyMap<string, CustomEmojiItem> = new Map();
 const latestSeqByKey = new Map<string, number>();
+const pendingNotFoundRevalidations = new Map<string, Promise<unknown>>();
 let activeDelete: { scope: string; id: string } | null = null;
 const deleteListeners = new Set<() => void>();
+
+function clearPendingNotFoundRevalidations(scope?: string | null): void {
+  if (!scope) {
+    pendingNotFoundRevalidations.clear();
+    return;
+  }
+  for (const entryKey of pendingNotFoundRevalidations.keys()) {
+    if (sessionSWRScope(entryKey) === scope) {
+      pendingNotFoundRevalidations.delete(entryKey);
+    }
+  }
+}
+
+onActiveSessionCacheScopeChange((nextScope, prevScope) => {
+  if (prevScope && prevScope !== nextScope) {
+    clearPendingNotFoundRevalidations(prevScope);
+  }
+  if (!nextScope) {
+    pendingNotFoundRevalidations.clear();
+  }
+});
+
+onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+  if (!isActiveNonGuestRole(nextRole)) {
+    clearPendingNotFoundRevalidations(scope);
+  }
+});
 
 const subscribeDelete = (fn: () => void) => {
   deleteListeners.add(fn);
@@ -267,12 +296,14 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
     prevScopeRef.current = sessionCacheScope;
     if (prevScope && prevScope !== sessionCacheScope) {
       clearCustomEmojiImages(prevScope);
+      clearPendingNotFoundRevalidations(prevScope);
     }
     if (
       sessionCacheScope &&
       (!isActiveNonGuest || getActiveSessionCacheScope() !== sessionCacheScope)
     ) {
       clearCustomEmojiImages(sessionCacheScope);
+      clearPendingNotFoundRevalidations(sessionCacheScope);
     }
   }, [sessionCacheScope, isActiveNonGuest]);
 
@@ -300,6 +331,7 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
     }
     return onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
       if (scope === sessionCacheScope && !isActiveNonGuestRole(nextRole)) {
+        clearPendingNotFoundRevalidations(scope);
         void mutate(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
       }
     });
@@ -310,13 +342,22 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       return;
     }
     return onCustomEmojiNotFound((scope, imageUrl) => {
-      if (scope !== sessionCacheScope) {
+      if (scope !== sessionCacheScope || !isActiveNonGuest || !key) {
         return;
       }
       if (!itemsRef.current.some((item) => item.image_url === imageUrl)) {
         return;
       }
-      void mutate().catch(() => undefined);
+      if (pendingNotFoundRevalidations.has(key)) {
+        return;
+      }
+      const revalidation = mutate().catch(() => undefined);
+      pendingNotFoundRevalidations.set(key, revalidation);
+      void revalidation.finally(() => {
+        if (pendingNotFoundRevalidations.get(key) === revalidation) {
+          pendingNotFoundRevalidations.delete(key);
+        }
+      });
     });
   }, [sessionCacheScope, isActiveNonGuest, key, mutate]);
   const byId = useMemo<ReadonlyMap<string, CustomEmojiItem>>(

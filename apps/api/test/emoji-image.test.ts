@@ -39,7 +39,7 @@ function makeApng(
   width: number,
   height: number,
   acTLFrames: number,
-  fcTLSpecs: Array<{ width: number; height: number }>,
+  fcTLSpecs: Array<{ width: number; height: number; xOffset?: number; yOffset?: number }>,
 ): Buffer {
   const acTL = Buffer.alloc(8);
   acTL.writeUInt32BE(acTLFrames, 0);
@@ -50,6 +50,8 @@ function makeApng(
     fcTL.writeUInt32BE(idx, 0);
     fcTL.writeUInt32BE(spec.width, 4);
     fcTL.writeUInt32BE(spec.height, 8);
+    fcTL.writeUInt32BE(spec.xOffset ?? 0, 12);
+    fcTL.writeUInt32BE(spec.yOffset ?? 0, 16);
     chunks.push(pngChunk('fcTL', fcTL));
   });
   return makePng(width, height, chunks);
@@ -91,7 +93,7 @@ function makeGif(
   options: {
     version?: 'GIF87a' | 'GIF89a';
     gctSizeCode?: number;
-    frames?: Array<{ width: number; height: number; lctSizeCode?: number }>;
+    frames?: Array<{ left?: number; top?: number; width: number; height: number; lctSizeCode?: number }>;
     includeExtensions?: boolean;
     includeTrailer?: boolean;
   } = {},
@@ -124,6 +126,8 @@ function makeGif(
     }
     const desc = Buffer.alloc(10);
     desc[0] = 0x2c;
+    desc.writeUInt16LE(frame.left ?? 0, 1);
+    desc.writeUInt16LE(frame.top ?? 0, 3);
     desc.writeUInt16LE(frame.width, 5);
     desc.writeUInt16LE(frame.height, 7);
     if (frame.lctSizeCode !== undefined) {
@@ -164,7 +168,7 @@ function wrapRiffWebp(chunks: Buffer[]): Buffer {
   return Buffer.concat([riff, body]);
 }
 
-function makeWebpVp8(width: number, height: number): Buffer {
+function makeVp8Payload(width: number, height: number): Buffer {
   const payload = Buffer.alloc(10);
   payload[0] = 0x10; // keyframe (bit 0 === 0)
   payload[3] = 0x9d;
@@ -172,32 +176,92 @@ function makeWebpVp8(width: number, height: number): Buffer {
   payload[5] = 0x2a;
   payload.writeUInt16LE(width & 0x3fff, 6);
   payload.writeUInt16LE(height & 0x3fff, 8);
-  return wrapRiffWebp([makeWebpChunk('VP8 ', payload)]);
+  return payload;
 }
 
-function makeWebpVp8l(width: number, height: number): Buffer {
+function makeVp8lPayload(width: number, height: number): Buffer {
   const payload = Buffer.alloc(5);
   payload[0] = 0x2f;
   const packed = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
   payload.writeUInt32LE(packed >>> 0, 1);
-  return wrapRiffWebp([makeWebpChunk('VP8L', payload)]);
+  return payload;
 }
+
+function makeWebpVp8(width: number, height: number): Buffer {
+  return wrapRiffWebp([makeWebpChunk('VP8 ', makeVp8Payload(width, height))]);
+}
+
+function makeWebpVp8l(width: number, height: number): Buffer {
+  return wrapRiffWebp([makeWebpChunk('VP8L', makeVp8lPayload(width, height))]);
+}
+
+type WebpVp8xBitstreamSpec = { codec: 'VP8 ' | 'VP8L'; width: number; height: number };
+
+type WebpVp8xFrameSpec = {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  bitstream?: WebpVp8xBitstreamSpec | null;
+  includeAlpha?: boolean;
+};
 
 function makeWebpVp8x(
   width: number,
   height: number,
-  options: { animated?: boolean; frames?: Array<{ width: number; height: number }> } = {},
+  options: {
+    animated?: boolean;
+    frames?: WebpVp8xFrameSpec[];
+    staticBitstream?: WebpVp8xBitstreamSpec | null;
+  } = {},
 ): Buffer {
   const vp8x = Buffer.alloc(10);
   vp8x[0] = options.animated ? 0x02 : 0x00;
   writeU24LE(vp8x, 4, width - 1);
   writeU24LE(vp8x, 7, height - 1);
   const chunks: Buffer[] = [makeWebpChunk('VP8X', vp8x)];
-  for (const frame of options.frames ?? []) {
-    const anmf = Buffer.alloc(16);
-    writeU24LE(anmf, 6, frame.width - 1);
-    writeU24LE(anmf, 9, frame.height - 1);
-    chunks.push(makeWebpChunk('ANMF', anmf));
+  if (options.animated) {
+    for (const frame of options.frames ?? []) {
+      const anmfHeader = Buffer.alloc(16);
+      writeU24LE(anmfHeader, 0, Math.floor((frame.x ?? 0) / 2));
+      writeU24LE(anmfHeader, 3, Math.floor((frame.y ?? 0) / 2));
+      writeU24LE(anmfHeader, 6, frame.width - 1);
+      writeU24LE(anmfHeader, 9, frame.height - 1);
+      const subChunks: Buffer[] = [];
+      if (frame.includeAlpha) {
+        subChunks.push(makeWebpChunk('ALPH', Buffer.from([0x00, 0x00])));
+      }
+      if (frame.bitstream !== null) {
+        const spec = frame.bitstream ?? {
+          codec: 'VP8L' as const,
+          width: Math.min(Math.max(1, frame.width), 16_384),
+          height: Math.min(Math.max(1, frame.height), 16_384),
+        };
+        subChunks.push(
+          makeWebpChunk(
+            spec.codec,
+            spec.codec === 'VP8 '
+              ? makeVp8Payload(spec.width, spec.height)
+              : makeVp8lPayload(spec.width, spec.height),
+          ),
+        );
+      }
+      chunks.push(makeWebpChunk('ANMF', Buffer.concat([anmfHeader, ...subChunks])));
+    }
+  } else if (options.staticBitstream !== null) {
+    const spec = options.staticBitstream ?? {
+      codec: 'VP8L' as const,
+      width: Math.min(Math.max(1, width), 16_384),
+      height: Math.min(Math.max(1, height), 16_384),
+    };
+    chunks.push(
+      makeWebpChunk(
+        spec.codec,
+        spec.codec === 'VP8 '
+          ? makeVp8Payload(spec.width, spec.height)
+          : makeVp8lPayload(spec.width, spec.height),
+      ),
+    );
   }
   return wrapRiffWebp(chunks);
 }
@@ -214,12 +278,16 @@ test('accepts 1x1 and 1024x1024 static images across PNG, JPEG, GIF, and all Web
     ['jpeg 1024x1024 progressive', makeJpeg(1024, 1024, { sofMarker: 0xc2 }), 'jpg', 'image/jpeg', 1024, 1024],
     ['gif87a 1x1', makeGif(1, 1, { version: 'GIF87a' }), 'gif', 'image/gif', 1, 1],
     ['gif89a 1024x1024 with tables+ext', makeGif(1024, 1024, { gctSizeCode: 2, includeExtensions: true, frames: [{ width: 1024, height: 1024, lctSizeCode: 1 }] }), 'gif', 'image/gif', 1024, 1024],
+    ['gif89a offset within 1024', makeGif(64, 64, { frames: [{ left: 32, top: 32, width: 32, height: 32 }] }), 'gif', 'image/gif', 64, 64],
+    ['gif89a offset reaching 1024 edge', makeGif(16, 16, { frames: [{ left: 1008, top: 1008, width: 16, height: 16 }] }), 'gif', 'image/gif', 1024, 1024],
+    ['gif89a clean block-boundary EOF without 0x3b trailer', makeGif(16, 16, { includeTrailer: false }), 'gif', 'image/gif', 16, 16],
     ['webp vp8 1x1', makeWebpVp8(1, 1), 'webp', 'image/webp', 1, 1],
     ['webp vp8 1024x1024', makeWebpVp8(1024, 1024), 'webp', 'image/webp', 1024, 1024],
     ['webp vp8l 1x1', makeWebpVp8l(1, 1), 'webp', 'image/webp', 1, 1],
     ['webp vp8l 1024x1024', makeWebpVp8l(1024, 1024), 'webp', 'image/webp', 1024, 1024],
-    ['webp vp8x 1x1', makeWebpVp8x(1, 1), 'webp', 'image/webp', 1, 1],
-    ['webp vp8x 1024x1024', makeWebpVp8x(1024, 1024), 'webp', 'image/webp', 1024, 1024],
+    ['webp vp8x 1x1 with vp8l', makeWebpVp8x(1, 1), 'webp', 'image/webp', 1, 1],
+    ['webp vp8x 64x64 with vp8', makeWebpVp8x(64, 64, { staticBitstream: { codec: 'VP8 ', width: 64, height: 64 } }), 'webp', 'image/webp', 64, 64],
+    ['webp vp8x 1024x1024 with vp8l', makeWebpVp8x(1024, 1024), 'webp', 'image/webp', 1024, 1024],
   ];
 
   for (const [label, buf, ext, contentType, width, height] of cases) {
@@ -248,6 +316,9 @@ test('refuses oversized and zero dimensions across PNG, JPEG, GIF, and all WebP 
     ['gif 16x1025', makeGif(16, 1025, { frames: [{ width: 16, height: 16 }] })],
     ['gif 20000x20000', makeGif(20_000, 20_000, { frames: [{ width: 16, height: 16 }] })],
     ['gif oversized frame descriptor', makeGif(64, 64, { frames: [{ width: 1025, height: 16 }] })],
+    ['gif offset left+width > 1024', makeGif(64, 64, { frames: [{ left: 1009, top: 0, width: 16, height: 16 }] })],
+    ['gif offset top+height > 1024', makeGif(64, 64, { frames: [{ left: 0, top: 1009, width: 16, height: 16 }] })],
+    ['gif 16x16 screen with 16x16 frame at (16368, 16368)', makeGif(16, 16, { frames: [{ left: 16_368, top: 16_368, width: 16, height: 16 }] })],
     ['webp vp8 1025x16', makeWebpVp8(1025, 16)],
     ['webp vp8 16x1025', makeWebpVp8(16, 1025)],
     ['webp vp8 16383x16383', makeWebpVp8(16_383, 16_383)],
@@ -257,8 +328,20 @@ test('refuses oversized and zero dimensions across PNG, JPEG, GIF, and all WebP 
     ['webp vp8x 1025x16', makeWebpVp8x(1025, 16)],
     ['webp vp8x 16x1025', makeWebpVp8x(16, 1025)],
     ['webp vp8x 20000x20000', makeWebpVp8x(20_000, 20_000)],
+    ['webp vp8x oversized inner vp8 bitstream', makeWebpVp8x(64, 64, { staticBitstream: { codec: 'VP8 ', width: 1025, height: 16 } })],
+    ['webp vp8x oversized inner vp8l bitstream', makeWebpVp8x(64, 64, { staticBitstream: { codec: 'VP8L', width: 16, height: 1025 } })],
+    ['webp vp8x mismatched inner vp8 exceeding canvas', makeWebpVp8x(16, 16, { staticBitstream: { codec: 'VP8 ', width: 64, height: 16 } })],
+    ['webp vp8x mismatched inner vp8l exceeding canvas', makeWebpVp8x(16, 16, { staticBitstream: { codec: 'VP8L', width: 16, height: 64 } })],
     ['webp anmf oversized frame', makeWebpVp8x(64, 64, { animated: true, frames: [{ width: 1025, height: 16 }] })],
+    ['webp anmf x offset out of canvas bounds', makeWebpVp8x(64, 64, { animated: true, frames: [{ x: 56, y: 0, width: 16, height: 16 }] })],
+    ['webp anmf y offset out of canvas bounds', makeWebpVp8x(64, 64, { animated: true, frames: [{ x: 0, y: 56, width: 16, height: 16 }] })],
+    ['webp anmf offset past 1024', makeWebpVp8x(1024, 1024, { animated: true, frames: [{ x: 1016, y: 0, width: 16, height: 16 }] })],
+    ['webp anmf inner bitstream exceeding frame bounds', makeWebpVp8x(64, 64, { animated: true, frames: [{ x: 0, y: 0, width: 16, height: 16, bitstream: { codec: 'VP8L', width: 32, height: 16 } }] })],
+    ['webp anmf inner vp8 exceeding 1024', makeWebpVp8x(64, 64, { animated: true, frames: [{ x: 0, y: 0, width: 64, height: 64, bitstream: { codec: 'VP8 ', width: 1025, height: 16 } }] })],
     ['apng fctl oversized frame', makeApng(64, 64, 1, [{ width: 1025, height: 16 }])],
+    ['apng fctl xOffset out of bounds', makeApng(64, 64, 1, [{ width: 32, height: 32, xOffset: 48, yOffset: 0 }])],
+    ['apng fctl yOffset out of bounds', makeApng(64, 64, 1, [{ width: 32, height: 32, xOffset: 0, yOffset: 48 }])],
+    ['apng fctl offset past 1024', makeApng(64, 64, 1, [{ width: 16, height: 16, xOffset: 1020, yOffset: 0 }])],
   ];
 
   for (const [label, buf] of oversized) {
@@ -293,8 +376,10 @@ test('enforces animation frame count and decoded pixel budget across GIF, APNG, 
     ['gif 1024x1024x4', makeGif(1024, 1024, { frames: Array.from({ length: 4 }, () => ({ width: 1024, height: 1024 })) }), 4],
     ['gif 128x128x128', makeGif(128, 128, { frames: Array.from({ length: 128 }, () => ({ width: 128, height: 128 })) }), 128],
     ['apng 64x64x24', makeApng(64, 64, 24, Array.from({ length: 24 }, () => ({ width: 64, height: 64 }))), 24],
+    ['apng 64x64 valid fcTL offsets', makeApng(64, 64, 2, [{ width: 32, height: 32, xOffset: 0, yOffset: 0 }, { width: 32, height: 32, xOffset: 32, yOffset: 32 }]), 2],
     ['apng 256x256x64', makeApng(256, 256, 64, Array.from({ length: 64 }, () => ({ width: 256, height: 256 }))), 64],
     ['webp 64x64x24', makeWebpVp8x(64, 64, { animated: true, frames: Array.from({ length: 24 }, () => ({ width: 64, height: 64 })) }), 24],
+    ['webp 64x64 animated vp8 with alpha and offset', makeWebpVp8x(64, 64, { animated: true, frames: [{ x: 32, y: 32, width: 32, height: 32, includeAlpha: true, bitstream: { codec: 'VP8 ', width: 32, height: 32 } }] }), 1],
     ['webp 1024x1024x4', makeWebpVp8x(1024, 1024, { animated: true, frames: Array.from({ length: 4 }, () => ({ width: 1024, height: 1024 })) }), 4],
   ];
 
@@ -308,13 +393,14 @@ test('enforces animation frame count and decoded pixel budget across GIF, APNG, 
 
   const refusedFrames: Array<[string, Buffer]> = [
     ['gif 129 frames', makeGif(16, 16, { frames: Array.from({ length: 129 }, () => ({ width: 16, height: 16 })) })],
-    ['gif 1024x1024x10 pixel bomb', makeGif(1024, 1024, { frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
+    ['gif 1024x1024x10 pixel budget exceeded', makeGif(1024, 1024, { frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
     ['gif 1024x1024x5 pixel budget exceeded', makeGif(1024, 1024, { frames: Array.from({ length: 5 }, () => ({ width: 1024, height: 1024 })) })],
+    ['gif 16x16 screen with 5 frames offset to 1024x1024 edge', makeGif(16, 16, { frames: Array.from({ length: 5 }, () => ({ left: 1008, top: 1008, width: 16, height: 16 })) })],
     ['apng acTL 129 frames', makeApng(16, 16, 129, [{ width: 16, height: 16 }])],
     ['apng fcTL 129 frames', makeApng(16, 16, 2, Array.from({ length: 129 }, () => ({ width: 16, height: 16 })))],
-    ['apng 1024x1024x10 pixel bomb', makeApng(1024, 1024, 10, Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })))],
+    ['apng 1024x1024x10 pixel budget exceeded', makeApng(1024, 1024, 10, Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })))],
     ['webp 129 ANMF frames', makeWebpVp8x(16, 16, { animated: true, frames: Array.from({ length: 129 }, () => ({ width: 16, height: 16 })) })],
-    ['webp 1024x1024x10 pixel bomb', makeWebpVp8x(1024, 1024, { animated: true, frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
+    ['webp 1024x1024x10 pixel budget exceeded', makeWebpVp8x(1024, 1024, { animated: true, frames: Array.from({ length: 10 }, () => ({ width: 1024, height: 1024 })) })],
     ['gif mismatched canvas 16x16 with 1024x1024x5 frames', makeGif(16, 16, { frames: Array.from({ length: 5 }, () => ({ width: 1024, height: 1024 })) })],
   ];
 
@@ -338,12 +424,17 @@ test('refuses truncated, malformed, and non-raster payloads with format reason',
     ['jpeg truncated segment', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x40, 0x01, 0x02])],
     ['gif header only', Buffer.from('GIF89a', 'latin1')],
     ['gif missing image descriptor', makeGif(16, 16, { frames: [] })],
-    ['gif missing trailer', makeGif(16, 16, { includeTrailer: false })],
+    ['gif truncated mid-image-descriptor', makeGif(16, 16, { includeTrailer: false }).subarray(0, 18)],
+    ['gif truncated mid-LZW-sub-block', makeGif(16, 16, { includeTrailer: false }).subarray(0, 26)],
+    ['gif truncated mid-extension', Buffer.concat([makeGif(16, 16, { includeTrailer: false }), Buffer.from([0x21, 0xf9, 0x04, 0x00])])],
     ['gif truncated GCT', makeGif(16, 16, { gctSizeCode: 7 }).subarray(0, 20)],
     ['webp header only', Buffer.from('RIFF\x0c\x00\x00\x00WEBPVP8 ', 'latin1')],
     ['webp vp8 bad sync code', (() => { const b = makeWebpVp8(16, 16); b[23] = 0x00; return b; })()],
     ['webp vp8l bad signature byte', (() => { const b = makeWebpVp8l(16, 16); b[20] = 0x00; return b; })()],
+    ['webp vp8x metadata-only without bitstream', makeWebpVp8x(16, 16, { staticBitstream: null })],
     ['webp vp8x animated with 0 ANMF chunks', makeWebpVp8x(16, 16, { animated: true, frames: [] })],
+    ['webp vp8x animated ANMF missing inner bitstream', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16, bitstream: null }] })],
+    ['webp vp8x non-animated carrying ANMF chunk', (() => { const b = makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16 }] }); b[20] = 0x00; return b; })()],
     ['webp vp8x truncated riff', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16 }] }).subarray(0, 40)],
   ];
 

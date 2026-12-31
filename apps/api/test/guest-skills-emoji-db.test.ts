@@ -173,9 +173,15 @@ test('custom emoji files deny guests and immediately deny demoted members with p
     assert.equal(guestListRes.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual(await guestListRes.json(), []);
 
+    const missingFileRes = await requestRawAs(member, `/api/files/emoji/${randomUUID()}.png`);
+    assert.equal(missingFileRes.status, 404);
+    assert.equal(missingFileRes.headers.get('cache-control'), 'private, no-store');
+    const missingFileBody = await missingFileRes.json();
+
     const guestFileRes = await requestRawAs(guest, imageUrl);
     assert.equal(guestFileRes.status, 404);
-    assert.equal(guestFileRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(guestFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+    assert.deepEqual(await guestFileRes.json(), missingFileBody);
 
     const memberFileRes = await requestRawAs(member, imageUrl);
     assert.equal(memberFileRes.status, 200);
@@ -187,7 +193,8 @@ test('custom emoji files deny guests and immediately deny demoted members with p
     try {
       const demotedFileRes = await requestRawAs(member, imageUrl);
       assert.equal(demotedFileRes.status, 404);
-      assert.equal(demotedFileRes.headers.get('cache-control'), 'private, no-store');
+      assert.equal(demotedFileRes.headers.get('cache-control'), missingFileRes.headers.get('cache-control'));
+      assert.deepEqual(await demotedFileRes.json(), missingFileBody);
 
       const demotedListRes = await requestRawAs(member, '/api/emoji');
       assert.equal(demotedListRes.status, 200);

@@ -43,7 +43,12 @@ function makeJpeg(width: number, height: number): Buffer {
   return Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]);
 }
 
-function makeGif(width: number, height: number, frameCount = 1): Buffer {
+function makeGif(
+  width: number,
+  height: number,
+  frameCount = 1,
+  frameSpec?: { left?: number; top?: number; width?: number; height?: number },
+): Buffer {
   const header = Buffer.alloc(13);
   header.write('GIF89a', 0, 6, 'latin1');
   header.writeUInt16LE(width, 6);
@@ -52,8 +57,10 @@ function makeGif(width: number, height: number, frameCount = 1): Buffer {
   for (let i = 0; i < frameCount; i += 1) {
     const desc = Buffer.alloc(10);
     desc[0] = 0x2c;
-    desc.writeUInt16LE(width, 5);
-    desc.writeUInt16LE(height, 7);
+    desc.writeUInt16LE(frameSpec?.left ?? 0, 1);
+    desc.writeUInt16LE(frameSpec?.top ?? 0, 3);
+    desc.writeUInt16LE(frameSpec?.width ?? width, 5);
+    desc.writeUInt16LE(frameSpec?.height ?? height, 7);
     parts.push(desc, Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00]));
   }
   parts.push(Buffer.from([0x3b]));
@@ -68,10 +75,28 @@ function makeWebp(width: number, height: number): Buffer {
   vp8x[7] = (height - 1) & 0xff;
   vp8x[8] = ((height - 1) >> 8) & 0xff;
   vp8x[9] = ((height - 1) >> 16) & 0xff;
-  const chunkHeader = Buffer.alloc(8);
-  chunkHeader.write('VP8X', 0, 4, 'latin1');
-  chunkHeader.writeUInt32LE(vp8x.length, 4);
-  const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), chunkHeader, vp8x]);
+  const vp8xHeader = Buffer.alloc(8);
+  vp8xHeader.write('VP8X', 0, 4, 'latin1');
+  vp8xHeader.writeUInt32LE(vp8x.length, 4);
+
+  const bsW = Math.min(Math.max(1, width), 16_384);
+  const bsH = Math.min(Math.max(1, height), 16_384);
+  const vp8l = Buffer.alloc(5);
+  vp8l[0] = 0x2f;
+  const packed = ((bsW - 1) & 0x3fff) | (((bsH - 1) & 0x3fff) << 14);
+  vp8l.writeUInt32LE(packed >>> 0, 1);
+  const vp8lHeader = Buffer.alloc(8);
+  vp8lHeader.write('VP8L', 0, 4, 'latin1');
+  vp8lHeader.writeUInt32LE(vp8l.length, 4);
+
+  const body = Buffer.concat([
+    Buffer.from('WEBP', 'latin1'),
+    vp8xHeader,
+    vp8x,
+    vp8lHeader,
+    vp8l,
+    Buffer.from([0]),
+  ]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 4, 'latin1');
   riff.writeUInt32LE(body.length, 4);
@@ -181,9 +206,15 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
   assert.equal(guestList.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await guestList.json(), []);
 
+  const missingFile = await app.request(`/api/files/emoji/${randomUUID()}.png`, { headers: { 'test-org': 'one', 'test-user': 'member' } });
+  assert.equal(missingFile.status, 404);
+  assert.equal(missingFile.headers.get('cache-control'), 'private, no-store');
+  const missingFileBody = await missingFile.json();
+
   const guestFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'guest' } });
   assert.equal(guestFile.status, 404);
-  assert.equal(guestFile.headers.get('cache-control'), 'private, no-store');
+  assert.equal(guestFile.headers.get('cache-control'), missingFile.headers.get('cache-control'));
+  assert.deepEqual(await guestFile.json(), missingFileBody);
 
   const memberFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'member' } });
   assert.equal(memberFile.status, 200);
@@ -196,7 +227,8 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
   rolesByUser.demoted = 'guest';
   const afterDemoteFile = await app.request(roleRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'demoted' } });
   assert.equal(afterDemoteFile.status, 404);
-  assert.equal(afterDemoteFile.headers.get('cache-control'), 'private, no-store');
+  assert.equal(afterDemoteFile.headers.get('cache-control'), missingFile.headers.get('cache-control'));
+  assert.deepEqual(await afterDemoteFile.json(), missingFileBody);
 
   const afterDemoteList = await app.request('/api/emoji', { headers: { 'test-org': 'one', 'test-user': 'demoted' } });
   assert.equal(afterDemoteList.status, 200);
@@ -213,6 +245,9 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
   assert.equal((await app.request(maxDimRow.image_url, { headers: { 'test-org': 'one', 'test-user': 'member' } })).status, 200);
   assert.equal((await app.request(`/api/emoji/${maxDimRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one', 'test-user': 'creator' } })).status, 200);
 
+  const offsetGif = makeGif(16, 16, 1, { left: 16_368, top: 16_368, width: 16, height: 16 });
+  const oversizedAnimatedGif = makeGif(1024, 1024, 10);
+
   const oversizedUploads: Array<[string, Buffer, string]> = [
     ['png_1025', makePng(1025, 16), 'big.png'],
     ['png_20k', makePng(20_000, 20_000), 'huge.png'],
@@ -220,9 +255,10 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
     ['jpg_20k', makeJpeg(20_000, 20_000), 'huge.jpg'],
     ['gif_1025', makeGif(1025, 16), 'big.gif'],
     ['gif_20k', makeGif(20_000, 20_000), 'huge.gif'],
+    ['gif_offset', offsetGif, 'offset.gif'],
     ['webp_1025', makeWebp(1025, 16), 'big.webp'],
     ['webp_20k', makeWebp(20_000, 20_000), 'huge.webp'],
-    ['gif_bomb', makeGif(1024, 1024, 10), 'bomb.gif'],
+    ['gif_frames', oversizedAnimatedGif, 'frames.gif'],
   ];
   for (const [name, bytes, fileName] of oversizedUploads) {
     const before = await readdir(dir);
@@ -233,15 +269,22 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
     assert.deepEqual(await readdir(dir), before, name);
   }
 
-  // Pre-existing stored oversized PNG is refused at delivery time with 404 and private, no-store.
-  const storedOversized = `${randomUUID()}.png`;
-  ownedFiles.add(storedOversized);
-  await writeFile(join(dir, storedOversized), makePng(20_000, 20_000));
-  rows.push({ id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${storedOversized}`, uploaded_by: 'creator' });
-  const storedOversizedRes = await app.request(`/api/files/emoji/${storedOversized}`, { headers: { 'test-org': 'one', 'test-user': 'member' } });
-  assert.equal(storedOversizedRes.status, 404);
-  assert.equal(storedOversizedRes.headers.get('cache-control'), 'private, no-store');
-  rows.length = 0;
+  // Pre-existing stored files violating dimension, frame-offset, or frame-budget limits are refused at delivery with 404.
+  for (const [label, ext, payload] of [
+    ['oversized PNG', 'png', makePng(20_000, 20_000)],
+    ['out-of-bounds offset GIF', 'gif', offsetGif],
+    ['oversized animated GIF', 'gif', oversizedAnimatedGif],
+  ] as const) {
+    const storedName = `${randomUUID()}.${ext}`;
+    ownedFiles.add(storedName);
+    await writeFile(join(dir, storedName), payload);
+    rows.push({ id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${storedName}`, uploaded_by: 'creator' });
+    const storedRes = await app.request(`/api/files/emoji/${storedName}`, { headers: { 'test-org': 'one', 'test-user': 'member' } });
+    assert.equal(storedRes.status, 404, label);
+    assert.equal(storedRes.headers.get('cache-control'), 'private, no-store', label);
+    assert.deepEqual(await storedRes.json(), missingFileBody, label);
+    rows.length = 0;
+  }
 
   for (const [body, filename] of [['<html><script>alert(1)</script></html>', 'x.html'], ['<svg onload="alert(1)"/>', 'x.svg'], ['<html>bad</html>', 'x.png']]) {
     const before = await readdir(dir);

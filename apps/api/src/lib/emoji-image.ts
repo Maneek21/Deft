@@ -107,13 +107,25 @@ function inspectPngImage(data: Buffer): EmojiImageInspection {
       }
       const frameW = data.readUInt32BE(payloadOffset + 4);
       const frameH = data.readUInt32BE(payloadOffset + 8);
+      const xOffset = data.readUInt32BE(payloadOffset + 12);
+      const yOffset = data.readUInt32BE(payloadOffset + 16);
       const frameDimError = validateSideDimensions(frameW, frameH);
       if (frameDimError) {
         return { ok: false, reason: frameDimError };
       }
+      const rightEdge = xOffset + frameW;
+      const bottomEdge = yOffset + frameH;
+      if (
+        rightEdge > width
+        || bottomEdge > height
+        || rightEdge > MAX_EMOJI_DIMENSION
+        || bottomEdge > MAX_EMOJI_DIMENSION
+      ) {
+        return { ok: false, reason: 'dimensions' };
+      }
       fcTLCount += 1;
-      if (frameW > maxFrameW) maxFrameW = frameW;
-      if (frameH > maxFrameH) maxFrameH = frameH;
+      if (rightEdge > maxFrameW) maxFrameW = rightEdge;
+      if (bottomEdge > maxFrameH) maxFrameH = bottomEdge;
       if (exceedsFrameBudget(maxFrameW, maxFrameH, Math.max(acTLFrames, fcTLCount))) {
         return { ok: false, reason: 'frames' };
       }
@@ -265,6 +277,8 @@ function inspectGifImage(data: Buffer): EmojiImageInspection {
       if (offset + 9 > data.length) {
         return { ok: false, reason: 'format' };
       }
+      const frameLeft = data.readUInt16LE(offset);
+      const frameTop = data.readUInt16LE(offset + 2);
       const frameW = data.readUInt16LE(offset + 4);
       const frameH = data.readUInt16LE(offset + 6);
       const imgPacked = data[offset + 8]!;
@@ -274,9 +288,17 @@ function inspectGifImage(data: Buffer): EmojiImageInspection {
       if (frameDimError) {
         return { ok: false, reason: frameDimError };
       }
+      const rightEdge = frameLeft + frameW;
+      const bottomEdge = frameTop + frameH;
+      if (rightEdge > MAX_EMOJI_DIMENSION || bottomEdge > MAX_EMOJI_DIMENSION) {
+        return { ok: false, reason: 'dimensions' };
+      }
       frames += 1;
-      if (frameW > maxFrameW) maxFrameW = frameW;
-      if (frameH > maxFrameH) maxFrameH = frameH;
+      if (rightEdge > maxFrameW) maxFrameW = rightEdge;
+      if (bottomEdge > maxFrameH) maxFrameH = bottomEdge;
+      if (maxFrameW > MAX_EMOJI_DIMENSION || maxFrameH > MAX_EMOJI_DIMENSION) {
+        return { ok: false, reason: 'dimensions' };
+      }
       if (exceedsFrameBudget(maxFrameW, maxFrameH, frames)) {
         return { ok: false, reason: 'frames' };
       }
@@ -302,10 +324,63 @@ function inspectGifImage(data: Buffer): EmojiImageInspection {
     return { ok: false, reason: 'format' };
   }
 
-  if (!sawTrailer || frames < 1) {
+  if (frames < 1 || (!sawTrailer && offset < data.length)) {
     return { ok: false, reason: 'format' };
   }
-  return { ok: true, extension: 'gif', contentType: 'image/gif', width, height, frames };
+  return { ok: true, extension: 'gif', contentType: 'image/gif', width: maxFrameW, height: maxFrameH, frames };
+}
+
+type WebpBitstreamInspection =
+  | { ok: true; width: number; height: number }
+  | { ok: false; reason: EmojiImageFailureReason };
+
+function inspectWebpVp8Payload(
+  data: Buffer,
+  payloadOffset: number,
+  payloadSize: number,
+): WebpBitstreamInspection {
+  if (
+    payloadSize < 10
+    || payloadOffset + 10 > data.length
+    || (data[payloadOffset]! & 0x01) !== 0
+    || data[payloadOffset + 3] !== 0x9d
+    || data[payloadOffset + 4] !== 0x01
+    || data[payloadOffset + 5] !== 0x2a
+  ) {
+    return { ok: false, reason: 'format' };
+  }
+  const width = data.readUInt16LE(payloadOffset + 6) & 0x3fff;
+  const height = data.readUInt16LE(payloadOffset + 8) & 0x3fff;
+  const dimError = validateSideDimensions(width, height);
+  if (dimError) {
+    return { ok: false, reason: dimError };
+  }
+  return { ok: true, width, height };
+}
+
+function inspectWebpVp8lPayload(
+  data: Buffer,
+  payloadOffset: number,
+  payloadSize: number,
+): WebpBitstreamInspection {
+  if (
+    payloadSize < 5
+    || payloadOffset + 5 > data.length
+    || data[payloadOffset] !== 0x2f
+  ) {
+    return { ok: false, reason: 'format' };
+  }
+  const b0 = data[payloadOffset + 1]!;
+  const b1 = data[payloadOffset + 2]!;
+  const b2 = data[payloadOffset + 3]!;
+  const b3 = data[payloadOffset + 4]!;
+  const width = 1 + (b0 | ((b1 & 0x3f) << 8));
+  const height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
+  const dimError = validateSideDimensions(width, height);
+  if (dimError) {
+    return { ok: false, reason: dimError };
+  }
+  return { ok: true, width, height };
 }
 
 function inspectWebpImage(data: Buffer): EmojiImageInspection {
@@ -328,40 +403,19 @@ function inspectWebpImage(data: Buffer): EmojiImageInspection {
   }
 
   if (chunkTag === 'VP8 ') {
-    if (
-      chunkSize < 10
-      || riffEnd < 30
-      || (data[20]! & 0x01) !== 0
-      || data[23] !== 0x9d
-      || data[24] !== 0x01
-      || data[25] !== 0x2a
-    ) {
-      return { ok: false, reason: 'format' };
+    const parsed = inspectWebpVp8Payload(data, 20, chunkSize);
+    if (!parsed.ok) {
+      return parsed;
     }
-    const width = data.readUInt16LE(26) & 0x3fff;
-    const height = data.readUInt16LE(28) & 0x3fff;
-    const dimError = validateSideDimensions(width, height);
-    if (dimError) {
-      return { ok: false, reason: dimError };
-    }
-    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames: 1 };
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width: parsed.width, height: parsed.height, frames: 1 };
   }
 
   if (chunkTag === 'VP8L') {
-    if (chunkSize < 5 || riffEnd < 25 || data[20] !== 0x2f) {
-      return { ok: false, reason: 'format' };
+    const parsed = inspectWebpVp8lPayload(data, 20, chunkSize);
+    if (!parsed.ok) {
+      return parsed;
     }
-    const b0 = data[21]!;
-    const b1 = data[22]!;
-    const b2 = data[23]!;
-    const b3 = data[24]!;
-    const width = 1 + (b0 | ((b1 & 0x3f) << 8));
-    const height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
-    const dimError = validateSideDimensions(width, height);
-    if (dimError) {
-      return { ok: false, reason: dimError };
-    }
-    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames: 1 };
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width: parsed.width, height: parsed.height, frames: 1 };
   }
 
   if (chunkTag === 'VP8X') {
@@ -369,17 +423,18 @@ function inspectWebpImage(data: Buffer): EmojiImageInspection {
       return { ok: false, reason: 'format' };
     }
     const isAnimated = (data[20]! & 0x02) !== 0;
-    const width = 1 + readU24LE(data, 24);
-    const height = 1 + readU24LE(data, 27);
-    const dimError = validateSideDimensions(width, height);
+    const canvasW = 1 + readU24LE(data, 24);
+    const canvasH = 1 + readU24LE(data, 27);
+    const dimError = validateSideDimensions(canvasW, canvasH);
     if (dimError) {
       return { ok: false, reason: dimError };
     }
 
     let offset = 20 + chunkSize + (chunkSize & 1);
     let anmfCount = 0;
-    let maxFrameW = width;
-    let maxFrameH = height;
+    let staticBitstreamCount = 0;
+    let maxFrameW = canvasW;
+    let maxFrameH = canvasH;
 
     for (let chunks = 0; chunks < MAX_WEBP_CHUNKS && offset < riffEnd; chunks += 1) {
       if (offset + 8 > riffEnd) {
@@ -393,21 +448,92 @@ function inspectWebpImage(data: Buffer): EmojiImageInspection {
       }
 
       if (subTag === 'ANMF') {
-        if (subSize < 16) {
+        if (!isAnimated || subSize < 16) {
           return { ok: false, reason: 'format' };
         }
+        const frameX = readU24LE(data, subPayload) * 2;
+        const frameY = readU24LE(data, subPayload + 3) * 2;
         const frameW = 1 + readU24LE(data, subPayload + 6);
         const frameH = 1 + readU24LE(data, subPayload + 9);
         const frameDimError = validateSideDimensions(frameW, frameH);
         if (frameDimError) {
           return { ok: false, reason: frameDimError };
         }
+        const rightEdge = frameX + frameW;
+        const bottomEdge = frameY + frameH;
+        if (
+          rightEdge > canvasW
+          || bottomEdge > canvasH
+          || rightEdge > MAX_EMOJI_DIMENSION
+          || bottomEdge > MAX_EMOJI_DIMENSION
+        ) {
+          return { ok: false, reason: 'dimensions' };
+        }
+
+        const frameEnd = subPayload + subSize;
+        let frameOffset = subPayload + 16;
+        let sawFrameBitstream = false;
+        for (let inner = 0; inner < MAX_WEBP_CHUNKS && frameOffset < frameEnd; inner += 1) {
+          if (frameOffset + 8 > frameEnd) {
+            return { ok: false, reason: 'format' };
+          }
+          const innerTag = data.toString('latin1', frameOffset, frameOffset + 4);
+          const innerSize = data.readUInt32LE(frameOffset + 4);
+          const innerPayload = frameOffset + 8;
+          if (innerPayload + innerSize > frameEnd) {
+            return { ok: false, reason: 'format' };
+          }
+          if (innerTag === 'VP8 ' || innerTag === 'VP8L') {
+            if (sawFrameBitstream) {
+              return { ok: false, reason: 'format' };
+            }
+            const parsed = innerTag === 'VP8 '
+              ? inspectWebpVp8Payload(data, innerPayload, innerSize)
+              : inspectWebpVp8lPayload(data, innerPayload, innerSize);
+            if (!parsed.ok) {
+              return parsed;
+            }
+            if (
+              parsed.width > frameW
+              || parsed.height > frameH
+              || parsed.width > MAX_EMOJI_DIMENSION
+              || parsed.height > MAX_EMOJI_DIMENSION
+            ) {
+              return { ok: false, reason: 'dimensions' };
+            }
+            sawFrameBitstream = true;
+          }
+          frameOffset = innerPayload + innerSize + (innerSize & 1);
+        }
+        if (frameOffset < frameEnd || !sawFrameBitstream) {
+          return { ok: false, reason: 'format' };
+        }
+
         anmfCount += 1;
-        if (frameW > maxFrameW) maxFrameW = frameW;
-        if (frameH > maxFrameH) maxFrameH = frameH;
+        if (rightEdge > maxFrameW) maxFrameW = rightEdge;
+        if (bottomEdge > maxFrameH) maxFrameH = bottomEdge;
         if (exceedsFrameBudget(maxFrameW, maxFrameH, anmfCount)) {
           return { ok: false, reason: 'frames' };
         }
+      } else if (subTag === 'VP8 ' || subTag === 'VP8L') {
+        if (isAnimated || staticBitstreamCount > 0) {
+          return { ok: false, reason: 'format' };
+        }
+        const parsed = subTag === 'VP8 '
+          ? inspectWebpVp8Payload(data, subPayload, subSize)
+          : inspectWebpVp8lPayload(data, subPayload, subSize);
+        if (!parsed.ok) {
+          return parsed;
+        }
+        if (
+          parsed.width > canvasW
+          || parsed.height > canvasH
+          || parsed.width > MAX_EMOJI_DIMENSION
+          || parsed.height > MAX_EMOJI_DIMENSION
+        ) {
+          return { ok: false, reason: 'dimensions' };
+        }
+        staticBitstreamCount += 1;
       }
 
       offset = subPayload + subSize + (subSize & 1);
@@ -416,7 +542,11 @@ function inspectWebpImage(data: Buffer): EmojiImageInspection {
     if (offset < riffEnd) {
       return { ok: false, reason: 'format' };
     }
-    if (isAnimated && anmfCount < 1) {
+    if (isAnimated) {
+      if (anmfCount < 1) {
+        return { ok: false, reason: 'format' };
+      }
+    } else if (staticBitstreamCount < 1) {
       return { ok: false, reason: 'format' };
     }
 
@@ -424,7 +554,7 @@ function inspectWebpImage(data: Buffer): EmojiImageInspection {
     if (exceedsFrameBudget(maxFrameW, maxFrameH, frames)) {
       return { ok: false, reason: 'frames' };
     }
-    return { ok: true, extension: 'webp', contentType: 'image/webp', width, height, frames };
+    return { ok: true, extension: 'webp', contentType: 'image/webp', width: canvasW, height: canvasH, frames };
   }
 
   return { ok: false, reason: 'format' };
