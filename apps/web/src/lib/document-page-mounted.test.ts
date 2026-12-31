@@ -3931,9 +3931,10 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     const yBefore = JSON.stringify(yDocToJson(doc));
     await tab.evaluate(() => {
       let current: Element | null = null;
+      const enterFullscreen = (el: Element) => { current = el; };
       Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current });
       HTMLElement.prototype.requestFullscreen = function () {
-        current = this;
+        enterFullscreen(this);
         document.dispatchEvent(new Event('fullscreenchange'));
         return Promise.resolve();
       };

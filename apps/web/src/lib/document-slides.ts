@@ -33,7 +33,7 @@ function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): 
     if (!node || typeof node !== 'object') continue;
     if (node.type === 'text') {
       if (typeof node.text === 'string' && node.text) {
-        runs.push(Array.isArray(node.marks) && node.marks.some((m) => m?.type === 'code') ? { kind: 'code', text: node.text } : { kind: 'text', text: node.text });
+        runs.push(Array.isArray(node.marks) && node.marks.some((m: { type?: unknown }) => m?.type === 'code') ? { kind: 'code', text: node.text } : { kind: 'text', text: node.text });
       }
     } else if (node.type === 'hardBreak') runs.push({ kind: 'break' });
     else if (node.type === 'nativeMention' || node.type === 'mention') runs.push({ kind: 'text', text: mentionLabel(node) });
