@@ -604,7 +604,9 @@ async function decideAsWebReviewer(
   if (decision === 'approve' && body.status === 'pending' && body.retryable === true) {
     return textResult({
       ...body,
-      message: 'The action did not complete. It is still pending and can be approved again.',
+      message: body.approve_again === false
+        ? 'The action did not complete. It is still pending, but approving it again would not change that. It can be rejected.'
+        : 'The action did not complete. It is still pending and can be approved again.',
     });
   }
   // The web's ordinary path answers without a status; MCP callers always get one.

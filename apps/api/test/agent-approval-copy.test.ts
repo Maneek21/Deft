@@ -12,6 +12,9 @@ test('a status refused for a task as it is, alone or among several, is not offer
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'TASK_NOT_FOUND: One or more tasks were not found or are not accessible'), true);
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'The database is busy'), false);
   assert.equal(sameAnswerAgain('create_task', 'Task not found'), false);
+  assert.equal(sameAnswerAgain('workspace_plan_import', 'Project prefix NEW is no longer available'), true);
+  assert.equal(sameAnswerAgain('workspace_plan_import', "Project name 'New one' is no longer available. Prepare the plan again"), true);
+  assert.equal(sameAnswerAgain('workspace_plan_import', 'One or more assignees are no longer active in this workspace'), false);
 });
 
 test('a refused move names the status that was asked for, or says that there is none', () => {

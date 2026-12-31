@@ -35,10 +35,14 @@ export async function workspacePlanImport(
   const refusal = await citedMessageRefusal(ctx, args.message_id.trim());
   if (refusal) return citedMessageError(refusal, 'workspace_plan_import');
 
+  const audience = ctx.room?.audience;
+  // The agent reads its own answer: that alone does not shorten it.
+  const others = (ids: readonly string[]) => ids.filter((id) => id !== employee.user_id);
   const draft = await compileMessageWorkspacePlanImport({
     orgId: ctx.org_id,
     actorUserId: employee.user_id,
-    audience: ctx.room?.audience,
+    audience,
+    readers: audience && { ...audience, readerIds: others(audience.readerIds), narrowReaderIds: others(audience.narrowReaderIds) },
     messageId: args.message_id.trim(),
     promptContent: 'Import this attached workspace plan into projects and tasks.',
     attachmentId: args.attachment_id?.trim() || undefined,
