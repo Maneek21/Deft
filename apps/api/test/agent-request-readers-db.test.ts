@@ -259,6 +259,29 @@ test('what an agent did without asking is read by the same rule', { skip }, asyn
   } finally { await q("UPDATE agent_employees SET trust_level='conservative' WHERE id=$1", [scout.employee]); }
 });
 
+test('what an agent does by itself and cites a message for follows the room of that message', { skip }, async () => {
+  const { taskCreate, taskUpdate } = await import('../src/lib/mcp-tools/writes.js');
+  await q("UPDATE agent_employees SET trust_level='autonomous' WHERE id=$1", [scout.employee]);
+  try {
+    // It answers nobody here: the message is one it read before.
+    const comment: Ask = (name, message) => taskUpdate({ task_id: openTask, patch: { comment: words(name) }, source_message_id: message, caller_employee_slug: scout.slug } as any, agent('autonomous'));
+    const task: Ask = (name, message) => taskCreate({ project_id: project, title: 'A bench', description: words(name), source_message_id: message } as any, agent('autonomous'));
+    const cite = async (name: string, ask: Ask, room: string): Promise<Action> => {
+      const message = await say('olga', room), answer = await ask(name, message);
+      const { rows } = await q("SELECT id, message_id, executed_at FROM agent_actions WHERE org_id=$1 AND params->>'source_message_id'=$2", [orgId, message]);
+      assert.equal(rows.length, 1, `${name}: ${JSON.stringify(answer)}`);
+      assert.deepEqual([rows[0].message_id, rows[0].executed_at === null], [null, false], `${name}: it ran by itself`);
+      return { id: rows[0].id as string, name };
+    };
+    const atTheDesk = [await cite('comment from the desk', comment, desk), await cite('task from the desk', task, desk)];
+    const inTheHall = [await cite('comment from the hall', comment, hall), await cite('task from the hall', task, hall)];
+    // Nobody asked, so owners and admins read it. Olga is at the desk, Ada is not.
+    await told([...atTheDesk, ...inTheHall], ['olga']);
+    await told(inTheHall, ['ada']);
+    await hidden(atTheDesk, ['ada']);
+  } finally { await q("UPDATE agent_employees SET trust_level='conservative' WHERE id=$1", [scout.employee]); }
+});
+
 test('an action that was done and does not say in its result what it touched stays with who asked, owners and admins', { skip }, async () => {
   const both = [openTask, closedTask], ran = { relationship_id: 'r', source_task_id: closedTask, target_task_id: openTask, type: 'blocks' };
   const all = [

@@ -1026,8 +1026,11 @@ teamRoutes.post('/:id/members', async (c) => {
   const { refusal, member } = await db.transaction(async (tx) => {
     const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, [parsed.data.user_id]);
     if (refusal) return { refusal };
-    if (parsed.data.role === 'lead') {
-      await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    // Its lead added again as a member no longer leads it, as when their role is changed (PATCH below).
+    const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id));
+    const lead = parsed.data.role === 'lead';
+    if (lead || team?.lead === parsed.data.user_id) {
+      await tx.update(teams).set({ lead_user_id: lead ? parsed.data.user_id : null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     }
     const [member] = await tx
       .insert(teamMembers)

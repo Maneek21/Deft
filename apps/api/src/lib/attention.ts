@@ -31,6 +31,7 @@ import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task
 import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { contentVisibleByReader } from './action-content.js';
 import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
@@ -506,6 +507,30 @@ type ReaderItem = {
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
+/** Whether the reader of each request's item is told what the request holds, under their role now. */
+async function requestsTold(items: readonly ReaderItem[]): Promise<(item: ReaderItem) => boolean> {
+  if (items.length === 0) return () => false;
+  const readers = await db.select({ org_id: orgMembers.org_id, user_id: orgMembers.user_id, role: orgMembers.role }).from(orgMembers).where(and(
+    inArray(orgMembers.org_id, [...new Set(items.map((item) => item.org_id))]),
+    inArray(orgMembers.user_id, [...new Set(items.map((item) => item.user_id))]), eq(orgMembers.is_active, true)));
+  const key = (item: { org_id: string; user_id: string }, actionId = '') => `${item.org_id} ${item.user_id} ${actionId}`;
+  const roleOf = new Map(readers.map((reader) => [key(reader), reader.role]));
+  const groups = new Map<string, { org_id: string; role: string; items: ReaderItem[] }>();
+  for (const item of items) {
+    const role = roleOf.get(key(item));
+    if (!role) continue;
+    const group = groups.get(`${item.org_id} ${role}`) ?? { org_id: item.org_id, role, items: [] };
+    group.items.push(item);
+    groups.set(`${item.org_id} ${role}`, group);
+  }
+  const told = new Set<string>();
+  for (const { org_id, role, items: asked } of groups.values()) {
+    const byReader = await contentVisibleByReader({ org_id, role }, [...new Set(asked.map((item) => item.user_id))], [...new Set(asked.map((item) => item.source_id!))]);
+    for (const [user_id, actionIds] of byReader) for (const actionId of actionIds) told.add(key({ org_id, user_id }, actionId));
+  }
+  return (item) => told.has(key(item, item.source_id!));
+}
+
 /**
  * M7 fix round 5 (read time): an approval item of a draft tool (a document,
  * note or canvas draft) shows its stored body only to the action's
@@ -513,10 +538,14 @@ type ReaderItem = {
  * owner or admin, an assigned reviewer) reads DOCUMENT_DRAFT_ITEM_BODY. This
  * covers items raised before fix round 4 named a draft to its reviewer, with
  * no data migration. A create_document item says that body to everyone
- * (fix round 2), and so does an item whose action is gone. Every other item
- * is returned as it is.
+ * (fix round 2), and so does an item whose action is gone.
+ *
+ * The body of every other request is in its words. A reader who is not told
+ * what the action holds (lib/action-content.ts) gets the kind of action
+ * instead. `told`: the actions the one reader of all these items is told in
+ * full, where the caller has asked already.
  */
-export async function withReaderDraftItemBodies<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
+export async function withReaderDraftItemBodies<T extends ReaderItem>(items: readonly T[], told?: ReadonlySet<string>): Promise<T[]> {
   const approvals = items.filter((item) => item.kind === 'approval' && item.source_type === 'agent_action' && typeof item.source_id === 'string');
   if (approvals.length === 0) return [...items];
   const ids = [...new Set(approvals.map((item) => item.source_id as string))];
@@ -525,6 +554,15 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
     .from(agentActions)
     .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
   const byId = new Map(actions.map((action) => [action.id, action]));
+  const kindOf = (action: { action: string }) => action.action.replaceAll('_', ' ');
+  // A body that names the kind only has no words to ask about.
+  const inWords = approvals.filter((item) => {
+    const action = byId.get(item.source_id as string);
+    return action && action.org_id === item.org_id && action.action !== 'edit_document'
+      && !isDraftTextAction(action.action) && item.body !== null && item.body !== kindOf(action);
+  });
+  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(inWords);
+  const withheld = new Set<ReaderItem>(inWords.filter((item) => !toldTo(item)));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byId.get(item.source_id);
@@ -532,6 +570,7 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
     if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
+    if (withheld.has(item)) return { ...item, body: kindOf(action) };
     if (!isDraftTextAction(action.action)) return item;
     const hidden = action.action === DOCUMENT_DRAFT_ACTION || documentTextHiddenFrom(action, item.user_id);
     return hidden ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
@@ -543,10 +582,11 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
  * draft-body rule (fix round 5) and, for a request's item, the requester's id
  * and guest flag only for a reader who can see them (owner review (c)). Last,
  * a mention stored in a body as `[[deft:kind:id]]` is shown as the name that
- * reader may be told, or as its kind (lib/mention-preview-text.ts).
+ * reader may be told, or as its kind (lib/mention-preview-text.ts). `told`: as
+ * for withReaderDraftItemBodies.
  */
-export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
-  return withMentionNames((await withoutUnreadablePreps(await withoutHiddenRequesters(await withReaderDraftItemBodies(items)))).map(projectAttentionItem));
+export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[], told?: ReadonlySet<string>): Promise<T[]> {
+  return withMentionNames((await withoutUnreadablePreps(await withoutHiddenRequesters(await withReaderDraftItemBodies(items, told)))).map(projectAttentionItem));
 }
 
 type LegacyNotification = typeof notifications.$inferSelect;

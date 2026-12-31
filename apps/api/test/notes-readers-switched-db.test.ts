@@ -314,6 +314,39 @@ test('a tag on a document is listed under the document', { skip }, async () => {
   assert.deepEqual(rows.map((row) => row.type as string), ['document']);
 });
 
+test('a tag is put on a document, or taken off it, by whoever may edit the document', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const moved = await movedNote({ userId: member });
+  const tag = await (await fx.request(member, 'POST', '/api/tags', { name: `${marker}rights` })).json() as any;
+  const path = `/api/tags/${tag.id}/apply`;
+  const body = { entity_type: 'document', entity_id: moved.documentId };
+  const tagged = async () => (await db.select({ id: entityTags.id }).from(entityTags)
+    .where(and(eq(entityTags.tag_id, tag.id), eq(entityTags.entity_id, moved.documentId)))).length;
+
+  for (const method of ['POST', 'DELETE']) assert.equal((await fx.request(member2, method, path, body)).status, 404, `${method}, not shared`);
+  for (const role of ['view', 'comment'] as const) {
+    await fx.share(moved.documentId, { user: member2 }, role);
+    for (const on of [false, true]) {
+      if (on) assert.equal((await fx.request(member, 'POST', path, body)).status, 200);
+      for (const method of ['POST', 'DELETE']) {
+        // An old note id stands for its document.
+        for (const named of [body, { entity_type: 'note', entity_id: moved.noteId }, { entity_type: 'daily_note', entity_id: moved.noteId }]) {
+          const refused = await fx.request(member2, method, path, named);
+          assert.equal(refused.status, 403, `${method} ${named.entity_type}, ${role}`);
+          assert.equal((await refused.json() as any).code, 'FORBIDDEN_ROLE');
+        }
+      }
+      assert.equal(await tagged(), on ? 1 : 0, `${role}: nothing changed`);
+      if (on) assert.equal((await fx.request(member, 'DELETE', path, body)).status, 200);
+    }
+  }
+  await fx.share(moved.documentId, { user: member2 }, 'edit');
+  assert.equal((await fx.request(member2, 'POST', path, body)).status, 200);
+  assert.equal(await tagged(), 1);
+  assert.equal((await fx.request(member2, 'DELETE', path, body)).status, 200);
+  assert.equal(await tagged(), 0);
+});
+
 test('GET canvas on a chat with no canvas creates nothing', { skip }, async () => {
   const { member, member2 } = fx.people;
   const count = async () => (await fx.client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [fx.spaces.team])).rows[0].n;

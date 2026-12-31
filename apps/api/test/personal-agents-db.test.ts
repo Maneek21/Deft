@@ -191,6 +191,37 @@ test('others see whose it is and how it is doing, never its content or keys', op
   assert.deepEqual([mine.id, mine.program, 'keys' in mine], [agent.id, 'claude', false]);
 });
 
+test('a person’s connected assistant is told of somebody’s own agent what its page shows', options, async () => {
+  const { humanAgentEmployeeGet, humanAgentEmployeeList } = await import('../src/lib/mcp-tools/human/domains/agents.js');
+  const agent = await connect(mei), shared = await ws.agent('Helper', owner, { preset: 'workspace' });
+  await ws.run(sql`UPDATE agent_employees SET expertise_description = 'What it is for' WHERE id IN (${agent.id}, ${shared.id})`);
+  const told = async (user: string, role: 'owner' | 'admin' | 'member', id: string) => {
+    const ctx = { org_id: ws.orgId, user_id: user, role, scopes: ['read:workspace'] };
+    const one = JSON.parse((await humanAgentEmployeeGet({ employee_id: id }, ctx)).content[0]!.text);
+    const listed = JSON.parse((await humanAgentEmployeeList({}, ctx)).content[0]!.text).find((row: any) => row.id === id);
+    for (const row of [one, listed]) {
+      assert.deepEqual([row.id, row.url], [id, `/settings/agent-employees/${id}`]);
+      for (const field of ['personal_agent', 'owner_user_id', 'access_profile', 'canUse']) assert.equal(field in row, false, field);
+    }
+    return { one, listed };
+  };
+  for (const [user, role] of [[owner, 'owner'], [admin, 'admin'], [bob, 'member']] as const) {
+    const page = (await web(user, 'GET', `/agents/${agent.id}`)).body;
+    const { one, listed } = await told(user, role, agent.id);
+    assert.deepEqual(Object.keys({ ...one, ...listed }).filter((field) => field !== 'url' && !(field in page)), [], role);
+    assert.equal((await told(user, role, shared.id)).one.expertise_description, 'What it is for', 'a shared one as before');
+  }
+  const { one, listed } = await told(mei, 'member', agent.id);
+  assert.equal(one.expertise_description, 'What it is for');
+  for (const field of ['certification_status', 'last_work_outcome_at']) assert.ok(field in one && field in listed, field);
+  // It stays Mei's while personal agents are off, as on its page.
+  assert.equal((await web(owner, 'PUT', '/personal/setting', { enabled: false })).status, 200);
+  const page = (await web(mei, 'GET', `/agents/${agent.id}`)).body, off = await told(mei, 'member', agent.id);
+  assert.deepEqual([page.expertise_description, off.one.expertise_description], ['What it is for', 'What it is for']);
+  assert.deepEqual(Object.keys({ ...off.one, ...off.listed }).filter((field) => field !== 'url' && !(field in page)), []);
+  assert.equal('expertise_description' in (await told(admin, 'admin', agent.id)).one, false);
+});
+
 test('nobody changes its settings or opens it to others, its owner and the workspace owner included', options, async () => {
   const agent = await connect(mei), ownersOwn = await connect(owner);
   for (const [actor, id] of [[owner, agent.id], [admin, agent.id], [mei, agent.id], [owner, ownersOwn.id]] as const) {
