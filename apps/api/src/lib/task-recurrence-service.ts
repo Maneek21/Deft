@@ -52,7 +52,8 @@ export type SpawnNextRecurringTaskResult = {
  *
  * It keeps its assignee, except someone who has left the workspace, and
  * someone's personal agent when nobody on its owner's side finished this one:
- * then nobody has given it the next.
+ * then nobody has given it the next. On a restricted task that agent is still
+ * named as a viewer, so the next occurrence stays open to the same people.
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
@@ -120,6 +121,10 @@ export async function spawnNextRecurringTaskIfNeeded(
 
     const assigneeId = recurringTask.assignee_id;
     const stays = assigneeId && !recurringTask.assignee_left && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
+    // A personal agent left out as assignee is still named as a viewer on a restricted copy.
+    const metadata = restriction && assigneeId && !recurringTask.assignee_left && !stays
+      ? taskRestrictionMetadata(restriction, [assigneeId])
+      : restriction;
     // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
     const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
@@ -139,7 +144,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
       created_by: opens ? params.actorUserId : recurringTask.created_by,
-      metadata: restriction,
+      metadata,
     }).returning({ id: tasks.id, assignee_id: tasks.assignee_id });
 
     if (clone) {
