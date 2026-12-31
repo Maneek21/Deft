@@ -37,7 +37,7 @@ import { db } from './db.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
 import { env } from './env.js';
 import { askForPersonMail, mailRequestId, mailTarget } from './hosted-mail.js';
-import { isConversationMessageSql } from './thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from './thread-turns.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { nativeNotificationAccessSql, noticeShapeOf, notificationShapeColumns, type NoticeShape } from './native-mention-visibility.js';
 import { isQuietNow } from './web-push.js';
@@ -87,7 +87,7 @@ const unreadDirectSql = (userId: string | SQL, orgId: string | SQL, since: SQL) 
   sql`${messages.org_id} = ${orgId}`, sql`${spaceMembers.user_id} = ${userId}`,
   inArray(spaces.type, ['dm', 'group_dm']), eq(spaces.is_archived, false), eq(messages.is_deleted, false),
   sql`${messages.user_id} <> ${userId}`, sql`${messages.parent_id} IS NULL`,
-  isConversationMessageSql(messages.metadata), sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'tool_result'`,
+  isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata), sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'tool_result'`,
   sql`${spaceMembers.notification_level} <> 'nothing'`, eq(spaceMembers.is_muted, false),
   sql`${messages.created_at} > GREATEST(COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp), ${since})`,
 );

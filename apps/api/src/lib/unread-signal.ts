@@ -4,6 +4,7 @@ import { captureRealtimeAccessGeneration, emitToUser, getIO, getUserStatus, isRe
 import { conversationText, plainHandles } from './conversation-text.js';
 import { db } from './db.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
+import { isHiddenMessage } from './thread-turns.js';
 
 /**
  * Tells every active member of a room that a new top-level message was
@@ -41,7 +42,7 @@ async function activeRoomMembers(orgId: string, spaceId: string, handles: string
 
 async function send(message: PostedMessage): Promise<void> {
   // What GET /api/spaces/unread leaves out is not announced either.
-  if (message.parent_id || (message.metadata as { kind?: unknown } | null)?.kind === 'system_note') return;
+  if (message.parent_id || (message.metadata as { kind?: unknown } | null)?.kind === 'system_note' || isHiddenMessage(message.metadata)) return;
 
   const { userIds, here, all } = parseMentions(conversationText(message.content));
   const named = new Set(userIds);

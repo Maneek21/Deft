@@ -1,5 +1,5 @@
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -385,6 +385,7 @@ spaceRoutes.get('/unread', async (c) => {
         sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
         eq(messages.is_deleted, false),
         isConversationMessageSql(messages.metadata),
+        isNotHiddenMessageSql(messages.metadata),
         sql`${messages.user_id} != ${user.id}`,
         isNull(messages.parent_id),
       ))

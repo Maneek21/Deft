@@ -34,6 +34,12 @@ export const isDeftNoticeSql = (metadata: SQLWrapper): SQL => sql`(coalesce(${me
  * Other notices (for example a private explanation about a document) remain readable. */
 export const isConversationMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'kind' IS DISTINCT FROM 'system_note'`;
 
+/** Work steps kept for an agent carry `metadata.hidden = true` and do not count for people. */
+export const isHiddenMessage = (metadata: unknown): boolean =>
+  Boolean(metadata && typeof metadata === 'object' && (metadata as { hidden?: unknown }).hidden === true);
+
+export const isNotHiddenMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->'hidden' IS DISTINCT FROM 'true'::jsonb`;
+
 export const THREAD_TURN_LIMIT = 50;
 
 /** Stored mentions still identify the addressee when the native picker is off. */

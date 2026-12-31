@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const url = safeTestDatabaseUrl();
+const skip = !url;
+const run = randomUUID().slice(0, 8);
+const org = `hidden-cnt-${run}`;
+const alice = `alice-${run}`;
+const bob = `bob-${run}`;
+const bot = `bot-${run}`;
+const channel = `chan-${run}`;
+const groupDm = `gdm-${run}`;
+const dm = `dm-${run}`;
+const bigRoom = `big-${run}`;
+
+let client: pg.Client;
+const seen: Array<{ text: string; values: unknown[] }> = [];
+let recording = false;
+const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
+pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+  const text: string = args[0]?.text ?? args[0];
+  if (recording && this !== client && !text.startsWith('SET jit')) {
+    seen.push({ text, values: args[0]?.values ?? (Array.isArray(args[1]) ? args[1] : []) });
+  }
+  return realQuery.apply(this, args);
+} as typeof pg.Client.prototype.query;
+
+const { closeDb } = await import('../src/lib/db.js');
+// Catch up counts the messages itself where no AI is set up.
+const { env } = await import('../src/lib/env.js');
+env.ANTHROPIC_API_KEY = env.OPENAI_API_KEY = env.OPENROUTER_API_KEY = '';
+delete process.env.OLLAMA_URL;
+const { spaceRoutes } = await import('../src/routes/spaces.js');
+const { dashboardRoutes } = await import('../src/routes/dashboard.js');
+const { inboxRoutes } = await import('../src/routes/inbox.js');
+const { messageRoutes } = await import('../src/routes/messages.js');
+const { getReplyStats } = await import('../src/lib/announce-chat-message.js');
+const { recapRoutes } = await import('../src/routes/recap.js');
+const { humanAttentionDigest } = await import('../src/lib/mcp-tools/human/domains/triage.js');
+const { fetchUnread } = await import('../src/lib/mcp-tools/messages.js');
+const { notifyThreadRepliers } = await import('../src/lib/thread-reply-notifications.js');
+
+async function get(userId: string, path: string, method = 'GET') {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user' as never, { id: userId, org_id: org, role: 'member', email: `${userId}@example.test`, sid: randomUUID() } as never);
+    await next();
+  });
+  app.route('/api/spaces', recapRoutes);
+  app.route('/api/spaces', spaceRoutes);
+  app.route('/api/dashboard', dashboardRoutes);
+  app.route('/api/inbox', inboxRoutes);
+  app.route('/api/messages', messageRoutes);
+  seen.length = 0;
+  recording = true;
+  try {
+    const res = await app.request(path, { method });
+    assert.equal(res.status, 200, `${path} -> ${res.status}`);
+    return await res.json() as any;
+  } finally {
+    recording = false;
+  }
+}
+
+before(async () => {
+  if (skip) return;
+  client = new pg.Client({ connectionString: url! });
+  await client.connect();
+  await client.query('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1)', [org]);
+  await client.query(`INSERT INTO users(id,email,name,kind) VALUES
+    ($1,$1||'@example.test','Alice','human'),
+    ($2,$2||'@example.test','Bob','human'),
+    ($3,$3||'@example.test','Bot','agent')`, [alice, bob, bot]);
+  for (const u of [alice, bob, bot]) {
+    await client.query("INSERT INTO org_members(id,org_id,user_id,role) VALUES(gen_random_uuid()::text,$1,$2,'member')", [org, u]);
+  }
+  await client.query(`INSERT INTO spaces(id,org_id,name,type,is_archived) VALUES
+    ($1,$5,'general','public',false),
+    ($2,$5,'trio','group_dm',false),
+    ($3,$5,'dm-room','dm',false),
+    ($4,$5,'archive-scale','public',false)`, [channel, groupDm, dm, bigRoom, org]);
+  for (const s of [channel, groupDm, dm]) {
+    for (const u of [alice, bob, bot]) {
+      await client.query(
+        "INSERT INTO space_members(id,space_id,user_id,last_read_at) VALUES(gen_random_uuid()::text,$1,$2,timestamp '2026-04-01 10:00:00')",
+        [s, u],
+      );
+    }
+  }
+  await client.query(
+    "INSERT INTO space_members(id,space_id,user_id,last_read_at) VALUES(gen_random_uuid()::text,$1,$2,timestamp '2026-01-01 00:00:00' + interval '3950 minutes')",
+    [bigRoom, alice],
+  );
+  await client.query(
+    "INSERT INTO space_members(id,space_id,user_id,last_read_at) VALUES(gen_random_uuid()::text,$1,$2,timestamp '2026-01-01 00:00:00')",
+    [bigRoom, bob],
+  );
+});
+
+after(async () => {
+  if (skip) return;
+  try {
+    await client.query('DELETE FROM thread_reads WHERE user_id = ANY($1::text[])', [[alice, bob, bot]]);
+    for (const table of ['attention_items', 'notifications', 'agent_employees']) await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [org]);
+    await client.query('DELETE FROM messages WHERE org_id = $1', [org]);
+    await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)', [org]);
+    await client.query('DELETE FROM spaces WHERE org_id = $1', [org]);
+    await client.query('DELETE FROM org_members WHERE org_id = $1', [org]);
+    await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[alice, bob, bot]]);
+    await client.query('DELETE FROM orgs WHERE id = $1', [org]);
+  } finally {
+    await client.end();
+    await closeDb();
+  }
+});
+
+test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and keep all others', { skip }, async () => {
+  const rootId = `root-${run}`;
+  // Channel: 1 visible message (null metadata), 1 visible (hidden: false), 2 hidden tool_result rows, 1 root with hidden-only reply.
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,metadata,created_at) VALUES
+    ($1,$2,$3,$4,'Hello',NULL,NULL,timestamp '2026-04-01 10:01:00'),
+    ($5,$2,$3,$4,'Visible explicit',NULL,'{"hidden":false}'::jsonb,timestamp '2026-04-01 10:02:00'),
+    ($6,$2,$3,$7,'',NULL,'{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:03:00'),
+    ($8,$2,$3,$7,'',NULL,'{"hidden":true}'::jsonb,timestamp '2026-04-01 10:04:00'),
+    ($9,$2,$3,$4,'Thread root',NULL,NULL,timestamp '2026-04-01 09:00:00'),
+    ($10,$2,$3,$7,'',$9,'{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:05:00')`, [
+    `c1-${run}`, org, channel, bob,
+    `c2-${run}`,
+    `c3-${run}`, bot,
+    `c4-${run}`,
+    rootId,
+    `cr1-${run}`,
+  ]);
+
+  // Group DM: ONLY hidden messages after read marker -> must not appear as unread anywhere.
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES
+    ($1,$2,$3,$4,'','{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:01:00'),
+    ($5,$2,$3,$4,'','{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:02:00')`, [
+    `g1-${run}`, org, groupDm, bot,
+    `g2-${run}`,
+  ]);
+
+  // DM: 1 visible message + 1 newer hidden message -> count is 1, preview is the visible message.
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES
+    ($1,$2,$3,$4,'Real DM text',NULL,timestamp '2026-04-01 10:01:00'),
+    ($5,$2,$3,$6,'','{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:02:00')`, [
+    `d1-${run}`, org, dm, bob,
+    `d2-${run}`, bot,
+  ]);
+
+  // 1. Sidebar unread counts (GET /api/spaces/unread)
+  const badges = await get(alice, '/api/spaces/unread') as Array<{ space_id: string; unread: number }>;
+  const badgeMap = new Map(badges.map((r) => [r.space_id, r.unread]));
+  assert.equal(badgeMap.get(channel), 2, 'channel counts only the 2 visible unread messages');
+  assert.equal(badgeMap.get(groupDm), undefined, 'group DM with only hidden messages has no unread badge');
+  assert.equal(badgeMap.get(dm), 1, 'DM counts only the 1 visible unread message');
+
+  // 2. Dashboard unread card (GET /api/dashboard)
+  const dash = await get(alice, '/api/dashboard?tz=UTC');
+  const dashMap = new Map((dash.unread_spaces as Array<any>).map((s) => [s.space_id, s]));
+  assert.equal(dashMap.get(channel)?.unread_count, 2, 'dashboard channel unread_count leaves out hidden rows');
+  assert.equal(dashMap.get(groupDm), undefined, 'dashboard omits group DM with only hidden messages');
+  assert.equal(dashMap.get(dm)?.unread_count, 1, 'dashboard DM unread_count leaves out hidden rows');
+  assert.equal(dashMap.get(dm)?.last_message, 'Real DM text', 'dashboard DM preview skips trailing hidden row');
+
+  // 3. Inbox DM unread counts (GET /api/inbox?kinds=dm_unread)
+  const inbox = await get(alice, '/api/inbox?kinds=dm_unread');
+  const dmItems = new Map((inbox.items as Array<any>).map((item) => [item.dm.space_id, item.dm]));
+  assert.equal(dmItems.get(groupDm), undefined, 'inbox omits group DM with only hidden messages');
+  assert.equal(dmItems.get(dm)?.unread_count, 1, 'inbox DM unread_count leaves out hidden rows');
+  assert.equal(dmItems.get(dm)?.last_message_preview, 'Real DM text', 'inbox DM preview skips trailing hidden row');
+
+  // 4. Thread reply count and unread thread replies
+  const stats = await getReplyStats([rootId]);
+  assert.equal(stats.get(rootId)?.reply_count ?? 0, 0, 'hidden thread reply is not counted in reply_count');
+  const roomMessages = await get(alice, `/api/messages/${channel}`);
+  const rootRow = (roomMessages.messages as Array<any>).find((m) => m.id === rootId);
+  assert.ok(rootRow, 'thread root is listed');
+  assert.equal(rootRow.reply_count, 0, 'room message list reply_count excludes hidden reply');
+  assert.equal(rootRow.has_unread_thread_replies, false, 'hidden reply does not mark thread unread');
+
+  // 5. Catch up (POST /api/spaces/:id/recap): with nothing new to read it goes back to the last messages.
+  assert.equal((await get(alice, `/api/spaces/${channel}/recap`, 'POST')).message_count, 2, 'Catch up takes the 2 visible unread messages');
+  assert.deepEqual(await get(alice, `/api/spaces/${groupDm}/recap`, 'POST'), { summary: 'No messages in this channel yet.', message_count: 0 });
+
+  // 6. What a person's own connected app and an agent read as unread.
+  const visible = [`c1-${run}`, `c2-${run}`, `d1-${run}`];
+  const answer = (result: { isError?: boolean; content: Array<{ type: string; text?: string }> }) => {
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    return JSON.parse(result.content.find((item) => item.type === 'text')!.text!);
+  };
+  const digest = answer(await humanAttentionDigest({ limit: 50 }, { org_id: org, user_id: alice, role: 'member', scopes: ['read:messages'] }) as any);
+  assert.deepEqual((digest.unread_messages as Array<{ id: string }>).map((row) => row.id).sort(), visible, 'the digest of a connected app');
+  const employee = `agent-${run}`;
+  await client.query(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+    VALUES($1,$2,$3,'Bot',$1,'custom','','standard',true,true,'custom',$4)`, [employee, org, bot, alice]);
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES
+    ($1,$2,$3,$4,'','{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:06:00')`, [`c5-${run}`, org, channel, alice]);
+  const unread = answer(await fetchUnread({ caller_employee_slug: employee }, { org_id: org, employee_id: employee, employee_slug: employee, trust_level: 'standard' } as any) as any);
+  const ids = JSON.stringify(unread);
+  assert.ok(ids.includes(`c1-${run}`) && !ids.includes(`c5-${run}`), 'an agent reads the visible messages only');
+
+  // 7. Who took a decision in a thread did not reply there.
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,metadata,created_at) VALUES
+    ($1,$2,$3,$4,'',$5,'{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:07:00')`, [`cr2-${run}`, org, channel, alice, rootId]);
+  await notifyThreadRepliers({
+    orgId: org, spaceId: channel, space: { type: 'public', name: 'general' }, parentId: rootId, replyId: `cr3-${run}`,
+    senderName: 'Bot', body: 'A later reply', excludeUserIds: [bot, bob], noticeId: (userId) => `notice-${userId}`,
+  });
+  assert.deepEqual((await client.query('SELECT user_id FROM notifications WHERE org_id = $1', [org])).rows, [], 'no notice of a later reply');
+});
+
+test('unread count query plan on a room with 4,000 messages uses the top-level unread index', { skip }, async (t) => {
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at)
+    SELECT $1 || '-' || n, $2, $3, $4,
+      CASE WHEN n > 3990 THEN '' ELSE 'msg ' || n END,
+      CASE WHEN n > 3990 THEN '{"kind":"tool_result","hidden":true}'::jsonb ELSE NULL END,
+      timestamp '2026-01-01 00:00:00' + n * interval '1 minute'
+    FROM generate_series(1, 4000) n`, [`m-${run}`, org, bigRoom, bob]);
+  await client.query('ANALYZE messages');
+  await client.query('ANALYZE space_members');
+
+  const badges = await get(alice, '/api/spaces/unread') as Array<{ space_id: string; unread: number }>;
+  const stmt = seen[0]!;
+  const explain = await client.query(`EXPLAIN (ANALYZE, BUFFERS) ${stmt.text}`, stmt.values);
+  t.diagnostic(`EXPLAIN (ANALYZE, BUFFERS) on 4,000-message room:\n${explain.rows.map((r) => r['QUERY PLAN']).join('\n')}`);
+  const planText = explain.rows.map((r) => r['QUERY PLAN']).join('\n');
+  assert.match(planText, /message_top_level_org_space_created_idx/, 'uses top-level unread index');
+  const bigCount = badges.find((r) => r.space_id === bigRoom)?.unread;
+  assert.equal(bigCount, 40, '4,000-message room counts 40 visible unread messages and excludes 10 hidden ones');
+});

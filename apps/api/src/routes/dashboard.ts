@@ -23,6 +23,7 @@ import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
+import { isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
@@ -165,6 +166,7 @@ dashboardRoutes.get('/', async (c) => {
           eq(messages.org_id, user.org_id),
           eq(messages.space_id, spaceMembers.space_id),
           eq(messages.is_deleted, false),
+          isNotHiddenMessageSql(messages.metadata),
           isNull(messages.parent_id),
         );
         // Only messages after the read marker are read. It is compared in SQL to keep its microseconds, and without
