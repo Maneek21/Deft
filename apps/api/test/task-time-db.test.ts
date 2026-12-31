@@ -624,8 +624,11 @@ test('the sign-offs in the answer of a task are of the same moment as its text',
   assert.deepEqual([body.title, request.version === body.text_version, request.changed, request.can_answer], ['Plan the site', true, null, true]);
 });
 
-test('an hours export is refused if the person loses a role or led project while rows are read, while gaining a room still succeeds', async (t) => {
-  await log(P.member, T.web1, 60);
+test('an hours export re-checks scope and row access at the end and passes when access does not narrow', async (t) => {
+  await log(P.member, T.web1, 60, { note: 'client call' });
+  const unrelatedRoom = id();
+  await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'hours unrelated', 'private', $3)`, [unrelatedRoom, org, P.owner]);
+  await q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`rel-${tag}`, unrelatedRoom, P.member]);
   const auditCount = async (userId: string) =>
     Number((await q(`SELECT count(*) FROM audit_log WHERE org_id = $1 AND actor_id = $2 AND action = 'hours.exported'`, [org, userId]))[0].count);
   const origTimeRows = timeExportReads.timeRows;
@@ -648,40 +651,157 @@ test('an hours export is refused if the person loses a role or led project while
   };
 
   try {
-    // 1. Admin demoted to member mid-export: refused with 409 CONFLICT, no audit entry.
+    // 1. Member made a guest while reading their own hours: refused as a fresh request (404), no audit entry.
+    const memberBefore = await auditCount(P.member);
+    const becameGuest = await runWhileReading(
+      () => role(P.member, 'guest'),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(becameGuest.status, 404, becameGuest.text);
+    assert.equal(JSON.parse(becameGuest.text).code, 'NOT_FOUND');
+    assert.equal(await auditCount(P.member), memberBefore);
+    await role(P.member, 'member');
+
+    // 2. Admin demoted to member while reading everyone's hours: refused as a fresh request (403), no audit entry.
     const adminBefore = await auditCount(P.admin);
     const demoted = await runWhileReading(
       () => role(P.admin, 'member'),
       () => file(P.admin, { scope: 'everyone' }),
     );
-    assert.equal(demoted.status, 409, demoted.text);
-    assert.equal(JSON.parse(demoted.text).code, 'CONFLICT');
+    assert.equal(demoted.status, 403, demoted.text);
+    assert.equal(JSON.parse(demoted.text).code, 'FORBIDDEN');
     assert.equal(await auditCount(P.admin), adminBefore);
     await role(P.admin, 'admin');
 
-    // 2. Project lead removed from lead_id mid-export: refused with 409 CONFLICT, no audit entry.
+    // 3. Lead of the asked project is taken away while reading project hours: refused as a fresh request (403), no audit entry.
     const leadBefore = await auditCount(P.lead);
     const unled = await runWhileReading(
       () => q('UPDATE projects SET lead_id = NULL WHERE id = $1', [web]),
       () => file(P.lead, { scope: 'project', project_id: web }),
     );
-    assert.equal(unled.status, 409, unled.text);
-    assert.equal(JSON.parse(unled.text).code, 'CONFLICT');
+    assert.equal(unled.status, 403, unled.text);
+    assert.equal(JSON.parse(unled.text).code, 'FORBIDDEN');
     assert.equal(await auditCount(P.lead), leadBefore);
     await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.lead]);
 
-    // 3. Member gains another room mid-export: still handed over.
-    const memberBefore = await auditCount(P.member);
+    // 4. Task whose title and note went into the file becomes restricted while reading: 409 CONFLICT, no audit entry.
+    const restricted = await runWhileReading(
+      () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [T.web1]),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(restricted.status, 409, restricted.text);
+    assert.equal(JSON.parse(restricted.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.admin), adminBefore);
+    await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [T.web1]);
+
+    // 5. Entry's task moves to a project the lead does not lead while scope stays open: 409 CONFLICT, no audit entry.
+    const moved = await runWhileReading(
+      () => q('UPDATE tasks SET project_id = $2, number = 19 WHERE id = $1', [T.web1, app]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(moved.status, 409, moved.text);
+    assert.equal(JSON.parse(moved.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.lead), leadBefore);
+    await q('UPDATE tasks SET project_id = $2, number = 1 WHERE id = $1', [T.web1, web]);
+
+    // 6. Passes: owner made an admin while reading everyone's hours.
+    const ownerBefore = await auditCount(P.owner);
+    const ownerToAdmin = await runWhileReading(
+      () => role(P.owner, 'admin'),
+      () => file(P.owner, { scope: 'everyone' }),
+    );
+    assert.equal(ownerToAdmin.status, 200, ownerToAdmin.text);
+    assert.equal(ownerToAdmin.lines.length, 2);
+    assert.equal(await auditCount(P.owner), ownerBefore + 1);
+    await role(P.owner, 'owner');
+
+    // 7. Passes: member leaves an unrelated room while reading their own hours.
+    const leftUnrelated = await runWhileReading(
+      () => q(`DELETE FROM space_members WHERE id = $1`, [`rel-${tag}`]),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(leftUnrelated.status, 200, leftUnrelated.text);
+    assert.equal(leftUnrelated.lines.length, 2);
+    assert.equal(await auditCount(P.member), memberBefore + 1);
+
+    // 8. Passes: member gains a new room while reading.
     const gained = await runWhileReading(
       () => q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`gain-${tag}`, room, P.member]),
       () => file(P.member, { scope: 'mine' }),
     );
     assert.equal(gained.status, 200, gained.text);
     assert.equal(gained.lines.length, 2);
-    assert.equal(await auditCount(P.member), memberBefore + 1);
+    assert.equal(await auditCount(P.member), memberBefore + 2);
+
+    // 9. Passes: project renamed while reading project hours.
+    const renamed = await runWhileReading(
+      () => q(`UPDATE projects SET name = 'Website Renamed' WHERE id = $1`, [web]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.equal(renamed.lines.length, 2);
+    assert.equal(await auditCount(P.lead), leadBefore + 1);
   } finally {
+    await role(P.owner, 'owner');
     await role(P.admin, 'admin');
-    await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.lead]);
-    await q('DELETE FROM space_members WHERE id = $1', [`gain-${tag}`]);
+    await role(P.member, 'member');
+    await q(`UPDATE projects SET lead_id = $2, name = 'Website' WHERE id = $1`, [web, P.lead]);
+    await q(`UPDATE tasks SET project_id = $2, number = 1, metadata = '{}'::jsonb WHERE id = $1`, [T.web1, web]);
+    await q(`DELETE FROM space_members WHERE id IN ($1, $2)`, [`gain-${tag}`, `rel-${tag}`]);
+    await q(`DELETE FROM spaces WHERE id = $1`, [unrelatedRoom]);
   }
+});
+
+test('re-checking 5,000 exported hours entries costs at most a quarter of reading them', async (t) => {
+  await q(
+    `INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes)
+     SELECT 'bench-' || $1 || '-' || n, $2, $3, $4, $5::date - (n % 300), 15 FROM generate_series(1, 5000) n`,
+    [tag, org, T.web1, P.member, today],
+  );
+  const readQueries: Array<{ text: string; values: unknown[] }> = [];
+  let recheckQuery: { text: string; values: unknown[] } | null = null;
+  const orig = pg.Client.prototype.query as any;
+  let inTx = false;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    if (this !== c) {
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+      const values = Array.isArray(args[1]) ? args[1] : args[0]?.values ?? [];
+      const low = text.trim().toLowerCase();
+      if (low.startsWith('begin')) inTx = true;
+      else if (low.startsWith('commit') || low.startsWith('rollback')) inTx = false;
+      else if (inTx && low.startsWith('select')) readQueries.push({ text, values });
+      else if (!inTx && low.includes('count(*)::int') && low.includes('any(')) recheckQuery = { text, values };
+    }
+    return orig.apply(this, args);
+  } as any;
+  try {
+    const res = await file(P.lead, { scope: 'project', project_id: web });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.lines.length, 5001);
+  } finally {
+    pg.Client.prototype.query = orig;
+  }
+
+  assert.ok(readQueries.length > 0, 'captured reading queries');
+  assert.ok(recheckQuery !== null, 'captured end re-check query');
+  const recheck = recheckQuery as { text: string; values: unknown[] };
+  assert.ok(recheck.values.some((v) => Array.isArray(v) && v.length === 5000), 're-check passes all 5,000 ids as one array parameter');
+
+  const explainOne = async (stmt: { text: string; values: unknown[] }) => {
+    const res = await c.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values);
+    const doc = res.rows[0]['QUERY PLAN'][0];
+    return { cost: Number(doc.Plan['Total Cost']), ms: Number(doc['Execution Time']) };
+  };
+  let readCost = 0;
+  let readMs = 0;
+  for (const stmt of readQueries) {
+    const stat = await explainOne(stmt);
+    readCost += stat.cost;
+    readMs += stat.ms;
+  }
+  const check = await explainOne(recheck);
+  t.diagnostic(
+    `hours 5000: readCost=${readCost.toFixed(1)} checkCost=${check.cost.toFixed(1)} ratio=${(check.cost / readCost).toFixed(4)} | readMs=${readMs.toFixed(2)} checkMs=${check.ms.toFixed(2)} ratio=${(check.ms / readMs).toFixed(4)}`,
+  );
+  assert.ok(check.cost <= readCost / 4, `recheck cost ${check.cost.toFixed(1)} > 1/4 of read cost ${readCost.toFixed(1)}`);
 });

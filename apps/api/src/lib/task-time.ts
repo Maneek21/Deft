@@ -19,7 +19,7 @@ import { ProjectDeletedError } from './deleted-project.js';
 import { boundedTextIdSchema, postgresTextSchema } from './input-text.js';
 import { NativeCreateError, nativeCreateWithExecutor } from './native-create.js';
 import { calendarDayInZone, resolveViewerTimezone } from './task-dates.js';
-import { visibleTaskSql } from './task-visibility.js';
+import { visibleTaskCondition, visibleTaskSql } from './task-visibility.js';
 
 export type TimeViewer = { id: string; org_id: string };
 type Reader = Pick<CoreDatabaseTransaction, 'select' | 'execute'>;
@@ -110,8 +110,8 @@ async function requireTimeRole(reader: Reader, viewer: TimeViewer): Promise<void
   if (!found?.role) throw notFound();
 }
 
-/** A task somebody may open has its key and title; any other only says why it has none. */
-const taskStateSql = (viewer: TimeViewer) => sql<TimeTask['state']>`CASE WHEN ${tasks.is_deleted} THEN 'deleted' WHEN ${visibleTaskSql(viewer.id)} THEN 'open' ELSE 'hidden' END`;
+/** A task somebody may open has its key and title; any other only says why it has none. Needs `projects` joined. */
+const taskStateSql = (viewer: TimeViewer) => sql<TimeTask['state']>`CASE WHEN ${tasks.is_deleted} THEN 'deleted' WHEN ${visibleTaskCondition(viewer.id, viewer.org_id)} THEN 'open' ELSE 'hidden' END`;
 export type TimeTask = { state: 'open' | 'deleted' | 'hidden'; key: string | null; title: string | null };
 
 const ENTRY = { id: taskTimeEntries.id, day: taskTimeEntries.day, minutes: taskTimeEntries.minutes, note: taskTimeEntries.note };
@@ -271,7 +271,7 @@ async function timeRows(reader: Reader, viewer: TimeViewer, ids: string[]): Prom
   const state = taskStateSql(viewer);
   const rows = ids.length === 0 ? [] : await reader.select({
     ...ENTRY, user_id: users.id, user_name: users.name, project_id: projects.id, project_name: projects.name, prefix: projects.prefix,
-    number: tasks.number, title: tasks.title, state, may_open: sql<boolean>`${visibleTaskSql(viewer.id)}`,
+    number: tasks.number, title: tasks.title, state, may_open: sql<boolean>`${visibleTaskCondition(viewer.id, viewer.org_id)}`,
   }).from(taskTimeEntries)
     .innerJoin(tasks, eq(tasks.id, taskTimeEntries.task_id))
     .innerJoin(projects, eq(projects.id, tasks.project_id))
@@ -369,5 +369,35 @@ export async function timeFilters(viewer: TimeViewer) {
   return { see_everyone: asked!.all, my_projects: myProjects, projects: shown, people };
 }
 
+/**
+ * Counts how many of `ids` (one array parameter) `viewer` may still read under
+ * `visibleTimeSql`, and for entries whose task title/note went into the file
+ * (`openIds`), that the task itself is still open to `viewer`.
+ */
+async function countStillVisibleTime(
+  reader: Reader,
+  viewer: TimeViewer,
+  ids: readonly string[],
+  openIds: readonly string[] = [],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const taskCheck = openIds.length === 0
+    ? undefined
+    : openIds.length === ids.length
+      ? visibleTaskCondition(viewer.id, viewer.org_id)
+      : sql`(NOT (${taskTimeEntries.id} = ANY(${sql.param([...openIds])}::text[])) OR ${visibleTaskCondition(viewer.id, viewer.org_id)})`;
+  const [row] = await reader
+    .select({ total: sql<number>`count(*)::int` })
+    .from(taskTimeEntries)
+    .innerJoin(tasks, eq(tasks.id, taskTimeEntries.task_id))
+    .innerJoin(projects, eq(projects.id, tasks.project_id))
+    .where(and(
+      visibleTimeSql(viewer),
+      sql`${taskTimeEntries.id} = ANY(${sql.param([...ids])}::text[])`,
+      taskCheck,
+    ));
+  return row?.total ?? 0;
+}
+
 /** For the file (lib/task-time-export.ts): the same entries as the page, in the same order, all of them. */
-export const timeExportReads = { requireScope, chosenTimeSql, chosenIds, timeRows };
+export const timeExportReads = { requireScope, chosenTimeSql, chosenIds, timeRows, countStillVisibleTime };

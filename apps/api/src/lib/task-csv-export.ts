@@ -21,7 +21,8 @@ import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { additionalAssigneesByTask } from './task-additional-assignees.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
-import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, type TaskTableQuery } from './task-table-sql.js';
+import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, taskVisibilityConditions, type TaskTableQuery } from './task-table-sql.js';
+import { personListRefusal } from './team-workload.js';
 
 export const TASK_EXPORT_MAX_ROWS = 10_000;
 /** The import reads these names back: do not rename or reorder them. */
@@ -112,77 +113,35 @@ export async function makeCsvFile(userId: string, signal: AbortSignal | undefine
   }
 }
 
-export type ExportAccessSnapshot = {
-  role: OrgRole;
-  rooms: string[];
-  projects: string[];
-};
-
-const ROLE_RANK: Record<OrgRole, number> = { guest: 1, member: 2, admin: 3, owner: 4 };
-
-/** One small statement reading the caller's active role, room memberships, and live led/room-linked/target projects. */
-export async function exportAccess(
-  executor: Pick<typeof db, 'execute'>,
-  user: Viewer,
-  projectId?: string | null,
-): Promise<ExportAccessSnapshot | null> {
-  const result = await executor.execute(sql`
-    SELECT
-      m.role::text AS role,
-      COALESCE(ARRAY(
-        SELECT sm.space_id
-        FROM space_members sm
-        JOIN spaces s ON s.id = sm.space_id
-        WHERE sm.user_id = ${user.id} AND s.org_id = ${user.org_id}
-      ), ARRAY[]::text[]) AS rooms,
-      COALESCE(ARRAY(
-        SELECT p.id
-        FROM projects p
-        WHERE p.org_id = ${user.org_id} AND p.is_deleted = false
-          AND (
-            p.lead_id = ${user.id}
-            OR ${projectId ? sql`p.id = ${projectId}` : sql`false`}
-            OR EXISTS (
-              SELECT 1 FROM project_spaces ps
-              JOIN space_members sm ON sm.space_id = ps.space_id
-              WHERE ps.project_id = p.id AND sm.user_id = ${user.id}
-            )
-          )
-      ), ARRAY[]::text[]) AS projects
-    FROM org_members m
-    WHERE m.org_id = ${user.org_id} AND m.user_id = ${user.id} AND m.is_active = true
-    LIMIT 1
-  `);
-  const row = (result as unknown as { rows: Array<{ role: OrgRole; rooms: string[]; projects: string[] }> }).rows[0];
-  return row ? { role: row.role, rooms: row.rooms ?? [], projects: row.projects ?? [] } : null;
+/** Refusal when rows written into an export file are no longer all readable by the caller. */
+export function exportAccessChangedError(): TaskExportError {
+  return new TaskExportError(409, 'CONFLICT', 'Your access changed while this export was being prepared. Try again.');
 }
 
-/** Asked once a file is made, before its entry is written: somebody still waits for it, and is still of the workspace with at least the same role, rooms, and projects. Answers what they are there now. */
-export async function stillAskedFor(
-  user: Viewer,
-  signal: AbortSignal | undefined,
-  atStart?: ExportAccessSnapshot | null,
-  projectId?: string | null,
-): Promise<OrgRole> {
+/** Asked once a file is made, before its entry is written: somebody still waits for it, and is still of the workspace. Answers what they are there now. */
+export async function stillAskedFor(user: Viewer, signal: AbortSignal | undefined): Promise<OrgRole> {
   signal?.throwIfAborted();
-  if (atStart === undefined) {
-    const membership = await getActiveOrgMembership(user.org_id, user.id);
-    if (!membership) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
-    return membership.role;
-  }
-  const now = await exportAccess(db, user, projectId);
-  if (!now) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
-  if (atStart) {
-    const nowRooms = new Set(now.rooms);
-    const nowProjects = new Set(now.projects);
-    const narrowed = ROLE_RANK[now.role] < ROLE_RANK[atStart.role]
-      || atStart.rooms.some((id) => !nowRooms.has(id))
-      || atStart.projects.some((id) => !nowProjects.has(id));
-    if (narrowed) {
-      throw new TaskExportError(409, 'CONFLICT', 'Your access changed while this export was being prepared. Try again.');
-    }
-  }
-  return now.role;
+  const membership = await getActiveOrgMembership(user.org_id, user.id);
+  if (!membership) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
+  return membership.role;
+}
+
+/** Counts how many of `ids` (one array parameter) `user` may still read under the same visibility rule. */
+export async function countStillReadableTasks(
+  reader: Pick<Tx, 'select'>,
+  user: Viewer,
+  ids: readonly string[],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const [row] = await reader
+    .select({ total: sql<number>`count(*)::int` })
+    .from(tasks)
+    .innerJoin(projects, eq(tasks.project_id, projects.id))
+    .where(and(
+      ...taskVisibilityConditions(user),
+      sql`${tasks.id} = ANY(${sql.param([...ids])}::text[])`,
+    ));
+  return row?.total ?? 0;
 }
 
 export function csvFileResponse(file: TaskCsvFile): Response {
@@ -200,8 +159,7 @@ export function csvFileResponse(file: TaskCsvFile): Response {
 export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(user.id, signal, async (out) => {
     const days = await tableDays(requestedTz, user);
-    const { rows, projectName, atStart } = await db.transaction(async (tx) => {
-      const atStart = await exportAccess(tx, user, query.projectId);
+    const { ids, projectName } = await db.transaction(async (tx) => {
       const projectName = query.projectId ? await projectNameFor(tx, query.projectId, user) : null;
       const ids = await exportOrder(tx, query, user, days);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'No tasks match. Change the filters and try again.');
@@ -211,11 +169,17 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
         signal?.throwIfAborted();
         await out.appendFile(await csvPage(tx, ids.slice(start, start + PAGE_ROWS), user, days.tz));
       }
-      return { rows: ids.length, projectName, atStart };
+      return { ids, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // What is not sent has no entry.
-    await stillAskedFor(user, signal, atStart, query.projectId);
+    // What is not sent has no entry: re-check membership, person-list right, asked project, and every written row freshly.
+    await stillAskedFor(user, signal);
+    if (query.personId !== null) {
+      const refusal = await personListRefusal(user, query.personId);
+      if (refusal) throw new TaskExportError(refusal.status as 403 | 404, refusal.body.code, refusal.body.error);
+    }
+    if (query.projectId) await projectNameFor(db, query.projectId, user);
+    if (await countStillReadableTasks(db, user, ids) < ids.length) throw exportAccessChangedError();
     // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
     if (!isPausedStart()) await logAuditEvent({
@@ -225,7 +189,7 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       action: 'tasks.exported',
       entityType: inProject ? 'project' : 'user',
       entityId: inProject ? query.projectId! : query.personId ?? user.id,
-      metadata: { rows, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
+      metadata: { rows: ids.length, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
     }, db);
 
     return `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`;
@@ -296,8 +260,8 @@ export function readAndClose(file: TemporaryFile, size: number, onClosed: () => 
   }, { highWaterMark: 0 });
 }
 
-async function projectNameFor(tx: Tx, projectId: string, user: Viewer): Promise<string> {
-  const [project] = await tx.select({ name: projects.name }).from(projects)
+async function projectNameFor(reader: Pick<Tx, 'select'>, projectId: string, user: Viewer): Promise<string> {
+  const [project] = await reader.select({ name: projects.name }).from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id))).limit(1);
   if (!project) throw new TaskExportError(404, 'NOT_FOUND', 'Project not found');
   return project.name;

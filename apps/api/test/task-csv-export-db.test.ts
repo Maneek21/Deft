@@ -17,6 +17,7 @@ import { createWebSession } from '../src/lib/web-sessions.js';
 import { ordinaryPoolUsage } from '../src/lib/db.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
+import { exporting } from '../src/lib/task-csv-export.js';
 
 const HEADERS = ['Key', 'Title', 'Description', 'Status', 'Priority', 'Assignee', 'Other assignees', 'Start date', 'Due date',
   'Estimate', 'Labels', 'Project', 'Parent key', 'Created', 'Updated', 'Completed'];
@@ -483,57 +484,227 @@ test('10,000 rows are exported whole; one more is refused with advice', async (t
   assert.match(body.error, /10,000.*filter/i);
 });
 
-test('a task export is refused if the person loses a role or room while rows are read, while gaining a room still succeeds', async () => {
+test('a task export re-checks row access at the end and passes when access does not narrow', async () => {
+  // Clear any handles left open if an earlier test aborted before draining its stream.
+  for (const person of [owner, admin, member, guest]) exporting.delete(person);
   const extraRoom = randomUUID();
-  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'csv extra room', 'private', $3)`, [extraRoom, org, owner]);
-  const memberAuditsBefore = (await audits(member)).length;
-  const guestAuditsBefore = (await audits(guest)).length;
+  const unrelatedRoom = randomUUID();
+  await c.query(
+    `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $3, 'csv extra room', 'private', $4), ($2, $3, 'csv unrelated room', 'private', $4)`,
+    [extraRoom, unrelatedRoom, org, owner],
+  );
+  await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [unrelatedRoom, member]);
+
+  /** Runs `meanwhile` on `c` while the export snapshot is reading `task_labels`. */
+  const runWhileReading = async (meanwhile: () => Promise<unknown>, run: () => Promise<Response>) => {
+    const orig = pg.Client.prototype.query as any;
+    let did = false;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+      const answered = orig.apply(this, args);
+      if (this === c || did || !text.includes('"task_labels"')) return answered;
+      did = true;
+      return answered.then(async (rows: unknown) => {
+        await meanwhile();
+        return rows;
+      });
+    } as any;
+    try {
+      const res = await run();
+      assert.equal(did, true, 'change ran while rows were being read');
+      return res;
+    } finally {
+      pg.Client.prototype.query = orig;
+    }
+  };
+
   try {
-    // 1. Lower role mid-export (member -> guest): refused with 409 CONFLICT, no audit entry.
-    await holdingLabels(async ({ waiting, letGo }) => {
-      const running = get('member', `project_id=${project}`);
-      await waiting(1);
-      await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, member]);
-      await letGo();
-      const res = await running;
-      assert.equal(res.status, 409);
-      assert.equal((await res.json() as { code: string }).code, 'CONFLICT');
-    });
-    assert.equal((await audits(member)).length, memberAuditsBefore, 'refused export writes no audit entry');
+    // 1. Member made a guest while reading a project (still assigned to one task, so project stays open, other rows drop): 409.
+    const memberAudits0 = (await audits(member)).length;
+    const becameGuest = await runWhileReading(
+      () => c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, member]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.equal(becameGuest.status, 409, await becameGuest.clone().text());
+    assert.equal((await becameGuest.json() as { code: string }).code, 'CONFLICT');
+    assert.equal((await audits(member)).length, memberAudits0, 'refused export writes no audit entry');
     await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
 
-    // 2. Fewer rooms mid-export (guest leaves room linked to project): refused with 409 CONFLICT, no audit entry.
-    await holdingLabels(async ({ waiting, letGo }) => {
-      const running = get('guest', `project_id=${project}`);
-      await waiting(1);
-      await c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, guest]);
-      await letGo();
-      const res = await running;
-      assert.equal(res.status, 409);
-      assert.equal((await res.json() as { code: string }).code, 'CONFLICT');
-    });
-    assert.equal((await audits(guest)).length, guestAuditsBefore, 'refused guest export writes no audit entry');
+    // 2. Lead of the asked project is taken away while reading restricted tasks: 409.
+    await c.query(`UPDATE projects SET lead_id = $1 WHERE id = $2`, [member, project]);
+    const leadLost = await runWhileReading(
+      () => c.query(`UPDATE projects SET lead_id = NULL WHERE id = $1`, [project]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.equal(leadLost.status, 409, await leadLost.clone().text());
+    assert.equal((await leadLost.json() as { code: string }).code, 'CONFLICT');
+    assert.equal((await audits(member)).length, memberAudits0);
+
+    // 3. Guest's room is unlinked from the project while reading: refused as a fresh request (404), no audit entry.
+    const guestAudits0 = (await audits(guest)).length;
+    const unlinked = await runWhileReading(
+      () => c.query(`DELETE FROM project_spaces WHERE project_id = $1 AND space_id = $2`, [project, room]),
+      () => get('guest', `project_id=${project}`),
+    );
+    assert.equal(unlinked.status, 404, await unlinked.clone().text());
+    assert.equal((await unlinked.json() as { code: string }).code, 'NOT_FOUND');
+    assert.equal((await audits(guest)).length, guestAudits0);
+    await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
+
+    // 4. Guest is taken out of the room while reading: refused as a fresh request (404), no audit entry.
+    const removedFromRoom = await runWhileReading(
+      () => c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, guest]),
+      () => get('guest', `project_id=${project}`),
+    );
+    assert.equal(removedFromRoom.status, 404, await removedFromRoom.clone().text());
+    assert.equal((await removedFromRoom.json() as { code: string }).code, 'NOT_FOUND');
+    assert.equal((await audits(guest)).length, guestAudits0);
     await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, guest]);
 
-    // 3. More rooms mid-export (guest gains another room): still handed over.
-    await holdingLabels(async ({ waiting, letGo }) => {
-      const running = get('guest', `project_id=${project}`);
-      await waiting(1);
-      await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [extraRoom, guest]);
-      await letGo();
-      const rows = await rowsOf(await running);
-      assert.ok(rows.length > 0);
-    });
-    assert.equal((await audits(guest)).length, guestAuditsBefore + 1);
+    // 5. One task becomes restricted while the file is read: 409, no audit entry.
+    const restrictedMid = await runWhileReading(
+      () => c.query(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [id.formula]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.equal(restrictedMid.status, 409, await restrictedMid.clone().text());
+    assert.equal((await restrictedMid.json() as { code: string }).code, 'CONFLICT');
+    assert.equal((await audits(member)).length, memberAudits0);
+    await c.query(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [id.formula]);
+
+    // 6. Person is taken off a restricted task while the file is read: 409, no audit entry.
+    await c.query(`UPDATE tasks SET assignee_id = $1 WHERE id = $2`, [member, id.secret]);
+    const unassignedMid = await runWhileReading(
+      () => c.query(`UPDATE tasks SET assignee_id = NULL WHERE id = $1`, [id.secret]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.equal(unassignedMid.status, 409, await unassignedMid.clone().text());
+    assert.equal((await unassignedMid.json() as { code: string }).code, 'CONFLICT');
+    assert.equal((await audits(member)).length, memberAudits0);
+
+    // 7. Administrator made a member while another person's list is read: refused with 403, no audit entry.
+    const adminAudits0 = (await audits(admin)).length;
+    const demotedAdmin = await runWhileReading(
+      () => c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, admin]),
+      () => get('admin', `mine=true&person=${member}`),
+    );
+    assert.equal(demotedAdmin.status, 403, await demotedAdmin.clone().text());
+    assert.equal((await demotedAdmin.json() as { code: string }).code, 'FORBIDDEN');
+    assert.equal((await audits(admin)).length, adminAudits0);
+    await c.query(`UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, admin]);
+
+    // 8. Passes: owner made an admin while reading.
+    const ownerAudits0 = (await audits(owner)).length;
+    const ownerToAdmin = await runWhileReading(
+      () => c.query(`UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, owner]),
+      () => get('owner', `project_id=${project}`),
+    );
+    assert.ok((await rowsOf(ownerToAdmin)).length > 0);
+    assert.equal((await audits(owner)).length, ownerAudits0 + 1);
+    await c.query(`UPDATE org_members SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [org, owner]);
+
+    // 9. Passes: member leaves a room that has nothing to do with the exported tasks.
+    const leftUnrelated = await runWhileReading(
+      () => c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [unrelatedRoom, member]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.ok((await rowsOf(leftUnrelated)).length > 0);
+    assert.equal((await audits(member)).length, memberAudits0 + 1);
+
+    // 10. Passes: guest gains a new room while reading.
+    const gainedRoom = await runWhileReading(
+      () => c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [extraRoom, guest]),
+      () => get('guest', `project_id=${project}`),
+    );
+    assert.ok((await rowsOf(gainedRoom)).length > 0);
+    assert.equal((await audits(guest)).length, guestAudits0 + 1);
+
+    // 11. Passes: project renamed while reading.
+    const renamed = await runWhileReading(
+      () => c.query(`UPDATE projects SET name = 'Café: Launch / Renamed' WHERE id = $1`, [project]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.ok((await rowsOf(renamed)).length > 0);
+    assert.equal((await audits(member)).length, memberAudits0 + 2);
   } finally {
+    await c.query(`UPDATE org_members SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [org, owner]);
+    await c.query(`UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, admin]);
     await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
-    await c.query(`DELETE FROM space_members WHERE space_id = $1`, [extraRoom]);
-    await c.query(`DELETE FROM spaces WHERE id = $1`, [extraRoom]);
+    await c.query(`UPDATE projects SET lead_id = NULL, name = 'Café: Launch / 2' WHERE id = $1`, [project]);
+    await c.query(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [id.formula]);
+    await c.query(`UPDATE tasks SET assignee_id = NULL WHERE id = $1`, [id.secret]);
+    await c.query(`DELETE FROM space_members WHERE space_id IN ($1, $2)`, [extraRoom, unrelatedRoom]);
+    await c.query(`DELETE FROM spaces WHERE id IN ($1, $2)`, [extraRoom, unrelatedRoom]);
+    await c.query(
+      `INSERT INTO project_spaces (id, project_id, space_id)
+       SELECT gen_random_uuid()::text, $1, $2
+       WHERE NOT EXISTS (SELECT 1 FROM project_spaces WHERE project_id = $1 AND space_id = $2)`,
+      [project, room],
+    );
     await c.query(
       `INSERT INTO space_members (id, space_id, user_id)
        SELECT gen_random_uuid()::text, $1, $2
        WHERE NOT EXISTS (SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2)`,
       [room, guest],
     );
+  }
+});
+
+test('re-checking 5,000 exported tasks costs at most a quarter of reading them', async (t) => {
+  const benchProject = await newProject('Bench 5k', 'BNK');
+  try {
+    await c.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by)
+       SELECT gen_random_uuid()::text, $1, $2, n, 'Row ' || n, 'todo', $3 FROM generate_series(1, 5000) n`,
+      [org, benchProject, owner],
+    );
+    const readQueries: Array<{ text: string; values: unknown[] }> = [];
+    let recheckQuery: { text: string; values: unknown[] } | null = null;
+    const orig = pg.Client.prototype.query as any;
+    let inTx = false;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+      if (this !== c) {
+        const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+        const values = Array.isArray(args[1]) ? args[1] : args[0]?.values ?? [];
+        const low = text.trim().toLowerCase();
+        if (low.startsWith('begin')) inTx = true;
+        else if (low.startsWith('commit') || low.startsWith('rollback')) inTx = false;
+        else if (inTx && low.startsWith('select')) readQueries.push({ text, values });
+        else if (!inTx && low.includes('count(*)::int') && low.includes('any(')) recheckQuery = { text, values };
+      }
+      return orig.apply(this, args);
+    } as any;
+    try {
+      const res = await get('member', `project_id=${benchProject}`);
+      assert.equal(res.status, 200);
+      await res.text();
+    } finally {
+      pg.Client.prototype.query = orig;
+    }
+
+    assert.ok(readQueries.length > 0, 'captured reading queries');
+    assert.ok(recheckQuery !== null, 'captured end re-check query');
+    const recheck = recheckQuery as { text: string; values: unknown[] };
+    assert.ok(recheck.values.some((v) => Array.isArray(v) && v.length === 5000), 're-check passes all 5,000 ids as one array parameter');
+
+    const explainOne = async (stmt: { text: string; values: unknown[] }) => {
+      const res = await c.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values);
+      const doc = res.rows[0]['QUERY PLAN'][0];
+      return { cost: Number(doc.Plan['Total Cost']), ms: Number(doc['Execution Time']) };
+    };
+    let readCost = 0;
+    let readMs = 0;
+    for (const stmt of readQueries) {
+      const stat = await explainOne(stmt);
+      readCost += stat.cost;
+      readMs += stat.ms;
+    }
+    const check = await explainOne(recheck);
+    t.diagnostic(
+      `tasks 5000: readCost=${readCost.toFixed(1)} checkCost=${check.cost.toFixed(1)} ratio=${(check.cost / readCost).toFixed(4)} | readMs=${readMs.toFixed(2)} checkMs=${check.ms.toFixed(2)} ratio=${(check.ms / readMs).toFixed(4)}`,
+    );
+    assert.ok(check.cost <= readCost / 4, `recheck cost ${check.cost.toFixed(1)} > 1/4 of read cost ${readCost.toFixed(1)}`);
+  } finally {
+    await c.query(`DELETE FROM tasks WHERE project_id = $1`, [benchProject]);
+    await c.query(`DELETE FROM projects WHERE id = $1`, [benchProject]);
   }
 });
