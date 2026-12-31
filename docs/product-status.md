@@ -9,7 +9,7 @@ notes before upgrading, and keep a tested backup of your workspace.
 
 ## What changed in preview.180
 
-This release has no database upgrade of its own. Coming from 178 or older, stop the old app, make a backup and run the upgrade of preview.179.
+This release has no database upgrade of its own. From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, of preview.179). From 173 or older, read "Before you upgrade" of preview.174 in the [changelog](../CHANGELOG.md) first.
 
 - Snoozed messages have their own tab on the Reminders page, and "Pause for…" switches Do Not Disturb on for the time you choose.
 - Code blocks in documents have colours, a choice of language and a Copy button.
