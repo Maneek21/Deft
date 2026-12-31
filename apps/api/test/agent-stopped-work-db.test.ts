@@ -15,8 +15,10 @@ import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../src/lib/db.js';
+import { ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { closeStoppedAgentWorkInTx, sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { issueEmployeeToken } from '../src/lib/mcp-token.js';
+import { agentRoutes } from '../src/routes/agent.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
@@ -43,7 +45,7 @@ async function as(userId: string, method: string, path: string, body?: unknown) 
     c.set('user', { id: userId, org_id: ws.orgId, email: `${userId}@test.invalid`, name: 'Person', role, sid: `stopped-${userId}` } as never);
     await next();
   });
-  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['tasks', taskRoutes], ['teams', teamRoutes]] as const) app.route(`/api/${at}`, routes);
+  for (const [at, routes] of [['agent', agentRoutes], ['agent-employees', agentEmployeeRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['tasks', taskRoutes], ['teams', teamRoutes]] as const) app.route(`/api/${at}`, routes);
   const response = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, any> };
@@ -84,7 +86,10 @@ beforeEach(async () => {
   owner = await ws.person('Olive', 'owner');
   maya = await ws.person('Maya', 'admin');
 });
-afterEach(async () => { await ws.drop(); });
+afterEach(async () => {
+  await db.execute(sql`DELETE FROM agent_plans WHERE org_id = ${ws.orgId}`);
+  await ws.drop();
+});
 
 type Way = { access: (sam: string, team: string) => unknown; room?: 'public'; lose: (sam: string, team: string, agent: Agent, room: string) => Promise<unknown>; restore?: (sam: string, team: string, agent: Agent, room: string) => Promise<unknown>; told: boolean };
 const settings = (agent: Agent, body: Record<string, unknown>) => ok(as(owner, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, body));
@@ -357,4 +362,191 @@ test('work is stopped only when the change commits', async () => {
   }), /the change failed/);
   assert.equal((await eventState(event.id)).status, 'pending');
   assert.deepEqual(await linesFor(sam), []);
+});
+
+async function waitingPlanStep(opts: {
+  ownerId: string;
+  agent: Agent;
+  roomId: string | null;
+  context?: Record<string, unknown>;
+  content?: string;
+  attentionUserId?: string;
+}) {
+  const planId = randomUUID();
+  const actionId = randomUUID();
+  const params = opts.roomId
+    ? { space_id: opts.roomId, content: opts.content ?? 'plan update' }
+    : { content: opts.content ?? 'plan update' };
+  await db.execute(sql`INSERT INTO agent_plans (id, org_id, user_id, agent_employee_id, conversation_id, title, steps, status, current_step, context)
+    VALUES (${planId}, ${ws.orgId}, ${opts.ownerId}, ${opts.agent.id}, ${opts.roomId}, 'Agent plan',
+      ${JSON.stringify([{ id: 'step-1', tool: 'post_message', params, status: 'waiting_approval' }])}::jsonb,
+      'paused', 0, ${JSON.stringify(opts.context ?? {})}::jsonb)`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, conversation_id, agent_employee_id, source, plan_id, plan_step_id, action, params, approval_tier, approval_status)
+    VALUES (${actionId}, ${ws.orgId}, ${opts.ownerId}, ${opts.roomId}, ${opts.agent.id}, 'plan', ${planId}, 'step-1', 'post_message',
+      ${JSON.stringify(params)}::jsonb, 'quick', 'pending')`);
+  if (opts.attentionUserId) {
+    await db.execute(sql`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title)
+      VALUES (${randomUUID()}, ${ws.orgId}, ${opts.attentionUserId}, 'approval', 'approvals', ${`plan-step-${actionId}`}, 'agent_action', ${actionId}, 'Approve: post plan update')`);
+  }
+  return { planId, actionId };
+}
+
+const actionOutcome = async (id: string) => one<{
+  approval_status: string;
+  error: string | null;
+  approved_at: Date | null;
+  executed_at: Date | null;
+}>(sql`SELECT approval_status, error, approved_at, executed_at FROM agent_actions WHERE id = ${id}`);
+
+const attentionStates = async (sourceId: string) => (await rowsOf<{ state: string }>(
+  sql`SELECT state FROM attention_items WHERE org_id = ${ws.orgId} AND source_id = ${sourceId}`,
+)).map((row) => row.state);
+
+async function pendingActionIds(userId: string) {
+  const body = await ok(as(userId, 'GET', '/api/agent/actions/pending'));
+  return (body.actions as Array<{ id: string }>).map((row) => row.id);
+}
+
+async function assertStepStopped(id: string, label: string) {
+  const row = await actionOutcome(id);
+  assert.equal(row.approval_status, 'expired', label);
+  assert.equal(row.error, ASKER_LOST_ACCESS_REASON, `${label}: reason recorded`);
+  assert.equal(row.approved_at, null, `${label}: never approved`);
+  assert.equal(row.executed_at, null, `${label}: never ran`);
+}
+
+test('a waiting plan step of an outside agent closes when the creator of its plan is removed from the workspace', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room, attentionUserId: sam });
+
+  await ok(as(owner, 'DELETE', `/api/members/${sam}`, {}));
+
+  await assertStepStopped(step.actionId, 'removed from workspace');
+  assert.deepEqual(await attentionStates(step.actionId), ['resolved']);
+  assert.ok(!(await pendingActionIds(owner)).includes(step.actionId), 'owner pending list drops closed step');
+  assert.deepEqual(await linesFor(sam), [], 'departed person is not told');
+  assert.deepEqual(await linesFor(owner), []);
+});
+
+test('a waiting plan step of an outside agent closes when the creator of its plan becomes a guest', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room, attentionUserId: sam });
+
+  await ok(as(owner, 'PATCH', `/api/members/${sam}`, { role: 'guest' }));
+
+  await assertStepStopped(step.actionId, 'became a guest');
+  assert.deepEqual(await attentionStates(step.actionId), ['resolved']);
+  assert.ok(!(await pendingActionIds(owner)).includes(step.actionId), 'owner pending list drops closed step');
+  assert.deepEqual(await linesFor(sam), [{ title: 'Your request to Robin stopped because access changed.', link: null }]);
+  assert.deepEqual(await linesFor(owner), []);
+});
+
+test('a waiting plan step of an outside agent closes when the creator of its plan is removed from the plan room', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room, attentionUserId: sam });
+
+  await ok(as(owner, 'DELETE', `/api/spaces/${room}/members/${sam}`));
+
+  await assertStepStopped(step.actionId, 'removed from plan room');
+  assert.deepEqual(await attentionStates(step.actionId), ['resolved']);
+  assert.ok(!(await pendingActionIds(sam)).includes(step.actionId));
+  assert.deepEqual(await linesFor(sam), [{ title: 'Your request to Robin stopped because access changed.', link: null }]);
+  assert.deepEqual(await linesFor(owner), []);
+
+  // Giving room access back does not bring the step back or tell them twice.
+  await ws.join(room, sam);
+  await sweepStoppedAgentWork({ orgId: ws.orgId });
+  await assertStepStopped(step.actionId, 'stays expired after access is restored');
+  assert.equal((await linesFor(sam)).length, 1);
+});
+
+test('taking someone out of a room runs again when the database ended it to resolve a deadlock', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: room });
+  const name = `stop_once_${randomUUID().replaceAll('-', '')}`;
+  await db.execute(sql.raw(`CREATE SEQUENCE ${name}`));
+  // The first run is ended while it closes the step. A sequence keeps its count when the run is taken back.
+  await db.execute(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF nextval('${name}') = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$`));
+  await db.execute(sql.raw(`CREATE TRIGGER ${name} BEFORE UPDATE ON agent_actions FOR EACH ROW
+    WHEN (NEW.id = '${step.actionId}') EXECUTE FUNCTION ${name}()`));
+  try {
+    assert.equal((await as(owner, 'DELETE', `/api/spaces/${room}/members/${sam}`)).status, 200);
+    const { runs } = await one<{ runs: number }>(sql.raw(`SELECT last_value::int AS runs FROM ${name}`));
+    assert.ok(runs >= 2, 'the first run was ended');
+  } finally {
+    await db.execute(sql.raw(`DROP TRIGGER ${name} ON agent_actions`));
+    await db.execute(sql.raw(`DROP FUNCTION ${name}()`));
+    await db.execute(sql.raw(`DROP SEQUENCE ${name}`));
+  }
+  await assertStepStopped(step.actionId, 'closed by the second run');
+  assert.equal((await rowsOf(sql`SELECT 1 FROM space_members WHERE space_id = ${room} AND user_id = ${sam}`)).length, 0);
+  assert.equal((await linesFor(sam)).length, 1, 'told once');
+});
+
+test('a waiting plan step of an outside agent in an archived public room closes on the sweep', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const open = await ws.room('public', [owner, agent.userId]);
+  const step = await waitingPlanStep({ ownerId: sam, agent, roomId: open, attentionUserId: sam });
+
+  await db.execute(sql`UPDATE spaces SET is_archived = true WHERE id = ${open}`);
+  await sweepStoppedAgentWork();
+
+  await assertStepStopped(step.actionId, 'archived public room closed by sweep');
+  assert.deepEqual(await attentionStates(step.actionId), ['resolved']);
+  assert.deepEqual(await linesFor(sam), [{ title: 'Your request to Robin stopped because access changed.', link: null }]);
+});
+
+test('a stuck outside-agent plan step closes on the sweep; live, API-created, and paused-agent steps stay pending', async () => {
+  const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
+  const pausedAgent = await ws.agent('Slate', maya, { preset: 'workspace' });
+  await ok(as(owner, 'POST', `/api/agent-employees/${pausedAgent.id}/pause`));
+
+  // Stuck row written with access already gone: owner sees it before the sweep, approve returns 404.
+  const stuckUser = await ws.person('Hugo');
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${stuckUser}`);
+  const stuckRoom = await ws.room('private', [owner, agent.userId]);
+  const stuckStep = await waitingPlanStep({ ownerId: stuckUser, agent, roomId: stuckRoom, attentionUserId: owner });
+  assert.ok((await pendingActionIds(owner)).includes(stuckStep.actionId), 'stuck step listed before sweep');
+  assert.equal((await as(owner, 'POST', `/api/agent/actions/${stuckStep.actionId}/approve`)).status, 404);
+
+  // Live steps, API-created roomless plan step, and paused agent's step while creator keeps access.
+  const liveUser = await ws.person('Zara');
+  const liveRoom = await ws.room('private', [owner, liveUser, agent.userId, pausedAgent.userId]);
+  const liveMemberStep = await waitingPlanStep({ ownerId: liveUser, agent, roomId: liveRoom, content: 'member update' });
+  const liveOwnerStep = await waitingPlanStep({ ownerId: owner, agent, roomId: liveRoom, content: 'owner update' });
+  const apiStep = await waitingPlanStep({ ownerId: liveUser, agent, roomId: null, context: { created_via: 'api' }, content: 'api update' });
+  const pausedStep = await waitingPlanStep({ ownerId: liveUser, agent: pausedAgent, roomId: liveRoom, content: 'paused update' });
+
+  await sweepStoppedAgentWork();
+
+  await assertStepStopped(stuckStep.actionId, 'stuck plan step closed by sweep');
+  assert.deepEqual(await attentionStates(stuckStep.actionId), ['resolved']);
+  assert.ok(!(await pendingActionIds(owner)).includes(stuckStep.actionId), 'owner pending list drops swept step');
+  assert.deepEqual(await linesFor(stuckUser), []);
+
+  assert.equal(await actionState(apiStep.actionId), 'pending', 'API-created plan step without a room stays pending');
+  assert.equal(await actionState(pausedStep.actionId), 'pending', 'paused agent plan step stays pending while creator keeps access');
+  assert.equal(await actionState(liveMemberStep.actionId), 'pending');
+  assert.equal(await actionState(liveOwnerStep.actionId), 'pending');
+
+  // Approving live steps works as before for both the person and the owner.
+  await ok(as(liveUser, 'POST', `/api/agent/actions/${liveMemberStep.actionId}/approve`));
+  const memberFinal = await actionOutcome(liveMemberStep.actionId);
+  assert.equal(memberFinal.approval_status, 'approved');
+  assert.ok(memberFinal.executed_at);
+
+  await ok(as(owner, 'POST', `/api/agent/actions/${liveOwnerStep.actionId}/approve`));
+  const ownerFinal = await actionOutcome(liveOwnerStep.actionId);
+  assert.equal(ownerFinal.approval_status, 'approved');
+  assert.ok(ownerFinal.executed_at);
 });

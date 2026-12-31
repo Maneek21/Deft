@@ -287,9 +287,9 @@ export function topLevelTaskForSql(userId: string, orgId: string): SQL {
  * `visible_user_ids`), to carry onto a task made from it (a duplicate, the
  * next occurrence of a recurring task) so the copy is hidden from the same
  * people. `alsoNamed` are the people the original names in other ways that
- * the copy does not keep (its creator and co-assignees): they become
- * named viewers of the copy, so it reaches the same people. Undefined for a
- * task that is not restricted.
+ * the copy does not keep (its creator, its co-assignees, or an assignee left
+ * out of the copy): they become named viewers of the copy, so it reaches the
+ * same people. Undefined for a task that is not restricted.
  */
 export function taskRestrictionMetadata(
   metadata: unknown,

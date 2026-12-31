@@ -18,7 +18,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, toldTaskActivitySql, toldTaskActivityValueSql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, toldTaskActivityValueSql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -3011,7 +3011,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         orgId: user.org_id,
         executor: tx,
       });
-      const [copy] = await tx.insert(tasks).values({
+      let [copy] = await tx.insert(tasks).values({
         org_id: user.org_id,
         project_id: original.project_id,
         number: taskNumber,
@@ -3026,6 +3026,21 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         sort_order: newTaskPlaceSql(user.org_id, original.project_id),
         metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
       }).returning();
+
+      // Someone else's personal agent is left out as assignee, so name it as a viewer on a restricted copy.
+      // Asked of the original as it is now: not one that has left the workspace, or no longer has the task.
+      const [leftOut] = restriction && original.assignee_id && !copy!.assignee_id
+        ? await tx.select({ user_id: orgMembers.user_id }).from(orgMembers)
+          .innerJoin(tasks, and(eq(tasks.id, original.id), eq(tasks.assignee_id, orgMembers.user_id)))
+          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, original.assignee_id), eq(orgMembers.is_active, true)))
+          .limit(1)
+        : [];
+      if (leftOut) {
+        [copy] = await tx.update(tasks)
+          .set({ metadata: taskRestrictionMetadata(restriction, [leftOut.user_id]) })
+          .where(and(eq(tasks.id, copy!.id), eq(tasks.org_id, user.org_id)))
+          .returning();
+      }
 
       // Copy labels
       if (originalLabels.length > 0) {
