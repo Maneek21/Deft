@@ -32,6 +32,7 @@ This is a core release with no Hermes compatibility claim.
 ### Fixed
 
 - When a single task can't go to the status that was approved, the card says so in one plain sentence, and nothing is changed.
+- Several messages forwarded into one room at the same moment now all arrive.
 - The next occurrence of a restricted repeating task keeps its maker, also when an account finished it that can't open it.
 
 ## [0.3.0-preview.171.16] — 2026-12-30 (prerelease)
