@@ -3,7 +3,7 @@
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { isPausedStart } from './paused-start.js';
-import { csvLine, fileNamePart, makeCsvFile, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
+import { csvLine, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
 import { timeExportReads, type TimeQuery, type TimeRow, type TimeViewer } from './task-time.js';
 
 export const TIME_EXPORT_MAX_ROWS = 100_000;
@@ -35,7 +35,7 @@ export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal
       return { rows: ids.length, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    signal?.throwIfAborted();
+    await stillAskedFor(viewer, signal);
     // As for tasks: no file leaves without its entry, and a paused install writes none.
     if (!isPausedStart()) await logAuditEvent({
       orgId: viewer.org_id, actorType: 'user', actorId: viewer.id, action: 'hours.exported',
