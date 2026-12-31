@@ -30,6 +30,7 @@ import * as documentsLib from '../src/lib/documents.js';
 import { docFolderRoutes } from '../src/routes/doc-folders.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
+import { getIO } from '../src/socket.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { socketHarness, waitFor } from './fixtures/drives-socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -942,4 +943,46 @@ test('a body of only a byte order mark is not empty: a bodyless route refuses it
   assert.equal(patchedBody.document.title, 'After');
   assert.equal((await fx.requestRaw(member, 'DELETE', `/api/documents/${doc}`, '﻿{}')).status, 200);
   assert.equal((await rows([doc])).get(doc).is_deleted, true);
+});
+
+test('deleting or moving a sub-page out of a drive tells viewers of both pages that the parent updated, with ids only', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { agentUser, guest, member, member2 } = fx.people;
+  const drive = await privateDrive(member, 'Source drive');
+  await fx.addDriveMember(drive, { user: member2 }, 'view');
+  const otherDrive = await privateDrive(member, 'Destination drive');
+  const parent = await fx.insertDocument({ driveId: drive, title: 'Parent page' });
+  const deletedSub = await fx.insertDocument({ driveId: drive, parentDocumentId: parent, title: 'Secret deleted sub-page' });
+  const movedSub = await fx.insertDocument({ driveId: drive, parentDocumentId: parent, title: 'Secret moved sub-page' });
+  // Guest can view the parent only, not the sub-pages created before the share.
+  await fx.share(parent, { user: guest }, 'view');
+  const harness = await socketHarness(fx.orgId, [member, member2, guest, agentUser]);
+  try {
+    const flush = async (mark: number) => {
+      getIO()!.to(`org:${fx!.orgId}`).emit('workspace:updated', { id: `mark-${mark}` });
+      await waitFor(
+        () => [member, member2, guest, agentUser].every((id) => harness.received(id, 'workspace:updated').length >= mark),
+        `flush ${mark}`,
+      );
+    };
+
+    await call(member, 'DELETE', `/api/documents/${deletedSub}`, undefined, 200);
+    await flush(1);
+    const parentEvent = { id: parent, drive_id: drive };
+    assert.deepEqual(harness.updates(member), [parentEvent]);
+    assert.deepEqual(harness.updates(member2), [parentEvent]);
+    assert.deepEqual(harness.updates(guest), [], 'someone who could not view the deleted sub-page hears nothing');
+    assert.deepEqual(harness.updates(agentUser), [], 'someone outside the drive hears nothing');
+    for (const update of harness.updates(member2)) {
+      assert.deepEqual(Object.keys(update).sort(), ['drive_id', 'id'], 'ids only, no title');
+    }
+
+    await call(member, 'POST', `/api/documents/${movedSub}/move`, { drive_id: otherDrive }, 200);
+    await flush(2);
+    assert.deepEqual(harness.updates(member2), [parentEvent, parentEvent], 'source-drive viewer hears parent updated, not destination drive');
+    assert.deepEqual(harness.updates(guest), [], 'someone who could not view the moved sub-page hears nothing');
+    assert.deepEqual(harness.updates(agentUser), [], 'outsider still hears nothing');
+  } finally {
+    await harness.close();
+  }
 });

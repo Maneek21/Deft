@@ -86,6 +86,7 @@ export async function canHoldDocumentAccess(userId: string, orgId: string, execu
  */
 export async function documentViewers(
   orgId: string, documentIds: readonly string[], executor: Executor = db,
+  options?: { driveViewersOnlyFor?: readonly string[] },
 ): Promise<Array<{ documentId: string; driveId: string; userIds: string[] }>> {
   if (documentIds.length === 0) return [];
   const result = await executor.execute(documentViewersQuery(orgId, documentIds));
@@ -93,6 +94,7 @@ export async function documentViewers(
   const driveOf = new Map<string, string>();
   const byDrive = new Map<string, Set<string>>();
   const byShare = new Map<string, Set<string>>();
+  const driveOnly = options?.driveViewersOnlyFor?.length ? new Set(options.driveViewersOnlyFor) : null;
   const add = (map: Map<string, Set<string>>, key: string, userId: string) => {
     let set = map.get(key);
     if (!set) map.set(key, set = new Set());
@@ -106,6 +108,9 @@ export async function documentViewers(
   return [...driveOf].map(([documentId, driveId]) => ({
     documentId,
     driveId,
-    userIds: [...new Set([...(byDrive.get(driveId) ?? []), ...(byShare.get(documentId) ?? [])])].sort(),
+    userIds: [...new Set([
+      ...(byDrive.get(driveId) ?? []),
+      ...(driveOnly?.has(documentId) ? [] : (byShare.get(documentId) ?? [])),
+    ])].sort(),
   }));
 }
