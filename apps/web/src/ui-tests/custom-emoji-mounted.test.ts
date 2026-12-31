@@ -2531,3 +2531,90 @@ test('401 and 403 image responses immediately clear sibling cached blobs in the 
   assert.equal(sessionState.scope, 'org-1:u-member:s1:1', 'session scope remained intact');
   assert.deepEqual(pageErrors, []);
 });
+
+for (const [label, viewport, isPhone] of [
+  ['desktop 1280x800', { width: 1280, height: 800 }, false],
+  ['phone 390x844', { width: 390, height: 844 }, true],
+] as const) {
+  test(`all 9 category tabs fit inside 300px picker without horizontal scroll or clipping (${label})`, async (t) => {
+    const { page, pageErrors } = await mountPage(t, {
+      viewport,
+      onApiRoute: async (route, url) => {
+        if (url.pathname === '/api/emoji') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify([FOX_ITEM]),
+          });
+        }
+        if (url.pathname === FOX_ITEM.image_url) {
+          return route.fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+            body: VALID_PNG,
+          });
+        }
+        return route.fulfill({ status: 404, body: '' });
+      },
+    });
+
+    await page.getByRole('button', { name: 'React' }).click();
+    const picker = page.getByRole('dialog', { name: 'Emoji' });
+    await picker.waitFor();
+    await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+    await picker.locator('img[alt=":party_fox:"]').waitFor();
+    await waitForFrames(page);
+
+    const geometry = await evalBounded(page, () => {
+      const dialog = document.querySelector('[role="dialog"][aria-label="Emoji"]') as HTMLElement | null;
+      const tabRow = dialog?.querySelector('[data-emoji-tabs]') as HTMLElement | null;
+      if (!dialog || !tabRow) {
+        return null;
+      }
+      const dialogRect = dialog.getBoundingClientRect();
+      const rowRect = tabRow.getBoundingClientRect();
+      const tabs = [...tabRow.querySelectorAll('button')].map((button) => {
+        const rect = button.getBoundingClientRect();
+        return {
+          label: button.getAttribute('aria-label') ?? '',
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+          height: rect.height,
+        };
+      });
+      return {
+        dialogWidth: dialogRect.width,
+        scrollWidth: tabRow.scrollWidth,
+        clientWidth: tabRow.clientWidth,
+        rowLeft: rowRect.left,
+        rowRight: rowRect.right,
+        tabs,
+      };
+    });
+
+    assert.ok(geometry, 'picker tab row must be rendered');
+    assert.ok(geometry.dialogWidth <= 300.5, `picker width must stay at 300px, got ${geometry.dialogWidth}`);
+    assert.ok(
+      geometry.scrollWidth <= geometry.clientWidth,
+      `tab row must not scroll sideways: scrollWidth=${geometry.scrollWidth}, clientWidth=${geometry.clientWidth}`,
+    );
+    assert.equal(geometry.tabs.length, 9, 'expected 8 built-in tabs plus Workspace tab');
+    assert.equal(geometry.tabs[8]?.label, 'Workspace');
+    assert.ok(
+      geometry.tabs[0]!.left >= geometry.rowLeft - 0.5,
+      `first tab cut off at left edge: tab.left=${geometry.tabs[0]!.left}, row.left=${geometry.rowLeft}`,
+    );
+    assert.ok(
+      geometry.tabs[8]!.right <= geometry.rowRight + 0.5,
+      `Workspace tab cut off at right edge: tab.right=${geometry.tabs[8]!.right}, row.right=${geometry.rowRight}`,
+    );
+    for (const tab of geometry.tabs) {
+      assert.ok(tab.width >= 24, `tab ${tab.label} width must be >= 24px, got ${tab.width}`);
+      if (isPhone) {
+        assert.ok(tab.height >= 44, `phone tab ${tab.label} height must be >= 44px, got ${tab.height}`);
+      }
+    }
+    assert.deepEqual(pageErrors, []);
+  });
+}
