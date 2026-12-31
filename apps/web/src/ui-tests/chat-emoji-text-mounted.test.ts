@@ -1737,12 +1737,15 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   trackGuestCalls = false;
 
   // 6. Restore admin role, then switch session scope -> immediate revocation (0ms paused clock) and literal text when org-2 has empty catalog.
+  const restoreCatalogAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
   const restoreAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
   await evalBounded(page, () => {
     (window as any).__harness.setAuthState({
       user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
     });
   });
+  await page.clock.runFor(50);
+  await restoreCatalogAgain;
   await restoreAgain;
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] img[alt=":party_fox:"]').length === 40, undefined, { polling: 50 });
   const sharedSrc4 = await evalBounded(page, () => document.querySelector<HTMLImageElement>('[data-testid="messages"] img[alt=":party_fox:"]')?.getAttribute('src') || '');
