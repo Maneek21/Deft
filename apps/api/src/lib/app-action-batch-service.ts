@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { sql, and, eq } from 'drizzle-orm';
+import { sql, and, eq, inArray } from 'drizzle-orm';
 import { appExperienceConsentGrants, agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, agentActions, appVersions, appGrantSnapshots, appRuntimeAgentPolicies, orgMembers } from '@deft/db/schema';
 import { RuntimeObjectSchema, parseRuntimeObjectInput } from '@deft/app-kit/core';
 import { AppRunError } from './app-run-errors.js';
@@ -87,13 +87,20 @@ export class AppActionBatchService {
    if(existing.rows[0]) {if(existing.rows[0].content_digest!==digest)throw new AppRunError('APP_RUN_IDEMPOTENCY_CONFLICT'); return this.view(existing.rows[0],await this.items(tx,existing.rows[0]));}
    const id=randomUUID();
    await tx.execute(sql`INSERT INTO app_action_batches(id,org_id,owner_user_id,runtime_binding_id,source,employee_id,token_id,token_kind,token_version,idempotency_digest,content_digest,title,consent_grant_id,consent_epoch,policy_revision) VALUES (${id},${caller.org_id},${trusted.user_id},${request.runtime_binding_id},${caller.source},${trusted.employee_id??null},${trusted.token_id??null},${trusted.token_kind??null},${trusted.token_version},${key},${digest},${request.title},${authority.grant.id},${authority.grant.epoch},${authority.policy.revision})`);
+   // Authority is verified before the loop (holding FOR SHARE locks) and re-verified
+   // after the loop on this same transaction; only re-run inside if another executor is used.
+   const itemGuard=async(executor:AppRunTransaction)=>{if(executor!==tx){await this.consent(executor,trusted,request.runtime_binding_id,authority.grant.id,authority.grant.epoch);await this.caller(executor,trusted);}};
+   const itemRows: Array<{ ordinal: number; key: string; label: string; runId: string; inputDigest: string }> = [];
    for(const [ordinal,item] of items.entries()) {
     const submission={runtime_binding_id:request.runtime_binding_id,input:item.input,idempotency_key:`batch:${id}:${ordinal}`};
-    const guard=async(executor:AppRunTransaction)=>{await this.consent(executor,trusted,request.runtime_binding_id,authority.grant.id,authority.grant.epoch);await this.caller(executor,trusted);};
     const run=trusted.employee_id?await this.runtime.service.submitReviewedRuntimeAgent({org_id:caller.org_id,agent_employee_id:trusted.employee_id},submission,tx)
-     :await this.runtime.service.submitReviewedRuntime(trusted,submission,undefined,guard,tx);
+     :await this.runtime.service.submitReviewedRuntime(trusted,submission,undefined,itemGuard,tx);
     if(run.state!=='pending_approval')throw stale();
-    await tx.execute(sql`INSERT INTO app_action_batch_items(org_id,batch_id,item_key,label,ordinal,run_id,input_digest) VALUES(${caller.org_id},${id},${item.key},${item.label},${ordinal},${run.id},${humanActionDigest(item.input)})`);
+    itemRows.push({ ordinal, key: item.key, label: item.label, runId: run.id, inputDigest: humanActionDigest(item.input) });
+   }
+   if(itemRows.length>0) {
+    const values=sql.join(itemRows.map(row=>sql`(${caller.org_id},${id},${row.key},${row.label},${row.ordinal},${row.runId},${row.inputDigest})`),sql`, `);
+    await tx.execute(sql`INSERT INTO app_action_batch_items(org_id,batch_id,item_key,label,ordinal,run_id,input_digest) VALUES ${values}`);
    }
    const batch=await this.load(tx,caller.org_id,id);await this.current(tx,batch);return this.view(batch,await this.items(tx,batch));
   });
@@ -113,13 +120,16 @@ export class AppActionBatchService {
   return this.runtime.repository.transaction(async tx=>{await this.web(tx,caller,ticket.expires_at);const b=await this.load(tx,caller.org_id,id);if(b.owner_user_id!==caller.user_id || b.content_digest!==ticket.input_digest || ticket.runtime_binding_id!==b.runtime_binding_id)throw stale();
    if(b.release_mode==='prepared_resource_sequential')throw deny();if(b.state==='approved')return this.view(b,await this.items(tx,b));if(b.release_mode==='prepared_resource_sequential'||b.state!=='pending_approval')throw stale();
    const guard=async(executor:AppRunTransaction)=>{const current=await this.current(executor,b);if(ticket.authority_digest!==humanActionDigest(current.capture.authorization_snapshot))throw stale();await this.web(executor,caller,ticket.expires_at);};
+   const itemGuard=async(executor:AppRunTransaction)=>{if(executor!==tx)await guard(executor);};
    const items=await this.items(tx,b);this.assertMembership(b,items);
    // The release fence observes this only inside this transaction until every
    // item has approved successfully. Any failed item rolls the whole batch back.
    await guard(tx);
    await tx.execute(sql`UPDATE app_action_batches SET state='approved',approved_at=clock_timestamp() WHERE org_id=${b.org_id} AND id=${b.id}`);
-   for(const item of items) {const [approval]=await tx.select({id:agentActions.id}).from(agentActions).where(and(eq(agentActions.org_id,b.org_id),eq(agentActions.app_run_id,item.run_id),eq(agentActions.user_id,caller.user_id),eq(agentActions.source,'app_run'))).limit(1);if(!approval)throw stale();
-    const result=await this.runtime.approvalResolver.approveInTransaction(tx,approval.id,caller.user_id,guard);if(result.status!=='approved')throw stale();}
+   const approvals=await tx.select({id:agentActions.id,app_run_id:agentActions.app_run_id}).from(agentActions).where(and(eq(agentActions.org_id,b.org_id),inArray(agentActions.app_run_id,items.map(item=>item.run_id)),eq(agentActions.user_id,caller.user_id),eq(agentActions.source,'app_run')));
+   const approvalByRunId=new Map(approvals.map(row=>[row.app_run_id,row.id]));
+   for(const item of items) {const approvalId=approvalByRunId.get(item.run_id);if(!approvalId)throw stale();
+    const result=await this.runtime.approvalResolver.approveInTransaction(tx,approvalId,caller.user_id,itemGuard);if(result.status!=='approved')throw stale();}
    const releasedItems=await this.items(tx,b);await guard(tx);b.state='approved';return this.view(b,releasedItems);
   });
  }

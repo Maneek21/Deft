@@ -399,20 +399,45 @@ export async function statAppConnectionSessionRegistryFile(path: string): Promis
   return { path, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
 }
 
+type CachedStaticRegistryConfig = {
+  identity: AppConnectionSessionRegistryStatIdentity;
+  config: z.infer<typeof AppConnectionSessionRegistryConfigSchema>;
+  hosted: boolean;
+  baseRegistry: AppConnectionSessionRegistry;
+};
+let cachedStaticRegistryConfig: CachedStaticRegistryConfig | null = null;
+const sameStatIdentity = (a: AppConnectionSessionRegistryStatIdentity, b: AppConnectionSessionRegistryStatIdentity) =>
+  a.path === b.path && a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
 /** Only an explicitly supplied authority transaction is reused. Callers without
  * one retain an independent committed-state proof read. */
 export async function loadAppConnectionSessionRegistry(path: string | undefined, transaction?: AppRunTransaction,
   options:Readonly<{trustedSuccessors?:boolean}>={}) {
   if (!path) return new AppConnectionSessionRegistry({ schema_version: 'deft.app_connection_http_registrations.v1', entries: [] });
   try {
-    await statAppConnectionSessionRegistryFile(path);
-    const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(await readFile(path, 'utf8')));
-    if(options.trustedSuccessors===false)return new AppConnectionSessionRegistry(config);
+    const stat = await statAppConnectionSessionRegistryFile(path);
+    const hosted = isHostedMode();
+    let cached = cachedStaticRegistryConfig;
+    if (!cached || !sameStatIdentity(cached.identity, stat)) {
+      const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+      const baseRegistry = new AppConnectionSessionRegistry(config, pausedGuardedFetch, [], hosted);
+      cached = { identity: stat, config, hosted, baseRegistry };
+      cachedStaticRegistryConfig = cached;
+    } else if (cached.hosted !== hosted) {
+      const baseRegistry = new AppConnectionSessionRegistry(cached.config, pausedGuardedFetch, [], hosted);
+      cached = { identity: stat, config: cached.config, hosted, baseRegistry };
+      cachedStaticRegistryConfig = cached;
+    }
+    if(options.trustedSuccessors===false)return cached.baseRegistry;
     const { trustedUpgradeRegistryEntries } = await import('./app-upgrade-trust-registry.js');
-    const successors = await trustedUpgradeRegistryEntries(config.entries, transaction).catch(() => []);
+    const successors = await trustedUpgradeRegistryEntries(cached.config.entries, transaction).catch(() => []);
+    if (successors.length === 0) return cached.baseRegistry;
     // The App Runtime is never called while paused (pausedGuardedFetch refuses).
-    return new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
-  } catch { throw unavailable(); }
+    return new AppConnectionSessionRegistry(cached.config, pausedGuardedFetch, successors, hosted);
+  } catch {
+    cachedStaticRegistryConfig = null;
+    throw unavailable();
+  }
 }
 // Reread deployment review on each authority check; replacement/removal revokes
 // access without waiting for an API restart. Credentials never enter responses.

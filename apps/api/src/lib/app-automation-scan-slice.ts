@@ -1,6 +1,6 @@
 import type { AppAutomationDefinitionRow, AppAutomationFireRow } from './app-automation-repository.js';
 import type { AppAutomationScannerPort } from './app-automation-scanner.js';
-import { classifyAppAutomationOccurrence, listAppAutomationLogicalDates, resolveAppAutomationOccurrence } from './app-automation-schedule.js';
+import { appAutomationLocalDate, classifyAppAutomationOccurrence, listAppAutomationLogicalDates, resolveAppAutomationOccurrence } from './app-automation-schedule.js';
 import type { AppAutomationScanProgress } from './app-automation-scan-progress.js';
 
 export const APP_AUTOMATION_SCAN_SLICE_LIMITS = Object.freeze({
@@ -26,6 +26,7 @@ export async function scanAppAutomationSlice(port: AppAutomationSlicePort, initi
   let definitions: AppAutomationDefinitionRow[] = [];
   let fires: AppAutomationFireRow[] = [];
   let currentDefinition: AppAutomationDefinitionRow | null = null;
+  let cachedDates: { key: string; dates: string[]; nextIndex: number } | null = null;
   const blocked = { definitions: false, fires: false };
   const cancelled = (error: unknown) => {
     options.signal?.throwIfAborted();
@@ -36,6 +37,7 @@ export async function scanAppAutomationSlice(port: AppAutomationSlicePort, initi
     progress.definitions.after = { organization_id: definition.org_id, definition_id: definition.id };
     progress.definitions.partial = null;
     currentDefinition = null;
+    cachedDates = null;
   };
   while (performance.now() + 1_000 < options.deadline
     && definitionVisits < APP_AUTOMATION_SCAN_SLICE_LIMITS.definition_visits
@@ -96,10 +98,26 @@ export async function scanAppAutomationSlice(port: AppAutomationSlicePort, initi
     }
     const eligibleAfter = definition.state_changed_at > definition.valid_from ? definition.state_changed_at : definition.valid_from;
     let dates: string[];
-    try { dates = listAppAutomationLogicalDates({ eligible_after: eligibleAfter, now, timezone: definition.timezone }); }
-    catch (error) { cancelled(error); errors++; finishDefinition(definition); await save(); continue; }
     const nextDate = progress.definitions.partial?.next_logical_local_date;
-    const index = nextDate ? dates.findIndex(date => date >= nextDate) : 0;
+    let index: number;
+    try {
+      const localDay = appAutomationLocalDate(now, definition.timezone);
+      const cacheKey = `${definition.org_id}\0${definition.id}\0${definition.definition_epoch}\0${eligibleAfter.getTime()}\0${definition.timezone}\0${localDay}`;
+      if (!cachedDates || cachedDates.key !== cacheKey) {
+        dates = listAppAutomationLogicalDates({ eligible_after: eligibleAfter, now, timezone: definition.timezone });
+        index = nextDate ? dates.findIndex(date => date >= nextDate) : 0;
+        cachedDates = { key: cacheKey, dates, nextIndex: index };
+      } else {
+        dates = cachedDates.dates;
+        const expected = cachedDates.nextIndex;
+        if (!nextDate || (expected >= 0 && expected < dates.length && dates[expected] === nextDate)) {
+          index = expected;
+        } else {
+          index = dates.findIndex(date => date >= nextDate);
+        }
+      }
+    }
+    catch (error) { cancelled(error); errors++; finishDefinition(definition); await save(); continue; }
     if (index < 0 || index >= dates.length) { finishDefinition(definition); await save(); continue; }
     const logicalDate = dates[index]!;
     try {
@@ -118,9 +136,11 @@ export async function scanAppAutomationSlice(port: AppAutomationSlicePort, initi
     } catch (error) { cancelled(error); errors++; }
     decisions++;
     const following = dates[index + 1];
-    if (following) progress.definitions.partial = { organization_id: definition.org_id, definition_id: definition.id,
-      definition_epoch: definition.definition_epoch, next_logical_local_date: following };
-    else finishDefinition(definition);
+    if (following) {
+      progress.definitions.partial = { organization_id: definition.org_id, definition_id: definition.id,
+        definition_epoch: definition.definition_epoch, next_logical_local_date: following };
+      if (cachedDates) cachedDates.nextIndex = index + 1;
+    } else finishDefinition(definition);
     await save();
   }
   options.signal?.throwIfAborted();

@@ -20,6 +20,7 @@ import { nativeFinalAuthorityIsCurrent } from './app-native-final-authority.js';
 import { experienceExposureDatabase } from './app-experience-exposure-db.js';
 import { ExperienceConsentScopeSchema, experienceConsentDigest } from './app-experience-consent-contract.js';
 import { verifiedPublicPackageJson } from './app-public-package-validation-memo.js';
+import { createAsyncAppAuthorityContentCache } from './app-authority-content-cache.js';
 import {currentConnectionSessionLocators} from './app-connection-current-locators.js';
 import {experienceTargetAccountLabels} from './app-experience-target-labels.js';
 import {readBackgroundHealthMap} from './app-integration-capture-store.js';
@@ -77,52 +78,87 @@ export async function assertExperienceWeb(tx: Executor, caller: ExperienceCaller
   return web;
 }
 
+type VerifiedExperienceBundle = {
+  manifest: ReturnType<typeof parseAttachmentAppManifest> | ReturnType<typeof parseNativeAppManifest>
+    | ReturnType<typeof parseResourceAppManifest> | ReturnType<typeof parseRuntimeAppManifest>;
+  reference: ReturnType<typeof parseAttachmentAppManifest>['experiences'][number];
+  bundle: Awaited<ReturnType<typeof verifyDeftExperienceArtifact>>;
+};
+const verifiedExperienceBundleCache = createAsyncAppAuthorityContentCache<VerifiedExperienceBundle>({
+  maxEntries: 32,
+  maxBytes: 16 * 1024 * 1024,
+});
+
 export async function verifiedExperienceBundle(version: typeof appVersions.$inferSelect, experienceKey: string) {
   const native = version.protocol_version === '6';
   const resource = version.protocol_version === '5';
   const attachment = version.protocol_version === '7';
   if (attachment ? !isAppAttachmentBrokerEnabled() || !isAppExperienceResourceExposureEnabled()
     : native ? !isAppNativeCalendarEnabled() : resource ? !isAppExperienceResourceExposureEnabled() : version.protocol_version !== '4') throw stale();
-  const manifest = attachment ? parseAttachmentAppManifest(version.manifest) : native ? parseNativeAppManifest(version.manifest)
-    : resource ? parseResourceAppManifest(version.manifest) : parseRuntimeAppManifest(version.manifest);
-  if (manifest.schema_version !== (attachment ? '7' : native ? '6' : resource ? '5' : '4')) throw stale();
-  const reference = manifest.experiences.find((item) => item.key === experienceKey);
-  if (!reference) throw denied();
-  const verified = await verifiedPublicPackageJson(JSON.stringify(version.package));
-  if (verified.digest !== version.package_digest
-    || verified.package.manifest_digest !== version.manifest_digest
-    || verified.package.manifest.schema_version !== (attachment ? '7' : native ? '6' : resource ? '5' : '4')) throw stale();
-  const artifact = verified.package.artifacts.find((item) => item.path === reference.artifact_path);
-  if (!artifact) throw stale();
-  const bundle = await verifyDeftExperienceArtifact({
-    artifact_path: reference.artifact_path,
-    artifact_digest: reference.artifact_digest,
-    bridge_version: reference.bridge_version,
-    renderer_version: reference.renderer_version,
-    ...(reference.capabilities === undefined ? {} : { capabilities: reference.capabilities }),
-  }, artifact);
-  if (attachment) {
-    if (manifest.schema_version !== '7' || !['deft.experience_bundle.v2', 'deft.experience_bundle.v3','deft.experience_bundle.v4'].includes(bundle.schema_version)
-      || manifest.native_actions.length || manifest.public_actions.length
-      || bundle.resource_keys.some(key => !manifest.sync_descriptors.some(item => item.key === key))
-      || bundle.action_keys.some(key => !manifest.runtime_actions.some(item => item.key === key))) throw stale();
-  } else if (native) {
+  const result = await verifiedExperienceBundleCache(
+    { org_id: version.org_id, app_version_id: version.id },
+    {
+      protocol_version: version.protocol_version,
+      manifest: version.manifest,
+      manifest_digest: version.manifest_digest,
+      package: version.package,
+      package_digest: version.package_digest,
+      experience_key: experienceKey,
+    },
+    async () => {
+      const manifest = attachment ? parseAttachmentAppManifest(version.manifest) : native ? parseNativeAppManifest(version.manifest)
+        : resource ? parseResourceAppManifest(version.manifest) : parseRuntimeAppManifest(version.manifest);
+      if (manifest.schema_version !== (attachment ? '7' : native ? '6' : resource ? '5' : '4')) throw stale();
+      const reference = manifest.experiences.find((item) => item.key === experienceKey);
+      if (!reference) throw denied();
+      const verified = await verifiedPublicPackageJson(JSON.stringify(version.package));
+      if (verified.digest !== version.package_digest
+        || verified.package.manifest_digest !== version.manifest_digest
+        || verified.package.manifest.schema_version !== (attachment ? '7' : native ? '6' : resource ? '5' : '4')) throw stale();
+      const artifact = verified.package.artifacts.find((item) => item.path === reference.artifact_path);
+      if (!artifact) throw stale();
+      const bundle = await verifyDeftExperienceArtifact({
+        artifact_path: reference.artifact_path,
+        artifact_digest: reference.artifact_digest,
+        bridge_version: reference.bridge_version,
+        renderer_version: reference.renderer_version,
+        ...(reference.capabilities === undefined ? {} : { capabilities: reference.capabilities }),
+      }, artifact);
+      if (attachment) {
+        if (manifest.schema_version !== '7' || !['deft.experience_bundle.v2', 'deft.experience_bundle.v3','deft.experience_bundle.v4'].includes(bundle.schema_version)
+          || manifest.native_actions.length || manifest.public_actions.length
+          || bundle.resource_keys.some(key => !manifest.sync_descriptors.some(item => item.key === key))
+          || bundle.action_keys.some(key => !manifest.runtime_actions.some(item => item.key === key))) throw stale();
+      } else if (native) {
+        if (manifest.schema_version !== '6'
+          || bundle.resource_keys.some(resourceKey => !manifest.sync_descriptors.some(item => item.key === resourceKey))
+          || bundle.action_keys.some(actionKey => !manifest.native_actions.some(item => item.key === actionKey)
+            && !manifest.runtime_actions.some(item => item.key === actionKey))) throw stale();
+      } else if ((!resource && bundle.resource_keys.length !== 0)
+        || (resource && (manifest.schema_version !== '5'
+          || bundle.resource_keys.some(resourceKey => !manifest.sync_descriptors.some(d => d.key === resourceKey))))
+        || bundle.action_keys.some((action) => !manifest.runtime_actions.some((item) => item.key === action))) {
+        throw stale();
+      }
+      if ((bundle.schema_version === 'deft.experience_bundle.v3'||bundle.schema_version === 'deft.experience_bundle.v4')
+        && (manifest.schema_version !== '7'
+          || bundle.state_keys.some(key => !manifest.private_state?.some(state => state.key === key))
+          || bundle.record_store_keys?.some(key => !manifest.record_stores?.some(store => store.key === key)))) throw stale();
+      return { manifest, reference, bundle };
+    },
+  );
+  // Keep runtime feature-flag checks outside the content cache so flag toggles take effect immediately.
+  const { manifest, bundle } = result;
+  if (native) {
     if ((bundle.resource_keys.length && !isAppExperienceResourceExposureEnabled())
-      || manifest.schema_version !== '6'
-      || bundle.resource_keys.some(resourceKey => !manifest.sync_descriptors.some(item => item.key === resourceKey))
-      || bundle.action_keys.some(actionKey => !manifest.native_actions.some(item => item.key === actionKey)
-        && (!isAppV5RuntimeActionsEnabled() || !manifest.runtime_actions.some(item => item.key === actionKey)))) throw stale();
-  } else if ((!resource && bundle.resource_keys.length !== 0)
-    || (resource && ((bundle.action_keys.length > 0 && !isAppV5RuntimeActionsEnabled()) || manifest.schema_version !== '5'
-      || bundle.resource_keys.some(resourceKey => !manifest.sync_descriptors.some(d => d.key === resourceKey))))
-    || bundle.action_keys.some((action) => !manifest.runtime_actions.some((item) => item.key === action))) {
+      || (manifest.schema_version === '6' && bundle.action_keys.some(actionKey => !manifest.native_actions.some(item => item.key === actionKey)
+        && !isAppV5RuntimeActionsEnabled()))) throw stale();
+  } else if (resource && bundle.action_keys.length > 0 && !isAppV5RuntimeActionsEnabled()) {
     throw stale();
   }
-  if ((bundle.schema_version === 'deft.experience_bundle.v3'||bundle.schema_version === 'deft.experience_bundle.v4')
-    && (manifest.schema_version !== '7' || (bundle.state_keys.length > 0 && !isAppPrivateStateEnabled())
-      || bundle.state_keys.some(key => !manifest.private_state?.some(state => state.key === key))
-      || bundle.record_store_keys?.some(key => !manifest.record_stores?.some(store => store.key === key)))) throw stale();
-  return { manifest, reference, bundle };
+  if ((bundle.schema_version === 'deft.experience_bundle.v3' || bundle.schema_version === 'deft.experience_bundle.v4')
+    && bundle.state_keys.length > 0 && !isAppPrivateStateEnabled()) throw stale();
+  return result;
 }
 
 export class AppExperienceService {

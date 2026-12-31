@@ -19,6 +19,7 @@ import { db } from './db.js';
 import {
   getModuleInstallation,
   getModuleRecord,
+  getModuleRecordProjections,
   getModuleRecords,
   isUnreadableAppFileError,
   listModuleRecordReferences,
@@ -40,6 +41,8 @@ type ModuleOwner = Readonly<{
   getRecord: typeof getModuleRecord;
   /** getRecord for several records at once (resolveMany); without it, resolveMany asks getRecord for each. */
   getRecords?: typeof getModuleRecords;
+  /** Lightweight projection for resolve/resolveMany avoiding relation joins and redundant fetches. */
+  getRecordProjections?: typeof getModuleRecordProjections;
   getInstallation: typeof getModuleInstallation;
   listReferences: typeof listModuleRecordReferences;
 }>;
@@ -72,6 +75,7 @@ type TaskOwner = Readonly<{
 const defaultModuleOwner: ModuleOwner = {
   getRecord: getModuleRecord,
   getRecords: getModuleRecords,
+  getRecordProjections: getModuleRecordProjections,
   getInstallation: getModuleInstallation,
   listReferences: listModuleRecordReferences,
 };
@@ -194,6 +198,28 @@ export class ModuleResourceProviderAdapter implements ResourceProviderAdapter<
   ): Promise<ResourceSafeProjectionV1> {
     assertActorOrganization(input.context.actor, input.context.org_id);
     try {
+      if (this.owner.getRecordProjections) {
+        const [lookup] = await this.owner.getRecordProjections(input.context.actor, [input.ref.resource_id]);
+        if (!lookup) {
+          throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+        }
+        if (!lookup.ok) throw lookup.error;
+        const projected = lookup.projection;
+        if (
+          projected.installation_id !== input.ref.provider.provider_instance_id
+          || projected.collection_key !== input.ref.resource_type
+        ) {
+          throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+        }
+        return {
+          schema_version: RESOURCE_CONTRACT_VERSIONS.safe_projection,
+          ref: input.ref,
+          label: safeLabel(projected.label, projected.id),
+          href: moduleHref(projected.slug, projected.collection_key, projected.id),
+          revision: String(projected.revision),
+          updated_at: projected.updated_at,
+        };
+      }
       const record = await this.owner.getRecord(input.context.actor, input.ref.resource_id);
       if (
         record.installation_id !== input.ref.provider.provider_instance_id
@@ -242,10 +268,11 @@ export class ModuleResourceProviderAdapter implements ResourceProviderAdapter<
    * resolve() for several refs of one context: one outcome per ref, in order,
    * each the projection resolve() returns for it or the error it throws, from
    * the same checks in the same order. Only the owner's reads are shared: the
-   * records are read together (getRecords), the installation once per module
-   * and the references once per installation and record type, for the refs
-   * still standing at that step. A ref that fails a step is not asked about in
-   * the later ones, as resolve() stops there. Nothing is kept after the call.
+   * records are read together (getRecordProjections or getRecords), the
+   * installation once per module and the references once per installation and
+   * record type, for the refs still standing at that step. A ref that fails a
+   * step is not asked about in the later ones, as resolve() stops there.
+   * Nothing is kept after the call.
    */
   async resolveMany(
     context: ResourceResolveInput<ModuleActor, ModuleResourceRefV1>['context'],
@@ -259,6 +286,43 @@ export class ModuleResourceProviderAdapter implements ResourceProviderAdapter<
       assertActorOrganization(context.actor, context.org_id);
     } catch (error) {
       return refs.map(() => ({ ok: false, error: ownerError(error) }));
+    }
+
+    if (this.owner.getRecordProjections) {
+      let projectedLookups: Awaited<ReturnType<typeof getModuleRecordProjections>>;
+      try {
+        projectedLookups = await this.owner.getRecordProjections(context.actor, refs.map((ref) => ref.resource_id));
+      } catch (error) {
+        return refs.map(() => ({ ok: false, error: ownerError(error) }));
+      }
+      for (const [index, ref] of refs.entries()) {
+        try {
+          const lookup = projectedLookups[index];
+          if (!lookup) throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+          if (!lookup.ok) throw lookup.error;
+          const projected = lookup.projection;
+          if (
+            projected.installation_id !== ref.provider.provider_instance_id
+            || projected.collection_key !== ref.resource_type
+          ) {
+            throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+          }
+          outcomes[index] = {
+            ok: true,
+            projection: {
+              schema_version: RESOURCE_CONTRACT_VERSIONS.safe_projection,
+              ref,
+              label: safeLabel(projected.label, projected.id),
+              href: moduleHref(projected.slug, projected.collection_key, projected.id),
+              revision: String(projected.revision),
+              updated_at: projected.updated_at,
+            },
+          };
+        } catch (error) {
+          fail(index, error);
+        }
+      }
+      return outcomes.map((outcome) => outcome!);
     }
 
     // Step 1: each ref's record (getRecord), and that it is the record the ref names.

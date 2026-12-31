@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { alias } from 'drizzle-orm/pg-core';
+import { createAsyncAppAuthorityContentCache } from './app-authority-content-cache.js';
 import {
   and,
   ilike,
@@ -143,6 +144,7 @@ type SavedViewRow = typeof moduleSavedViews.$inferSelect;
 type InstallationVersionRow = {
   installation: InstallationRow;
   version: VersionRow;
+  manifest?: DeftModuleManifestV1 | null;
 };
 
 export type ModuleLifecyclePostCommit = {
@@ -354,15 +356,26 @@ export function isUnreadableAppFileError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && unreadableAppFileErrors.has(error);
 }
 
+const verifiedModuleManifestCache = createAsyncAppAuthorityContentCache<DeftModuleManifestV1>({
+  maxEntries: 64,
+  maxBytes: 16 * 1024 * 1024,
+});
+
 /** It asks the database nothing, so no database error is ever marked as an unreadable file. */
 export async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
   try {
-    const manifest = parseDeftModuleManifest(version.manifest);
-    const computed = await digestModuleManifest(manifest);
-    if (computed !== version.manifest_digest) {
-      throw new Error(`Module manifest digest mismatch for version ${version.id}`);
-    }
-    return manifest;
+    return await verifiedModuleManifestCache(
+      { org_id: version.org_id, app_version_id: version.id },
+      { id: version.id, manifest: version.manifest, manifest_digest: version.manifest_digest },
+      async () => {
+        const manifest = parseDeftModuleManifest(version.manifest);
+        const computed = await digestModuleManifest(manifest);
+        if (computed !== version.manifest_digest) {
+          throw new Error(`Module manifest digest mismatch for version ${version.id}`);
+        }
+        return manifest;
+      },
+    );
   } catch (error) {
     if (typeof error === 'object' && error !== null) unreadableAppFileErrors.add(error);
     throw error;
@@ -452,17 +465,19 @@ async function findInstallation(
   identifier: { slug?: string; moduleId?: string; installationId?: string },
   mode: AccessMode,
   options?: { allowDisabledForAdmin?: boolean; lock?: boolean; allowUnusableStoredFile?: boolean },
-): Promise<InstallationVersionRow> {
+): Promise<InstallationVersionRow & { manifest: DeftModuleManifestV1 | null }> {
   assertNotGuestLookup(actor);
   // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
   // path asks to go on past it (and treats it as declaring nothing), and an export only leaves its names out. Every
   // other caller still refuses it.
-  const checkStoredFile = async (version: VersionRow, installationId: string) => {
+  const checkStoredFile = async (version: VersionRow, installationId: string): Promise<DeftModuleManifestV1 | null> => {
     if (!options?.allowUnusableStoredFile) {
-      await verifyManifest(version);
-      return;
+      return verifyManifest(version);
     }
-    if (await verifyManifest(version).then(() => false, () => true)) reportUnreadableAppFile(installationId);
+    return verifyManifest(version).catch(() => {
+      reportUnreadableAppFile(installationId);
+      return null;
+    });
   };
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
@@ -504,8 +519,8 @@ async function findInstallation(
       ))
       .limit(1);
     if (!version) throw new ModuleError('App has no active version', 'MODULE_NOT_FOUND', 404);
-    await checkStoredFile(version, installation.id);
-    return { installation, version };
+    const manifest = await checkStoredFile(version, installation.id);
+    return { installation, version, manifest };
   }
 
   let query = executor
@@ -524,8 +539,8 @@ async function findInstallation(
   // Only the installation of a record already found is asked for by its own id.
   if (identifier.installationId) assertRecordNotClosedToAgent(actor, row.installation);
   assertInstallationAccess(actor, row.installation, mode, options);
-  await checkStoredFile(row.version, row.installation.id);
-  return row;
+  const manifest = await checkStoredFile(row.version, row.installation.id);
+  return { ...row, manifest };
 }
 
 function toIso(value: Date): string {
@@ -3812,18 +3827,24 @@ export async function getModuleRecord(
     { installationId: row.installation_id },
     'read',
   );
-  const [validatedVersion] = await db
-    .select()
-    .from(moduleVersions)
-    .where(and(
-      eq(moduleVersions.id, row.validated_version_id),
-      eq(moduleVersions.org_id, actor.org_id),
-      eq(moduleVersions.installation_id, installation.installation.id),
-    ))
-    .limit(1);
-  if (!validatedVersion) throw new Error(`Validated app version ${row.validated_version_id} is missing`);
-  await verifyManifest(validatedVersion);
-  const activeManifest = await verifyManifest(installation.version);
+  const activeManifest = installation.manifest ?? await verifyManifest(installation.version);
+  let validatedVersion: VersionRow;
+  if (row.validated_version_id === installation.version.id) {
+    validatedVersion = installation.version;
+  } else {
+    const [found] = await db
+      .select()
+      .from(moduleVersions)
+      .where(and(
+        eq(moduleVersions.id, row.validated_version_id),
+        eq(moduleVersions.org_id, actor.org_id),
+        eq(moduleVersions.installation_id, installation.installation.id),
+      ))
+      .limit(1);
+    if (!found) throw new Error(`Validated app version ${row.validated_version_id} is missing`);
+    await verifyManifest(found);
+    validatedVersion = found;
+  }
   const [record] = await resolveModuleRecordFields(
     db,
     actor,
@@ -3832,6 +3853,213 @@ export async function getModuleRecord(
   );
   if (!record) throw new Error(`Record ${row.id} could not be found`);
   return record;
+}
+
+export type ModuleRecordIdentity = Readonly<{
+  id: string;
+  installation_id: string;
+  module_id: string;
+  slug: string;
+  collection_key: string;
+}>;
+
+/** Lightweight identity + read-authorization check for callers that only need
+ * installation_id/module_id/slug/collection_key without relation or member joins. */
+export async function getModuleRecordIdentity(
+  actorValue: ModuleActor,
+  recordId: string,
+): Promise<ModuleRecordIdentity> {
+  const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
+  const [row] = await db
+    .select({
+      id: moduleRecords.id,
+      installation_id: moduleRecords.installation_id,
+      validated_version_id: moduleRecords.validated_version_id,
+      collection_key: moduleRecords.collection_key,
+    })
+    .from(moduleRecords)
+    .where(and(
+      eq(moduleRecords.id, recordId),
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.is_deleted, false),
+    ))
+    .limit(1);
+  if (!row) throw new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404);
+  const installation = await findInstallation(
+    db,
+    actor,
+    { installationId: row.installation_id },
+    'read',
+  );
+  const activeManifest = installation.manifest ?? await verifyManifest(installation.version);
+  if (row.validated_version_id !== installation.version.id) {
+    const [validatedVersion] = await db
+      .select()
+      .from(moduleVersions)
+      .where(and(
+        eq(moduleVersions.id, row.validated_version_id),
+        eq(moduleVersions.org_id, actor.org_id),
+        eq(moduleVersions.installation_id, installation.installation.id),
+      ))
+      .limit(1);
+    if (!validatedVersion) throw new Error(`Validated app version ${row.validated_version_id} is missing`);
+    await verifyManifest(validatedVersion);
+  }
+  collectionFor(activeManifest, row.collection_key);
+  return {
+    id: row.id,
+    installation_id: installation.installation.id,
+    module_id: installation.installation.module_id,
+    slug: installation.installation.slug,
+    collection_key: row.collection_key,
+  };
+}
+
+export type ModuleRecordProjection = Readonly<{
+  id: string;
+  installation_id: string;
+  module_id: string;
+  slug: string;
+  collection_key: string;
+  label: string;
+  revision: number;
+  updated_at: string;
+}>;
+
+export type ModuleRecordProjectionLookup =
+  | Readonly<{ ok: true; projection: ModuleRecordProjection }>
+  | Readonly<{ ok: false; error: unknown }>;
+
+/** Lightweight batched projection for ResourceAuthorization/Module adapter.
+ * Performs the exact same org, deletion, installation, agent-access, manifest,
+ * validated-version, and collection checks as getModuleRecord + getInstallation +
+ * listModuleRecordReferences, without triple module_records fetches or discarded
+ * relation/member joins. */
+export async function getModuleRecordProjections(
+  actorValue: ModuleActor,
+  recordIds: readonly string[],
+): Promise<ModuleRecordProjectionLookup[]> {
+  if (recordIds.length === 0) return [];
+  const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
+  const ids = [...new Set(recordIds)];
+  const answers = new Map<string, ModuleRecordProjectionLookup>();
+  const fail = (id: string, error: unknown) => {
+    answers.set(id, { ok: false, error });
+  };
+  const verified = new Map<string, Promise<DeftModuleManifestV1>>();
+  const manifestOf = (version: VersionRow) => {
+    let manifest = verified.get(version.id);
+    if (!manifest) {
+      manifest = verifyManifest(version);
+      manifest.catch(() => undefined);
+      verified.set(version.id, manifest);
+    }
+    return manifest;
+  };
+
+  const rows = await db
+    .select({
+      id: moduleRecords.id,
+      installation_id: moduleRecords.installation_id,
+      validated_version_id: moduleRecords.validated_version_id,
+      collection_key: moduleRecords.collection_key,
+      data: moduleRecords.data,
+      search_title: moduleRecords.search_title,
+      search_subtitle: moduleRecords.search_subtitle,
+      revision: moduleRecords.revision,
+      updated_at: moduleRecords.updated_at,
+    })
+    .from(moduleRecords)
+    .where(and(
+      inArray(moduleRecords.id, ids),
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.is_deleted, false),
+    ));
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+
+  const installationIds = [...new Set(rows.map((row) => row.installation_id))];
+  const installationRows = installationIds.length === 0 ? [] : await db
+    .select({ installation: moduleInstallations, version: moduleVersions })
+    .from(moduleInstallations)
+    .innerJoin(moduleVersions, installationJoinCondition())
+    .where(and(
+      eq(moduleInstallations.org_id, actor.org_id),
+      eq(moduleInstallations.is_deleted, false),
+      inArray(moduleInstallations.id, installationIds),
+    ));
+  const installationById = new Map<string, InstallationVersionRow>();
+  for (const row of installationRows) {
+    if (!installationById.has(row.installation.id)) installationById.set(row.installation.id, row);
+  }
+  const readableInstallation = async (installationId: string): Promise<{ row: InstallationVersionRow; manifest: DeftModuleManifestV1 }> => {
+    const row = installationById.get(installationId);
+    if (!row) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
+    assertRecordNotClosedToAgent(actor, row.installation);
+    assertInstallationAccess(actor, row.installation, 'read', undefined);
+    const manifest = await manifestOf(row.version);
+    return { row, manifest };
+  };
+
+  type ProjectedRow = typeof rows[number];
+  const found: Array<{ row: ProjectedRow; installation: InstallationVersionRow; manifest: DeftModuleManifestV1 }> = [];
+  for (const id of ids) {
+    const row = rowById.get(id);
+    if (!row) {
+      fail(id, new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404));
+      continue;
+    }
+    try {
+      const resolved = await readableInstallation(row.installation_id);
+      found.push({ row, installation: resolved.row, manifest: resolved.manifest });
+    } catch (error) {
+      fail(id, error);
+    }
+  }
+
+  const missingVersionIds = [...new Set(
+    found
+      .filter(({ row, installation }) => row.validated_version_id !== installation.version.id)
+      .map(({ row }) => row.validated_version_id),
+  )];
+  const versions = missingVersionIds.length === 0 ? [] : await db
+    .select()
+    .from(moduleVersions)
+    .where(and(
+      inArray(moduleVersions.id, missingVersionIds),
+      eq(moduleVersions.org_id, actor.org_id),
+    ));
+  const versionByKey = new Map(versions.map((version) => [`${version.installation_id}\0${version.id}`, version]));
+
+  for (const { row, installation, manifest } of found) {
+    try {
+      if (row.validated_version_id !== installation.version.id) {
+        const validatedVersion = versionByKey.get(`${installation.installation.id}\0${row.validated_version_id}`);
+        if (!validatedVersion) throw new Error(`Validated app version ${row.validated_version_id} is missing`);
+        await manifestOf(validatedVersion);
+      }
+      collectionFor(manifest, row.collection_key);
+      const ref = referenceFor(row, manifest);
+      answers.set(row.id, {
+        ok: true,
+        projection: {
+          id: row.id,
+          installation_id: installation.installation.id,
+          module_id: installation.installation.module_id,
+          slug: installation.installation.slug,
+          collection_key: row.collection_key,
+          label: ref.label,
+          revision: row.revision,
+          updated_at: toIso(row.updated_at),
+        },
+      });
+    } catch (error) {
+      fail(row.id, error);
+    }
+  }
+
+  return recordIds.map((id) => answers.get(id)!);
 }
 
 /** One answer of getModuleRecords: what getModuleRecord returns for that id, or the error it throws. */
@@ -4743,7 +4971,7 @@ export async function queryModuleRecords(
 ): Promise<ModuleRecordPage> {
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { moduleId: input.module_id }, 'read');
-  const manifest = await verifyManifest(installation.version);
+  const manifest = installation.manifest ?? await verifyManifest(installation.version);
   if (options.forAgent) await assertAgentFilters(actor.org_id, manifest, input);
   const { where, orderBy } = moduleListSql(actor, installation.installation.id, manifest, input, options);
   const offset = decodeCursor(input.cursor);
@@ -4764,7 +4992,7 @@ export async function queryModuleRecords(
       .limit(limit + 1)
       .offset(offset),
     options.forAgent
-      ? db.select({ total: sql<number>`count(*)::int` }).from(moduleRecords).innerJoin(moduleVersions, versionOfRecord).where(where)
+      ? db.select({ total: sql<number>`count(*)::int` }).from(moduleRecords).where(where)
       : [],
   ]);
 
@@ -5032,7 +5260,10 @@ async function moduleRecordForRelation(
   return record;
 }
 
-function referenceFor(row: RecordRow, manifest: DeftModuleManifestV1): ModuleRecordReference {
+function referenceFor(
+  row: Pick<RecordRow, 'id' | 'collection_key' | 'search_title' | 'search_subtitle' | 'data'>,
+  manifest: DeftModuleManifestV1,
+): ModuleRecordReference {
   return {
     id: row.id,
     collection_key: row.collection_key,
@@ -5150,7 +5381,7 @@ export async function listModuleRecordReferences(
 ): Promise<ModuleRecordReference[]> {
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { slug }, 'read');
-  const manifest = await verifyManifest(installation.version);
+  const manifest = installation.manifest ?? await verifyManifest(installation.version);
   collectionFor(manifest, collectionKey);
   if (ids && ids.length === 0) return [];
   const conditions: SQL[] = [
