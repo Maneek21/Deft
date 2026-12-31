@@ -23,7 +23,13 @@ const people = { author: randomUUID(), member: randomUUID(), outsider: randomUUI
 const guest = randomUUID();
 // An agent employee (Scout) and the user it acts as.
 const scout = { employee: randomUUID(), user: randomUUID() };
-const roles: Record<string, string> = { [people.author]: 'member', [people.member]: 'member', [people.outsider]: 'member', [guest]: 'guest' };
+const roles: Record<string, string> = {
+  [people.author]: 'member',
+  [people.member]: 'member',
+  [people.outsider]: 'member',
+  [guest]: 'guest',
+  [scout.user]: 'member',
+};
 let client: pg.Client | undefined;
 let seeded = false;
 let routes: Hono;
@@ -106,6 +112,7 @@ before(async () => {
     VALUES($1,$2,$3,'Scout',$4,'custom','Made-up agent.','conservative',true,true,'custom_mcp',$5)`, [scout.employee, orgId, scout.user, `scout-${scout.employee}`, people.author]);
   routes = new Hono();
   routes.route('/api/wiki', (await import('../src/routes/wiki.js')).wikiRoutes);
+  routes.route('/api/decisions', (await import('../src/routes/decisions.js')).decisionRoutes);
 });
 
 after(async () => {
@@ -326,5 +333,154 @@ test('a page routed into a space follows the same rule in both helpers, also onc
     }
   } finally {
     await leave(people.member);
+  }
+});
+
+test('a page whose room belongs to another workspace is not readable through that room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { visibleWikiPageCondition } = await import('../src/lib/wiki-visibility.js');
+  const { retrieveContext } = await import('../src/lib/retrieve-context.js');
+  const { resolveNativeWikiReader, readNativeWiki, searchNativeWiki } = await import('../src/lib/native-wiki-owner.js');
+
+  const otherOrg = randomUUID();
+  const otherRoom = randomUUID();
+  const createdPageIds: string[] = [];
+  const readers = [people.member, guest, people.author, scout.user] as const;
+
+  const insertPage = async (opts: {
+    workspace: string;
+    scope: 'space' | 'user' | 'org';
+    spaceId: string | null;
+    originSpaceId?: string | null;
+    userId: string | null;
+    type: 'fact' | 'decision';
+  }) => {
+    const id = randomUUID();
+    const word = `beaconmarker${id.replace(/-/g, '').slice(0, 10)}`;
+    const slug = `room-workspace-${id}`;
+    createdPageIds.push(id);
+    await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,origin_space_id,user_id,type,title,slug,content,created_via)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'manual')`,
+    [id, opts.workspace, opts.scope, opts.spaceId, opts.originSpaceId ?? null, opts.userId, opts.type,
+      `Dock notes ${word}`, slug, `Dock notes about ${word} for the crew.`]);
+    return { id, slug, word };
+  };
+
+  const listIds = async (user: string) => {
+    const response = await call(user, 'GET', '/api/wiki?limit=100');
+    assert.equal(response.status, 200, await response.clone().text());
+    const body = await response.json() as { pages: Array<{ id: string }> };
+    return new Set(body.pages.map((p) => p.id));
+  };
+
+  const decisionListIds = async (user: string) => {
+    const response = await call(user, 'GET', '/api/decisions?limit=100');
+    assert.equal(response.status, 200, await response.clone().text());
+    const body = await response.json() as { decisions: Array<{ id: string }> };
+    return new Set(body.decisions.map((d) => d.id));
+  };
+
+  const assistantFinds = async (user: string, pageId: string, word: string, kind: 'wiki' | 'decisions') => {
+    const results = await retrieveContext({
+      query: word, org_id: orgId, user_id: user, types: [kind], hybrid: false, limit: 20,
+    });
+    return results.some((r) => r.source_id === pageId);
+  };
+
+  try {
+    await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [otherOrg, 'Second workspace', `second-workspace-${otherOrg}`]);
+    await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Distant room','private',$3)", [otherRoom, otherOrg, people.author]);
+    for (const user of readers) {
+      await join(user);
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), otherRoom, user]);
+    }
+
+    // Pages in orgId pointing at otherRoom (owned by otherOrg).
+    const foreignRoomPage = await insertPage({ workspace: orgId, scope: 'space', spaceId: otherRoom, userId: people.author, type: 'fact' });
+    const foreignRoomDecision = await insertPage({ workspace: orgId, scope: 'space', spaceId: otherRoom, userId: people.author, type: 'decision' });
+    const foreignRoomAuthorless = await insertPage({ workspace: orgId, scope: 'user', spaceId: otherRoom, userId: null, type: 'fact' });
+
+    // Same-workspace controls in room (owned by orgId) stay readable for every role.
+    const localRoomPage = await insertPage({ workspace: orgId, scope: 'space', spaceId: room, userId: people.author, type: 'fact' });
+    const localRoomDecision = await insertPage({ workspace: orgId, scope: 'space', spaceId: room, userId: people.author, type: 'decision' });
+
+    // Pages in otherOrg: one points at room (in orgId), one points at otherRoom (in otherOrg).
+    const otherOrgUsingLocalRoom = await insertPage({ workspace: otherOrg, scope: 'space', spaceId: room, userId: people.author, type: 'fact' });
+    const otherOrgUsingOwnRoom = await insertPage({ workspace: otherOrg, scope: 'space', spaceId: otherRoom, userId: people.author, type: 'fact' });
+
+    for (const user of readers) {
+      assert.deepEqual(await helpers(user, foreignRoomPage.id), { wiki: false, wikiInOrg: false, mention: false }, `${user}: foreign room page`);
+      assert.deepEqual(await helpers(user, foreignRoomDecision.id), { wiki: false, wikiInOrg: false, mention: false }, `${user}: foreign room decision`);
+      assert.deepEqual(await helpers(user, localRoomPage.id), { wiki: true, wikiInOrg: true, mention: true }, `${user}: local room page`);
+      assert.deepEqual(await helpers(user, localRoomDecision.id), { wiki: true, wikiInOrg: true, mention: true }, `${user}: local room decision`);
+
+      const listed = await listIds(user);
+      assert.equal(listed.has(foreignRoomPage.id), false, `${user}: list hides foreign room page`);
+      assert.equal(listed.has(foreignRoomDecision.id), false, `${user}: list hides foreign room decision`);
+      assert.equal(listed.has(foreignRoomAuthorless.id), false, `${user}: list hides foreign room authorless page`);
+      assert.equal(listed.has(localRoomPage.id), true, `${user}: list keeps local room page`);
+      assert.equal(listed.has(localRoomDecision.id), true, `${user}: list keeps local room decision`);
+
+      assert.equal(await assistantFinds(user, foreignRoomPage.id, foreignRoomPage.word, 'wiki'), false, `${user}: assistant hides foreign room page`);
+      assert.equal(await assistantFinds(user, foreignRoomDecision.id, foreignRoomDecision.word, 'decisions'), false, `${user}: assistant hides foreign room decision`);
+      assert.equal(await assistantFinds(user, localRoomPage.id, localRoomPage.word, 'wiki'), true, `${user}: assistant keeps local room page`);
+      assert.equal(await assistantFinds(user, localRoomDecision.id, localRoomDecision.word, 'decisions'), true, `${user}: assistant keeps local room decision`);
+
+      const listedDecisions = await decisionListIds(user);
+      assert.equal(listedDecisions.has(foreignRoomDecision.id), false, `${user}: decisions list hides foreign room decision`);
+      assert.equal(listedDecisions.has(localRoomDecision.id), true, `${user}: decisions list keeps local room decision`);
+      assert.equal((await call(user, 'GET', `/api/decisions/${foreignRoomDecision.id}`)).status, 404, `${user}: decision GET hides foreign room decision`);
+      assert.equal((await call(user, 'GET', `/api/decisions/${localRoomDecision.id}`)).status, 200, `${user}: decision GET keeps local room decision`);
+    }
+
+    // Authorless private page referencing a room in another workspace is hidden under both arities.
+    for (const user of readers) {
+      const oneArg = await db.select({ id: wikiPages.id }).from(wikiPages)
+        .where(and(eq(wikiPages.id, foreignRoomAuthorless.id), visibleWikiPageCondition(user)));
+      const twoArg = await db.select({ id: wikiPages.id }).from(wikiPages)
+        .where(and(eq(wikiPages.id, foreignRoomAuthorless.id), visibleWikiPageCondition(user, orgId)));
+      assert.equal(oneArg.length, 0, `${user}: authorless 1-arg`);
+      assert.equal(twoArg.length, 0, `${user}: authorless 2-arg`);
+    }
+
+    // Explicit orgId keeps its workspace constraint and also requires the room to match the page's workspace.
+    const crossMismatch = await db.select({ id: wikiPages.id }).from(wikiPages)
+      .where(and(eq(wikiPages.id, otherOrgUsingLocalRoom.id), visibleWikiPageCondition(people.member, orgId)));
+    const otherOrgMatched = await db.select({ id: wikiPages.id }).from(wikiPages)
+      .where(and(eq(wikiPages.id, otherOrgUsingOwnRoom.id), visibleWikiPageCondition(people.member, orgId)));
+    assert.equal(crossMismatch.length, 0, '2-arg rejects page whose room belongs to another workspace');
+    assert.equal(otherOrgMatched.length, 0, '2-arg keeps explicit workspace filter');
+
+    // Agent employee reads follow the same workspace boundary for rooms.
+    const scoutReader = await resolveNativeWikiReader({ orgId, userId: scout.user, agentEmployeeId: scout.employee });
+    assert.ok(scoutReader, 'Scout resolves as a reader');
+    assert.equal(await readNativeWiki(scoutReader!, foreignRoomPage.slug), null, 'agent cannot read foreign room page');
+    assert.equal((await searchNativeWiki(scoutReader!, { query: foreignRoomPage.word })).some((hit: any) => hit.slug === foreignRoomPage.slug), false, 'agent search hides foreign room page');
+    assert.equal((await readNativeWiki(scoutReader!, localRoomPage.slug))?.page.slug, localRoomPage.slug, 'agent reads local room page');
+
+    // Company page log entry citing a room in another workspace does not count as the guest's own room.
+    const companyPage = await insertPage({
+      workspace: orgId, scope: 'org', spaceId: room, originSpaceId: room, userId: people.author, type: 'fact',
+    });
+    await q(`INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by)
+      VALUES($1,$2,'update',$3,$4::jsonb,$5)`,
+    [randomUUID(), orgId, companyPage.id, JSON.stringify({ source_space_id: room, changed_fields: ['content'] }), people.author]);
+    assert.deepEqual(await helpers(guest, companyPage.id), { wiki: true, wikiInOrg: true, mention: true }, 'guest reads company page updated from own room');
+    await q(`INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by)
+      VALUES($1,$2,'update',$3,$4::jsonb,$5)`,
+    [randomUUID(), orgId, companyPage.id, JSON.stringify({ source_space_id: otherRoom, changed_fields: ['content'] }), people.author]);
+    assert.deepEqual(await helpers(guest, companyPage.id), { wiki: false, wikiInOrg: false, mention: false }, 'guest blocked when update cites room in another workspace');
+    assert.deepEqual(await helpers(people.member, companyPage.id), { wiki: true, wikiInOrg: true, mention: true }, 'member keeps company page');
+  } finally {
+    if (createdPageIds.length > 0) {
+      await q('DELETE FROM wiki_ops_log WHERE page_id = ANY($1::text[])', [createdPageIds]);
+      await q('DELETE FROM wiki_pages WHERE id = ANY($1::text[])', [createdPageIds]);
+    }
+    await q('DELETE FROM space_members WHERE space_id=$1', [otherRoom]);
+    for (const user of readers) {
+      await leave(user);
+    }
+    await q('DELETE FROM spaces WHERE org_id=$1', [otherOrg]);
+    await q('DELETE FROM orgs WHERE id=$1', [otherOrg]);
   }
 });
