@@ -284,11 +284,11 @@ test('adding someone to a room runs again when the database ended it to resolve 
   await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.general, U.guest]);
   await client!.query("DELETE FROM audit_log WHERE org_id = $1 AND action = 'general_guests.kept'", [ORG]);
   await client!.query(`CREATE SEQUENCE ${name}`);
-  // The first try ends after writing the membership row; the sequence keeps its count across rollback.
+  // The first try ends after both the membership row and the guest audit line were written; the sequence keeps its count across rollback.
   await client!.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
     IF nextval('${name}') = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$`);
-  await client!.query(`CREATE TRIGGER ${name} AFTER INSERT ON space_members FOR EACH ROW
-    WHEN (NEW.space_id = '${S.general}' AND NEW.user_id = '${U.guest}') EXECUTE FUNCTION ${name}()`);
+  await client!.query(`CREATE TRIGGER ${name} AFTER INSERT ON audit_log FOR EACH ROW
+    WHEN (NEW.org_id = '${ORG}' AND NEW.action = 'general_guests.kept') EXECUTE FUNCTION ${name}()`);
   const realtime = await harness();
   try {
     const guestTab = await realtime.open(U.guest);
@@ -309,10 +309,84 @@ test('adding someone to a room runs again when the database ended it to resolve 
     assert.equal(notices.rows.length, 0, 'no stray notification');
   } finally {
     await realtime.close();
-    await client!.query(`DROP TRIGGER IF EXISTS ${name} ON space_members`);
+    await client!.query(`DROP TRIGGER IF EXISTS ${name} ON audit_log`);
     await client!.query(`DROP FUNCTION IF EXISTS ${name}()`);
     await client!.query(`DROP SEQUENCE IF EXISTS ${name}`);
     await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.general, U.guest]);
     await client!.query("DELETE FROM audit_log WHERE org_id = $1 AND action = 'general_guests.kept'", [ORG]);
+  }
+});
+
+test('a retry after deadlock refuses an agent paused or restricted to its owner between attempts', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const agentUserId = randomUUID();
+  const agentEmployeeId = randomUUID();
+  const name = `add_agent_${randomUUID().replaceAll('-', '')}`;
+  const gate = 710000000 + Math.floor(Math.random() * 1000000);
+  await client!.query(
+    'INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,$3,$4,true,$5)',
+    [agentUserId, `${agentUserId}@example.test`, 'Retry Agent', 'agent', agentEmployeeId],
+  );
+  await client!.query(
+    'INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)',
+    [randomUUID(), ORG, agentUserId, 'member'],
+  );
+  await client!.query(
+    `INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+     VALUES($1,$2,$3,'Retry Agent',$4,'custom','Test.','conservative',true,true,'custom_mcp',$5)`,
+    [agentEmployeeId, ORG, agentUserId, `retry-agent-${agentEmployeeId.slice(0, 8)}`, U.member],
+  );
+  await client!.query(`CREATE SEQUENCE ${name}`);
+  await client!.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF nextval('${name}') = 1 THEN
+      PERFORM pg_advisory_xact_lock(${gate});
+      RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01';
+    END IF;
+    RETURN NEW;
+  END $$`);
+  await client!.query(`CREATE TRIGGER ${name} AFTER INSERT ON space_members FOR EACH ROW
+    WHEN (NEW.space_id = '${S.other}' AND NEW.user_id = '${agentUserId}') EXECUTE FUNCTION ${name}()`);
+  const waitForTrigger = async (label: string) => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const { rows: [row] } = await client!.query(`SELECT is_called FROM ${name}`);
+      if (row?.is_called) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail(`timed out: ${label}`);
+  };
+  try {
+    // 1. Agent is paused between attempt 1 and attempt 2 -> second attempt answers 404.
+    await client!.query('SELECT pg_advisory_lock($1)', [gate]);
+    const pausedAdd = call(U.creator, 'POST', `/api/spaces/${S.other}/members`, { user_id: agentUserId });
+    await waitForTrigger('first attempt reached trigger');
+    await client!.query('UPDATE agent_employees SET is_active = false WHERE id = $1', [agentEmployeeId]);
+    await client!.query('SELECT pg_advisory_unlock($1)', [gate]);
+    const pausedRes = await pausedAdd;
+    assert.equal(pausedRes.status, 404, pausedRes.text);
+    assert.equal(pausedRes.json.code, 'MEMBER_NOT_FOUND');
+    assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, agentUserId])).rows.length, 0);
+
+    // 2. Agent becomes a personal agent owned by another member between attempt 1 and attempt 2 -> second attempt answers 403.
+    await client!.query('UPDATE agent_employees SET is_active = true, runtime_kind = $2 WHERE id = $1', [agentEmployeeId, 'custom_mcp']);
+    await client!.query(`SELECT setval('${name}', 1, false)`);
+    await client!.query('SELECT pg_advisory_lock($1)', [gate]);
+    const personalAdd = call(U.creator, 'POST', `/api/spaces/${S.other}/members`, { user_id: agentUserId });
+    await waitForTrigger('first attempt reached trigger for personal agent check');
+    await client!.query('UPDATE agent_employees SET runtime_kind = $2 WHERE id = $1', [agentEmployeeId, 'claude_code']);
+    await client!.query('SELECT pg_advisory_unlock($1)', [gate]);
+    const personalRes = await personalAdd;
+    assert.equal(personalRes.status, 403, personalRes.text);
+    assert.equal(personalRes.json.code, 'FORBIDDEN');
+    assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, agentUserId])).rows.length, 0);
+  } finally {
+    await client!.query('SELECT pg_advisory_unlock_all()').catch(() => undefined);
+    await client!.query(`DROP TRIGGER IF EXISTS ${name} ON space_members`).catch(() => undefined);
+    await client!.query(`DROP FUNCTION IF EXISTS ${name}()`).catch(() => undefined);
+    await client!.query(`DROP SEQUENCE IF EXISTS ${name}`).catch(() => undefined);
+    await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, agentUserId]).catch(() => undefined);
+    await client!.query('DELETE FROM agent_employees WHERE id = $1', [agentEmployeeId]).catch(() => undefined);
+    await client!.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG, agentUserId]).catch(() => undefined);
+    await client!.query('DELETE FROM users WHERE id = $1', [agentUserId]).catch(() => undefined);
   }
 });

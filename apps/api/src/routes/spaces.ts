@@ -800,20 +800,33 @@ spaceRoutes.post('/:id/members', async (c) => {
 
     const member = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // The person who adds may leave at this moment, and the one they add may
-      // become a guest or leave. All of it takes the same lock, so read the
-      // adder's seat (their own Claude or Codex goes with it) and the other's
-      // membership again under it.
+      // become a guest or leave, or an agent may be paused or restricted. All
+      // of it takes the same lock, so read the adder's seat (their own Claude
+      // or Codex goes with it) and the other's membership again under it.
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
-      const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true),
-          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), orgMembers.user_id))).limit(1);
+      const [target] = await tx.select({
+        role: orgMembers.role,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
+        .from(orgMembers)
+        .innerJoin(users, eq(orgMembers.user_id, users.id))
+        .where(and(
+          eq(orgMembers.org_id, user.org_id),
+          eq(orgMembers.user_id, user_id),
+          eq(orgMembers.is_active, true),
+          visibleLiveSpaceMemberForOrg(user.org_id),
+          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), users.id),
+        ))
+        .limit(1);
       if (!target) return undefined;
+      if (!target.mayInvite) return 'personal' as const;
       const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).onConflictDoNothing().returning();
       if (!added) return 'there' as const;
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added;
     }));
+    if (member === 'personal') return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
     if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
