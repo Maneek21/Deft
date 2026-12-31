@@ -115,15 +115,16 @@ test('the feed gives the place of an event, once or repeating', async () => {
 
 test('an all-day event ends after its last day in the feed', async () => {
   const day = 86_400_000, first = Math.ceil(due.getTime() / day) * day;
-  const allDay = (title: string, end: number | null) => ({ org_id: orgA, source: 'native' as const, event_type: 'calendar_event', title, timestamp: new Date(first), user_id: owner,
-    metadata: { all_day: true, end: end === null ? null : new Date(end).toISOString() } });
+  const allDay = (title: string, end: number | null, more: Record<string, unknown> = {}) => ({ org_id: orgA, source: 'native' as const, event_type: 'calendar_event', title, timestamp: new Date(first), user_id: owner,
+    metadata: { all_day: true, end: end === null ? null : new Date(end).toISOString(), ...more } });
   await db.insert(events).values([
     allDay('TWODAYS', first + 2 * day), allDay('UNTILSIX', first + 18 * 3_600_000), allDay('SECONDDAYNOON', first + 1.5 * day), allDay('SAMETIME', first), allDay('NOEND', null),
+    allDay('WEEKLYUNTILSIX', first + 18 * 3_600_000, { start: new Date(first).toISOString(), repeat: { frequency: 'weekly', timezone: 'UTC', until: null, count: null, skipped: [] } }),
   ]);
   const { body } = await fetchFeed(ownerToken);
   const of = (title: string) => body.split('BEGIN:VEVENT').find((part) => part.includes(`SUMMARY:${title}\r\n`))!;
   const date = (at: number) => new Date(at).toISOString().slice(0, 10).replaceAll('-', '');
-  for (const [title, days] of [['TWODAYS', 2], ['UNTILSIX', 1], ['SECONDDAYNOON', 2]] as const) {
+  for (const [title, days] of [['TWODAYS', 2], ['UNTILSIX', 1], ['SECONDDAYNOON', 2], ['WEEKLYUNTILSIX', 1]] as const) {
     assert.ok(of(title).includes(`DTSTART;VALUE=DATE:${date(first)}\r\nDTEND;VALUE=DATE:${date(first + days * day)}\r\n`), title);
   }
   for (const title of ['SAMETIME', 'NOEND']) assert.doesNotMatch(of(title), /DTEND/, title);

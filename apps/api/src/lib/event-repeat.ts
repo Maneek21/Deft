@@ -325,7 +325,8 @@ export function repeatingIcsLines(event: EventTimes): string[] {
   const dateOnly = isDateOnly(event);
   const line = (name: string, time: number) => dateOnly ? `${name};VALUE=DATE:${compact(time).slice(0, 8)}`
     : zone === 'UTC' ? `${name}:${written(time, zone)}` : `${name};TZID=${/[:;,]/.test(zone) ? `"${zone}"` : zone}:${written(time, zone)}`;
-  const length = lengthOf(event);
+  // The end of an all-day event is the day after its last one, as in generateICS.
+  const lasts = lengthOf(event), length = dateOnly && lasts !== null ? Math.ceil(lasts / DAY) * DAY || null : lasts;
   const start = event.timestamp.getTime();
   const monthDay = new Date(series.firstDay).getUTCDate();
   const until = repeat.until === null ? [] : [`UNTIL=${dateOnly ? repeat.until.replaceAll('-', '')
