@@ -48,12 +48,13 @@ function makeGif(
   height: number,
   frameCount = 1,
   frameSpec?: { left?: number; top?: number; width?: number; height?: number },
+  preFrameExtensions: Buffer[] = [],
 ): Buffer {
   const header = Buffer.alloc(13);
   header.write('GIF89a', 0, 6, 'latin1');
   header.writeUInt16LE(width, 6);
   header.writeUInt16LE(height, 8);
-  const parts: Buffer[] = [header];
+  const parts: Buffer[] = [header, ...preFrameExtensions];
   for (let i = 0; i < frameCount; i += 1) {
     const desc = Buffer.alloc(10);
     desc[0] = 0x2c;
@@ -66,6 +67,8 @@ function makeGif(
   parts.push(Buffer.from([0x3b]));
   return Buffer.concat(parts);
 }
+
+const VP8L_ENCODED_DATA = Buffer.from('0710fd8ffe0722a2ff01', 'hex');
 
 function makeWebp(width: number, height: number): Buffer {
   const vp8x = Buffer.alloc(10);
@@ -81,13 +84,15 @@ function makeWebp(width: number, height: number): Buffer {
 
   const bsW = Math.min(Math.max(1, width), 16_384);
   const bsH = Math.min(Math.max(1, height), 16_384);
-  const vp8l = Buffer.alloc(5);
-  vp8l[0] = 0x2f;
+  const vp8lHeaderBytes = Buffer.alloc(5);
+  vp8lHeaderBytes[0] = 0x2f;
   const packed = ((bsW - 1) & 0x3fff) | (((bsH - 1) & 0x3fff) << 14);
-  vp8l.writeUInt32LE(packed >>> 0, 1);
+  vp8lHeaderBytes.writeUInt32LE(packed >>> 0, 1);
+  const vp8l = Buffer.concat([vp8lHeaderBytes, VP8L_ENCODED_DATA]);
   const vp8lHeader = Buffer.alloc(8);
   vp8lHeader.write('VP8L', 0, 4, 'latin1');
   vp8lHeader.writeUInt32LE(vp8l.length, 4);
+  const vp8lPad = vp8l.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
 
   const body = Buffer.concat([
     Buffer.from('WEBP', 'latin1'),
@@ -95,7 +100,7 @@ function makeWebp(width: number, height: number): Buffer {
     vp8x,
     vp8lHeader,
     vp8l,
-    Buffer.from([0]),
+    vp8lPad,
   ]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 4, 'latin1');
@@ -247,6 +252,12 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
 
   const offsetGif = makeGif(16, 16, 1, { left: 16_368, top: 16_368, width: 16, height: 16 });
   const oversizedAnimatedGif = makeGif(1024, 1024, 10);
+  const emptyNetscapeGif = makeGif(16, 16, 1, undefined, [
+    Buffer.from([0x21, 0xff, 0x0b, ...Buffer.from('NETSCAPE2.0', 'latin1'), 0x00]),
+  ]);
+  const shortGceGif = makeGif(16, 16, 1, undefined, [
+    Buffer.from([0x21, 0xf9, 0x02, 0x00, 0x00, 0x00]),
+  ]);
 
   const oversizedUploads: Array<[string, Buffer, string]> = [
     ['png_1025', makePng(1025, 16), 'big.png'],
@@ -259,6 +270,8 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
     ['webp_1025', makeWebp(1025, 16), 'big.webp'],
     ['webp_20k', makeWebp(20_000, 20_000), 'huge.webp'],
     ['gif_frames', oversizedAnimatedGif, 'frames.gif'],
+    ['gif_empty_netscape', emptyNetscapeGif, 'empty-netscape.gif'],
+    ['gif_short_gce', shortGceGif, 'short-gce.gif'],
   ];
   for (const [name, bytes, fileName] of oversizedUploads) {
     const before = await readdir(dir);
@@ -269,11 +282,13 @@ test('emoji upload and delivery enforce raster bytes, dimensions, and workspace 
     assert.deepEqual(await readdir(dir), before, name);
   }
 
-  // Pre-existing stored files violating dimension, frame-offset, or frame-budget limits are refused at delivery with 404.
+  // Pre-existing stored files violating dimension, frame-offset, frame-budget, or extension framing limits are refused at delivery with 404.
   for (const [label, ext, payload] of [
     ['oversized PNG', 'png', makePng(20_000, 20_000)],
     ['out-of-bounds offset GIF', 'gif', offsetGif],
     ['oversized animated GIF', 'gif', oversizedAnimatedGif],
+    ['malformed NETSCAPE2.0 GIF', 'gif', emptyNetscapeGif],
+    ['malformed short GCE GIF', 'gif', shortGceGif],
   ] as const) {
     const storedName = `${randomUUID()}.${ext}`;
     ownedFiles.add(storedName);

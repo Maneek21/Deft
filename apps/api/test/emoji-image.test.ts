@@ -87,6 +87,11 @@ function makeJpeg(
   ]);
 }
 
+function makeGifAppExtension(identifier: string, subBlocks: number[]): Buffer {
+  const idBytes = Buffer.from(identifier, 'latin1');
+  return Buffer.from([0x21, 0xff, idBytes.length, ...idBytes, ...subBlocks]);
+}
+
 function makeGif(
   width: number,
   height: number,
@@ -95,6 +100,8 @@ function makeGif(
     gctSizeCode?: number;
     frames?: Array<{ left?: number; top?: number; width: number; height: number; lctSizeCode?: number }>;
     includeExtensions?: boolean;
+    preFrameExtensions?: Buffer[];
+    postFrameExtensions?: Buffer[];
     includeTrailer?: boolean;
   } = {},
 ): Buffer {
@@ -115,9 +122,10 @@ function makeGif(
 
   if (options.includeExtensions) {
     // Application extension (NETSCAPE2.0) + Graphic Control Extension
-    parts.push(
-      Buffer.from([0x21, 0xff, 0x0b, ...Buffer.from('NETSCAPE2.0', 'latin1'), 0x03, 0x01, 0x00, 0x00, 0x00]),
-    );
+    parts.push(makeGifAppExtension('NETSCAPE2.0', [0x03, 0x01, 0x00, 0x00, 0x00]));
+  }
+  if (options.preFrameExtensions) {
+    parts.push(...options.preFrameExtensions);
   }
 
   for (const frame of frames) {
@@ -137,6 +145,10 @@ function makeGif(
       parts.push(desc);
     }
     parts.push(Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00]));
+  }
+
+  if (options.postFrameExtensions) {
+    parts.push(...options.postFrameExtensions);
   }
 
   if (options.includeTrailer !== false) {
@@ -168,34 +180,47 @@ function wrapRiffWebp(chunks: Buffer[]): Buffer {
   return Buffer.concat([riff, body]);
 }
 
-function makeVp8Payload(width: number, height: number): Buffer {
-  const payload = Buffer.alloc(10);
-  payload[0] = 0x10; // keyframe (bit 0 === 0)
-  payload[3] = 0x9d;
-  payload[4] = 0x01;
-  payload[5] = 0x2a;
-  payload.writeUInt16LE(width & 0x3fff, 6);
-  payload.writeUInt16LE(height & 0x3fff, 8);
-  return payload;
+// Encoded bitstream bodies from valid 1x1 lossy VP8 and lossless VP8L WebP frames.
+const VP8_FRAME_TAG = Buffer.from([0xd0, 0x01, 0x00]);
+const VP8_ENCODED_DATA = Buffer.from(
+  '01402625a00274ba01f80003b000fef2eb7ffcd815cd73eff7ffd2e0fd2e0fd2e0ffd2900000',
+  'hex',
+);
+const VP8L_ENCODED_DATA = Buffer.from('0710fd8ffe0722a2ff01', 'hex');
+
+function makeVp8Payload(width: number, height: number, encodedData: Buffer = VP8_ENCODED_DATA): Buffer {
+  const header = Buffer.alloc(10);
+  VP8_FRAME_TAG.copy(header, 0);
+  header[3] = 0x9d;
+  header[4] = 0x01;
+  header[5] = 0x2a;
+  header.writeUInt16LE(width & 0x3fff, 6);
+  header.writeUInt16LE(height & 0x3fff, 8);
+  return Buffer.concat([header, encodedData]);
 }
 
-function makeVp8lPayload(width: number, height: number): Buffer {
-  const payload = Buffer.alloc(5);
-  payload[0] = 0x2f;
+function makeVp8lPayload(width: number, height: number, encodedData: Buffer = VP8L_ENCODED_DATA): Buffer {
+  const header = Buffer.alloc(5);
+  header[0] = 0x2f;
   const packed = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
-  payload.writeUInt32LE(packed >>> 0, 1);
-  return payload;
+  header.writeUInt32LE(packed >>> 0, 1);
+  return Buffer.concat([header, encodedData]);
 }
 
-function makeWebpVp8(width: number, height: number): Buffer {
-  return wrapRiffWebp([makeWebpChunk('VP8 ', makeVp8Payload(width, height))]);
+function makeWebpVp8(width: number, height: number, encodedData: Buffer = VP8_ENCODED_DATA): Buffer {
+  return wrapRiffWebp([makeWebpChunk('VP8 ', makeVp8Payload(width, height, encodedData))]);
 }
 
-function makeWebpVp8l(width: number, height: number): Buffer {
-  return wrapRiffWebp([makeWebpChunk('VP8L', makeVp8lPayload(width, height))]);
+function makeWebpVp8l(width: number, height: number, encodedData: Buffer = VP8L_ENCODED_DATA): Buffer {
+  return wrapRiffWebp([makeWebpChunk('VP8L', makeVp8lPayload(width, height, encodedData))]);
 }
 
-type WebpVp8xBitstreamSpec = { codec: 'VP8 ' | 'VP8L'; width: number; height: number };
+type WebpVp8xBitstreamSpec = {
+  codec: 'VP8 ' | 'VP8L';
+  width: number;
+  height: number;
+  encodedData?: Buffer;
+};
 
 type WebpVp8xFrameSpec = {
   x?: number;
@@ -221,6 +246,7 @@ function makeWebpVp8x(
   writeU24LE(vp8x, 7, height - 1);
   const chunks: Buffer[] = [makeWebpChunk('VP8X', vp8x)];
   if (options.animated) {
+    chunks.push(makeWebpChunk('ANIM', Buffer.alloc(6)));
     for (const frame of options.frames ?? []) {
       const anmfHeader = Buffer.alloc(16);
       writeU24LE(anmfHeader, 0, Math.floor((frame.x ?? 0) / 2));
@@ -241,8 +267,8 @@ function makeWebpVp8x(
           makeWebpChunk(
             spec.codec,
             spec.codec === 'VP8 '
-              ? makeVp8Payload(spec.width, spec.height)
-              : makeVp8lPayload(spec.width, spec.height),
+              ? makeVp8Payload(spec.width, spec.height, spec.encodedData)
+              : makeVp8lPayload(spec.width, spec.height, spec.encodedData),
           ),
         );
       }
@@ -258,8 +284,8 @@ function makeWebpVp8x(
       makeWebpChunk(
         spec.codec,
         spec.codec === 'VP8 '
-          ? makeVp8Payload(spec.width, spec.height)
-          : makeVp8lPayload(spec.width, spec.height),
+          ? makeVp8Payload(spec.width, spec.height, spec.encodedData)
+          : makeVp8lPayload(spec.width, spec.height, spec.encodedData),
       ),
     );
   }
@@ -278,6 +304,14 @@ test('accepts 1x1 and 1024x1024 static images across PNG, JPEG, GIF, and all Web
     ['jpeg 1024x1024 progressive', makeJpeg(1024, 1024, { sofMarker: 0xc2 }), 'jpg', 'image/jpeg', 1024, 1024],
     ['gif87a 1x1', makeGif(1, 1, { version: 'GIF87a' }), 'gif', 'image/gif', 1, 1],
     ['gif89a 1024x1024 with tables+ext', makeGif(1024, 1024, { gctSizeCode: 2, includeExtensions: true, frames: [{ width: 1024, height: 1024, lctSizeCode: 1 }] }), 'gif', 'image/gif', 1024, 1024],
+    ['gif89a ANIMEXTS1.0, plain text, comment, and other 11-byte app ext', makeGif(16, 16, {
+      preFrameExtensions: [
+        makeGifAppExtension('ANIMEXTS1.0', [0x03, 0x01, 0x00, 0x00, 0x00]),
+        makeGifAppExtension('XMP DataXMP', [0x02, 0x3c, 0x3e, 0x00]),
+        Buffer.from([0x21, 0x01, 0x0c, ...Buffer.alloc(12), 0x02, 0x48, 0x69, 0x00]),
+        Buffer.from([0x21, 0xfe, 0x04, ...Buffer.from('note', 'latin1'), 0x00]),
+      ],
+    }), 'gif', 'image/gif', 16, 16],
     ['gif89a offset within 1024', makeGif(64, 64, { frames: [{ left: 32, top: 32, width: 32, height: 32 }] }), 'gif', 'image/gif', 64, 64],
     ['gif89a offset reaching 1024 edge', makeGif(16, 16, { frames: [{ left: 1008, top: 1008, width: 16, height: 16 }] }), 'gif', 'image/gif', 1024, 1024],
     ['gif89a clean block-boundary EOF without 0x3b trailer', makeGif(16, 16, { includeTrailer: false }), 'gif', 'image/gif', 16, 16],
@@ -436,6 +470,36 @@ test('refuses truncated, malformed, and non-raster payloads with format reason',
     ['webp vp8x animated ANMF missing inner bitstream', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16, bitstream: null }] })],
     ['webp vp8x non-animated carrying ANMF chunk', (() => { const b = makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16 }] }); b[20] = 0x00; return b; })()],
     ['webp vp8x truncated riff', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16 }] }).subarray(0, 40)],
+    ['webp bare 10-byte vp8 payload', makeWebpVp8(16, 16, Buffer.alloc(0))],
+    ['webp bare 5-byte vp8l payload', makeWebpVp8l(16, 16, Buffer.alloc(0))],
+    ['webp vp8x static bare 10-byte vp8 payload', makeWebpVp8x(16, 16, { staticBitstream: { codec: 'VP8 ', width: 16, height: 16, encodedData: Buffer.alloc(0) } })],
+    ['webp vp8x static bare 5-byte vp8l payload', makeWebpVp8x(16, 16, { staticBitstream: { codec: 'VP8L', width: 16, height: 16, encodedData: Buffer.alloc(0) } })],
+    ['webp vp8x anmf bare 10-byte vp8 payload', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16, bitstream: { codec: 'VP8 ', width: 16, height: 16, encodedData: Buffer.alloc(0) } }] })],
+    ['webp vp8x anmf bare 5-byte vp8l payload', makeWebpVp8x(16, 16, { animated: true, frames: [{ width: 16, height: 16, bitstream: { codec: 'VP8L', width: 16, height: 16, encodedData: Buffer.alloc(0) } }] })],
+    ['gif NETSCAPE2.0 zero-length data sub-block before frame', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x00])] })],
+    ['gif NETSCAPE2.0 zero-length data sub-block before early trailer', makeGif(16, 16, { frames: [], preFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x00])] })],
+    ['gif NETSCAPE2.0 zero-length data sub-block after frame before trailer', makeGif(16, 16, { postFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x00])] })],
+    ['gif NETSCAPE2.0 1-byte data sub-block', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x01, 0x01, 0x00])] })],
+    ['gif NETSCAPE2.0 2-byte data sub-block', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x02, 0x01, 0x00, 0x00])] })],
+    ['gif NETSCAPE2.0 trailing 2-byte data sub-block', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.0', [0x03, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00])] })],
+    ['gif ANIMEXTS1.0 zero-length data sub-block before frame', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('ANIMEXTS1.0', [0x00])] })],
+    ['gif ANIMEXTS1.0 zero-length data sub-block before early trailer', makeGif(16, 16, { frames: [], preFrameExtensions: [makeGifAppExtension('ANIMEXTS1.0', [0x00])] })],
+    ['gif ANIMEXTS1.0 zero-length data sub-block after frame before trailer', makeGif(16, 16, { postFrameExtensions: [makeGifAppExtension('ANIMEXTS1.0', [0x00])] })],
+    ['gif ANIMEXTS1.0 1-byte data sub-block', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('ANIMEXTS1.0', [0x01, 0x01, 0x00])] })],
+    ['gif ANIMEXTS1.0 2-byte data sub-block', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('ANIMEXTS1.0', [0x02, 0x01, 0x00, 0x00])] })],
+    ['gif GCE length 0', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x00])] })],
+    ['gif GCE length 1', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x01, 0x00, 0x00])] })],
+    ['gif GCE length 2', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x02, 0x00, 0x00, 0x00])] })],
+    ['gif GCE length 3', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x03, 0x00, 0x00, 0x00, 0x00])] })],
+    ['gif GCE length 5', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])] })],
+    ['gif GCE missing 0x00 terminator (trailing sub-block)', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x00])] })],
+    ['gif GCE missing 0x00 terminator before frame', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00])] })],
+    ['gif application extension identifier length 0', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0xff, 0x00])] })],
+    ['gif application extension identifier length 10', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.', [0x03, 0x01, 0x00, 0x00, 0x00])] })],
+    ['gif application extension identifier length 12', makeGif(16, 16, { preFrameExtensions: [makeGifAppExtension('NETSCAPE2.00', [0x03, 0x01, 0x00, 0x00, 0x00])] })],
+    ['gif plain text extension header length 0', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0x01, 0x00])] })],
+    ['gif plain text extension header length 11', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0x01, 0x0b, ...Buffer.alloc(11), 0x00])] })],
+    ['gif plain text extension header length 13', makeGif(16, 16, { preFrameExtensions: [Buffer.from([0x21, 0x01, 0x0d, ...Buffer.alloc(13), 0x00])] })],
   ];
 
   for (const [label, buf] of malformed) {

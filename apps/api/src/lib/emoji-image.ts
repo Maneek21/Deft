@@ -224,6 +224,65 @@ function skipGifSubBlocks(data: Buffer, startOffset: number): number | null {
   return null;
 }
 
+function skipGifExtension(data: Buffer, startOffset: number): number | null {
+  let offset = startOffset;
+  if (offset >= data.length) {
+    return null;
+  }
+  const label = data[offset]!;
+  offset += 1;
+
+  if (label === 0xf9) {
+    // Graphic Control Extension: 4-byte block followed immediately by 0x00 terminator.
+    if (offset + 6 > data.length || data[offset] !== 4 || data[offset + 5] !== 0) {
+      return null;
+    }
+    return offset + 6;
+  }
+
+  if (label === 0xff) {
+    // Application Extension: 11-byte identifier sub-block followed by data sub-blocks.
+    if (offset + 12 > data.length || data[offset] !== 11) {
+      return null;
+    }
+    const idStart = offset + 1;
+    const appId = data.toString('latin1', idStart, idStart + 11);
+    offset = idStart + 11;
+
+    if (appId === 'NETSCAPE2.0' || appId === 'ANIMEXTS1.0') {
+      let subBlocks = 0;
+      for (let i = 0; i < MAX_GIF_SUB_BLOCKS; i += 1) {
+        if (offset >= data.length) {
+          return null;
+        }
+        const subBlockSize = data[offset]!;
+        offset += 1;
+        if (subBlockSize === 0) {
+          return subBlocks > 0 ? offset : null;
+        }
+        if (subBlockSize < 3 || offset + subBlockSize > data.length) {
+          return null;
+        }
+        offset += subBlockSize;
+        subBlocks += 1;
+      }
+      return null;
+    }
+
+    return skipGifSubBlocks(data, offset);
+  }
+
+  if (label === 0x01) {
+    // Plain Text Extension: 12-byte header sub-block followed by data sub-blocks.
+    if (offset + 13 > data.length || data[offset] !== 12) {
+      return null;
+    }
+    return skipGifSubBlocks(data, offset + 13);
+  }
+
+  return skipGifSubBlocks(data, offset);
+}
+
 function inspectGifImage(data: Buffer): EmojiImageInspection {
   if (data.length < 13) {
     return { ok: false, reason: 'format' };
@@ -262,11 +321,7 @@ function inspectGifImage(data: Buffer): EmojiImageInspection {
       break;
     }
     if (introducer === 0x21) {
-      if (offset >= data.length) {
-        return { ok: false, reason: 'format' };
-      }
-      offset += 1; // Extension label
-      const nextOffset = skipGifSubBlocks(data, offset);
+      const nextOffset = skipGifExtension(data, offset);
       if (nextOffset === null) {
         return { ok: false, reason: 'format' };
       }
@@ -340,8 +395,8 @@ function inspectWebpVp8Payload(
   payloadSize: number,
 ): WebpBitstreamInspection {
   if (
-    payloadSize < 10
-    || payloadOffset + 10 > data.length
+    payloadSize <= 10
+    || payloadOffset + payloadSize > data.length
     || (data[payloadOffset]! & 0x01) !== 0
     || data[payloadOffset + 3] !== 0x9d
     || data[payloadOffset + 4] !== 0x01
@@ -364,8 +419,8 @@ function inspectWebpVp8lPayload(
   payloadSize: number,
 ): WebpBitstreamInspection {
   if (
-    payloadSize < 5
-    || payloadOffset + 5 > data.length
+    payloadSize <= 5
+    || payloadOffset + payloadSize > data.length
     || data[payloadOffset] !== 0x2f
   ) {
     return { ok: false, reason: 'format' };
