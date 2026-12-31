@@ -116,12 +116,13 @@ export function DocumentSubpages({
     };
   }, []);
 
-  const treeKey = expanded ? driveTreeListKey(scope, driveId) : null;
+  const keepLoaded = expanded || creating;
+  const treeKey = keepLoaded ? driveTreeListKey(scope, driveId) : null;
   const tree = useSWR<DriveTreeResponse>(treeKey, fetchScopedJson, {
     shouldRetryOnError: false,
   });
 
-  const drivesKey = expanded && canEdit ? drivesListKey(scope) : null;
+  const drivesKey = keepLoaded && canEdit ? drivesListKey(scope) : null;
   const drives = useSWR<DrivesListResponse>(drivesKey, fetchScopedJson, {
     shouldRetryOnError: false,
   });

@@ -4310,3 +4310,127 @@ test('mounted: POST 404 whose refreshed tree omits the parent hides "+ Add subpa
     await browser.close();
   }
 });
+
+test('mounted: collapsing subpages during an in-flight POST 404 still revalidates tree and drives before reopening', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    let parentDeleted = false;
+    let postCount = 0;
+    let treeFetches = 0;
+    let drivesFetches = 0;
+    let markPostStarted!: () => void;
+    const postStarted = new Promise<void>((resolve) => {
+      markPostStarted = resolve;
+    });
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((resolve) => {
+      releasePost = resolve;
+    });
+
+    const collapsedRecovery = await open(browser, 1280, {
+      drivesReply: () => {
+        drivesFetches += 1;
+        return {
+          status: 200,
+          body: { notes_move_pending: false, drives: [driveRow({})] },
+        };
+      },
+      driveTree: () => {
+        treeFetches += 1;
+        if (!parentDeleted) {
+          return {
+            status: 200,
+            body: {
+              folders: [],
+              documents: [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+              ],
+            },
+          };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({ id: 'other-doc', title: 'Other page', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: async () => {
+        postCount += 1;
+        markPostStarted();
+        await postGate;
+        parentDeleted = true;
+        return {
+          status: 404,
+          body: { error: 'Parent document not found.', code: 'NOT_FOUND' },
+        };
+      },
+    });
+
+    const section = collapsedRecovery.tab.getByRole('region', { name: 'Subpages' });
+    const toggle = section.getByRole('button', { name: 'Subpages' });
+    await toggle.click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor();
+    const addButton = section.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+
+    await addButton.click();
+    await postStarted;
+    await section.getByRole('button', { name: 'Adding…' }).waitFor();
+
+    const treeBefore = treeFetches;
+    const drivesBefore = drivesFetches;
+
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+
+    const refreshedTreeResponse = collapsedRecovery.tab.waitForResponse(
+      (response: { url: () => string; status: () => number }) =>
+        new URL(response.url()).pathname === '/api/drives/d1/tree' && response.status() === 200,
+    );
+    const refreshedDrivesResponse = collapsedRecovery.tab.waitForResponse(
+      (response: { url: () => string; status: () => number }) =>
+        new URL(response.url()).pathname === '/api/drives' && response.status() === 200,
+    );
+
+    releasePost();
+
+    const treeRes = await refreshedTreeResponse;
+    const drivesRes = await refreshedDrivesResponse;
+    await treeRes.finished();
+    await drivesRes.finished();
+    assert.ok(treeFetches > treeBefore, 'tree revalidates while collapsed');
+    assert.ok(drivesFetches > drivesBefore, 'drives revalidates while collapsed');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+
+    await collapsedRecovery.tab.evaluate(
+      () => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+    );
+
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await section.getByText('No subpages yet.').waitFor();
+    await section.getByRole('alert').filter({ hasText: 'Parent document not found.' }).waitFor();
+    assert.equal(await section.getByRole('link').count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(postCount, 1);
+    assert.equal(await collapsedRecovery.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(collapsedRecovery.errors, []);
+    await collapsedRecovery.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
