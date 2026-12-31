@@ -160,7 +160,8 @@ class Series {
     for (const date of listedDates(event.EXDATE, this.allDay, this.zone, from, to)) {
       if ('day' in date) this.excludedDays.add(date.day); else this.excluded.add(date.instant);
     }
-    const timeOfDay = this.allDay ? 0 : wallClock(this.first, this.zone) % DAY;
+    const wall = this.allDay ? 0 : wallClock(this.first, this.zone);
+    const timeOfDay = this.allDay ? 0 : wall - dayOf(wall);
     for (const date of listedDates(event.rdate, this.allDay, this.zone, from, to)) {
       this.rdates.push('instant' in date ? date.instant : this.allDay ? date.day : instantOf(date.day + timeOfDay, this.zone));
     }

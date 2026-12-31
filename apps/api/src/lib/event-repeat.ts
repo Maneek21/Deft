@@ -174,12 +174,14 @@ export function seriesDateOn(event: EventTimes, date: string, leftOutToo = false
 export function movedDate(before: EventTimes, after: EventTimes): (date: string) => string | null {
   const [old, next] = [rule(before), rule(after)];
   return (date) => {
-    if (!next) return null;
+    if (!next || !daySchema.safeParse(date).success) return null;
     if (!old || old.repeat.frequency !== next.repeat.frequency) return numberOn(next, date) === null ? null : date;
     const at = Date.parse(date);
     const n = next.near(at);
-    const near = [n - 1, n, n + 1].map(next.day).sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0]!;
-    return dayText(near);
+    const nearest = [n - 1, n, n + 1]
+      .map((k) => ({ k, day: next.day(k) }))
+      .sort((a, b) => Math.abs(a.day - at) - Math.abs(b.day - at))[0]!;
+    return next.within(nearest.k) ? dayText(nearest.day) : null;
   };
 }
 

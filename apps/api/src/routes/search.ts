@@ -361,26 +361,62 @@ searchRoutes.get('/', async (c) => {
 
     // Search tasks (by title or prefix-number)
     const tasksRead = read(async () => {
-      const prefixMatch = q.match(/^([A-Z]+)-?(\d+)?$/i);
       // Tasks in deleted or archived projects are not found here.
-      let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
+      const taskConditions: SQL[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
+      const parsePositiveInt4 = (digits: string): number | null => {
+        const stripped = digits.replace(/^0+/, '');
+        if (!stripped || stripped.length > 10) return null;
+        const parsedNum = Number.parseInt(stripped, 10);
+        return parsedNum >= 1 && parsedNum <= 2_147_483_647 ? parsedNum : null;
+      };
 
-      if (prefixMatch) {
-        const prefix = prefixMatch[1]!.toUpperCase();
-        const num = prefixMatch[2] ? parseInt(prefixMatch[2]) : null;
-        const [proj] = await db.select({ id: projects.id }).from(projects)
-          .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix),
-            // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
-            visibleProjectSql(user.id))).limit(1);
-        if (proj) {
-          if (num) {
-            taskConditions.push(and(eq(tasks.project_id, proj.id), eq(tasks.number, num)));
+      const hyphenMatch = q.match(/^([A-Z0-9]+)-(\d+)$/i);
+      let exactKeyMatch: SQL | null = null;
+
+      if (hyphenMatch) {
+        const prefix = hyphenMatch[1]!.toUpperCase();
+        const num = parsePositiveInt4(hyphenMatch[2]!);
+        if (num !== null) {
+          const [proj] = await db.select({ id: projects.id }).from(projects)
+            .where(and(
+              eq(projects.org_id, user.org_id),
+              eq(projects.prefix, prefix),
+              liveProjectSql(),
+              // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
+              visibleProjectSql(user.id),
+            )).limit(1);
+          if (proj) {
+            exactKeyMatch = and(eq(tasks.project_id, proj.id), eq(tasks.number, num))!;
+            taskConditions.push(or(exactKeyMatch, ilike(tasks.title, pattern))!);
           } else {
-            taskConditions.push(eq(tasks.project_id, proj.id));
+            taskConditions.push(ilike(tasks.title, pattern));
           }
         } else {
           taskConditions.push(ilike(tasks.title, pattern));
         }
+      } else if (/^[A-Z0-9]+$/i.test(q)) {
+        const upper = q.toUpperCase();
+        const compactMatch = q.match(/^([A-Z]+)(\d+)$/i);
+        const compactNum = compactMatch ? parsePositiveInt4(compactMatch[2]!) : null;
+        const compactPrefix = compactMatch && compactNum !== null ? compactMatch[1]!.toUpperCase() : null;
+        const lookupPrefixes = compactPrefix && compactPrefix !== upper ? [upper, compactPrefix] : [upper];
+        const matchingProjects = await db.select({ id: projects.id, prefix: projects.prefix }).from(projects)
+          .where(and(
+            eq(projects.org_id, user.org_id),
+            inArray(projects.prefix, lookupPrefixes),
+            liveProjectSql(),
+            // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
+            visibleProjectSql(user.id),
+          ));
+        const exactProj = matchingProjects.find((p) => p.prefix === upper);
+        const compactProj = compactPrefix ? matchingProjects.find((p) => p.prefix === compactPrefix) : undefined;
+        const matchBranches: SQL[] = [ilike(tasks.title, pattern)];
+        if (exactProj) matchBranches.push(eq(tasks.project_id, exactProj.id));
+        if (compactProj && compactNum !== null) {
+          exactKeyMatch = and(eq(tasks.project_id, compactProj.id), eq(tasks.number, compactNum))!;
+          matchBranches.push(exactKeyMatch);
+        }
+        taskConditions.push(matchBranches.length === 1 ? matchBranches[0]! : or(...matchBranches)!);
       } else {
         taskConditions.push(ilike(tasks.title, pattern));
       }
@@ -393,7 +429,7 @@ searchRoutes.get('/', async (c) => {
         .from(tasks)
         .innerJoin(projects, eq(tasks.project_id, projects.id))
         .where(and(...taskConditions, visibleTaskCondition(user.id, user.org_id)))
-        .orderBy(desc(tasks.updated_at))
+        .orderBy(...(exactKeyMatch ? [sql`CASE WHEN ${exactKeyMatch} THEN 0 ELSE 1 END`] : []), desc(tasks.updated_at))
         .limit(5);
     });
 

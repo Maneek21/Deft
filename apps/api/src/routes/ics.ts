@@ -120,6 +120,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
 
   // 2. Deft-native and ICS-ingested events for this user: their own first,
   // then the nearest dates of the calendars they connected.
+  const notCancelledSql = sql`lower(coalesce(${events.metadata}->>'status', '')) NOT IN ('canceled', 'cancelled')`;
   const eventRows = await db
     .select({
       id: events.id,
@@ -136,6 +137,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         notRepeatingSql,
         inArray(events.source, ['native', 'ics']),
         eq(events.event_type, 'calendar_event'),
+        notCancelledSql,
         gte(events.timestamp, horizonStart),
         lte(events.timestamp, horizonEnd),
       ),
@@ -143,7 +145,13 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     .orderBy(sql`${events.source} = 'native' DESC`, eventDistanceSql)
     .limit(1000);
   // Repeating events with a date in that time, each as one series.
-  const seriesRows = (await repeatingRows(db, and(liveHumanCalendarEventCondition(orgId, user.id), lte(events.timestamp, horizonEnd))))
+  const seriesRows = (await repeatingRows(db, and(
+    liveHumanCalendarEventCondition(orgId, user.id),
+    inArray(events.source, ['native', 'ics']),
+    eq(events.event_type, 'calendar_event'),
+    notCancelledSql,
+    lte(events.timestamp, horizonEnd),
+  )))
     .filter((row) => seriesDates(row, horizonStart, horizonEnd, 1).length > 0).slice(0, 1000);
 
   const appUrl = env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -159,19 +167,20 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         url: `${appUrl}/tasks?task=${t.project_prefix}-${t.number}`,
       })),
       ...seriesRows.map((e) => ({
-        uid: `native-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, location: placeOf(e.metadata), start: e.timestamp,
-        repeating: e, url: `${appUrl}/calendar`,
+        uid: `${e.source}-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, location: placeOf(e.metadata), start: e.timestamp,
+        repeating: e, url: e.source === 'native' ? `${appUrl}/calendar` : null,
       })),
       ...eventRows.map((e) => {
-        const meta = (e.metadata ?? {}) as { end?: string | null; all_day?: boolean };
+        const meta = (e.metadata ?? {}) as { end?: string | null; all_day?: boolean; allDay?: boolean };
+        const parsedEnd = meta.end ? new Date(meta.end) : null;
         return {
           uid: `${e.source}-event-${e.id}@deft`,
           summary: e.title ?? '(untitled)',
           description: e.body ?? null,
           location: placeOf(e.metadata),
           start: e.timestamp as Date,
-          end: meta.end ? new Date(meta.end) : null,
-          all_day: Boolean(meta.all_day),
+          end: parsedEnd && !Number.isNaN(parsedEnd.getTime()) ? parsedEnd : null,
+          all_day: meta.all_day === true || meta.allDay === true,
           url: e.source === 'native' ? `${appUrl}/calendar` : null,
         };
       }),

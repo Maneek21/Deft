@@ -1,6 +1,7 @@
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { agentEmployees, connectedAccounts, events, orgMembers, users } from '@deft/db/schema';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
+import { knownToOrganizerSql } from './event-people.js';
 
 /** Who sees a calendar event. This is the one rule for every calendar read;
  * changing or cancelling an event stays with its own user (events.user_id).
@@ -9,12 +10,14 @@ import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
  * The connected account must be in the event's organization as well. An event
  * made in Deft is also seen, read-only, by each attendee (metadata.attendees,
  * matched by email, ignoring case) who is an active owner, admin or member of
- * the event's organization. A guest, a deactivated member and anyone outside
- * the organization see nothing. An imported event stays its owner's: one from
- * another calendar, and an accepted invitation, which is stored as a native
- * event too but carries its own source fields (native-calendar-invitation-create.ts).
- * So only an event whose metadata holds nothing but the fields Deft writes
- * (DEFT_EVENT_FIELDS) is shared; anything else fails closed. */
+ * the event's organization and is known to the organizer (a guest organizer
+ * must share at least one space with them, matching event-people.ts). A guest,
+ * a deactivated member and anyone outside the organization see nothing. An
+ * imported event stays its owner's: one from another calendar, and an accepted
+ * invitation, which is stored as a native event too but carries its own source
+ * fields (native-calendar-invitation-create.ts). So only an event whose
+ * metadata holds nothing but the fields Deft writes (DEFT_EVENT_FIELDS) is
+ * shared; anything else fails closed. */
 export const DEFT_EVENT_FIELD_NAMES = ['start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay', 'repeat'] as const;
 const DEFT_EVENT_FIELDS = sql.raw(DEFT_EVENT_FIELD_NAMES.map((name) => `'${name}'`).join(', '));
 
@@ -41,10 +44,11 @@ function ownerCondition(viewerUserId: string | typeof agentEmployees.user_id): S
       AND attendee_member.user_id = ${viewerUserId}
       AND attendee_member.is_active = true
       AND attendee_member.role IN ('owner', 'admin', 'member')
-      AND lower(attendee_user.email) IN (
-        SELECT lower(attendee ->> 'email') FROM jsonb_array_elements(CASE
+      AND lower(btrim(attendee_user.email)) IN (
+        SELECT lower(btrim(attendee ->> 'email')) FROM jsonb_array_elements(CASE
           WHEN jsonb_typeof(${events.metadata} -> 'attendees') = 'array' THEN ${events.metadata} -> 'attendees'
           ELSE '[]'::jsonb END) AS attendee)
+      AND ${knownToOrganizerSql(events.user_id, events.org_id, viewerUserId)}
   )))`;
 }
 
