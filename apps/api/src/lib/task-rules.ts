@@ -82,6 +82,30 @@ export async function startTaskRules(
   return (result.rows as Array<{ id: string }>).map((row) => row.id);
 }
 
+/**
+ * Whom the workspace's rules may hand a new task of this project to. For a page that says beforehand who will be able to
+ * open the task: a rule runs after the task is made, and its assignee can open it. Somebody a rule names but passes over
+ * in the end (workers/handlers/workflow-execute.ts asks again) is in it too.
+ */
+export async function newTaskRuleAssignees(
+  tx: RuleTransaction, input: { orgId: string; projectId: string; assigned: boolean },
+): Promise<string[]> {
+  const starts = input.assigned ? sql`('task.created', 'task.assigned')` : sql`('task.created')`;
+  // The steps are read as the worker reads them: a list, or one step in the older form.
+  const result = await tx.execute(sql`
+    SELECT DISTINCT step.value->>'user_id' AS user_id
+    FROM workflow_rules r
+    LEFT JOIN workflow_rule_settings s ON s.rule_id = r.id AND s.org_id = r.org_id
+    CROSS JOIN LATERAL jsonb_array_elements(CASE
+      WHEN jsonb_typeof(r.action_config->'actions') = 'array' THEN r.action_config->'actions'
+      WHEN jsonb_typeof(r.action_config) = 'object' THEN jsonb_build_array(jsonb_build_object('kind', r.action_type) || r.action_config)
+      ELSE '[]'::jsonb END) AS step(value)
+    WHERE r.org_id = ${input.orgId} AND r.is_active AND r.trigger_type IN ${starts}
+      AND (s.project_id IS NULL OR s.project_id = ${input.projectId})
+      AND step.value->>'kind' = 'assign_to' AND step.value->>'user_id' <> ''`);
+  return (result.rows as Array<{ user_id: string }>).map((row) => row.user_id).sort();
+}
+
 /** Lets held runs go now. */
 export async function releaseTaskRules(orgId: string, jobIds: string[]): Promise<void> {
   if (jobIds.length === 0) return;

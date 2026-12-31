@@ -737,6 +737,66 @@ test('task preview counts only people who can see the task, excludes hidden gues
   }
 });
 
+test('a task card counts the person a rule of the project hands the new task to', { skip }, async () => {
+  const callerA = makeCaller(alice);
+  const svc = makeService(db1);
+  const [projectId, otherProject] = [randomUUID(), randomUUID()];
+  for (const [id, prefix] of [[projectId, 'RCA'], [otherProject, 'RCB']]) {
+    await admin.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, $5)', [id, org, `Rules ${prefix}`, prefix, alice]);
+  }
+  const input = (assignee?: string) => ({
+    source: sourceIdentity, destination: { kind: 'task' as const, project_id: projectId }, title: `Ruled task ${run}`, mode: 'source_link' as const,
+    task_details: { status: 'todo' as const, priority: 'p2' as const, ...(assignee ? { assignee_id: assignee } : {}) },
+  });
+  const count = async (assignee?: string) => (await svc.review(callerA, input(assignee))).audience.member_count;
+  /** A rule that hands a task to the guest; `project` null means every project. */
+  const rule = async (trigger: string, { project = projectId as string | null, active = true, older = false, to = guest } = {}) => {
+    const id = randomUUID();
+    await admin.query(
+      `INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by, is_active)
+       VALUES ($1, $2, 'Hand on', $3, '{}'::jsonb, 'assign_to', $4::jsonb, $5, $6)`,
+      [id, org, trigger, JSON.stringify(older ? { user_id: to } : { actions: [{ kind: 'add_comment', template: 'Hello' }, { kind: 'assign_to', user_id: to }] }), alice, active]);
+    // One from before the settings has no row there.
+    if (!older) await admin.query('INSERT INTO workflow_rule_settings (rule_id, org_id, project_id, saved_by) VALUES ($1, $2, $3, $4)', [id, org, project, alice]);
+    return id;
+  };
+  const noRules = async () => {
+    await admin.query('DELETE FROM workflow_rule_settings WHERE org_id = $1', [org]);
+    await admin.query('DELETE FROM workflow_rules WHERE org_id = $1', [org]);
+  };
+  try {
+    const [plain, forBob] = [await count(), await count(bob)];
+    for (const [name, make, expected] of [
+      ['when a task is made', () => rule('task.created'), [1, 1]],
+      ['in every project', () => rule('task.created', { project: null }), [1, 1]],
+      ['in the older form', () => rule('task.created', { older: true }), [1, 1]],
+      ['when a task is given to somebody', () => rule('task.assigned'), [0, 1]],
+      ['another project', () => rule('task.created', { project: otherProject }), [0, 0]],
+      ['switched off', () => rule('task.created', { active: false }), [0, 0]],
+      ['when the status changes', () => rule('task.status_changed'), [0, 0]],
+      ['somebody who can open it anyway', () => rule('task.created', { to: outsider }), [0, 0]],
+      ['somebody who is no longer active', () => rule('task.created', { to: inactive }), [0, 0]],
+    ] as const) {
+      await make();
+      assert.deepEqual([await count() - plain, await count(bob) - forBob], expected, name);
+      await noRules();
+    }
+
+    // A rule made after the card was read: it is read again before anything is made.
+    const review = await svc.review(callerA, input());
+    await rule('task.created');
+    await assert.rejects(svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: review.review_digest }), /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/);
+    assert.equal((await admin.query('SELECT 1 FROM tasks WHERE project_id = $1', [projectId])).rowCount, 0);
+    const again = await svc.review(callerA, input());
+    const created = await svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: again.review_digest });
+    assert.equal(created.destination_kind, 'task');
+  } finally {
+    await noRules();
+    await admin.query("DELETE FROM job_queue WHERE org_id = $1 AND name = 'workflow-execute'", [org]);
+    for (const table of ['task_activity', 'tasks', 'projects']) await admin.query(`DELETE FROM ${table} WHERE org_id = $1`, [org]).catch(() => undefined);
+  }
+});
+
 test('reader-based and pre-update approval identities never collide for tasks or public rooms, and public rooms use the open-room label', { skip }, async () => {
   const callerA = makeCaller(alice);
   const callerB = makeCaller(bob);
