@@ -8,6 +8,9 @@ import {
 import { buildActionGraph } from './agent-action-graph.js';
 import type { CompiledActionDraft, ProposedAgentAction } from './agent-action-proposals.js';
 import { deftyModuleActor, getModuleSchema, listModuleSummaries } from './module-service.js';
+import { getActiveOrgMembership } from './org-membership.js';
+import { isGuestRole } from './people-visibility-sql.js';
+import { sharedAudience, type DeftyAudience } from './defty-audience.js';
 import { getMessageTextAttachments } from './agent-message-attachments.js';
 import {
   MAX_MODULE_BULK_CREATE_ROWS,
@@ -200,11 +203,16 @@ function scoreTarget(prompt: string, target: CsvImportTarget): number {
   return score;
 }
 
-async function resolveTarget(orgId: string, userId: string, prompt: string): Promise<{
+/** Apps are for workspace members: where a guest or an agent reads the answer too, it names none of what is in them. */
+function appsNamedTo(audience: DeftyAudience | null | undefined): boolean {
+  const held = sharedAudience(audience);
+  return !held || (held.readerIds.length > 0 && held.narrowReaderIds.length === 0);
+}
+
+async function resolveTarget(actor: ReturnType<typeof deftyModuleActor>, prompt: string, named: boolean): Promise<{
   target?: CsvImportTarget;
   clarification?: string;
 }> {
-  const actor = deftyModuleActor({ orgId, userId, role: 'member' });
   const summaries = await listModuleSummaries(actor);
   const targets: CsvImportTarget[] = [];
   for (const summary of summaries) {
@@ -229,6 +237,9 @@ async function resolveTarget(orgId: string, userId: string, prompt: string): Pro
     return { clarification: 'Which enabled module collection should I import this CSV into?' };
   }
   const winners = scored.filter((candidate) => candidate.score === scored[0]!.score);
+  if (winners.length !== 1 && !named) {
+    return { clarification: 'The import target is ambiguous. Name the app and its collection, or ask me in a direct message.' };
+  }
   if (winners.length !== 1) {
     const labels = winners.slice(0, 5).map(({ target }) => `${target.moduleName} / ${target.collectionName}`);
     return { clarification: `The import target is ambiguous. Choose one: ${labels.join(', ')}.` };
@@ -250,6 +261,8 @@ export async function compileMessageModuleCsvImport(params: {
   userId: string;
   messageId: string;
   promptContent: string;
+  /** Who reads the answer (defty-audience.ts). */
+  audience?: DeftyAudience | null;
 }): Promise<CompiledActionDraft | null> {
   if (!importIntent(params.promptContent)) return null;
   const attachments = (await getMessageTextAttachments({ messageId: params.messageId, orgId: params.orgId }))
@@ -257,13 +270,18 @@ export async function compileMessageModuleCsvImport(params: {
       || file.mime_type.toLowerCase().split(';', 1)[0]?.trim() === 'text/csv'
       || file.mime_type.toLowerCase().split(';', 1)[0]?.trim() === 'application/csv');
   if (attachments.length === 0) return null;
+  // By the role the person has now. For a guest, or somebody who left, this import does not apply.
+  const membership = await getActiveOrgMembership(params.orgId, params.userId);
+  if (!membership || isGuestRole(membership.role)) return null;
   if (attachments.length !== 1) return clarificationDraft('Attach one CSV per reviewed import request.');
   const file = attachments[0]!;
   if (file.content === null) {
     return clarificationDraft(`I could not read ${file.filename} (${file.unavailable_reason ?? 'file unavailable'}).`);
   }
 
-  const resolved = await resolveTarget(params.orgId, params.userId, params.promptContent);
+  const named = appsNamedTo(params.audience);
+  const actor = deftyModuleActor({ orgId: params.orgId, userId: params.userId, role: membership.role });
+  const resolved = await resolveTarget(actor, params.promptContent, named);
   if (!resolved.target) return clarificationDraft(resolved.clarification!);
   try {
     const parsed = parseCsv(file.content);
@@ -289,7 +307,7 @@ export async function compileMessageModuleCsvImport(params: {
       tool_use_id: null,
       source: 'deterministic_csv_import',
     };
-    const summary = `I prepared an import of ${rows.length} ${resolved.target.collectionName} record${rows.length === 1 ? '' : 's'} from ${file.filename} for approval.`;
+    const summary = `I prepared an import of ${rows.length} ${named ? `${resolved.target.collectionName} ` : ''}record${rows.length === 1 ? '' : 's'} from ${file.filename} for approval.`;
     const graph = buildActionGraph([baseAction], params.messageId, summary);
     const node = graph.actions[0]!;
     const action = {
@@ -310,6 +328,7 @@ export async function compileMessageModuleCsvImport(params: {
       metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'deterministic:module-csv-import' },
     };
   } catch (error) {
+    if (!named) return clarificationDraft('This CSV does not fit what it should be imported into. Ask me in a direct message and I can say why.');
     return clarificationDraft(error instanceof Error ? error.message : 'The CSV could not be validated.');
   }
 }

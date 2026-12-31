@@ -2090,6 +2090,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           userId,
           messageId,
           promptContent,
+          audience,
         });
       } catch (err) {
         console.warn('[agent-reply] Deterministic module CSV compiler failed; using the general reasoning path');
