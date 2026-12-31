@@ -26,7 +26,7 @@ import { visibleDocumentCondition, visibleDriveCondition } from './document-acce
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { actionRowVersion, readActionContentAnswers, type ActionContentAnswers } from './action-content.js';
-import { canonicalMcpToolName } from './mcp-tool-identity.js';
+import { canonicalMcpToolName, mcpToolNameForms } from './mcp-tool-identity.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { recordActionFacts, type RecordActionFacts } from './approval-record-facts.js';
@@ -112,7 +112,9 @@ export function isConnectedToolAction(row: { action: string; mcp_connection_id?:
  */
 export function cachedToolAnnotations(toolsCache: unknown, action: string): ToolAnnotations {
   if (!Array.isArray(toolsCache)) return undefined;
-  const tool = toolsCache.map(record).find((entry) => entry.name === action || entry.originalName === action);
+  const entries = toolsCache.map(record);
+  const tool = entries.find((entry) => entry.name === action)
+    ?? entries.find((entry) => entry.originalName === action);
   if (!tool) return undefined;
   return tool.annotations !== null && typeof tool.annotations === 'object' ? tool.annotations as ToolAnnotations : null;
 }
@@ -480,7 +482,7 @@ async function connectedToolAnnotations(
     ));
   const off = new Set(switchedOff.map((row) => `${row.id} ${canonicalMcpToolName(row.tool_name)}`));
   const byId = new Map(caches.map((connection) => [connection.id, connection.tools_cache]));
-  return (row) => row.mcp_connection_id && !off.has(`${row.mcp_connection_id} ${canonicalMcpToolName(row.action)}`)
+  return (row) => row.mcp_connection_id && !mcpToolNameForms(row.action).some((name) => off.has(`${row.mcp_connection_id} ${name}`))
     ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
 }
 

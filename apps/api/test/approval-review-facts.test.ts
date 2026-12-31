@@ -85,6 +85,14 @@ test("a tool's hints come from its own entry in the kept tool list", () => {
   assert.equal(cachedToolAnnotations(cache, 'mcp__x__list_invoices'), null, 'kept, with no hints');
   assert.equal(cachedToolAnnotations(cache, 'mcp__x__gone'), undefined);
   for (const none of [null, undefined, {}, [], [null, 'x']]) assert.equal(cachedToolAnnotations(none, 'mcp__x__send_invoice'), undefined);
+
+  const colliding = [
+    { name: 'mcp__odd__mcp__odd__tool', originalName: 'mcp__odd__tool', annotations: { readOnlyHint: true } },
+    { name: 'mcp__odd__tool', originalName: 'tool', annotations: { destructiveHint: true } },
+  ];
+  assert.deepEqual(cachedToolAnnotations(colliding, 'mcp__odd__tool'), { destructiveHint: true }, 'full name wins over originalName');
+  assert.deepEqual(cachedToolAnnotations(colliding, 'mcp__odd__mcp__odd__tool'), { readOnlyHint: true });
+  assert.deepEqual(cachedToolAnnotations(colliding, 'tool'), { destructiveHint: true });
 });
 
 // ── Who proposed it ──

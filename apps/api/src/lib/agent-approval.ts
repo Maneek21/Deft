@@ -45,6 +45,7 @@
  */
 
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { mcpToolNameForms } from './mcp-tool-identity.js';
 import type { ToolResult } from './mcp-tools/types.js';
 import { textResult } from './mcp-tools/types.js';
 import {
@@ -255,18 +256,11 @@ export function isDestructiveAction(
   toolAnnotations?: ToolAnnotations,
 ): boolean {
   if (toolAnnotations && toolAnnotations.destructiveHint === true) return true;
-  // MCP tools are exposed to the model as mcp__<connection>__<tool>. Strip the
-  // connection prefix BEFORE every name-based check so a connected tool named
-  // like an admin tool, a delete_* tool or a module operation is classed
-  // exactly like its native namesake. The unprefixed name is still checked
-  // too, so nothing classed destructive today is narrowed. Comparison is
-  // case-insensitive so a connected tool named Delete_contact or
-  // REMOVE_MEMBER is classed like delete_contact or remove_member.
+  // MCP tools are exposed to the model as mcp__<connection>__<tool>. Check
+  // every prefix-stripped form so a connected tool whose own name starts with
+  // mcp__ is still classed like its native namesake, case-insensitively.
   const lowerToolName = toolName.toLowerCase();
-  const effectiveToolName = lowerToolName.startsWith('mcp__')
-    ? lowerToolName.split('__').slice(2).join('__')
-    : lowerToolName;
-  for (const name of [lowerToolName, effectiveToolName]) {
+  for (const name of mcpToolNameForms(lowerToolName)) {
     if (DESTRUCTIVE_ADMIN_TOOLS.has(name)) return true;
     // Archive/unlink/bulk-create do not use the legacy `delete_` prefix, so
     // their classification comes from the shared module operation definition.

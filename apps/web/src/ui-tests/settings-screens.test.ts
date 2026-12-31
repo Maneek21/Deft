@@ -2398,3 +2398,28 @@ test('Connect an agent: the superintendent is a role to choose, and a role chose
   enter(page, role, 'superintendent');
   await page.until('it is chosen', () => role.value === 'superintendent');
 });
+
+test('tool server settings match overrides by originalName rather than full tool name', async () => {
+  const tools_cache = [
+    { name: 'mcp__odd__mcp__odd__tool', originalName: 'mcp__odd__tool' },
+    { name: 'mcp__odd__tool', originalName: 'tool' },
+  ];
+  const tool_overrides = [
+    { id: 'ov-1', tool_name: 'mcp__odd__tool', trust_tier_override: 'auto', is_disabled: true },
+  ];
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => {
+      if (at === '/api/mcp-connections') return { body: [server({ tools_cache })] };
+      if (at === '/api/mcp-connections/c1') return { body: server({ tools_cache, tool_overrides }) };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const prefixedSwitch = () => page.document.querySelector('[role="switch"][aria-label="mcp__odd__mcp__odd__tool"]') as any;
+  const plainSwitch = () => page.document.querySelector('[role="switch"][aria-label="mcp__odd__tool"]') as any;
+  await page.until('both switches', () => prefixedSwitch() && plainSwitch());
+  assert.equal(prefixedSwitch().getAttribute('aria-checked'), 'false');
+  assert.equal(plainSwitch().getAttribute('aria-checked'), 'true');
+  assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__mcp__odd__tool"]') as any).value, 'auto');
+  assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__tool"]') as any).value, 'quick');
+});

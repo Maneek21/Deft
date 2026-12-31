@@ -570,3 +570,516 @@ test('non-Latin connection names get distinct non-empty slugs and blank names re
   assert.equal(renamed.name, '新しい名前');
   assert.equal(renamed.slug, first.slug);
 });
+
+test('tools whose own name starts with mcp__ switch and set approval independently of plain siblings', async (t) => {
+  const employeeId = `prefixed-tool-employee-${process.pid}`;
+  await db.delete(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Prefixed Tool Tester',
+    slug: `prefixed-tool-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [CONNECTION_ID],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'mcp__odd__tool', description: 'Prefixed tool', inputSchema: { type: 'object', properties: {} } },
+        { name: 'tool', description: 'Plain tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  await mcpClientManager.disconnect(CONNECTION_ID);
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(CONNECTION_ID);
+    await db.delete(mcpToolOverrides).where(and(
+      eq(mcpToolOverrides.org_id, ORG_ID),
+      eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+    ));
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+  });
+
+  const refreshRes = await app.request(`/api/mcp-connections/${CONNECTION_ID}/refresh-tools`, { method: 'POST' });
+  assert.equal(refreshRes.status, 200);
+
+  // Switch off mcp__odd__tool through the route: saved prefixed, answered and listed plain-to-connection
+  const disableOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    is_disabled: true,
+  });
+  assert.equal(disableOddRes.status, 201);
+  const disabledOdd = await disableOddRes.json() as { tool_name: string; is_disabled: boolean; trust_tier_override: string | null };
+  assert.equal(disabledOdd.tool_name, 'mcp__odd__tool');
+  assert.equal(disabledOdd.is_disabled, true);
+
+  const storedAfterDisable = await db.select().from(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  assert.equal(storedAfterDisable.length, 1);
+  assert.equal(storedAfterDisable[0]?.tool_name, 'mcp__phase2-route__mcp__odd__tool');
+  assert.equal(storedAfterDisable[0]?.is_disabled, true);
+
+  const detailRes = await app.request(`/api/mcp-connections/${CONNECTION_ID}`, { method: 'GET' });
+  assert.equal(detailRes.status, 200);
+  const detail = await detailRes.json() as { tool_overrides: Array<{ tool_name: string; is_disabled: boolean; trust_tier_override: string | null }> };
+  assert.deepEqual(
+    detail.tool_overrides.map((o) => ({ tool_name: o.tool_name, is_disabled: o.is_disabled })),
+    [{ tool_name: 'mcp__odd__tool', is_disabled: true }],
+  );
+
+  // mcp__odd__tool is hidden and refused while plain tool stays offered and allowed
+  const offeredAfterOddOff = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfterOddOff.map((tool) => tool.originalName), ['tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).connection?.id, CONNECTION_ID);
+
+  // Approval setting on mcp__odd__tool is carried by the offered tool once switched back on
+  const tierOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    trust_tier_override: 'quick',
+  });
+  assert.equal(tierOddRes.status, 200);
+  const tieredOdd = await tierOddRes.json() as { tool_name: string; is_disabled: boolean; trust_tier_override: string | null };
+  assert.equal(tieredOdd.tool_name, 'mcp__odd__tool');
+  assert.equal(tieredOdd.is_disabled, true);
+  assert.equal(tieredOdd.trust_tier_override, 'quick');
+
+  const enableOddRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    is_disabled: false,
+  });
+  assert.equal(enableOddRes.status, 200);
+  const offeredWithTier = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'mcp__odd__tool')?.approvalTier, 'quick-approve');
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'mcp__odd__tool')?.approvalTierMapped, 'quick');
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'tool')?.approvalTier, 'full-review');
+
+  // The other way round: switching off plain tool keeps mcp__odd__tool on
+  const disablePlainRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/tool`, 'PUT', {
+    is_disabled: true,
+  });
+  assert.equal(disablePlainRes.status, 201);
+  assert.equal((await disablePlainRes.json() as { tool_name: string }).tool_name, 'tool');
+  const offeredAfterPlainOff = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfterPlainOff.map((tool) => tool.originalName), ['mcp__odd__tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).connection?.id, CONNECTION_ID);
+
+  // Switch off mcp__odd__tool too, then switch plain tool back on: mcp__odd__tool stays off
+  await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', { is_disabled: true });
+  await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/tool`, 'PUT', { is_disabled: false });
+  const offeredAfterPlainOn = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfterPlainOn.map((tool) => tool.originalName), ['tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).connection?.id, CONNECTION_ID);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+
+  // A hand-made full name reaches the same mcp__odd__tool row as the page's name
+  const fullNameRes = await jsonRequest(
+    `/api/mcp-connections/${CONNECTION_ID}/tools/mcp__phase2-route__mcp__odd__tool`,
+    'PUT',
+    { is_disabled: false },
+  );
+  assert.equal(fullNameRes.status, 200);
+  const fullNameSaved = await fullNameRes.json() as { tool_name: string; is_disabled: boolean; trust_tier_override: string | null };
+  assert.equal(fullNameSaved.tool_name, 'mcp__odd__tool');
+  assert.equal(fullNameSaved.is_disabled, false);
+  assert.equal(fullNameSaved.trust_tier_override, 'quick');
+
+  const finalRows = await db.select().from(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  assert.deepEqual(
+    finalRows.map((r) => r.tool_name).sort(),
+    ['mcp__phase2-route__mcp__odd__tool', 'tool'],
+  );
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).connection?.id, CONNECTION_ID);
+});
+
+test('connection whose slug matches the tool prefix keeps mcp__odd__tool and tool separate', async (t) => {
+  const oddConnectionId = `odd-slug-conn-${process.pid}`;
+  const employeeId = `odd-slug-employee-${process.pid}`;
+  await db.delete(mcpConnections).where(and(
+    eq(mcpConnections.org_id, ORG_ID),
+    eq(mcpConnections.slug, 'odd'),
+  ));
+  await db.insert(mcpConnections).values({
+    id: oddConnectionId,
+    org_id: ORG_ID,
+    name: 'Odd Prefix Provider',
+    slug: 'odd',
+    server_url: 'https://odd-prefix.example.test/mcp',
+    transport: 'streamable-http',
+    auth_type: 'none',
+    is_active: true,
+    default_trust_tier: 'full',
+    created_by: USER_ID,
+  });
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Odd Slug Tester',
+    slug: `odd-slug-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [oddConnectionId],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'mcp__odd__tool', description: 'Prefixed tool', inputSchema: { type: 'object', properties: {} } },
+        { name: 'tool', description: 'Plain tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  await mcpClientManager.disconnect(oddConnectionId);
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(oddConnectionId);
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+    await db.delete(mcpConnections).where(and(
+      eq(mcpConnections.org_id, ORG_ID),
+      eq(mcpConnections.id, oddConnectionId),
+    ));
+  });
+
+  const refreshRes = await app.request(`/api/mcp-connections/${oddConnectionId}/refresh-tools`, { method: 'POST' });
+  assert.equal(refreshRes.status, 200);
+
+  const disableRes = await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__tool`, 'PUT', {
+    is_disabled: true,
+  });
+  assert.equal(disableRes.status, 201);
+  assert.equal((await disableRes.json() as { tool_name: string }).tool_name, 'mcp__odd__tool');
+
+  const stored = await db.select().from(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, oddConnectionId),
+  ));
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]?.tool_name, 'mcp__odd__mcp__odd__tool');
+
+  const offered = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offered.map((tool) => tool.originalName), ['tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'tool', employeeId)).connection?.id, oddConnectionId);
+
+  // Approval setting applies to mcp__odd__tool only; hand-made full name reaches the same row
+  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__tool`, 'PUT', {
+    trust_tier_override: 'auto',
+    is_disabled: false,
+  });
+  const offeredWithTier = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'mcp__odd__tool')?.approvalTier, 'auto-execute');
+  assert.equal(offeredWithTier.find((tool) => tool.originalName === 'tool')?.approvalTier, 'full-review');
+
+  const fullDisableRes = await jsonRequest(
+    `/api/mcp-connections/${oddConnectionId}/tools/mcp__odd__mcp__odd__tool`,
+    'PUT',
+    { is_disabled: true },
+  );
+  assert.equal(fullDisableRes.status, 200);
+  assert.equal((await fullDisableRes.json() as { tool_name: string }).tool_name, 'mcp__odd__tool');
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['tool']);
+
+  // Switching plain tool off and back on does not switch mcp__odd__tool on
+  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/tool`, 'PUT', { is_disabled: true });
+  await jsonRequest(`/api/mcp-connections/${oddConnectionId}/tools/tool`, 'PUT', { is_disabled: false });
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'odd', 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+});
+
+test('switching off a prefixed tool on one connection leaves the same tool on another connection enabled', async (t) => {
+  const connAId = `twin-conn-a-${process.pid}`;
+  const connBId = `twin-conn-b-${process.pid}`;
+  const slugA = `twin-a-${process.pid}`;
+  const slugB = `twin-b-${process.pid}`;
+  const employeeId = `twin-tool-employee-${process.pid}`;
+
+  await db.insert(mcpConnections).values([
+    {
+      id: connAId,
+      org_id: ORG_ID,
+      name: 'Twin A',
+      slug: slugA,
+      server_url: 'https://twin-a.example.test/mcp',
+      transport: 'streamable-http',
+      auth_type: 'none',
+      is_active: true,
+      default_trust_tier: 'full',
+      created_by: USER_ID,
+    },
+    {
+      id: connBId,
+      org_id: ORG_ID,
+      name: 'Twin B',
+      slug: slugB,
+      server_url: 'https://twin-b.example.test/mcp',
+      transport: 'streamable-http',
+      auth_type: 'none',
+      is_active: true,
+      default_trust_tier: 'full',
+      created_by: USER_ID,
+    },
+  ]);
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Twin Tool Tester',
+    slug: `twin-tool-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [connAId, connBId],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'mcp__odd__tool', description: 'Shared prefixed tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(connAId);
+    await mcpClientManager.disconnect(connBId);
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+    await db.delete(mcpConnections).where(and(
+      eq(mcpConnections.org_id, ORG_ID),
+      inArray(mcpConnections.id, [connAId, connBId]),
+    ));
+  });
+
+  assert.equal((await app.request(`/api/mcp-connections/${connAId}/refresh-tools`, { method: 'POST' })).status, 200);
+  assert.equal((await app.request(`/api/mcp-connections/${connBId}/refresh-tools`, { method: 'POST' })).status, 200);
+  assert.equal(
+    (await jsonRequest(`/api/mcp-connections/${connAId}/tools/mcp__odd__tool`, 'PUT', { is_disabled: true })).status,
+    201,
+  );
+
+  const offered = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offered.map((tool) => tool.connectionSlug), [slugB]);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slugA, 'mcp__odd__tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, slugB, 'mcp__odd__tool', employeeId)).connection?.id, connBId);
+});
+
+test('old earlier-slug disabled override keeps blocking and collapses to one row after page edit', async (t) => {
+  const employeeId = `legacy-slug-employee-${process.pid}`;
+  await db.delete(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Legacy Slug Tester',
+    slug: `legacy-slug-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [CONNECTION_ID],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'delete_contact', description: 'Delete contact', inputSchema: { type: 'object', properties: {} } },
+        { name: 'read_status', description: 'Read status', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  await mcpClientManager.disconnect(CONNECTION_ID);
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(CONNECTION_ID);
+    await db.delete(mcpToolOverrides).where(and(
+      eq(mcpToolOverrides.org_id, ORG_ID),
+      eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+    ));
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+  });
+
+  assert.equal((await app.request(`/api/mcp-connections/${CONNECTION_ID}/refresh-tools`, { method: 'POST' })).status, 200);
+  await db.insert(mcpToolOverrides).values({
+    org_id: ORG_ID,
+    mcp_connection_id: CONNECTION_ID,
+    tool_name: 'mcp__earlier-slug__delete_contact',
+    is_disabled: true,
+  });
+
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['read_status']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'delete_contact', employeeId)).reason, 'operation_unavailable');
+
+  const updateRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/delete_contact`, 'PUT', {
+    trust_tier_override: 'quick',
+  });
+  assert.equal(updateRes.status, 200);
+  const updated = await updateRes.json() as { tool_name: string; is_disabled: boolean; trust_tier_override: string | null };
+  assert.equal(updated.tool_name, 'delete_contact');
+  assert.equal(updated.is_disabled, true);
+  assert.equal(updated.trust_tier_override, 'quick');
+
+  const rows = await db.select().from(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.tool_name, 'delete_contact');
+  assert.equal(rows[0]?.is_disabled, true);
+});
+
+test('old plain tool row stays off and untouched when mcp__odd__tool settings change through the page', async (t) => {
+  const employeeId = `old-plain-employee-${process.pid}`;
+  await db.delete(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  await db.insert(agentEmployees).values({
+    id: employeeId,
+    org_id: ORG_ID,
+    user_id: USER_ID,
+    name: 'Old Plain Row Tester',
+    slug: `old-plain-tester-${process.pid}`,
+    role: 'custom',
+    system_prompt: 'Test employee',
+    mcp_connection_ids: [CONNECTION_ID],
+    disabled_tools: [],
+    trust_level: 'standard',
+    is_active: true,
+    is_deleted: false,
+    created_by: USER_ID,
+  }).onConflictDoNothing();
+
+  const originalConnect = mcpClientManager.connect;
+  mcpClientManager.connect = (async () => ({
+    listTools: async () => ({
+      tools: [
+        { name: 'mcp__odd__tool', description: 'Prefixed tool', inputSchema: { type: 'object', properties: {} } },
+        { name: 'tool', description: 'Plain tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+    close: async () => {},
+  })) as unknown as typeof mcpClientManager.connect;
+
+  await mcpClientManager.disconnect(CONNECTION_ID);
+  t.after(async () => {
+    mcpClientManager.connect = originalConnect;
+    await mcpClientManager.disconnect(CONNECTION_ID);
+    await db.delete(mcpToolOverrides).where(and(
+      eq(mcpToolOverrides.org_id, ORG_ID),
+      eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+    ));
+    await db.delete(agentEmployees).where(and(
+      eq(agentEmployees.org_id, ORG_ID),
+      eq(agentEmployees.id, employeeId),
+    ));
+  });
+
+  assert.equal((await app.request(`/api/mcp-connections/${CONNECTION_ID}/refresh-tools`, { method: 'POST' })).status, 200);
+  const [oldToolRow] = await db.insert(mcpToolOverrides).values({
+    org_id: ORG_ID,
+    mcp_connection_id: CONNECTION_ID,
+    tool_name: 'tool',
+    trust_tier_override: null,
+    is_disabled: true,
+  }).returning();
+  assert.ok(oldToolRow);
+
+  // Plain tool is off while mcp__odd__tool is offered and allowed
+  assert.deepEqual((await getMCPToolsForAgent(ORG_ID, employeeId)).map((tool) => tool.originalName), ['mcp__odd__tool']);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).reason, 'operation_unavailable');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'mcp__odd__tool', employeeId)).connection?.id, CONNECTION_ID);
+
+  // Save switch off, approval setting, and switch on for mcp__odd__tool through the page
+  const offRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    is_disabled: true,
+  });
+  assert.equal(offRes.status, 201);
+  assert.deepEqual(await getMCPToolsForAgent(ORG_ID, employeeId), []);
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).reason, 'operation_unavailable');
+
+  const tierRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    trust_tier_override: 'quick',
+  });
+  assert.equal(tierRes.status, 200);
+
+  const onRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/mcp__odd__tool`, 'PUT', {
+    is_disabled: false,
+  });
+  assert.equal(onRes.status, 200);
+
+  // Plain tool stays off; mcp__odd__tool is offered with its own approval setting
+  const offeredAfter = await getMCPToolsForAgent(ORG_ID, employeeId);
+  assert.deepEqual(offeredAfter.map((tool) => tool.originalName), ['mcp__odd__tool']);
+  assert.equal(offeredAfter[0]?.approvalTier, 'quick-approve');
+  assert.equal((await getExecutableMcpConnection(ORG_ID, 'phase2-route', 'tool', employeeId)).reason, 'operation_unavailable');
+
+  // Old plain tool row is untouched and mcp__odd__tool has its own row in the prefixed saved form
+  const rows = await db.select().from(mcpToolOverrides).where(and(
+    eq(mcpToolOverrides.org_id, ORG_ID),
+    eq(mcpToolOverrides.mcp_connection_id, CONNECTION_ID),
+  ));
+  assert.equal(rows.length, 2);
+  const plainRow = rows.find((row) => row.tool_name === 'tool');
+  const prefixedRow = rows.find((row) => row.tool_name === 'mcp__phase2-route__mcp__odd__tool');
+  assert.equal(plainRow?.id, oldToolRow.id);
+  assert.equal(plainRow?.is_disabled, true);
+  assert.equal(plainRow?.trust_tier_override, null);
+  assert.ok(prefixedRow);
+  assert.notEqual(prefixedRow.id, oldToolRow.id);
+  assert.equal(prefixedRow.is_disabled, false);
+  assert.equal(prefixedRow.trust_tier_override, 'quick');
+});

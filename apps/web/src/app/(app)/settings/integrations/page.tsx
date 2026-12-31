@@ -478,7 +478,7 @@ export default function IntegrationsPage() {
                         <div className="space-y-1">
                           {tools.map((tool) => {
                             const override = detail.overrides?.find(
-                              (item) => item.tool_name === (tool.originalName ?? tool.name) || item.tool_name === tool.name,
+                              (item) => item.tool_name === (tool.originalName ?? tool.name),
                             );
                             const isDisabled = override?.is_disabled ?? false;
                             const tierOverride = override?.trust_tier_override ?? null;

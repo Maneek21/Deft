@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   decodeAppAutomationManagementCursor,
+  isAutomationOperationDisabled,
   projectAppAutomationManagementEligibility,
   selectAppAutomationManagementPage,
 } from '../src/lib/app-automation-management-service.js';
@@ -60,4 +61,26 @@ test('management cursor rejects malformed and cross-installation pages', () => {
     () => decodeAppAutomationManagementCursor(cursor ?? undefined, 'installation-b'),
     /Invalid App automation cursor/,
   );
+});
+
+test('automation operation disable check matches legacy-prefixed and doubly prefixed override rows', () => {
+  const sendDef = { mcp_connection_id: 'conn-1', operation_name: 'send_email' };
+  const oddDef = { mcp_connection_id: 'conn-1', operation_name: 'mcp__odd__tool' };
+  const plainDef = { mcp_connection_id: 'conn-1', operation_name: 'tool' };
+
+  assert.equal(isAutomationOperationDisabled(sendDef, [
+    { mcp_connection_id: 'conn-1', tool_name: 'mcp__earlier-slug__send_email', is_disabled: true },
+  ]), true);
+  assert.equal(isAutomationOperationDisabled(sendDef, [
+    { mcp_connection_id: 'conn-2', tool_name: 'mcp__earlier-slug__send_email', is_disabled: true },
+  ]), false);
+  assert.equal(isAutomationOperationDisabled(sendDef, [
+    { mcp_connection_id: 'conn-1', tool_name: 'mcp__earlier-slug__send_email', is_disabled: false },
+  ]), false);
+  assert.equal(isAutomationOperationDisabled(oddDef, [
+    { mcp_connection_id: 'conn-1', tool_name: 'mcp__slug__mcp__odd__tool', is_disabled: true },
+  ]), true);
+  assert.equal(isAutomationOperationDisabled(plainDef, [
+    { mcp_connection_id: 'conn-1', tool_name: 'mcp__slug__mcp__odd__tool', is_disabled: true },
+  ]), false);
 });
