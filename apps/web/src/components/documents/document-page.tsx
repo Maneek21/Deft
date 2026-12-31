@@ -70,6 +70,7 @@ import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
+import { atMostOnceEvery } from '@/lib/at-most-once-a-second';
 import { documentTitleKeys, driveTreeKey, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
@@ -674,26 +675,41 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (reviewId) router.replace(`/d/${encodeURIComponent(documentId)}`);
   }, [reviewId, router, documentId]);
 
-  // `document:updated` (ids only, sent only to people who can view it): title, place or editor changed.
+  const readOnUpdateRef = useRef<() => void>(() => {});
   useEffect(() => {
-    if (!scope) return;
-    const token = api.getAccessToken();
-    if (!token) return;
-    const socket = getSocket(token);
-    const onUpdated = (payload: unknown) => {
-      if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
+    readOnUpdateRef.current = () => {
+      if (lostAccess) return;
       void revalidate();
       void revalidateSuggestions();
       // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
       if (contentKey) void mutateCache(contentKey);
       if (sheetKey) void mutateCache(sheetKey);
       if (mentionedInKey) void mutateCache(mentionedInKey);
+    };
+  });
+
+  // `document:updated` (ids only, sent only to people who can view it): title, place or editor changed.
+  // First event reads at once; a burst reads at most once a second and always catches the last state.
+  useEffect(() => {
+    if (!scope) return;
+    const token = api.getAccessToken();
+    if (!token) return;
+    const socket = getSocket(token);
+    const readLater = atMostOnceEvery(() => {
+      readOnUpdateRef.current();
+    });
+    const onUpdated = (payload: unknown) => {
+      if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
+      readLater.trigger();
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
-    return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mentionedInKey, mutateCache]);
+    return () => {
+      readLater.cancel();
+      socket.off('document:updated', onUpdated);
+    };
+  }, [scope, documentId]);
 
   // A Knowledge page saved, changed or removed (a notice with ids only) may be one made from this document.
   useEffect(() => {
