@@ -24,6 +24,7 @@ import { receiptTold } from '../lib/agent-action-people.js';
 import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
+import { holdAccountsForTaskParent } from '../lib/task-parent.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -2248,10 +2249,16 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
       const undoable = undoKindFor({ ...claimed, undone_at: null, employee });
       if (!undoable.ok) throw new UndoRefusal(undoable);
       const undoKind = undoable.kind;
-      const check = await checkUndo(tx, undoKind, claimed, true);
-      if (!check.ok) throw new UndoRefusal(check);
       const beforeState = claimed.before_state as Record<string, any> | null;
       const afterState = claimed.after_state as Record<string, any> | null;
+      if (undoKind === 'assign_task') {
+        const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+          ? beforeState.removed_additional_assignee_id
+          : null;
+        await holdAccountsForTaskParent(tx, user.id, restoredAdditionalAssigneeId);
+      }
+      const check = await checkUndo(tx, undoKind, claimed, true);
+      if (!check.ok) throw new UndoRefusal(check);
       const [targetId, ...subtaskIds] = check.ids;
       const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({
         orgId: user.org_id,

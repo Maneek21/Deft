@@ -9,13 +9,15 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import pg from 'pg';
 import { executeAction } from '../src/lib/agent-actions.js';
 import { closeDb } from '../src/lib/db.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-const skip = !safeTestDatabaseUrl();
+const dbUrl = safeTestDatabaseUrl();
+const skip = !dbUrl;
 const projectId = randomUUID();
 let fx: DrivesFixture;
 const createdTasks: string[] = [];
@@ -138,4 +140,60 @@ test('undoing assign_task removes the restored primary from additional assignees
   const undoRes = await fx.request(owner, 'POST', `/api/agent/actions/${actionId}/undo`);
   assert.equal(undoRes.status, 200, await undoRes.clone().text());
   assert.deepEqual(await assigneeState(taskId), { primary: owner, extras: [] });
+});
+
+async function waitUntilBlockedBy(holderPid: number, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await fx.client.query(
+      'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+      [holderPid],
+    );
+    if (rows.length > 0) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return false;
+}
+
+test('undoing assign_task holds accounts before the task and skips restoring a person who leaves while undo waits', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const taskId = await makeTask(owner, [member]);
+
+  const actionId = await runAssignTaskAction(taskId, member, owner);
+  assert.deepEqual(await assigneeState(taskId), { primary: member, extras: [] });
+
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    // House order step 1: hold the restored person's account and deactivate their membership.
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [member]);
+    await holder.query(
+      'UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2',
+      [fx.orgId, member],
+    );
+
+    const undoPromise = fx.request(owner, 'POST', `/api/agent/actions/${actionId}/undo`);
+    const blocked = await Promise.race([
+      waitUntilBlockedBy(holderPid),
+      undoPromise.then(() => false),
+    ]);
+    assert.equal(blocked, true, 'undo must wait on the restored person account lock before proceeding');
+
+    // House order step 2: lock the task while still holding the account lock (no deadlock).
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('COMMIT');
+
+    const undoRes = await undoPromise;
+    assert.equal(undoRes.status, 200, await undoRes.clone().text());
+    assert.deepEqual(await assigneeState(taskId), { primary: owner, extras: [] });
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query(
+      'UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2',
+      [fx.orgId, member],
+    );
+  }
 });
