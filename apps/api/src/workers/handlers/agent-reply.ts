@@ -2021,6 +2021,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           actorUserId: userId,
           messageId,
           promptContent,
+          readers: audience,
         });
         compiledActionDraft ??= await compileMessageModuleCsvImport({
           orgId,

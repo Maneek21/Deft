@@ -330,7 +330,7 @@ test('a tag is put on a document, or taken off it, by whoever may edit the docum
       if (on) assert.equal((await fx.request(member, 'POST', path, body)).status, 200);
       for (const method of ['POST', 'DELETE']) {
         // An old note id stands for its document.
-        for (const named of [body, { entity_type: 'note', entity_id: moved.noteId }]) {
+        for (const named of [body, { entity_type: 'note', entity_id: moved.noteId }, { entity_type: 'daily_note', entity_id: moved.noteId }]) {
           const refused = await fx.request(member2, method, path, named);
           assert.equal(refused.status, 403, `${method} ${named.entity_type}, ${role}`);
           assert.equal((await refused.json() as any).code, 'FORBIDDEN_ROLE');

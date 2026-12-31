@@ -261,6 +261,12 @@ export function sharedAudience(audience: DeftyAudience | null | undefined): Deft
   return audience?.shared ? audience : null;
 }
 
+/** Whether everybody who reads the answer is a full member. False where a guest or an agent reads along, or the readers are not known. */
+export function onlyMembersRead(audience: DeftyAudience | null | undefined): boolean {
+  const held = sharedAudience(audience);
+  return !held || (held.readerIds.length > 0 && held.narrowReaderIds.length === 0);
+}
+
 /** True when no reader of the audience fails `visible`, a check on audience_reader.user_id. */
 function everyReader(readerIds: readonly string[], visible: SQL): SQL {
   if (readerIds.length === 0) return sql`true`;

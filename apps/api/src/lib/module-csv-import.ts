@@ -10,7 +10,7 @@ import type { CompiledActionDraft, ProposedAgentAction } from './agent-action-pr
 import { deftyModuleActor, getModuleSchema, listModuleSummaries } from './module-service.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { isGuestRole } from './people-visibility-sql.js';
-import { sharedAudience, type DeftyAudience } from './defty-audience.js';
+import { onlyMembersRead, type DeftyAudience } from './defty-audience.js';
 import { getMessageTextAttachments } from './agent-message-attachments.js';
 import {
   MAX_MODULE_BULK_CREATE_ROWS,
@@ -203,12 +203,6 @@ function scoreTarget(prompt: string, target: CsvImportTarget): number {
   return score;
 }
 
-/** Apps are for workspace members: where a guest or an agent reads the answer too, it names none of what is in them. */
-function appsNamedTo(audience: DeftyAudience | null | undefined): boolean {
-  const held = sharedAudience(audience);
-  return !held || (held.readerIds.length > 0 && held.narrowReaderIds.length === 0);
-}
-
 async function resolveTarget(actor: ReturnType<typeof deftyModuleActor>, prompt: string, named: boolean): Promise<{
   target?: CsvImportTarget;
   clarification?: string;
@@ -279,7 +273,8 @@ export async function compileMessageModuleCsvImport(params: {
     return clarificationDraft(`I could not read ${file.filename} (${file.unavailable_reason ?? 'file unavailable'}).`);
   }
 
-  const named = appsNamedTo(params.audience);
+  // Apps are for workspace members: where a guest or an agent reads the answer too, it names none of what is in them.
+  const named = onlyMembersRead(params.audience);
   const actor = deftyModuleActor({ orgId: params.orgId, userId: params.userId, role: membership.role });
   const resolved = await resolveTarget(actor, params.promptContent, named);
   if (!resolved.target) return clarificationDraft(resolved.clarification!);
