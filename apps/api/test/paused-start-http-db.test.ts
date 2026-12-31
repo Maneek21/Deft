@@ -445,3 +445,54 @@ test('paused: live source resolution and adapter initialization are refused befo
     }
   }
 });
+
+test('paused: GET /api/drives and GET /api/spaces/:id/documents read without creating a drive; open creates Workspace as before', async () => {
+  const spaceId = crypto.randomUUID();
+  const otherSpaceId = crypto.randomUUID();
+  const countDrives = () => withClient(async (c) =>
+    Number((await c.query('SELECT count(*)::int AS n FROM drives WHERE org_id = $1', [ORG_ID])).rows[0].n));
+  await withClient(async (c) => {
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-docs-space', 'private', $3)`,
+      [spaceId, ORG_ID, USER_ID]);
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`,
+      [crypto.randomUUID(), spaceId, USER_ID]);
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-other-space', 'private', $3)`,
+      [otherSpaceId, ORG_ID, AGENT_USER_ID]);
+  });
+  try {
+    const { accessToken } = await login();
+    const auth = { headers: { Authorization: `Bearer ${accessToken}` } };
+
+    _setPausedStartForTest(true);
+    assert.equal(await countDrives(), 0);
+
+    // Access checks remain enforced while paused.
+    assert.equal((await app.request('/api/drives')).status, 401);
+    assert.equal((await app.request(`/api/spaces/${otherSpaceId}/documents`, auth)).status, 403);
+
+    const listPaused = await app.request('/api/drives', auth);
+    assert.equal(listPaused.status, 200);
+    assert.deepEqual((await listPaused.json()).drives, []);
+    assert.equal(await countDrives(), 0, 'GET /api/drives must not create the Workspace drive while paused');
+
+    const spaceDocsPaused = await app.request(`/api/spaces/${spaceId}/documents`, auth);
+    assert.equal(spaceDocsPaused.status, 200);
+    assert.equal(await countDrives(), 0, 'GET /api/spaces/:id/documents must not create the Workspace drive while paused');
+
+    // Open: GET /api/drives creates the Workspace drive as before.
+    _setPausedStartForTest(false);
+    const listOpen = await app.request('/api/drives', auth);
+    assert.equal(listOpen.status, 200);
+    const openDrives = (await listOpen.json()).drives as Array<{ system_key: string | null }>;
+    assert.ok(openDrives.some((d) => d.system_key === 'workspace'));
+    assert.equal(await countDrives(), 1);
+  } finally {
+    _setPausedStartForTest(false);
+    await withClient(async (c) => {
+      await c.query('DELETE FROM drive_members WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM drives WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM space_members WHERE space_id IN ($1, $2)', [spaceId, otherSpaceId]);
+      await c.query('DELETE FROM spaces WHERE id IN ($1, $2)', [spaceId, otherSpaceId]);
+    });
+  }
+});

@@ -7,7 +7,7 @@
  * token so live delivery can be revoked independently of MCP tool access.
  */
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { bodyLimit } from '../lib/request-body.js';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';

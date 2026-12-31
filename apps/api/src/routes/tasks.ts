@@ -1,4 +1,5 @@
-import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
+import { personalEmployeeSql } from '../lib/agent-personal-program.js';
+import { ADDED_AN_ASSIGNEE, REMOVED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -17,7 +18,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, toldTaskActivitySql, toldTaskActivityValueSql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -259,17 +260,6 @@ async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: 
 async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string, deletedToo = false) {
   return (await getVisibleTaskWithProject(taskId, orgId, userId, deletedToo))?.task ?? null;
 }
-
-/**
- * The restriction a copy of `task` (a duplicate, the next occurrence) keeps:
- * its own named viewers plus the original's creator, co-assignees and the
- * watchers who may see it, whom the copy does not carry over, so it reaches
- * the same people and no one else (lib/task-visibility.ts: watching is not a
- * grant for a guest, so a guest watcher who may not see the original is not
- * named on the copy). Undefined for a task that is not restricted.
- */
-// restrictionForCopy is shared via lib/task-recurrence-service.ts so REST,
-// MCP, reviewed agent writes, and bulk updates clone recurring tasks identically.
 
 /**
  * Task 6.4 — the people the plain `@name` mentions in a free-form HTML/text
@@ -1007,6 +997,7 @@ taskRoutes.get('/:id/watchers', async (c) => {
     const taskId = c.req.param('id');
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+    const viewer = await peopleViewer(user.org_id, user.id);
     const watchers = await db.select({
       id: taskWatchers.id,
       user_id: taskWatchers.user_id,
@@ -1016,7 +1007,12 @@ taskRoutes.get('/:id/watchers', async (c) => {
       created_at: taskWatchers.created_at,
     }).from(taskWatchers)
       .innerJoin(users, eq(taskWatchers.user_id, users.id))
-      .where(eq(taskWatchers.task_id, taskId));
+      .innerJoin(tasks, eq(tasks.id, taskWatchers.task_id))
+      .where(and(
+        eq(tasks.org_id, user.org_id), eq(tasks.id, taskId), eq(tasks.is_deleted, false),
+        personVisibleSql(viewer, taskWatchers.user_id),
+        visibleTaskSql(taskWatchers.user_id),
+      ));
     return c.json({ watchers });
   } catch (err) {
     console.error('Failed to fetch watchers:');
@@ -1029,9 +1025,7 @@ taskRoutes.post('/:id/watch', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    // Watching names the watcher on the task, which lets them read it
-    // (lib/task-visibility.ts), so only a task the caller can already read may
-    // be watched; any other answers like an unknown task.
+    // A person may subscribe while they can read the task.
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
     await db.insert(taskWatchers).values({
@@ -1065,8 +1059,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    const { user_id } = await c.req.json();
-    if (!user_id) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
+    const parsed = z.object({ user_id: z.string().regex(/\S/) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
+    const { user_id } = parsed.data;
 
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
@@ -1086,7 +1081,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     const [agent] = await db.select({
       id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
-      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, personal: personalEmployeeSql(),
     }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
@@ -1102,8 +1097,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
-      if (!agent) return;
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
+      if (!added.length && !agent?.personal) return;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
@@ -1129,9 +1124,17 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
-    const deleted = await db.delete(taskAssignees)
-      .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
-      .returning({ id: taskAssignees.id });
+    const deleted = await db.transaction(async (tx) => {
+      const removed = await tx.delete(taskAssignees)
+        .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
+        .returning({ id: taskAssignees.id });
+      if (removed.length) {
+        await tx.insert(taskActivity).values({
+          org_id: user.org_id, task_id: taskId, user_id: user.id, action: REMOVED_AN_ASSIGNEE, old_value: userId,
+        });
+      }
+      return removed;
+    });
     if (deleted.length === 0) {
       return c.json({ error: 'Assignee not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1816,20 +1819,26 @@ taskRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const newValue = toldTaskActivityValueSql(taskActivity.new_value, {}, viewer);
+    // The line about work handed to an agent names the agent twice: as the value and as its employee.
+    const actingAgent = <T extends typeof taskActivity.acting_agent_employee_id | typeof agentEmployees.name>(column: T) => (viewer.guest
+      ? sql<string | null>`CASE WHEN ${taskActivity.action} = 'agent_handoff_queued' AND ${newValue} IS DISTINCT FROM ${taskActivity.new_value} THEN NULL ELSE ${column} END`
+      : column);
     const result = await db.select({
       id: taskActivity.id,
       task_id: taskActivity.task_id,
       user_id: taskActivity.user_id,
       action: taskActivity.action,
       field: taskActivity.field,
-      old_value: taskActivity.old_value,
-      new_value: taskActivity.new_value,
+      old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
+      new_value: newValue,
       created_at: taskActivity.created_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
       user_kind: users.kind,
-      acting_agent_employee_id: taskActivity.acting_agent_employee_id,
-      agent_employee_name: agentEmployees.name,
+      acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
+      agent_employee_name: actingAgent(agentEmployees.name),
     })
       .from(taskActivity)
       .leftJoin(users, eq(taskActivity.user_id, users.id))

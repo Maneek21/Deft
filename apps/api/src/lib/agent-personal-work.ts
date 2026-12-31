@@ -29,8 +29,9 @@ const nativeActions = sql`('create_task', 'update_task_status', 'bulk_update_tas
 const mcpActions = sql`('task_create', 'task_update', 'add_task_comment', 'message_post', 'send_message',
   'memory_update', 'wiki_create', 'wiki_update', 'workspace_plan_import', 'email_send', 'app_record_mirror_nominate')`;
 
-/** The activity line of a person who adds an agent to a task beside its main assignee; its new value is the agent's account. */
+/** Additional assignees are recorded by account in the new value on addition and the old value on removal. */
 export const ADDED_AN_ASSIGNEE = 'added_an_assignee';
+export const REMOVED_AN_ASSIGNEE = 'removed_an_assignee';
 
 function directEvent(event: SQLWrapper, owner: SQLWrapper) {
   return sql`(${event}.actor_user_id = ${owner} and (

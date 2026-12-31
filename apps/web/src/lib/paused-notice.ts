@@ -29,6 +29,10 @@ export const PAUSED_READ_MESSAGE = 'This is not available while the workspace is
 export const PAUSED_PASSWORD_MESSAGE =
   'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
 
+/** On the invitation page, where nobody is signed in: no reason. */
+export const PAUSED_INVITE_MESSAGE =
+  'Nobody can join while Deft is read-only. Try this invitation again when Deft is open.';
+
 /** Fired on window whenever the API or realtime refuses something as paused. */
 export const PAUSED_REFUSED_EVENT = 'deft:paused-refused';
 
@@ -47,7 +51,8 @@ export function parsePausedNotice(value: unknown): PausedNotice | null {
 
 export function reportPausedRefusal(): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new Event(PAUSED_REFUSED_EVENT));
+  const EventCtor = (window as { Event?: typeof Event }).Event ?? Event;
+  window.dispatchEvent(new EventCtor(PAUSED_REFUSED_EVENT));
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -57,6 +62,31 @@ export async function isPausedRefusal(response: Response): Promise<boolean> {
   if (response.status !== 503) return false;
   const body: unknown = await response.clone().json().catch(() => null);
   return Boolean(body) && typeof body === 'object' && (body as { code?: unknown }).code === 'PAUSED';
+}
+
+/** The calmed paused-workspace message from a parsed refusal body, or null for any other answer. */
+export function pausedRefusalMessage(body: unknown, status?: number): string | null {
+  if (status !== undefined && status !== 503) return null;
+  if (!body || typeof body !== 'object' || (body as { code?: unknown }).code !== 'PAUSED') return null;
+  const error = (body as { error?: unknown }).error;
+  return typeof error === 'string' && error.trim() ? error : PAUSED_WRITE_MESSAGE;
+}
+
+/** The calmed paused-workspace message from a Response, or null for any other answer. The response can still be read. */
+export async function pausedResponseMessage(response: Response | null | undefined): Promise<string | null> {
+  if (!response || response.status !== 503) return null;
+  return pausedRefusalMessage(await response.clone().json().catch(() => null), response.status);
+}
+
+/**
+ * Calms a 503 PAUSED reply from XMLHttpRequest (uploads), reporting it and
+ * swapping in the calm message in place of the server's raw body.
+ */
+export function calmPausedBody(status: number, body: unknown, method = 'POST'): unknown {
+  if (!pausedRefusalMessage(body, status)) return body;
+  const write = !READ_METHODS.has(method.toUpperCase());
+  reportPausedRefusal();
+  return { error: write ? PAUSED_WRITE_MESSAGE : PAUSED_READ_MESSAGE, code: 'PAUSED' };
 }
 
 /**

@@ -271,6 +271,11 @@ Drizzle cannot fully express. `db:seed` seeds Defty, internal agent/tool bundles
 task templates, and first-party employee templates. It is idempotent and does not
 insert demo users.
 
+Start from an empty database with no added extension other than `vector`, on the
+Postgres image pinned in `docker-compose.yml`. Any other version of Postgres or
+pgvector is refused for a new installation. Add other extensions, such as
+`pg_stat_statements`, after the installation.
+
 ### 4. Verify
 
 ```bash
@@ -1458,8 +1463,8 @@ configuration backups for recovery.
 Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
-`schema_head` and `schema_applied`. If you go straight to 174 or newer, it reports that
-release, and `0.3.0-preview.174.2` for both.
+`schema_head` and `schema_applied`. If you go straight to a newer one, it reports that
+release, and `0.3.0-preview.179` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that

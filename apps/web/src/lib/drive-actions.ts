@@ -5,6 +5,7 @@
 import { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import type { DriveListItem } from '@/lib/drive-tree';
+import { isPausedRefusal } from '@/lib/paused-notice';
 import { sessionSWRKey } from '@/lib/session-cache';
 
 export const DRIVES_KEY = '/api/drives';
@@ -63,12 +64,15 @@ export async function fetchJson<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export type WriteOutcome<T = unknown> = { ok: true; body: T } | { ok: false; status: number | null; message: string };
+export type WriteOutcome<T = unknown> = { ok: true; body: T } | { ok: false; status: number | null; message: string; /** Refused only because the workspace is paused. */ paused?: true };
 
 export async function driveWrite<T = unknown>(request: () => Promise<Response>, fallback: string): Promise<WriteOutcome<T>> {
   try {
     const res = await request();
-    if (!res.ok) return { ok: false, status: res.status, message: await errorMessage(res, fallback) };
+    if (!res.ok) {
+      const paused = await isPausedRefusal(res);
+      return { ok: false, status: res.status, message: await errorMessage(res, fallback), ...(paused && { paused }) };
+    }
     return { ok: true, body: await res.json().catch(() => ({})) as T };
   } catch {
     return { ok: false, status: null, message: 'Could not reach the server. Check your connection and try again.' };

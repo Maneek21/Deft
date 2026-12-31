@@ -10,7 +10,6 @@ import {
   spaces,
   orgMembers,
   webSessions,
-  taskWatchers,
   taskAssignees,
   taskAttachments,
   tasks,
@@ -367,12 +366,11 @@ export async function authorizeAttachmentDownload(params: Readonly<{
         }
         if (!parent) throw missing();
       } else if (taskId) {
-        // UPDATE prevents concurrent FK-backed watcher/assignee insertion after
+        // UPDATE prevents concurrent FK-backed co-assignee insertion after
         // the grant inventory; existing relationship rows remain SHARE-locked.
         const [task] = await tx.select().from(tasks).where(and(eq(tasks.org_id, params.org_id), eq(tasks.id, taskId))).for('update');
         if (!task || task.is_deleted) throw missing();
         await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.id, task.project_id), eq(projects.org_id, params.org_id))).for('share');
-        await tx.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(and(eq(taskWatchers.task_id, taskId), eq(taskWatchers.user_id, params.user_id))).for('share');
         await tx.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, params.user_id))).for('share');
         const [visible] = await tx.select({ id: tasks.id }).from(tasks)
           .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, params.org_id)))

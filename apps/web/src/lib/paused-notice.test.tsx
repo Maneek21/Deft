@@ -179,3 +179,22 @@ test('realtime refused as PAUSED stops reconnecting and later uses do not restar
   prepareSocketForUse(socket, 'fresh');
   assert.equal(connects, 0);
 }));
+
+test('shared refusal helpers surface the paused reason for Knowledge and chat reactions', async () => {
+  const { refusalWords } = await import('../components/wiki-marks');
+  const { tryChatWrite } = await import('./chat-write');
+  const paused = () => new Response(JSON.stringify({ code: 'PAUSED', error: PAUSED_WRITE_MESSAGE }), { status: 503 });
+  assert.equal(await refusalWords(paused(), 'Page could not be saved. Your edit is still open.'), PAUSED_WRITE_MESSAGE);
+  assert.equal(await refusalWords(new Response(JSON.stringify({ code: 'INTERNAL_ERROR', error: 'boom' }), { status: 500 }), 'Fallback'), 'Fallback');
+  assert.deepEqual(await tryChatWrite(async () => paused()), { done: false, said: PAUSED_WRITE_MESSAGE, paused: true });
+});
+
+test('XMLHttpRequest upload refusals and the invite page use plain paused wording', () => withWindowEvents(async (events) => {
+  const { calmPausedBody, PAUSED_INVITE_MESSAGE } = await import('./paused-notice');
+  const raw = { code: 'PAUSED', error: 'This Deft install started paused: DEFT_PAUSED_START' };
+  assert.deepEqual(calmPausedBody(503, raw, 'POST'), { error: PAUSED_WRITE_MESSAGE, code: 'PAUSED' });
+  assert.deepEqual(events, [PAUSED_REFUSED_EVENT]);
+  assert.equal(calmPausedBody(500, raw, 'POST'), raw);
+  assert.match(PAUSED_INVITE_MESSAGE, /read-only/i);
+  assert.doesNotMatch(PAUSED_INVITE_MESSAGE, /DEFT_PAUSED_START|could not be reached/i);
+}));

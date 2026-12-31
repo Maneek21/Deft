@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sendTaskChange, taskRefusalText } from './task-change';
+import { PAUSED_WRITE_MESSAGE } from './paused-notice';
+import { mayBeSaved, sendTaskChange, taskRefusalText } from './task-change';
 
 const answer = (status: number, body: unknown) => sendTaskChange(async () => new Response(JSON.stringify(body), { status }));
 
@@ -26,4 +27,17 @@ test('a change without a connection is not saved, and one the server holds alrea
   const same = await answer(400, { error: 'No fields to update', code: 'NO_CHANGE' });
   assert.equal(same.ok === false && same.unchanged, true);
   assert.deepEqual(await answer(200, { id: 't1' }), { ok: true, data: { id: 't1' } });
+});
+
+test('a 503 PAUSED task refusal keeps the calm paused reason instead of a generic server error', async () => {
+  assert.equal(taskRefusalText(503, { code: 'PAUSED', error: PAUSED_WRITE_MESSAGE }), PAUSED_WRITE_MESSAGE);
+  const refused = await answer(503, { code: 'PAUSED', error: PAUSED_WRITE_MESSAGE });
+  assert.deepEqual(refused, {
+    ok: false, status: 503, code: 'PAUSED', reason: PAUSED_WRITE_MESSAGE, error: PAUSED_WRITE_MESSAGE,
+  });
+  // Nothing was done, so a later save replaces no value of this one. Without an answer that is not known.
+  assert.equal(mayBeSaved({ status: 503, code: 'PAUSED' }), false);
+  assert.equal(mayBeSaved({ status: 409, code: 'FIELD_CHANGED' }), false);
+  assert.equal(mayBeSaved({ status: 502, code: '' }), true);
+  assert.equal(mayBeSaved({ status: 0 }), true);
 });
