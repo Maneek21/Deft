@@ -183,6 +183,37 @@ test('undo asks first, and says what was kept; recent imports can be undone too'
   assert.deepEqual(await said(page), ['changed']);
 });
 
+test('undo lists the keys and titles of kept tasks and shows how many more were kept', async (t) => {
+  const page = await open(t, {
+    'GET /api/task-imports': [{ body: { imports: [MADE] } }],
+    'POST /api/task-imports/i1/undo': [{
+      body: {
+        import: {
+          ...MADE,
+          undone: {
+            removed: 1,
+            kept: 52,
+            kept_tasks: [
+              { key: 'FEST-1', title: '<b>Keep me</b>' },
+              { key: 'FEST-2', title: 'Second kept' },
+            ],
+          },
+        },
+      },
+    }],
+  });
+  await press(page, 'Undo import of 2 tasks in Harbor Lit Fest');
+  await press(page, 'Undo import');
+  await page.getByText('Import undone. 1 task deleted. 52 tasks changed since and were kept.').waitFor();
+  const list = page.getByRole('list', { name: 'Tasks that were kept' });
+  await list.getByText('FEST-1').waitFor();
+  await list.getByText('<b>Keep me</b>').waitFor();
+  assert.equal(await list.locator('b').count(), 0);
+  await list.getByText('FEST-2').waitFor();
+  await list.getByText('Second kept').waitFor();
+  await list.getByText('and 50 more').waitFor();
+});
+
 test('a refusal is shown where it happened, and a guest is offered no new project', async (t) => {
   const page = await open(t, { 'POST /api/task-imports/check': [{ status: 400, body: { error: 'This file is empty.', code: 'FILE_EMPTY' } }] }, { canCreate: false });
   assert.deepEqual(await page.locator('select option').allTextContents(), ['Harbor Lit Fest']);

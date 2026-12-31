@@ -646,14 +646,29 @@ export default function TasksPage() {
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSignedInStill(session);
     if (paged) {
-      const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
-      if (at.cursor) params.set('cursor', at.cursor);
-      params.set('page_size', isMobile ? '50' : '200');
-      params.set('without', 'description');
+      let target = at;
+      const requestPage = (pageAt: TablePageAt) => {
+        const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
+        if (pageAt.cursor) params.set('cursor', pageAt.cursor);
+        params.set('page_size', isMobile ? '50' : '200');
+        params.set('without', 'description');
+        return api.get(`/api/tasks/table?${params}`);
+      };
 
       setTablePage((current) => ({ ...current, loading: true }));
-      const tableResponse = await api.get(`/api/tasks/table?${params}`);
+      let tableResponse = await requestPage(target);
       if (!current()) return null;
+      // A cursor that is no longer valid restarts cleanly from page one.
+      if (!tableResponse.ok && target.cursor !== null && tableResponse.status === 400) {
+        const body = await tableResponse.json().catch(() => null);
+        if (!current()) return null;
+        if (body?.code === 'INVALID_CURSOR') {
+          target = FIRST_TABLE_PAGE;
+          requestedTablePageRef.current = FIRST_TABLE_PAGE;
+          tableResponse = await requestPage(target);
+          if (!current()) return null;
+        }
+      }
       if (tableResponse.ok) {
         const page = await tableResponse.json();
         if (!current()) return null;
@@ -662,17 +677,17 @@ export default function TasksPage() {
           ...current,
           serverBacked: true,
           total: page.total,
-          cursor: at.cursor,
+          cursor: target.cursor,
           nextCursor: page.next_cursor,
-          previousCursors: at.trail,
+          previousCursors: target.trail,
           loading: false,
           failed: null,
         }));
-        shownTablePageRef.current = at;
+        shownTablePageRef.current = target;
         return true;
       }
       // Another page that did not load leaves the rows and the page number as they are.
-      if (move || at.cursor !== null) return false;
+      if (move || target.cursor !== null) return false;
       // Keep the pre-Loop-3 loader as a safe rollback path.
       shownTablePageRef.current = FIRST_TABLE_PAGE;
       setTablePage((current) => ({ ...current, serverBacked: false, loading: false, failed: null }));

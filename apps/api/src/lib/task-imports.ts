@@ -46,6 +46,9 @@ const PREVIEW_ROWS = 20;
 const MAX_NEW_LABELS = 500;
 const MAX_TASK_LABELS = 20;
 const MAX_OTHER_ASSIGNEES = 20;
+const MAX_KEPT_TASKS = 50;
+
+export type KeptTask = { key: string; title: string };
 
 type Actor = { orgId: string; userId: string };
 type Reader = Pick<CoreDatabaseTransaction, 'select' | 'execute'>;
@@ -357,15 +360,37 @@ export type TaskImportCheck = Awaited<ReturnType<typeof checkTaskImport>>;
 
 const undoUntil = (row: Pick<TaskImportRow, 'imported_at'>) => new Date(row.imported_at.getTime() + UNDO_HOURS * 60 * 60 * 1000);
 
-const importView = (row: TaskImportRow, project: { id: string; name: string; prefix: string }) => ({
+const importView = (row: TaskImportRow, project: { id: string; name: string; prefix: string }, keptTasks: KeptTask[] = []) => ({
   id: row.id,
   project,
   file_name: row.file_name,
   task_count: row.task_count,
   imported_at: row.imported_at.toISOString(),
   undo_until: undoUntil(row).toISOString(),
-  undone: row.undone_at ? { removed: row.removed_count!, kept: row.kept_count! } : null,
+  undone: row.undone_at ? { removed: row.removed_count!, kept: row.kept_count!, kept_tasks: keptTasks } : null,
 });
+
+/**
+ * The kept tasks of an undone import that this person may see now, capped at MAX_KEPT_TASKS. The membership is asked
+ * here again: they may have been removed while the undo waited.
+ */
+async function visibleKeptTasks(reader: Reader, actor: Actor, row: TaskImportRow): Promise<KeptTask[]> {
+  const keptIds = row.made.filter((task) => task.kept).map((task) => task.id);
+  if (keptIds.length === 0) return [];
+  const rows = await reader.select({ prefix: projects.prefix, number: tasks.number, title: tasks.title })
+    .from(tasks)
+    .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+    .innerJoin(orgMembers, activeOrgMembershipWhere(actor.orgId, actor.userId))
+    .where(and(
+      eq(tasks.org_id, actor.orgId),
+      inArray(tasks.id, keptIds),
+      eq(tasks.is_deleted, false),
+      visibleTaskSql(actor.userId),
+    ))
+    .orderBy(tasks.number, tasks.id)
+    .limit(MAX_KEPT_TASKS);
+  return rows.map((task) => ({ key: `${task.prefix}-${task.number}`, title: task.title }));
+}
 
 const LABEL_COLOURS = ['#DC2626', '#F59E0B', '#10B981', '#3B82F6', '#8B5CF6', '#EC4899', '#14B8A6', '#6366F1'];
 /** The colour the label picker gives a new label of this name. */
@@ -506,7 +531,8 @@ export async function runTaskImport(actor: Actor, bytes: Uint8Array, fileName: s
       console.error('Failed to deliver the notices of a task import');
     }
   }
-  return { import: importView(row, project), replayed };
+  const keptTasks = row.undone_at ? await visibleKeptTasks(db, actor, row) : [];
+  return { import: importView(row, project, keptTasks), replayed };
 }
 
 /** The imports of the last day that this person can still undo: their own, and everyone's for an owner or admin. */
@@ -540,7 +566,7 @@ export async function undoableTaskImports(actor: Actor) {
  * `mine`, which the planner takes for one task, whole tables or `mine` could
  * be read again per row.
  */
-async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Promise<{ removed: string[]; kept: number }> {
+async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Promise<{ removed: string[]; kept: string[] }> {
   const org = sql`${row.org_id}::text`;
   const ids = sql`${sql.param(row.made.map((task) => task.id))}::text[]`;
   const result = await tx.execute(sql`
@@ -577,7 +603,13 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT s.task_id FROM task_sign_offs s JOIN mine ON mine.id = s.task_id WHERE s.org_id = ${org}
       UNION SELECT d.task_id FROM task_document_links d JOIN mine ON mine.id = d.task_id WHERE d.org_id = ${org}
       UNION SELECT s.task_id FROM workflow_web_sends s JOIN mine ON mine.id = s.task_id WHERE s.org_id = ${org}
-      UNION SELECT w.source_id FROM wiki_citations w JOIN mine ON mine.id = w.source_id WHERE w.org_id = ${org} AND w.source_type = 'task'
+      UNION SELECT w.source_id FROM wiki_citations w
+        WHERE w.source_type = 'task' AND w.source_id = ANY(${ids}) AND (
+          w.org_id = ${org}
+          OR (w.org_id IS NULL AND EXISTS (
+            SELECT 1 FROM wiki_pages p WHERE p.id = w.page_id AND p.org_id = ${org}
+          ))
+        )
       UNION SELECT x.source_id FROM cross_references x JOIN mine ON mine.id = x.source_id WHERE x.org_id = ${org} AND x.source_type = 'task'
       UNION SELECT x.target_id FROM cross_references x JOIN mine ON mine.id = x.target_id WHERE x.org_id = ${org} AND x.target_type = 'task'
       UNION SELECT h.task_id FROM task_time_entries h JOIN mine ON mine.id = h.task_id WHERE h.org_id = ${org} AND h.is_deleted = false
@@ -598,12 +630,14 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
   // A task that stays keeps its parent.
   const needed = new Set(found.filter((task) => !task.untouched).map((task) => task.parent_task_id));
   const removed = found.filter((task) => task.untouched && !needed.has(task.id)).map((task) => task.id);
-  return { removed, kept: found.length - removed.length };
+  const removedSet = new Set(removed);
+  const kept = found.filter((task) => !removedSet.has(task.id)).map((task) => task.id);
+  return { removed, kept };
 }
 
 /** Deletes what an import made, except the tasks that somebody changed since. Asked again, it answers with what it did. */
 export async function undoTaskImport(actor: Actor, importId: string) {
-  const { row, project, removed } = await db.transaction(async (tx) => {
+  const { row, project, removed, keptTasks } = await db.transaction(async (tx) => {
     const reading = tx as CoreDatabaseTransaction;
     const role = await importerRole(reading, actor);
     const [found] = await reading.select().from(taskImports)
@@ -614,7 +648,7 @@ export async function undoTaskImport(actor: Actor, importId: string) {
       .where(and(eq(projects.id, found.project_id), eq(projects.org_id, actor.orgId), visibleProjectSql(actor.userId))).limit(1);
     if (!found || !target) throw new NativeCreateError('Import not found', 'NOT_FOUND', 404);
     const shown = { id: target.id, name: target.name, prefix: target.prefix };
-    if (found.undone_at) return { row: found, project: shown, removed: [] };
+    if (found.undone_at) return { row: found, project: shown, removed: [], keptTasks: await visibleKeptTasks(reading, actor, found) };
     if (undoUntil(found) <= new Date()) throw new NativeCreateError(`An import can be undone for ${UNDO_HOURS} hours. This one is older.`, 'UNDO_EXPIRED', 409);
     if (target.deleted) throw new ProjectDeletedError();
     // Held while they are looked at, so a change that is on its way is either seen here or comes too late.
@@ -626,13 +660,17 @@ export async function undoTaskImport(actor: Actor, importId: string) {
       await reading.update(tasks).set({ is_deleted: true, updated_at: now }).where(and(eq(tasks.org_id, actor.orgId), inArray(tasks.id, ids)));
       await reading.insert(taskActivity).values(ids.map((id) => ({ org_id: actor.orgId, task_id: id, user_id: actor.userId, action: 'deleted' })));
     }
-    const [undone] = await reading.update(taskImports).set({ undone_at: now, undone_by: actor.userId, removed_count: ids.length, kept_count: kept })
+    const keptSet = new Set(kept);
+    const made: ImportedTask[] = keptSet.size > 0
+      ? found.made.map((task) => (keptSet.has(task.id) ? { ...task, kept: true } : task))
+      : found.made;
+    const [undone] = await reading.update(taskImports).set({ made, undone_at: now, undone_by: actor.userId, removed_count: ids.length, kept_count: kept.length })
       .where(and(eq(taskImports.id, found.id), eq(taskImports.org_id, actor.orgId))).returning();
     await reading.insert(auditLog).values({
       org_id: actor.orgId, actor_type: 'user', actor_id: actor.userId, action: 'task_import_undone', entity_type: 'task_import', entity_id: found.id,
-      before_state: { project_id: found.project_id, task_count: found.task_count }, after_state: { removed_count: ids.length, kept_count: kept },
+      before_state: { project_id: found.project_id, task_count: found.task_count }, after_state: { removed_count: ids.length, kept_count: kept.length },
     });
-    return { row: undone!, project: shown, removed: ids };
+    return { row: undone!, project: shown, removed: ids, keptTasks: await visibleKeptTasks(reading, actor, undone!) };
   });
 
   if (removed.length > 0) emitOrgTaskEvent(actor.orgId, 'task:deleted', { task_ids: removed, project_id: row.project_id });
@@ -651,5 +689,5 @@ export async function undoTaskImport(actor: Actor, importId: string) {
       console.error('Failed to clear the notices of an undone task import');
     }
   }
-  return importView(row, project);
+  return importView(row, project, keptTasks);
 }

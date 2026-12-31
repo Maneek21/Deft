@@ -2,7 +2,7 @@ import { index, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-
 
 /** One task an import made: its labels and the people added beside its
  * assignee as the import wrote them. */
-export type ImportedTask = { id: string; label_ids: string[]; assignee_ids: string[] };
+export type ImportedTask = { id: string; label_ids: string[]; assignee_ids: string[]; kept?: boolean };
 
 /** Imports of tasks from a file (upgrade 0.3.0-preview.172.6). Created by that
  * upgrade on both fresh installs and upgrades, so the table is exported as
