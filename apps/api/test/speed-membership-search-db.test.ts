@@ -1,10 +1,15 @@
 // The people group of GET /api/search reads the caller's live workspace view
 // inside its own statement (searchPeopleGroup), instead of a separate
-// peopleViewer lookup first. Same people, same order, same emails, one
-// statement and one returned row fewer per call.
+// peopleViewer lookup first. The same people may be listed, with the same
+// emails, by one statement fewer and without the row that lookup returned.
 //
 // `oldPeopleGroup` below is the code the route ran before (85688a3d3), kept
-// verbatim, so every case runs old and new on identical fixtures.
+// verbatim (only its limit is a parameter), so every case runs old and new on
+// identical fixtures.
+//
+// Neither statement has an ORDER BY: the order, and which five of more than
+// five matches come back, is the plan's choice, and new table statistics may
+// change it between two calls. `pair` compares what holds under every plan.
 //
 // Every session below claims a role; only org_members (and, with no active
 // membership, the agent fallback) decides the view. Role changes, removal
@@ -13,6 +18,7 @@ import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { and, eq, ilike, or } from 'drizzle-orm';
@@ -140,14 +146,14 @@ after(async () => {
   await c.end();
 });
 
-/** GET /api/search's people group before this change (85688a3d3), verbatim. */
-async function oldPeopleGroup(user: { id: string; org_id: string }, q: string) {
+/** GET /api/search's people group before this change (85688a3d3), verbatim; the limit was always 5. */
+async function oldPeopleGroup(user: { id: string; org_id: string }, q: string, limit = 5) {
   const viewer = await peopleViewer(user.org_id, user.id);
-  const peopleRows = await oldPeopleQuery(viewer, user.org_id, q);
+  const peopleRows = await oldPeopleQuery(viewer, user.org_id, q, limit);
   return peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
 }
 /** The old people statement itself, for a viewer already looked up. */
-function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId: string, q: string) {
+function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId: string, q: string, limit = 5) {
   const pattern = `%${escapeSearchLike(q)}%`;
   const user = { org_id: orgId };
   return db.select({
@@ -162,7 +168,7 @@ function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId:
       personVisibleSql(viewer, users.id),
       viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
     ))
-    .limit(5);
+    .limit(limit);
 }
 
 // Statement and returned-row counter on the app's pool (every query the
@@ -218,22 +224,37 @@ async function routePeople(viewer: string, sessionRole: string, q: string) {
   return ((await res.json()) as { people: unknown[] }).people;
 }
 
-/** New against old on the same fixtures: identical people, and exactly one statement and one row fewer. */
+/**
+ * New against old on the same fixtures, and exactly one statement and one row
+ * fewer. Under the limit: identical people and emails. Cut by the limit: five
+ * different people each, every one exactly as the old code lists them for this
+ * viewer when nothing is cut.
+ */
 async function pair(viewer: string, q: string, label: string, cutByLimit = false) {
   const user = { id: viewer, org_id: org };
   const oldRun = await counted(() => oldPeopleGroup(user, q));
   const newRun = await counted(() => searchPeopleGroup({ orgId: org, userId: viewer, q }));
-  assert.deepEqual(newRun.value, oldRun.value, `${label}: same people, order and emails`);
   assert.equal(newRun.tally.statements, oldRun.tally.statements - 1, `${label}: one statement fewer`);
   // The old lookup returned the caller's row; a session with no user row got none.
   const viewerRows = viewer === ghost ? 0 : 1;
   assert.equal(newRun.tally.rows, oldRun.tally.rows - viewerRows, `${label}: the viewer row is no longer returned`);
-  if (cutByLimit) assert.equal(oldRun.value.length, 5, `${label}: more than five match, so the limit cuts the list`);
-  else assert.ok(oldRun.value.length < 5, `${label}: fixture stays under the limit, so order is not cut`);
+  if (cutByLimit) {
+    const all = new Map((await oldPeopleGroup(user, q, 1000)).map((row) => [row.id, row]));
+    assert.ok(all.size > 5, `${label}: more than five match, so the limit cuts the list`);
+    for (const [side, rows] of [['old', oldRun.value], ['new', newRun.value]] as const) {
+      assert.equal(rows.length, 5, `${label}: ${side} returns five`);
+      assert.equal(new Set(ids(rows)).size, 5, `${label}: ${side} returns nobody twice`);
+      for (const row of rows) assert.deepEqual(row, all.get(row.id), `${label}: ${side} lists only this viewer's matches, same emails`);
+    }
+  } else {
+    assert.ok(oldRun.value.length < 5, `${label}: fixture stays under the limit, so nothing is cut`);
+    assert.deepEqual(byId(newRun.value), byId(oldRun.value), `${label}: same people and emails`);
+  }
   return { oldRun, newRun };
 }
 
 const ids = (rows: Array<{ id: string }>) => rows.map((row) => row.id).sort();
+const byId = <T extends { id: string }>(rows: T[]) => [...rows].sort((a, b) => (a.id < b.id ? -1 : 1));
 
 test('old and new agree for every viewer and query, with one statement and one row fewer', async () => {
   const viewers = [owner, admin, sharer, stranger, guest, removed, twoOrgGuest, looseAgent, looseEmployee, guestAgent, listedAgent, ghost];
@@ -340,7 +361,7 @@ test('the people statement looks the role up once, not once per use', () => {
   }
 });
 
-test('more than five matches: old and new return the same five, in the same order', async () => {
+test('more than five matches: old and new both return five of the people the viewer may see', async () => {
   // Members, an agent with no membership, and owners see all nine; a guest and
   // an agent made a guest see the six who share their room.
   for (const viewer of [owner, sharer, stranger, looseAgent, guest, guestAgent]) {
@@ -353,7 +374,7 @@ test('more than five matches: old and new return the same five, in the same orde
   }
 });
 
-test('more than five matches where users order and membership order differ: same five, same order', async () => {
+test('more than five matches where users order and membership order differ: five of the people the viewer may see', async () => {
   for (const viewer of [owner, sharer, stranger, looseAgent, looseEmployee, guest, guestAgent, twoOrgGuest]) {
     const { newRun } = await pair(viewer, 'Mob', `${viewer.slice(0, 8)} / Mob`, true);
     if (viewer === guest || viewer === guestAgent || viewer === twoOrgGuest) {
@@ -367,8 +388,9 @@ test('more than five matches where users order and membership order differ: same
 
 // Plans. The shape is the plan's join and scan nodes, InitPlans and SubPlans
 // left out, and the Result and Subquery Scan wrappers the new statement adds
-// (its gate on the caller's view) passed through: the same shape reads rows
-// in the same order, so the limit cuts the list the same way.
+// (its gate on the caller's view) passed through: the gate costs no other
+// plan. New table statistics between two plans may change the second, so the
+// old plans are read again after the new one and compared once they agree.
 type PlanNode = {
   'Node Type': string; 'Relation Name'?: string; 'Index Name'?: string; 'Parent Relationship'?: string;
   'Actual Loops'?: number; Plans?: PlanNode[];
@@ -404,11 +426,23 @@ test('each branch of the new statement is planned exactly like the old statement
   for (const viewer of [owner, guest, looseAgent, ghost]) {
     for (const q of ['Crowd', 'Mob', run, nameOf(sharer), emailOf(stranger)]) {
       const label = `${viewer.slice(0, 8)} / ${q}`;
-      const oldFull = shapeOf(await plan(oldPeopleQuery({ orgId: org, userId: viewer, guest: false }, org, q).toSQL()));
-      const oldGuest = shapeOf(await plan(oldPeopleQuery({ orgId: org, userId: viewer, guest: true }, org, q).toSQL()));
-      const [full, guestView] = branches(await plan(newStatement(viewer, q)));
-      assert.deepEqual(shapeOf(full), oldFull, `${label}: full-view branch = old member statement`);
-      assert.deepEqual(shapeOf(guestView), oldGuest, `${label}: guest branch = old guest statement`);
+      const oldShapes = async () => {
+        const shapes: string[][] = [];
+        for (const asGuest of [false, true]) {
+          shapes.push(shapeOf(await plan(oldPeopleQuery({ orgId: org, userId: viewer, guest: asGuest }, org, q).toSQL())));
+        }
+        return shapes;
+      };
+      let old = await oldShapes(), fresh: string[][] = [], settled = false;
+      for (let attempt = 0; attempt < 5 && !settled; attempt += 1) {
+        fresh = branches(await plan(newStatement(viewer, q))).map(shapeOf);
+        const again = await oldShapes();
+        settled = isDeepStrictEqual(again, old);
+        old = again;
+      }
+      assert.ok(settled, `${label}: the old plans stay the same around the new one`);
+      assert.deepEqual(fresh[0], old[0], `${label}: full-view branch = old member statement`);
+      assert.deepEqual(fresh[1], old[1], `${label}: guest branch = old guest statement`);
     }
   }
 });
