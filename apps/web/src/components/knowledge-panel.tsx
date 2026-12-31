@@ -4,6 +4,7 @@ import { isComposingKey } from '@/lib/composing-key';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { noticeConcernsChat } from '@/lib/knowledge-dot';
+import { isSafeExternalUrl } from '@/lib/safe-external-url';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Callout } from '@/components/controls/callout';
@@ -417,7 +418,10 @@ function EntryCard({
               {entry.content}
             </p>
           )}
-          {resourceUrl && (
+          {resourceUrl && !isSafeExternalUrl(resourceUrl) && (
+            <p className="mb-2 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{resourceUrl}</p>
+          )}
+          {isSafeExternalUrl(resourceUrl) && (
             <a href={resourceUrl} target="_blank" rel="noopener noreferrer"
               className="mb-2 inline-flex max-w-full items-center gap-1 break-all text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}>

@@ -42,6 +42,7 @@ import { addressWithoutPage, graphKeyOf, scopeOfAddress, stepsBackToList, viewOf
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { useLeaveQuestion } from '@/lib/use-leave-question';
 import { dropCopyByHand } from '@/lib/copy-text';
+import { isSafeExternalUrl } from '@/lib/safe-external-url';
 
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
@@ -1433,7 +1434,10 @@ export default function KnowledgePage() {
                     {detail.summary && (
                       <p className="mt-3 text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detail.summary}</p>
                     )}
-                    {detailResourceUrl && (
+                    {detailResourceUrl && !isSafeExternalUrl(detailResourceUrl) && (
+                      <p className="mt-2 text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detailResourceUrl}</p>
+                    )}
+                    {isSafeExternalUrl(detailResourceUrl) && (
                       <a href={detailResourceUrl} target="_blank" rel="noopener noreferrer"
                         className={`mt-2 inline-flex max-w-full items-center gap-1.5 break-all text-[13px] hover:underline ${TOUCH_LINK}`}
                         style={{ color: 'var(--primary)' }}>

@@ -2245,6 +2245,42 @@ test('the channel panel: a resource link is shown only when it is a non-blank te
   assert.deepEqual(errors, []);
 });
 
+test('the channel panel: a stored link that is no web address is shown as text', async (t) => {
+  const addresses = ['www.example.test/guide', 'ftp://files.example.test/guide', 'https://docs.example.test@files.example.test/guide', 'Shelf 4, blue folder'];
+  const entries = [...addresses, 'https://docs.example.test/The guide.pdf']
+    .map((url, n) => ({ ...ENTRY, id: `r-${n}`, type: 'resource', title: `Entry ${n}`, slug: `r-${n}`, metadata: { url } }));
+  const { page, errors } = await open(t, '/panel', {
+    answers: (_method, url) => (url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries } } : undefined),
+  });
+  for (const [n, address] of addresses.entries()) {
+    await page.getByText(`Entry ${n}`).click();
+    await page.getByText(address, { exact: true }).waitFor();
+    assert.equal(await page.locator('a[target="_blank"]').count(), 0, address);
+  }
+  await page.getByText(`Entry ${addresses.length}`).click();
+  assert.equal(await page.locator('a[target="_blank"]').getAttribute('href'), 'https://docs.example.test/The guide.pdf');
+  assert.deepEqual(errors, []);
+});
+
+test('the page of an entry: a stored link that is no web address is shown as text', async (t) => {
+  const at = async (url: string) => {
+    const { page, errors } = await open(t, '/knowledge?slug=page-1', {
+      answers: (_method, asked) => (asked.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, type: 'resource', metadata: { url } } } : undefined),
+    });
+    await page.getByText('The service keeps one queue.').waitFor();
+    return { page, errors };
+  };
+  for (const address of ['www.example.test/guide', 'https://docs.example.test@files.example.test/guide', 'Shelf 4, blue folder']) {
+    const { page, errors } = await at(address);
+    await page.getByText(address, { exact: true }).waitFor();
+    assert.equal(await page.locator('a[target="_blank"]').count(), 0, address);
+    assert.deepEqual(errors, []);
+  }
+  const { page, errors } = await at('https://docs.example.test/The guide.pdf');
+  assert.equal(await page.locator('a[target="_blank"]').getAttribute('href'), 'https://docs.example.test/The guide.pdf');
+  assert.deepEqual(errors, []);
+});
+
 test('the channel panel: an entry of another kind saves without a link that is no text, and keeps one that is', async (t) => {
   const entries = [
     { ...ENTRY, id: 'n-num', type: 'note', title: 'Older note', slug: 'n-num', metadata: { url: 42, topic: 'desk' } },
