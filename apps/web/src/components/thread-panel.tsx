@@ -8,7 +8,7 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 import { SentBySchedule } from '@/components/sent-by-schedule';
 import { decorateSpaceChatHtml, formatChatInline } from '@/lib/chat-links';
 
-import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type RefObject } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
@@ -1125,6 +1125,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     );
   };
 
+  const renderMessageRef = useRef(renderMessage);
+  useLayoutEffect(() => { renderMessageRef.current = renderMessage; });
+
   return (
     <div
       ref={panelRef}
@@ -1217,9 +1220,39 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             )}
 
             {/* Replies */}
-            {shownReplies.map((reply) => (
-              <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
-            ))}
+            {shownReplies.map((reply) => {
+              const editing = editingId === reply.id && !reply.is_deleted;
+              const legacy = parseLegacyFileMarkers(reply.content);
+              const displayContent = localDeliveryTime(inlineApprovalDisplayContent(reply, legacy.text, pendingByMessage), reply.metadata);
+              return (
+                <ThreadReplyRow
+                  key={reply.id}
+                  reply={reply}
+                  renderRef={renderMessageRef}
+                  displayContent={displayContent}
+                  deftyUserId={deftyUserId}
+                  settledNote={settledNotes.get(reply.id)}
+                  knowledgeMark={reply.is_deleted ? null : knowledgeMarks[reply.id]}
+                  editing={editing}
+                  editContent={editing ? editContent : ''}
+                  editError={editing ? editError : null}
+                  editChanged={editing ? changedMeanwhile(reply.content) : false}
+                  menuOpen={moreMenuId === reply.id}
+                  reminderOpen={reminderMenuId === reply.id}
+                  pickerOpen={emojiPickerMsgId === reply.id}
+                  saved={savedMessageIds.has(reply.id)}
+                  agentState={agentStates.get(reply.user_id)}
+                  prompts={reply.user_id === user?.id ? postingPrompts[reply.id] : undefined}
+                  placed={placedReplyActions.get(reply.id)}
+                  orgMembers={orgMembers}
+                  userId={user?.id}
+                  sessionScope={sessionCacheScope}
+                  spaceId={spaceId}
+                  spaceName={spaceName}
+                  isDm={isDm}
+                />
+              );
+            })}
             <div ref={repliesEndRef} className={CALL_ROOM} />
             {newBelow && <JumpToLatestPill onClick={scrollToBottom} news />}
           </>
@@ -1307,3 +1340,43 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     </div>
   );
 }
+
+type ThreadReplyRowProps = {
+  reply: Message;
+  renderRef: RefObject<(msg: Message, isParent?: boolean) => React.ReactNode>;
+  displayContent: string;
+  deftyUserId: string | null;
+  settledNote: string | undefined;
+  knowledgeMark: ReturnType<typeof useMessageKnowledge>['marks'][string] | null | undefined;
+  editing: boolean;
+  editContent: string;
+  editError: string | null;
+  editChanged: boolean;
+  menuOpen: boolean;
+  reminderOpen: boolean;
+  pickerOpen: boolean;
+  saved: boolean;
+  agentState: ReturnType<ReturnType<typeof useAgentStates>['get']>;
+  prompts: string[] | undefined;
+  placed: ReadonlyArray<PlacedAction<AgentAction>> | undefined;
+  orgMembers: ReturnType<typeof useChatContext>['orgMembers'];
+  userId: string | undefined;
+  sessionScope: string | null;
+  spaceId: string;
+  spaceName: string;
+  isDm: boolean;
+};
+
+function sameThreadReplyRow(before: ThreadReplyRowProps, after: ThreadReplyRowProps): boolean {
+  return (Object.keys(after) as Array<keyof ThreadReplyRowProps>).every((key) => {
+    if (Object.is(before[key], after[key])) return true;
+    if (key !== 'placed') return false;
+    const was = before.placed ?? [];
+    const is = after.placed ?? [];
+    return was.length === is.length && was.every((one, index) => one.sourceId === is[index]!.sourceId && one.action === is[index]!.action);
+  });
+}
+
+const ThreadReplyRow = memo(function ThreadReplyRow({ reply, renderRef }: ThreadReplyRowProps) {
+  return <div data-thread-reply={reply.id}>{renderRef.current(reply)}</div>;
+}, sameThreadReplyRow);

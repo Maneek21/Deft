@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import dynamic from 'next/dynamic';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
@@ -74,15 +75,16 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { GetHelpDialog, ReportProblemDialog, useSupportConfig } from './report-problem-dialog';
-import { CreateSpaceModal } from './create-space-modal';
-import { CreateDmModal } from './create-dm-modal';
-import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
-import { SavedMessages } from './saved-messages';
-import { CreateProjectModal } from './create-project-modal';
 import { ProjectHealthPill, useProjectHealth } from './project-health';
-import { ProjectSettingsModal } from './project-settings-modal';
 import { OverflowMenu } from './overflow-menu';
+
+const CreateSpaceModal = dynamic(() => import('./create-space-modal').then((m) => m.CreateSpaceModal), { ssr: false });
+const CreateDmModal = dynamic(() => import('./create-dm-modal').then((m) => m.CreateDmModal), { ssr: false });
+const BrowseSpacesModal = dynamic(() => import('./browse-spaces-modal').then((m) => m.BrowseSpacesModal), { ssr: false });
+const SavedMessages = dynamic(() => import('./saved-messages').then((m) => m.SavedMessages), { ssr: false });
+const CreateProjectModal = dynamic(() => import('./create-project-modal').then((m) => m.CreateProjectModal), { ssr: false });
+const ProjectSettingsModal = dynamic(() => import('./project-settings-modal').then((m) => m.ProjectSettingsModal), { ssr: false });
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -227,15 +229,55 @@ function ChatSidebarContent({
   }, []);
   useAgentListPoll(loadAgentEmployees, setAgentEmployees, 30_000);
 
-  const agentStates = agentStatesByUser(agentEmployees);
-  const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
-  const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
+  const memberById = useMemo(
+    () => new Map(orgMembers.map((m) => [m.id, m] as const)),
+    [orgMembers],
+  );
+  const agentStates = useMemo(() => agentStatesByUser(agentEmployees), [agentEmployees]);
+  const listedEmployees = useMemo(
+    () => agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id)),
+    [agentEmployees, user?.id],
+  );
+  const employeeUserIds = useMemo(
+    () => new Set(listedEmployees.map((employee) => employee.user_id)),
+    [listedEmployees],
+  );
+  const publicSpaces = useMemo(
+    () => spaces.filter((s) => s.type === 'public' || s.type === 'private'),
+    [spaces],
+  );
+  const dmSpaces = useMemo(
+    () => spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm'),
+    [spaces],
+  );
   /** The chat an agent's own row opens. `member_ids` leaves a paused agent out. */
-  const agentChat = (userId: string) => dmSpaces.find((space) => space.type === 'dm'
-    && ((space.member_ids ?? []).includes(userId) || (space.past_members ?? []).some((m) => m.id === userId)));
-
-  const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
-  const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
+  const agentChatByUserId = useMemo(() => {
+    const map = new Map<string, (typeof dmSpaces)[number]>();
+    for (const space of dmSpaces) {
+      if (space.type !== 'dm') continue;
+      for (const id of space.member_ids ?? []) {
+        if (!map.has(id)) map.set(id, space);
+      }
+      for (const m of space.past_members ?? []) {
+        if (!map.has(m.id)) map.set(m.id, space);
+      }
+    }
+    return map;
+  }, [dmSpaces]);
+  const agentChat = useCallback((userId: string) => agentChatByUserId.get(userId), [agentChatByUserId]);
+  const sortedDmSpaces = useMemo(() => dmSpaces
+    .slice()
+    .sort((a, b) => {
+      // Pin Defty's 1:1 DM at top
+      const aHasDefty = (a.member_ids ?? []).some((id) => memberById.get(id)?.email === 'deft-agent@system.local');
+      const bHasDefty = (b.member_ids ?? []).some((id) => memberById.get(id)?.email === 'deft-agent@system.local');
+      if (a.type === 'dm' && aHasDefty && !(b.type === 'dm' && bHasDefty)) return -1;
+      if (b.type === 'dm' && bHasDefty && !(a.type === 'dm' && aHasDefty)) return 1;
+      // Then 1:1 DMs before group DMs
+      if (a.type === 'dm' && b.type !== 'dm') return -1;
+      if (b.type === 'dm' && a.type !== 'dm') return 1;
+      return (a.name || '').localeCompare(b.name || '');
+    }), [dmSpaces, memberById]);
   const handleSpaceLinkClick = (event: ReactMouseEvent<HTMLAnchorElement>, id: string) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
@@ -320,23 +362,10 @@ function ChatSidebarContent({
             <Plus size={14} strokeWidth={1.5} />
           </button>
         )}>Direct messages</GroupLabel>
-        {dmSpaces
-          .slice()
-          .sort((a, b) => {
-            // Pin Defty's 1:1 DM at top
-            const aHasDefty = (a.member_ids ?? []).some((id) => orgMembers.find((m) => m.id === id)?.email === 'deft-agent@system.local');
-            const bHasDefty = (b.member_ids ?? []).some((id) => orgMembers.find((m) => m.id === id)?.email === 'deft-agent@system.local');
-            if (a.type === 'dm' && aHasDefty && !(b.type === 'dm' && bHasDefty)) return -1;
-            if (b.type === 'dm' && bHasDefty && !(a.type === 'dm' && aHasDefty)) return 1;
-            // Then 1:1 DMs before group DMs
-            if (a.type === 'dm' && b.type !== 'dm') return -1;
-            if (b.type === 'dm' && a.type !== 'dm') return 1;
-            return (a.name || '').localeCompare(b.name || '');
-          })
-          .map((space) => {
+        {sortedDmSpaces.map((space) => {
             const otherIds = (space.member_ids ?? []).filter((id) => id !== user?.id);
             const present = otherIds
-              .map((id) => orgMembers.find((m) => m.id === id))
+              .map((id) => memberById.get(id))
               .filter((m): m is NonNullable<typeof m> => Boolean(m));
             // A chat whose other people have all left, or are paused, keeps their names.
             const others: Array<{ id: string; name: string; kind?: (typeof orgMembers)[number]['kind']; avatar_url?: string | null }> = present.length > 0

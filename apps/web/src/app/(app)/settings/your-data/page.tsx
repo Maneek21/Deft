@@ -27,9 +27,19 @@ const BUSY = { ask: 'Asking…', download: 'Starting…', delete: 'Deleting…' 
 export default function YourDataPage() {
   const { user, sessionCacheScope } = useAuth();
   const allowed = user?.role === 'owner' || user?.role === 'admin' || user?.role === 'member';
-  const { data, error, mutate } = useSWR<YourData>(allowed ? sessionSWRKey(sessionCacheScope, YOUR_DATA_PATH) : null, fetchScopedJson, {
-    refreshInterval: (latest) => askAgainIn(latest),
+  const key = allowed ? sessionSWRKey(sessionCacheScope, YOUR_DATA_PATH) : null;
+  // SWR 2.5 only re-runs its polling effect when refreshInterval changes, so a
+  // hoisted static function won't start polling after data transitions from null
+  // to working/waiting/ready. Track the computed interval by cache key instead.
+  const [pollState, setPollState] = useState<{ key: string; ms: number }>({ key: '', ms: 0 });
+  const { data, error, mutate } = useSWR<YourData>(key, fetchScopedJson, {
+    refreshInterval: key && pollState.key === key ? pollState.ms : 0,
   });
+  useEffect(() => {
+    if (!key || !data) return;
+    const ms = askAgainIn(data);
+    setPollState((current) => (current.key === key && current.ms === ms ? current : { key, ms }));
+  }, [key, data]);
 
   return (
     <div className="relative h-full overflow-y-auto">

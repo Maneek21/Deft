@@ -1,5 +1,5 @@
 'use client';
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
 
 type Ctx = {
   pageContext: ReactNode;
@@ -10,8 +10,9 @@ const AppHeaderContext = createContext<Ctx | null>(null);
 
 export function AppHeaderProvider({ children }: { children: ReactNode }) {
   const [pageContext, setPageContext] = useState<ReactNode>(null);
+  const value = useMemo(() => ({ pageContext, setPageContext }), [pageContext]);
   return (
-    <AppHeaderContext.Provider value={{ pageContext, setPageContext }}>
+    <AppHeaderContext.Provider value={value}>
       {children}
     </AppHeaderContext.Provider>
   );

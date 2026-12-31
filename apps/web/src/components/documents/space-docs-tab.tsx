@@ -31,7 +31,6 @@ import useSWRInfinite from 'swr/infinite';
 import { ChevronDown, ChevronRight, File, FileText, Folder, HardDrive, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AuthContext } from '@/lib/auth-context';
-import { namesWithDefty } from '@/lib/collab-people';
 import { driveWrite } from '@/lib/drive-actions';
 import { ROLE_LABEL, roleInSentence } from '@/lib/document-copy';
 import { buildDriveTree, driveLabel, type DocumentDto, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
@@ -41,9 +40,11 @@ import { MenuSelect, type MenuSelectOption } from '../controls/menu-select';
 import { AppDialog } from '../overlay-primitives';
 import { useToast } from '../toast';
 import { type DocRole } from './document-card';
-import { membersKey } from './document-keys';
 import { driveTreeKey, drivesKey, fetchScoped, spaceDocumentsPages, spaceFolderTreeKey, type SessionScope } from './keys';
 import { SkeletonRows } from './skeleton-rows';
+import { useEditorNames } from './use-editor-names';
+
+export { useEditorNames } from './use-editor-names';
 
 /** The chat's folder (GET /api/spaces/:id/documents): its drive's name is null for someone who can't view the drive. */
 export type LinkedFolderInfo = {
@@ -598,15 +599,6 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
       )}
     </div>
   );
-}
-
-/** The names a row's "by" may show: this viewer's members list (the people rule), and Defty by its id (null outside the AuthProvider). */
-export function useEditorNames(sessionScope: SessionScope): ReadonlyMap<string, string> {
-  const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(sessionScope), fetchScoped, { revalidateOnFocus: false });
-  const deftyUserId = useContext(AuthContext)?.org?.defty_user_id ?? null;
-  return useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
-    .filter((member) => typeof member.name === 'string' && member.name.trim()).map((member) => [member.id, member.name!] as const)), deftyUserId),
-  [members.data, deftyUserId]);
 }
 
 /* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px).

@@ -200,9 +200,15 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     const visible = new Set([currentStatus, ...allowed]);
     return STATUS_OPTIONS.filter((option) => visible.has(option.value));
   };
-  const configuredSorts = viewConfig.sort.filter((clause): clause is typeof clause & { field: SortField } =>
-    TASK_TABLE_COLUMNS.some((column) => column.id === clause.field));
-  const primarySort = configuredSorts[0] ?? { field: 'number' as SortField, direction: 'desc' as SortDir, nulls: 'last' as const };
+  const configuredSorts = useMemo(
+    () => viewConfig.sort.filter((clause): clause is typeof clause & { field: SortField } =>
+      TASK_TABLE_COLUMNS.some((column) => column.id === clause.field)),
+    [viewConfig.sort],
+  );
+  const primarySort = useMemo(
+    () => configuredSorts[0] ?? { field: 'number' as SortField, direction: 'desc' as SortDir, nulls: 'last' as const },
+    [configuredSorts],
+  );
   const [inlineDropdown, setInlineDropdown] = useState<{ taskId: string; field: 'status' | 'labels' } | null>(null);
   const menuAnchor = useRef<HTMLElement | null>(null);
   const toggleMenu = (event: React.MouseEvent<HTMLElement>, taskId: string, field: 'status' | 'labels') => {
@@ -244,27 +250,31 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     });
   };
 
-  const sorted = [...tasks].sort((a, b) => {
-      const groupField = viewConfig.groupBy?.field;
-      if (groupField) {
-        const groupComparison = groupField === 'due_date' ? DUE_BUCKETS.indexOf(dueBucket(a.due_date, a.status)) - DUE_BUCKETS.indexOf(dueBucket(b.due_date, b.status))
-          : taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
-        if (groupComparison) return viewConfig.groupBy?.direction === 'desc' ? -groupComparison : groupComparison;
-      }
-      for (const clause of configuredSorts.length ? configuredSorts : [primarySort]) {
-        const left = sortValue(a, clause.field);
-        const right = sortValue(b, clause.field);
-        const cmp = typeof left === 'number' && typeof right === 'number'
-          ? left - right
-          : String(left).localeCompare(String(right));
-        if (cmp) return clause.direction === 'desc' ? -cmp : cmp;
-      }
-      return a.id.localeCompare(b.id);
-    });
+  const groupField = viewConfig.groupBy?.field;
+  const groupDirection = viewConfig.groupBy?.direction;
+  const sorted = useMemo(() => [...tasks].sort((a, b) => {
+    if (groupField) {
+      const groupComparison = groupField === 'due_date' ? DUE_BUCKETS.indexOf(dueBucket(a.due_date, a.status)) - DUE_BUCKETS.indexOf(dueBucket(b.due_date, b.status))
+        : taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
+      if (groupComparison) return groupDirection === 'desc' ? -groupComparison : groupComparison;
+    }
+    for (const clause of configuredSorts.length ? configuredSorts : [primarySort]) {
+      const left = sortValue(a, clause.field);
+      const right = sortValue(b, clause.field);
+      const cmp = typeof left === 'number' && typeof right === 'number'
+        ? left - right
+        : String(left).localeCompare(String(right));
+      if (cmp) return clause.direction === 'desc' ? -cmp : cmp;
+    }
+    return a.id.localeCompare(b.id);
+  }), [tasks, groupField, groupDirection, configuredSorts, primarySort]);
 
   // Server-backed pages already arrive in cursor order. Re-sorting a page here
   // can move rows across page boundaries and cause skips or duplicates.
-  const visibleRows = pagination ? tasks : sorted.slice(0, visibleCount);
+  const visibleRows = useMemo(
+    () => (pagination ? tasks : sorted.slice(0, visibleCount)),
+    [pagination, tasks, sorted, visibleCount],
+  );
 
   const SortIcon = ({ field }: { field: SortField }) => {
     const index = configuredSorts.findIndex((clause) => clause.field === field);
@@ -527,7 +537,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
           </tr>
         </thead>
         <tbody>
-          {visibleRows.map((task) => {
+          {visibleRows.map((task, rowIndex) => {
             const priorityStyle = PRIORITY_VISUALS[task.priority];
             const due = taskDue(task.due_date, task.status);
             const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
@@ -535,7 +545,6 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
             const isChecked = selectionMode && selectedTaskIds?.has(task.id);
 
             const group = viewConfig.groupBy ? taskGroup(task, viewConfig.groupBy.field) : null;
-            const rowIndex = visibleRows.indexOf(task);
             const previous = visibleRows[rowIndex - 1];
             const next = visibleRows[rowIndex + 1];
             const showGroup = group && (!previous || taskGroup(previous, viewConfig.groupBy!.field) !== group);

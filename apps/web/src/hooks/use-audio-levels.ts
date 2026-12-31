@@ -12,7 +12,8 @@ export function useAudioLevels(
   localUserId: string | null,
   peers: Map<string, SimplePeer.Instance>,
 ) {
-  const [speakingMap, setSpeakingMap] = useState<Map<string, boolean>>(new Map());
+  const [speakingMap, setSpeakingMap] = useState<Map<string, boolean>>(() => new Map());
+  const speakingRef = useRef<Map<string, boolean>>(new Map());
   const ctxRef = useRef<AudioContext | null>(null);
   const analysersRef = useRef<Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode }>>(new Map());
   const frameRef = useRef<number>(0);
@@ -20,10 +21,41 @@ export function useAudioLevels(
   const consecutiveRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    // Only create AudioContext when we have streams
-    if (!localStream && peers.size === 0) return;
+    const activeIds = new Set<string>();
+    if (localStream && localUserId) activeIds.add(localUserId);
+    for (const [userId, peer] of peers) {
+      const audioEl = (peer as any)._audioEl as HTMLAudioElement | undefined;
+      if (audioEl?.srcObject instanceof MediaStream) {
+        activeIds.add(userId);
+      }
+    }
 
-    if (!ctxRef.current) {
+    // Prune departed peer audio nodes and clear their speaking state
+    let prunedChanged = false;
+    for (const [userId, { source }] of analysersRef.current) {
+      if (!activeIds.has(userId)) {
+        try { source.disconnect(); } catch {}
+        analysersRef.current.delete(userId);
+        consecutiveRef.current.delete(userId);
+        if (speakingRef.current.get(userId)) {
+          speakingRef.current.delete(userId);
+          prunedChanged = true;
+        }
+      }
+    }
+    if (prunedChanged) {
+      setSpeakingMap(new Map(speakingRef.current));
+    }
+
+    // Suspend AudioContext when idle (no active streams)
+    if (activeIds.size === 0) {
+      if (ctxRef.current && ctxRef.current.state === 'running') {
+        ctxRef.current.suspend().catch(() => {});
+      }
+      return;
+    }
+
+    if (!ctxRef.current || ctxRef.current.state === 'closed') {
       try {
         ctxRef.current = new AudioContext();
       } catch {
@@ -31,6 +63,9 @@ export function useAudioLevels(
       }
     }
     const ctx = ctxRef.current;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
 
     // Setup analysers for each stream
     const setupAnalyser = (userId: string, stream: MediaStream) => {
@@ -69,7 +104,6 @@ export function useAudioLevels(
       // Only process every 4th frame (~15fps at 60fps)
       if (frameCountRef.current % 4 === 0) {
         let changed = false;
-        const newMap = new Map(speakingMap);
 
         for (const [userId, { analyser }] of analysersRef.current) {
           analyser.getByteTimeDomainData(dataArray);
@@ -91,17 +125,17 @@ export function useAudioLevels(
             consecutiveRef.current.set(userId, Math.max(count - 1, 0));
           }
 
-          const wasSpeaking = newMap.get(userId) || false;
+          const wasSpeaking = speakingRef.current.get(userId) || false;
           const nowSpeaking = (consecutiveRef.current.get(userId) || 0) >= 3;
 
           if (wasSpeaking !== nowSpeaking) {
-            newMap.set(userId, nowSpeaking);
+            speakingRef.current.set(userId, nowSpeaking);
             changed = true;
           }
         }
 
         if (changed) {
-          setSpeakingMap(newMap);
+          setSpeakingMap(new Map(speakingRef.current));
         }
       }
 
@@ -114,18 +148,24 @@ export function useAudioLevels(
       running = false;
       cancelAnimationFrame(frameRef.current);
     };
-  }, [localStream, localUserId, peers.size]);
+  }, [localStream, localUserId, peers]);
 
   // Cleanup on unmount
   useEffect(() => {
+    const analysers = analysersRef.current;
+    const speaking = speakingRef.current;
+    const consecutive = consecutiveRef.current;
     return () => {
-      for (const { source } of analysersRef.current.values()) {
+      for (const { source } of analysers.values()) {
         try { source.disconnect(); } catch {}
       }
-      analysersRef.current.clear();
-      if (ctxRef.current?.state !== 'closed') {
-        ctxRef.current?.close().catch(() => {});
+      analysers.clear();
+      speaking.clear();
+      consecutive.clear();
+      if (ctxRef.current && ctxRef.current.state !== 'closed') {
+        ctxRef.current.close().catch(() => {});
       }
+      ctxRef.current = null;
     };
   }, []);
 

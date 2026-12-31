@@ -607,7 +607,6 @@ export function SpaceChat({
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const typing = useTypingSignal(spaceId);
   // presence is provided by ChatContext — no local state needed
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
   // The message the keyboard is in: its tools show as they do under the pointer.
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
@@ -721,8 +720,11 @@ export function SpaceChat({
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
   // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
-  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
-    || messages.some((message) => actionsUnder(message.id).some(isAgentEmployeeAction));
+  const roomHasAgentActions = useMemo(
+    () => Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+      || messages.some((message) => roomActions(pendingByMessage?.[message.id], receiptsFor(message.id), retainedFailures(message.id)).some(isAgentEmployeeAction)),
+    [pendingByMessage, messages, receiptsFor, retainedFailures],
+  );
   const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
   const refreshApprovals = () => {
     // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
@@ -1573,11 +1575,10 @@ export function SpaceChat({
     });
   };
 
-  // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
+  // A sent row that ends goes on as the saved message, with the keyboard where it is.
   const goOnAs = (sentAs: string, savedId: string | undefined) => {
     const move = (current: string | null) => (current === sentAs ? savedId ?? null : current);
     setFocusedId(move);
-    setHoveredId(move);
   };
   const rowSavedAs = (sentAs: string) => [...rowKeys.current].find(([, id]) => id === sentAs)?.[0];
 
@@ -1752,7 +1753,7 @@ export function SpaceChat({
   // What the rows do, always as of the latest draw, through functions that never change: a row need not be drawn again
   // for them (MessageRow).
   const rowActions = useSteadyActions<RowActions>({
-    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
     startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
     setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
@@ -1974,10 +1975,9 @@ export function SpaceChat({
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
-            // Under the pointer, or where the keyboard is.
-            // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
-            // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
-            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
+            // The row's actions stay pinned while keyboard-focused, or while its menu or emoji picker is open.
+            // Pure pointer hover is tracked locally inside MessageRow so hovering never re-renders the whole list.
+            const actionsPinned = focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
             // On its way to the server: nothing can be done with it yet.
             const isSending = sendsHere.some((send) => send.message.id === msg.id);
             const hasActions = !msg.is_deleted && !isSending && editingId !== msg.id;
@@ -1989,16 +1989,19 @@ export function SpaceChat({
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
-            const continuationGate = approvalContinuationGate({
-              spaceType,
-              confirmationId: msg.id,
-              messages,
-              pendingByMessage: pendingByMessage ?? {},
-              pendingActionsLoaded,
-              pendingActionsUnavailable: Boolean(pendingActionsError),
-              busy: continuingApprovalId !== null,
-              alreadyContinued: continuedApprovalIds.has(msg.id),
-            });
+            const isLastMessage = messages.length > 0 && messages.at(-1)?.id === msg.id;
+            const continuationGate = isLastMessage
+              ? approvalContinuationGate({
+                  spaceType,
+                  confirmationId: msg.id,
+                  messages,
+                  pendingByMessage: pendingByMessage ?? {},
+                  pendingActionsLoaded,
+                  pendingActionsUnavailable: Boolean(pendingActionsError),
+                  busy: continuingApprovalId !== null,
+                  alreadyContinued: continuedApprovalIds.has(msg.id),
+                })
+              : { show: false, disabled: true };
 
             // The "New messages" line stands above the first message not read before
             const showUnreadDivider = historyStatus === 'ready' && msg.id === unreadFrom;
@@ -2019,8 +2022,7 @@ export function SpaceChat({
                 settledNote={settledNote}
                 isSending={isSending}
                 hasActions={hasActions}
-                hovered={hoveredId === msg.id}
-                isHovered={isHovered}
+                actionsPinned={actionsPinned}
                 highlighted={highlightedId === msg.id}
                 menuOpen={moreMenuId === msg.id}
                 remindOpen={reminderMenuId === msg.id}
@@ -2453,7 +2455,6 @@ type RowAction = Parameters<RowActions['decide']>[1];
 
 /** What a message's row does. */
 type RowActions = {
-  setHoveredId: React.Dispatch<React.SetStateAction<string | null>>;
   setFocusedId: React.Dispatch<React.SetStateAction<string | null>>;
   setMoreMenuId: React.Dispatch<React.SetStateAction<string | null>>;
   setReminderMenuId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -2511,9 +2512,8 @@ type MessageRowProps = {
   settledNote: string | undefined;
   isSending: boolean;
   hasActions: boolean;
-  /** The pointer is over it. `isHovered`: its tools show, for that or another reason. */
-  hovered: boolean;
-  isHovered: boolean;
+  /** True when the toolbar must stay pinned (keyboard focus, open menu, or open emoji picker). */
+  actionsPinned: boolean;
   highlighted: boolean;
   menuOpen: boolean;
   remindOpen: boolean;
@@ -2562,17 +2562,19 @@ function sameRow(before: MessageRowProps, after: MessageRowProps): boolean {
  */
 const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
-  hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
+  actionsPinned, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
   orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
-    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
     startEdit, closeEdit, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
     setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   } = act;
+  const [hovered, setHovered] = useState(false);
+  const isHovered = hovered || actionsPinned;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
   const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
   return (
@@ -2621,17 +2623,16 @@ const MessageRow = memo(function MessageRow({
 
       {/* Message row */}
       {!isSystemMessage && <div
-        className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlighted ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
+        className={`group/msg relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlighted ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
         data-sending={isSending ? '' : undefined}
         style={{
           background: highlighted ? 'var(--accent-subtle)' : 'transparent',
           marginTop: grouped || first || showDaySeparator ? '0px' : '6px',
           transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
         }}
-        onMouseEnter={() => setHoveredId(msg.id)}
-        onMouseMove={() => {
-          if (!hovered) setHoveredId(msg.id);
-        }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseOver={() => { if (!hovered) setHovered(true); }}
+        onMouseMove={() => { if (!hovered) setHovered(true); }}
         onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
         onBlurCapture={(event) => {
           // Not when the focus stays in the message, or comes back to it with the window.
@@ -2639,7 +2640,7 @@ const MessageRow = memo(function MessageRow({
           if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
           setFocusedId((current) => (current === msg.id ? null : current));
         }}
-        onMouseLeave={() => { if (!menuOpen && !pickerOpen) setHoveredId(null); }}
+        onMouseLeave={() => { if (!menuOpen && !pickerOpen) setHovered(false); }}
       >
         {isSending && <span className="sr-only">Sending</span>}
         {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
@@ -2667,7 +2668,7 @@ const MessageRow = memo(function MessageRow({
             role={isHovered ? 'toolbar' : undefined}
             aria-label={isHovered ? 'Message actions' : undefined}
             onKeyDown={moveInToolbar}
-            className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+            className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100'}`}
             style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
           >
             {isHovered && <>
@@ -2685,8 +2686,8 @@ const MessageRow = memo(function MessageRow({
               </button>
               {pickerOpen && (
                 <EmojiPicker
-                  onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
-                  onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
+                  onSelect={(emoji) => { setHovered(false); void handleReaction(msg.id, emoji); }}
+                  onClose={() => { setEmojiPickerMsgId(null); setHovered(false); }}
                 />
               )}
             </div>
@@ -2755,7 +2756,7 @@ const MessageRow = memo(function MessageRow({
                 <MoreHorizontal size={16} strokeWidth={1.5} />
               </button>
               {menuOpen && (
-                <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
+                <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHovered(false); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
                   <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
                   {msg.user_id === userId && (
                     <button type="button" role="menuitem"
@@ -2841,13 +2842,11 @@ const MessageRow = memo(function MessageRow({
           <div data-knowledge-row="" className="flex gap-3 py-[2px]">
             <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
               <div className="flex items-center justify-center gap-1 pt-[3px]">
-                {isHovered && (
-                  <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
-                    title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                    {/* Beside a name the time is whole; here only the digits fit. */}
-                    {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
-                  </span>
-                )}
+                <span className={`deft-num whitespace-nowrap text-[11px] transition-opacity ${isHovered ? 'opacity-100' : 'opacity-0 group-hover/msg:opacity-100'}`} style={{ color: 'var(--outline)' }}
+                  title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                  {/* Beside a name the time is whole; here only the digits fit. */}
+                  {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
+                </span>
               </div>
               {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
                   own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
@@ -2991,10 +2990,9 @@ const MessageRow = memo(function MessageRow({
               </div>
               {sender.kind === 'human' && (presenceState === 'online' || presenceState === 'idle') && (
                 <div
-                  className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
+                  className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 ${isHovered ? 'border-[var(--surface)]' : 'border-[var(--background)] group-hover/msg:border-[var(--surface)]'}`}
                   style={{
                     background: presenceState === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
-                    border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
                   }}
                 />
               )}

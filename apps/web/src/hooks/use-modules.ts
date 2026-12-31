@@ -61,7 +61,7 @@ async function fetchModuleJson(path: string): Promise<unknown> {
 export function useInstalledModules(enabled = true) {
   const { sessionCacheScope } = useAuth();
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? '/api/modules' : null), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const normalized = useMemo(() => {
@@ -77,7 +77,7 @@ export function useInstalledModules(enabled = true) {
 export function useBundledModules() {
   const { sessionCacheScope } = useAuth();
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, '/api/modules/bundled'), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const modules: BundledModule[] = useMemo(() => normalizeBundledModulesResponse(swr.data), [swr.data]);
@@ -94,7 +94,7 @@ const fetchDeletedApps = (path: string) => fetchModuleJson(path).catch((error: u
 export function useDeletedApps(enabled: boolean) {
   const { sessionCacheScope } = useAuth();
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? DELETED_APPS_PATH : null), fetchDeletedApps, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const rows = (swr.data as { deleted_apps?: DeletedApp[] } | null | undefined)?.deleted_apps;
@@ -105,7 +105,7 @@ export function useModule(slug: string) {
   const { sessionCacheScope } = useAuth();
   const key = slug ? `/api/modules/${encodeURIComponent(slug)}` : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const normalized = useMemo<{ module: ModuleInstallation | null; error: Error | null }>(() => {
@@ -216,7 +216,7 @@ export function useModuleSavedViews(slug: string, collectionKey: string, enabled
     ? `/api/modules/${encodeURIComponent(slug)}/saved-views?collection_key=${encodeURIComponent(collectionKey)}`
     : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const views = useMemo<ModuleSavedView[]>(
@@ -236,7 +236,7 @@ export function useIncomingModuleRecords(slug: string, recordId: string, collect
     if (dateField) query.set('date_field', dateField);
     if (cursor) query.set('cursor', cursor);
     return sessionSWRKey(sessionCacheScope, `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/incoming-relations?${query}`);
-  }, fetchModuleJson, { revalidateOnFocus: true, revalidateOnReconnect: true });
+  }, fetchModuleJson, { revalidateOnFocus: false, revalidateOnReconnect: true });
   useEffect(
     () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
     [sessionCacheScope, slug, swr.mutate],
@@ -263,7 +263,7 @@ export function useIncomingModuleLinks(slug: string, recordId: string) {
     const cursor = pageIndex > 0 ? normalizeIncomingLinksPage(previous).nextCursor : null;
     if (pageIndex > 0 && !cursor) return null;
     return sessionSWRKey(sessionCacheScope, `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/incoming-links${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
-  }, fetchModuleJson, { revalidateOnFocus: true, revalidateOnReconnect: true });
+  }, fetchModuleJson, { revalidateOnFocus: false, revalidateOnReconnect: true });
   useEffect(
     () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
     [sessionCacheScope, slug, swr.mutate],
@@ -284,7 +284,7 @@ export function useModuleRecord(slug: string, collectionKey: string, recordId: s
     ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}?collection_key=${encodeURIComponent(collectionKey)}`
     : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const record = useMemo(() => normalizeModuleRecordResponse(swr.data), [swr.data]);
@@ -302,7 +302,7 @@ export function useResourceRelation(
     ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/resource-relations/${encodeURIComponent(fieldKey)}`
     : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const relation = useMemo<ResourceRelation>(
