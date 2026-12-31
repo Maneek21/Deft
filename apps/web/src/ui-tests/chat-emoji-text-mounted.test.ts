@@ -494,7 +494,18 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
   const FIXED_CLOCK_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
   if (options.useClock) {
     await page.clock.install({ time: FIXED_CLOCK_TIME });
-    await page.clock.pauseAt(FIXED_CLOCK_TIME);
+    // Pause ahead of the page's own clock; if the runner was slower than the lead, read the clock again and lead further.
+    for (let lead = 250; ; lead *= 2) {
+      const now = await evalBounded(page, () => Date.now());
+      try {
+        await page.clock.pauseAt(now + lead);
+        break;
+      } catch (error) {
+        if (!/past/i.test(String(error)) || lead >= 32_000) {
+          throw error;
+        }
+      }
+    }
   }
   const pageErrors: string[] = [];
   page.on('pageerror', (error: Error) => pageErrors.push(error.message));
@@ -1061,6 +1072,11 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
   let imageStatus = 429;
   let imageFetches = 0;
   let holdInitial429 = true;
+  let holdTimedOutError: Error | null = null;
+  let sawInitial429!: () => void;
+  const initial429Arrived = new Promise<void>((resolve) => {
+    sawInitial429 = resolve;
+  });
   let releaseInitial429!: () => void;
   const initial429Hold = new Promise<void>((resolve) => {
     releaseInitial429 = resolve;
@@ -1094,7 +1110,13 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
         if (imageStatus === 429) {
           if (holdInitial429) {
             holdInitial429 = false;
-            await withTimeout(initial429Hold, 'initial 429 hold until all 144 mounts subscribe', 5_000).catch(() => {});
+            sawInitial429();
+            try {
+              await withTimeout(initial429Hold, 'initial 429 hold until all 144 subscribers mount', 5_000);
+            } catch (error) {
+              holdTimedOutError = error instanceof Error ? error : new Error(String(error));
+              throw holdTimedOutError;
+            }
           }
           return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) });
         }
@@ -1104,9 +1126,16 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
     },
   });
 
-  // Wait until both Markdown and HTML portal mounts (144 total) have subscribed before releasing the initial 429.
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"]').length === 144);
+  // Wait until the single initial fetch is in flight and all 144 Markdown + HTML portal <CustomEmojiImage> subscribers have mounted and run effects.
+  await withTimeout(initial429Arrived, 'initial 429 image request', 5_000);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-hidden="true"]').length === 144);
+  await waitForFrames(page);
+  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 5_000 });
   releaseInitial429();
+  await initial429Res;
+  if (holdTimedOutError) {
+    throw holdTimedOutError;
+  }
 
   // Initial 429: exactly 24 capped slots per message (144 total), all showing Unavailable emoji, with ONLY 1 fetch.
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length === 144);
@@ -1314,6 +1343,11 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
   let imageStatus = 429;
   let imageFetches = 0;
   let holdInitial429 = true;
+  let holdTimedOutError: Error | null = null;
+  let sawInitial429!: () => void;
+  const initial429Arrived = new Promise<void>((resolve) => {
+    sawInitial429 = resolve;
+  });
   let releaseInitial429!: () => void;
   const initial429Hold = new Promise<void>((resolve) => {
     releaseInitial429 = resolve;
@@ -1339,7 +1373,13 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
         if (imageStatus === 429) {
           if (holdInitial429) {
             holdInitial429 = false;
-            await withTimeout(initial429Hold, 'initial StrictMode 429 hold until all 4 mounts subscribe', 5_000).catch(() => {});
+            sawInitial429();
+            try {
+              await withTimeout(initial429Hold, 'initial StrictMode 429 hold until all 4 subscribers mount', 5_000);
+            } catch (error) {
+              holdTimedOutError = error instanceof Error ? error : new Error(String(error));
+              throw holdTimedOutError;
+            }
           }
           return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) });
         }
@@ -1349,9 +1389,16 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
     },
   });
 
-  // Wait until both Markdown and HTML portal mounts (4 total) have subscribed before releasing the initial 429.
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"]').length === 4);
+  // Wait until the single initial fetch is in flight and all 4 Markdown + HTML portal <CustomEmojiImage> subscribers have mounted and run StrictMode effects.
+  await withTimeout(initial429Arrived, 'initial StrictMode 429 image request', 5_000);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-hidden="true"]').length === 4);
+  await waitForFrames(page);
+  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 5_000 });
   releaseInitial429();
+  await initial429Res;
+  if (holdTimedOutError) {
+    throw holdTimedOutError;
+  }
 
   // StrictMode replay must NOT abort or duplicate the initial fetch; all 4 slots enter Unavailable emoji after 1 fetch.
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length === 4);
