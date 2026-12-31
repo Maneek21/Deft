@@ -77,6 +77,35 @@ const refused: Array<[string, string, string]> = [
     ['jsonb_typeof of another schema', "other.jsonb_typeof(metadata -> 'repeat') = 'object'"],
     ['a function around an accepted form', "f(metadata -> 'done' = 'true'::jsonb)"],
     ['a condition with a function beside an accepted form', "metadata -> 'done' = 'true'::jsonb AND f(title) = 'a'"],
+    ['a distinct jsonb field without the cast', "metadata -> 'hidden' IS DISTINCT FROM 'true'"],
+    ['a distinct jsonb field with another cast', "metadata -> 'hidden' IS DISTINCT FROM '1'::int"],
+    ['a distinct jsonb field with a cast to several', "metadata -> 'hidden' IS DISTINCT FROM 'true'::jsonb[]"],
+    ['a distinct jsonb field with a second cast', "metadata -> 'hidden' IS DISTINCT FROM 'true'::jsonb::text"],
+    ['a distinct text of a key with a cast', "metadata ->> 'kind' IS DISTINCT FROM '1'::int"],
+    ['a cast of the distinct text of a key', "(metadata ->> 'kind')::int IS DISTINCT FROM '1'"],
+    ['a distinct jsonb field that is cast', "(metadata -> 'hidden')::int IS DISTINCT FROM '1'::jsonb"],
+    ['a column on the right of distinct', "metadata ->> 'kind' IS DISTINCT FROM title"],
+    ['a jsonb column on the right of distinct', "metadata -> 'hidden' IS DISTINCT FROM extra::jsonb"],
+    ['a function on the right of distinct', "metadata ->> 'kind' IS DISTINCT FROM lower('A')"],
+    ['a function of the text of a key', "lower(metadata ->> 'kind') IS DISTINCT FROM 'a'"],
+    ['a function around a distinct key', "f(metadata ->> 'kind' IS DISTINCT FROM 'a')"],
+    ['a jsonb literal that is no JSON', "metadata -> 'hidden' IS DISTINCT FROM 'tru'::jsonb"],
+    ['an empty jsonb literal', "metadata -> 'hidden' IS DISTINCT FROM ''::jsonb"],
+    ['a jsonb literal with an escape jsonb cannot hold', "metadata -> 'hidden' IS DISTINCT FROM '\"\\u0000\"'::jsonb"],
+    ['a jsonb literal with a number jsonb cannot hold', "metadata -> 'hidden' IS DISTINCT FROM '1e999999'::jsonb"],
+    ['a jsonb literal with a line break inside its text', "metadata -> 'hidden' IS DISTINCT FROM E'\"a\\nb\"'::jsonb"],
+    ['an escape string on the right of distinct', "metadata ->> 'kind' IS DISTINCT FROM E'\\xff'"],
+    ['an escape string as the key', "metadata ->> E'\\xff' IS DISTINCT FROM 'a'"],
+    ['a second key before distinct', "metadata -> 'a' ->> 'b' IS DISTINCT FROM 'c'"],
+    ['a second jsonb key before distinct', "metadata -> 'a' -> 'b' IS DISTINCT FROM 'true'::jsonb"],
+    ['a jsonb array element before distinct', "metadata ->> 0 IS DISTINCT FROM 'a'"],
+    ['a jsonb path before distinct', "metadata #>> '{a,b}' IS DISTINCT FROM 'c'"],
+    ['a cast of the column before distinct', "metadata::jsonb ->> 'kind' IS DISTINCT FROM 'a'"],
+    ['an operator after the distinct literal', "metadata ->> 'kind' IS DISTINCT FROM 'a' || title"],
+    ['a distinct key beside a function', "metadata ->> 'kind' IS DISTINCT FROM 'a' OR f(title) = 'a'"],
+    ['a distinct key beside a cast', "metadata -> 'hidden' IS DISTINCT FROM 'true'::jsonb OR title::int > 0"],
+    ['NOT before a distinct key', "NOT metadata ->> 'kind' IS DISTINCT FROM 'a'"],
+    ['a plain column that is distinct', "title IS DISTINCT FROM 'a'"],
   ].map(([name, where]) => [`index predicate: ${name}`, `CREATE INDEX tasks_json ON tasks (id) WHERE ${where};`, 'narrowing'] as [string, string, string])),
   ['schema with an embedded unique index', 'CREATE SCHEMA extra CREATE UNIQUE INDEX tasks_title_unique ON public.tasks(title);', 'unsupported'],
   ['schema with an embedded grant', 'CREATE SCHEMA extra GRANT SELECT ON TABLE public.users TO PUBLIC;', 'unsupported'],
@@ -109,6 +138,10 @@ const additive = `
   CREATE INDEX tasks_nested ON tasks (org_id) WHERE ((status = 'todo') OR (priority >= 2 AND archived IS NULL));
   CREATE INDEX tasks_answered ON tasks (org_id) WHERE metadata -> 'is_agent_reply' = 'true'::jsonb;
   CREATE INDEX tasks_repeating ON tasks (org_id) WHERE jsonb_typeof(metadata -> 'repeat') = 'object';
+  CREATE INDEX tasks_no_note ON tasks (org_id) WHERE metadata ->> 'kind' IS DISTINCT FROM 'system_note';
+  CREATE INDEX tasks_note ON tasks (org_id) WHERE metadata->>'kind' IS NOT DISTINCT FROM 'system_note';
+  CREATE INDEX tasks_shown ON tasks (org_id) WHERE metadata -> 'hidden' IS DISTINCT FROM 'true'::jsonb;
+  CREATE INDEX tasks_hidden ON tasks (org_id) WHERE (metadata->'hidden' IS NOT DISTINCT FROM 'true'::jsonb OR metadata -> 'a' IS DISTINCT FROM '{"b": [1, null]}'::jsonb);
   CREATE INDEX tasks_both ON tasks (org_id) WHERE done IS NULL AND (metadata -> 'a' = '1'::jsonb OR jsonb_typeof(metadata -> 'b') = 'array');
   ALTER FUNCTION public.deft_app_consent_valid(jsonb, text) SET search_path = pg_catalog, public, pg_temp;
   ALTER TABLE tasks ADD COLUMN doc_kind text NOT NULL DEFAULT 'a';
@@ -121,6 +154,10 @@ test('the two upgrades that index rows by a jsonb key pass', () => {
   for (const file of ['0.3.0-preview.172.15-event-dates-and-reminders.sql', '0.3.0-preview.172.17-agent-usage-indexes.sql']) {
     assert.deepEqual(findAddOnlyViolations(readFileSync(new URL(`../upgrades/${file}`, import.meta.url), 'utf8')), [], file);
   }
+});
+test('the upgrade that indexes the counted messages passes', () => {
+  const sql = readFileSync(new URL('../upgrades/0.3.0-preview.182-chat-count-and-task-link-indexes.sql', import.meta.url), 'utf8');
+  assert.deepEqual(findAddOnlyViolations(sql), []);
 });
 test('the upgrade that indexes the params of captures as a plain column passes, and an expression on them does not', () => {
   const sql = readFileSync(new URL('../upgrades/0.3.0-preview.172.23-agent-action-lookup-indexes.sql', import.meta.url), 'utf8');

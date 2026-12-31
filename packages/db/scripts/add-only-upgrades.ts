@@ -18,7 +18,7 @@ export type AddOnlyViolation = { rule: AddOnlyRule; statement: string };
 
 type Token =
   | { kind: 'word'; text: string; quoted?: true }
-  | { kind: 'string'; value: string }
+  | { kind: 'string'; value: string; escaped?: true }
   | { kind: 'body'; value: string }
   | { kind: 'punct'; text: string };
 
@@ -75,7 +75,7 @@ export function tokenizeSql(sql: string): Token[] {
         value += c;
         i += 1;
       }
-      tokens.push({ kind: 'string', value });
+      tokens.push(escapeString ? { kind: 'string', value, escaped: true } : { kind: 'string', value });
       continue;
     }
     if (ch === '"') {
@@ -184,7 +184,7 @@ function topLevelParts(tokens: Token[]): Token[][] {
 
 /** An index on an existing table must not be able to throw on rows the previous release wrote:
  * keys are plain columns, and a predicate is only `col IS [NOT] NULL|TRUE|FALSE`, `col <op> literal`,
- * `col [NOT] IN (literals)` or one of the two forms of `jsonKeyTest` joined by AND/OR. Anything else (expressions, casts, function
+ * `col [NOT] IN (literals)` or one of the forms of `jsonKeyTest` and `jsonKeyDistinctTest` joined by AND/OR. Anything else (expressions, casts, function
  * calls, LIKE, arithmetic) fails closed. */
 function plainIndex(tokens: Token[]): boolean {
   let i = 0;
@@ -219,12 +219,32 @@ function jsonKeyTest(t: Token[], at: number): number {
   return -1;
 }
 
-/** Each whole condition that is a `jsonKeyTest` reads as a plain `x IS TRUE` from here on. */
+/** `col ->> 'key' IS [NOT] DISTINCT FROM 'text'` or `col -> 'key' IS [NOT] DISTINCT FROM 'json'::jsonb` at `at`:
+ * the index after it, or -1. Reading a key and comparing it cannot fail on any row; a literal PostgreSQL cannot
+ * read would fail the upgrade itself, so it must be JSON without a backslash or an exponent, and no E'' string. */
+function jsonKeyDistinctTest(t: Token[], at: number): number {
+  const plain = (token: Token | undefined) => (token?.kind === 'string' && !token.escaped ? token.value : null);
+  if (!word(t[at]) || word(t[at], 'NOT', 'IS', 'AND', 'OR', 'IN', 'NULL', 'TRUE', 'FALSE')
+    || !punct(t[at + 1], '-') || !punct(t[at + 2], '>')) return -1;
+  const asText = punct(t[at + 3], '>');
+  let i = at + (asText ? 4 : 3);
+  if (plain(t[i]) === null || !word(t[i + 1], 'IS')) return -1;
+  i += word(t[i + 2], 'NOT') ? 3 : 2;
+  const literal = plain(t[i + 2]);
+  if (!word(t[i], 'DISTINCT') || !word(t[i + 1], 'FROM') || literal === null) return -1;
+  i += 3;
+  if (asText) return i;
+  if (!punct(t[i], ':') || !punct(t[i + 1], ':') || !word(t[i + 2], 'JSONB') || /\\|[0-9]e/iu.test(literal)) return -1;
+  try { JSON.parse(literal); } catch { return -1; }
+  return i + 3;
+}
+
+/** Each whole condition that is a `jsonKeyTest` or a `jsonKeyDistinctTest` reads as a plain `x IS TRUE` from here on. */
 function plainJsonKeyTests(t: Token[]): Token[] {
   const result: Token[] = [];
   for (let i = 0; i < t.length;) {
     const starts = i === 0 || punct(t[i - 1], '(') || word(t[i - 1], 'AND', 'OR');
-    const end = starts ? jsonKeyTest(t, i) : -1;
+    const end = starts ? Math.max(jsonKeyTest(t, i), jsonKeyDistinctTest(t, i)) : -1;
     if (end > 0 && (end === t.length || punct(t[end], ')') || word(t[end], 'AND', 'OR'))) {
       result.push(...['X', 'IS', 'TRUE'].map((text): Token => ({ kind: 'word', text })));
       i = end;
