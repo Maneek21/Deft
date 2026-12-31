@@ -27,7 +27,25 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
  * without COOP (next.config.ts), so the client's pop-up keeps its opener.
  * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
  */
+let leavingForLogin = false;
+
+/**
+ * True once this page has started leaving for /login after a refused session,
+ * and only while no sign-in is stored in this browser (so any new sign-in in
+ * this window or another ends it at once).
+ */
+export function isLeavingForLogin(): boolean {
+  if (!leavingForLogin) return false;
+  if (readStoredAccessToken() || readStoredRefreshToken()) {
+    leavingForLogin = false;
+    return false;
+  }
+  return true;
+}
+
 function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefined {
+  if (isLeavingForLogin()) return undefined;
+  leavingForLogin = true;
   const oauth = window.location.pathname === '/oauth/authorize';
   rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
   const leave = () => { window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1'; };
@@ -447,6 +465,7 @@ class ApiClient {
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
     // A sign-in has nothing to do with whoever is signed in still.
     const signingIn = SESSION_REFRESH_EXEMPT_PATHS.has(path);
+    if (!signingIn && isLeavingForLogin()) return new Response(null, { status: 401 });
 
     // Proactive refresh: if we have a refresh token but no access token
     // (e.g. cold page load after access token expired), refresh upfront
@@ -592,6 +611,7 @@ class ApiClient {
 
   /** Sends a file, with other fields of its form in `fields`. */
   async upload(path: string, file: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }): Promise<Response> {
+    if (isLeavingForLogin()) return new Response(null, { status: 401 });
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
       this.refreshToken = readStoredRefreshToken();
@@ -666,6 +686,7 @@ export type SentFile = { status: number; body: unknown; aborted: boolean };
 export async function sendFile(path: string, file: Blob, options: {
   headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
 } = {}): Promise<SentFile> {
+  if (isLeavingForLogin()) return { status: 401, body: null, aborted: false };
   const attempt = (token: string | null) => new Promise<SentFile>((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_URL}${path}`);
