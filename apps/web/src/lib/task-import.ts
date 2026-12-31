@@ -33,6 +33,8 @@ export type ImportCheck = {
   digest: string;
 };
 
+export type KeptTask = { key: string; title: string };
+
 export type TaskImport = {
   id: string;
   project: { id: string; name: string; prefix: string };
@@ -40,7 +42,7 @@ export type TaskImport = {
   task_count: number;
   imported_at: string;
   undo_until: string;
-  undone: { removed: number; kept: number } | null;
+  undone: { removed: number; kept: number; kept_tasks?: KeptTask[] } | null;
   /** Who imported it, when it was someone else. */
   importer?: string | null;
 };

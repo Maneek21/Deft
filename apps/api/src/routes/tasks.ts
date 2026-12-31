@@ -695,7 +695,7 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : Number(task.estimation);
+    case 'estimation': return task.estimation == null ? null : String(task.estimation);
     case 'updated_at': return new Date(task.updated_at).toISOString();
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
@@ -774,6 +774,8 @@ taskRoutes.get('/table', async (c) => {
       // Due-date groups and filters depend on the viewer's day, so a cursor
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
+      // Estimation cursors carry stored text; invalidate only older estimation cursors.
+      ...(keys.some((key) => key.field === 'estimation') ? { estimationText: true } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -3095,8 +3097,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
     // A copy of a restricted task is hidden from the same people.
     const restriction = await restrictionForCopy(original);
-    const originalLabels = await db.select().from(taskLabels).where(eq(taskLabels.task_id, taskId));
-    const dup = await db.transaction(async (tx) => {
+    const { dup, copiedLabels } = await db.transaction(async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
         projectId: original.project_id,
         orgId: user.org_id,
@@ -3134,36 +3135,45 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       }
 
       // Copy labels
-      if (originalLabels.length > 0) {
-        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.label_id }))).onConflictDoNothing();
+      const copiedLabels = await tx.select({ id: labels.id, name: labels.name, color: labels.color })
+        .from(taskLabels)
+        .innerJoin(labels, and(eq(taskLabels.label_id, labels.id), eq(labels.org_id, user.org_id)))
+        .where(eq(taskLabels.task_id, taskId))
+        .orderBy(sql`lower(${nameOrderSql(labels.name)})`, labels.id);
+      if (copiedLabels.length > 0) {
+        await tx.insert(taskLabels).values(copiedLabels.map((label) => ({ task_id: copy!.id, label_id: label.id }))).onConflictDoNothing();
       }
 
       await tx.insert(taskActivity).values({ org_id: user.org_id, task_id: copy!.id, user_id: user.id, action: 'created' });
       await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([copy!]) });
-      return copy;
+      return { dup: copy!, copiedLabels };
     });
+
+    // Members reload task content through the audience-checked reads.
+    emitOrgTaskEvent(user.org_id, 'task:created', { id: dup.id, project_id: dup.project_id });
 
     // An agent hears about its copy as about a new task. Someone else's
     // personal agent is left out of it, and the person is told.
     let notice: TaskDispatchNotice | null = null;
-    if (dup!.assignee_id && assignmentRevisionId) {
+    if (dup.assignee_id && assignmentRevisionId) {
       const dispatch = await dispatchAgentEmployeeTask({
-        taskId: dup!.id, orgId: user.org_id, assigneeUserId: dup!.assignee_id, assignedBy: user.id, assignmentRevisionId, persistedRevision: true,
+        taskId: dup.id, orgId: user.org_id, assigneeUserId: dup.assignee_id, assignedBy: user.id, assignmentRevisionId, persistedRevision: true,
       });
-      notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: dup!.assignee_id });
+      notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: dup.assignee_id });
     } else if (original.assignee_id) {
       const why = await personalAgentLine(user.org_id, user.id, original.assignee_id) ?? PERSONAL_AGENT_REFUSAL;
       notice = { queued: false, reason: 'invoke_not_allowed', message: `${why} The copy has no assignee.` };
     }
 
     return c.json({
-      ...withoutTaskAssignmentMetadata(dup!),
+      ...withoutTaskAssignmentMetadata(dup),
       project_prefix: project?.prefix,
       project_name: project?.name,
-      labels: originalLabels.length > 0 ? [] : [],
+      labels: copiedLabels,
       ...(notice ? { agent_dispatch_notice: notice } : {}),
     }, 201);
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to duplicate task:');
     return c.json({ error: 'Failed to duplicate task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3511,26 +3521,38 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
     if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     if (slug.includes('\0')) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
 
-    // Find a wiki page visible to this caller.
-    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
-      .where(and(
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.slug, slug),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
-      ))
-      .limit(1);
-    if (!page) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
-    if (!canWriteMemoryScope(user.role, page.scope)) {
-      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
-    }
+    // Hold the task, check it and the page again, and insert the link in one transaction.
+    const refused = await db.transaction(async (tx) => {
+      await holdAccount(tx, user.id);
+      await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
+      const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+      if (!open) return { status: 404 as const, body: { error: 'Task not found', code: 'NOT_FOUND' } };
+      if (open.project_deleted) return { status: 409 as const, body: PROJECT_DELETED };
 
-    // Create citation (task → wiki page)
-    await db.insert(wikiCitations).values({
-      page_id: page.id,
-      source_type: 'task',
-      source_id: taskId,
-    }).onConflictDoNothing();
+      // Find a wiki page visible to this caller.
+      const [page] = await tx.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
+        .where(and(
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.slug, slug),
+          eq(wikiPages.is_deleted, false),
+          visibleWikiPageCondition(user.id),
+        ))
+        .limit(1);
+      if (!page) return { status: 404 as const, body: { error: 'Wiki page not found', code: 'NOT_FOUND' } };
+      if (!canWriteMemoryScope(open.role ?? user.role, page.scope)) {
+        return { status: 403 as const, body: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE } };
+      }
+
+      // Create citation (task → wiki page)
+      await tx.insert(wikiCitations).values({
+        org_id: user.org_id,
+        page_id: page.id,
+        source_type: 'task',
+        source_id: taskId,
+      }).onConflictDoNothing();
+      return null;
+    });
+    if (refused) return c.json(refused.body, refused.status);
 
     return c.json({ success: true });
   } catch (err) {

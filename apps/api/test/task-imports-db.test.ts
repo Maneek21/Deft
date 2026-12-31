@@ -486,7 +486,7 @@ test('undo: the importer, owners and admins, for a day, once', async () => {
   }
   assert.equal((await live()).length, 2);
   const both = await Promise.all([undo(P.admin, done.id), undo(P.member, done.id)]);
-  assert.deepEqual(both.map((r) => [r.status, r.body.import.undone]), Array(2).fill([200, { removed: 2, kept: 0 }]));
+  assert.deepEqual(both.map((r) => [r.status, r.body.import.undone]), Array(2).fill([200, { removed: 2, kept: 0, kept_tasks: [] }]));
   assert.equal((await live()).length, 0);
   assert.equal((await q(`SELECT count(*)::int n FROM task_activity WHERE org_id = $1 AND action = 'deleted'`, [org]))[0].n, 2);
   assert.equal((await q(`SELECT is_read FROM notifications WHERE org_id = $1`, [org]))[0].is_read, true);
@@ -526,7 +526,8 @@ test('undo keeps every task that somebody changed, however they did, and counts 
   const undone = await undo(P.member, done.id);
   assert.equal(undone.status, 200, JSON.stringify(undone.body));
   assert.deepEqual((await live()).map((t) => t.title).sort(), ['Child', 'Comment', 'Edited', 'Label off', 'Label on', 'Link', 'New subtask', 'Parent', 'Person off', 'Person on', 'Reaction', 'Under']);
-  assert.deepEqual(undone.body.import.undone, { removed: 3, kept: 11 });
+  assert.deepEqual([undone.body.import.undone.removed, undone.body.import.undone.kept], [3, 11]);
+  assert.equal(undone.body.import.undone.kept_tasks.length, 11);
 });
 
 test('undo keeps a task that somebody watches, links, tags, records on or names, and only inside the workspace', async () => {
@@ -561,7 +562,9 @@ test('undo keeps a task that somebody watches, links, tags, records on or names,
   await q(`INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by) VALUES ($1, $2, 'Tell', 'task.assigned', '{}', 'send_to_address', '{}', $3)`, [rule, org, P.owner]);
   await q(`INSERT INTO workflow_web_sends (id, org_id, rule_id, task_id, event_id, kind, event_at) VALUES ($1, $2, $3, $4, 'e', 'task.assigned', now())`, [id(), org, rule, T['Sent on']]);
   try {
-    assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 11 });
+    const undone = await undo(P.member, done.id);
+    assert.deepEqual([undone.body.import.undone.removed, undone.body.import.undone.kept], [2, 11]);
+    assert.deepEqual(undone.body.import.undone.kept_tasks.map((t: { title: string }) => t.title), names.slice(0, 11));
     assert.deepEqual((await live()).map((t) => t.title), names.slice(0, 11));
   } finally {
     for (const table of ['resource_relation_edges', 'resource_relation_sets', 'native_reference_states', 'entity_tags', 'tags', 'clips', 'cross_references', 'wiki_citations', 'wiki_pages', 'task_sign_offs', 'workflow_rules']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
@@ -576,7 +579,9 @@ test('an undo that keeps some tasks clears the notices of the removed ones, and 
   await q(`INSERT INTO notifications (id, org_id, user_id, type, title, metadata) VALUES ($1, $2, $3, 'task_updated', 'Moved', $4)`, [other, org, P.guest, JSON.stringify({ task_id: T.A })]);
   for (const title of ['B', 'C']) assert.ok((await as(P.second).request(`/api/tasks/${T[title]}/comments`, { method: 'POST', body: JSON.stringify({ content: 'mine' }) })).ok);
   await q(`DELETE FROM notifications WHERE org_id = $1 AND metadata->>'import_id' IS NULL AND id <> $2`, [org, other]);
-  assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 2 });
+  const undone = await undo(P.member, done.id);
+  assert.deepEqual([undone.body.import.undone.removed, undone.body.import.undone.kept], [2, 2]);
+  assert.deepEqual(undone.body.import.undone.kept_tasks.map((t: { title: string }) => t.title), ['B', 'C']);
   const read = Object.fromEntries((await q(`SELECT user_id, is_read FROM notifications WHERE org_id = $1`, [org])).map((n) => [n.user_id, n.is_read]));
   assert.deepEqual(read, { [P.second]: true, [P.owner]: false, [P.admin]: false, [P.guest]: true });
   const items = Object.fromEntries((await q(`SELECT i.user_id, i.state FROM attention_items i WHERE i.org_id = $1 AND i.kind = 'task_assigned'`, [org])).map((i) => [i.user_id, i.state]));
@@ -589,7 +594,7 @@ test('a thousand rows, and the limits of a file', async () => {
   const made = await bring(P.member, csv);
   assert.equal(made.body.import.task_count, 1000);
   assert.ok(Date.now() - started < 15_000);
-  assert.deepEqual((await undo(P.member, made.body.import.id)).body.import.undone, { removed: 1000, kept: 0 });
+  assert.deepEqual((await undo(P.member, made.body.import.id)).body.import.undone, { removed: 1000, kept: 0, kept_tasks: [] });
   assert.equal((await check(P.member, `${csv}\nK-x,One more,,,,`)).body.code, 'FILE_TOO_LONG');
   const large = await check(P.member, `Title\n${'x'.repeat(5 * 1024 * 1024)}`);
   assert.deepEqual([large.status, large.body.code], [413, 'FILE_TOO_LARGE']);
@@ -616,7 +621,7 @@ test('undo does not keep an imported task for a deleted subtask', async () => {
   );
   const undone = await undo(P.member, done.id);
   assert.equal(undone.status, 200, JSON.stringify(undone.body));
-  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0 });
+  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0, kept_tasks: [] });
   assert.deepEqual(await live(), []);
 });
 
@@ -630,6 +635,167 @@ test('undo does not keep an imported task for a subtask of another workspace', a
   );
   const undone = await undo(P.member, done.id);
   assert.equal(undone.status, 200, JSON.stringify(undone.body));
-  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0 });
+  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0, kept_tasks: [] });
   assert.deepEqual(await live(), []);
+});
+
+test('undo keeps tasks linked via the wiki-links route or legacy workspace links, ignores other workspaces, and serializes with linking', async () => {
+  const names = ['Via route', 'Old live', 'Old deleted', 'Other org stamped', 'Other org null', 'Untouched'];
+  const done = (await bring(P.member, `Title\n${names.join('\n')}`)).body.import;
+  const T = Object.fromEntries((await live()).map((t) => [t.title, t.id]));
+  const ownPage = id(), deletedOwnPage = id(), foreignPage = id();
+  const ownSlug = `own-${tag}-${id().slice(0, 6)}`;
+  const deletedSlug = `del-${tag}-${id().slice(0, 6)}`;
+  const foreignSlug = `for-${tag}-${id().slice(0, 6)}`;
+  await q(
+    `INSERT INTO wiki_pages (id, org_id, scope, title, slug, content, type, is_deleted) VALUES
+      ($1, $4, 'org', 'Own', $6, '', 'concept', false),
+      ($2, $4, 'org', 'Deleted Own', $7, '', 'concept', true),
+      ($3, $5, 'org', 'Foreign', $8, '', 'concept', false)`,
+    [ownPage, deletedOwnPage, foreignPage, org, otherOrg, ownSlug, deletedSlug, foreignSlug],
+  );
+  try {
+    // Real wiki-links route stamps org_id and keeps the task on undo.
+    const linked = await as(P.member).request(`/api/tasks/${T['Via route']}/wiki-links`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: ownSlug }),
+    });
+    assert.equal(linked.status, 200, await linked.text());
+    const [stamped] = await q(`SELECT org_id FROM wiki_citations WHERE source_type = 'task' AND source_id = $1 AND page_id = $2`, [T['Via route'], ownPage]);
+    assert.equal(stamped?.org_id, org);
+
+    // Older rows without org_id count when their page belongs to this workspace (even if deleted), never for another workspace.
+    await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, NULL, $2, 'task', $3)`, [id(), ownPage, T['Old live']]);
+    await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, NULL, $2, 'task', $3)`, [id(), deletedOwnPage, T['Old deleted']]);
+    await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, $2, $3, 'task', $4)`, [id(), otherOrg, foreignPage, T['Other org stamped']]);
+    await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, NULL, $2, 'task', $3)`, [id(), foreignPage, T['Other org null']]);
+
+    const undone = await undo(P.member, done.id);
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.deepEqual([undone.body.import.undone.removed, undone.body.import.undone.kept], [3, 3]);
+    assert.deepEqual((await live()).map((t) => t.title), ['Via route', 'Old live', 'Old deleted']);
+
+    // Deterministic crossing: if a task is held and deleted while wiki-links waits, wiki-links refuses with 404 and leaves no citation.
+    const racedImport = (await bring(P.member, 'Title\nHeld task')).body.import;
+    const heldTask = (await live()).find((t) => t.title === 'Held task')!;
+    const holder = new pg.Client({ connectionString: DATABASE_URL });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      const [{ pid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+      await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [heldTask.id]);
+      const linking = as(P.member).request(`/api/tasks/${heldTask.id}/wiki-links`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slug: ownSlug }),
+      });
+      let blocked = false;
+      for (let tries = 0; tries < 100; tries += 1) {
+        const [waiter] = await q('SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid]);
+        if (waiter.n > 0) { blocked = true; break; }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(blocked, true, 'wiki-links waits on the task row lock');
+      await holder.query('UPDATE tasks SET is_deleted = true WHERE id = $1', [heldTask.id]);
+      await holder.query('COMMIT');
+      const linkRes = await linking;
+      assert.equal(linkRes.status, 404);
+      assert.deepEqual(await linkRes.json(), { error: 'Task not found', code: 'NOT_FOUND' });
+      const orphans = await q(`SELECT id FROM wiki_citations WHERE source_type = 'task' AND source_id = $1`, [heldTask.id]);
+      assert.equal(orphans.length, 0);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
+    assert.equal((await undo(P.member, racedImport.id)).status, 200);
+
+    // Concurrent link and undo never leave a citation on a deleted task or drop a linked task.
+    for (let round = 0; round < 6; round += 1) {
+      const imp = (await bring(P.member, `Title\nRace ${round}`)).body.import;
+      const task = (await live()).find((t) => t.title === `Race ${round}`)!;
+      const doLink = () => as(P.member).request(`/api/tasks/${task.id}/wiki-links`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slug: ownSlug }),
+      });
+      const doUndo = () => undo(P.member, imp.id);
+      const [linkRes, undoRes] = round % 2 === 0
+        ? await Promise.all([doLink(), doUndo()])
+        : await Promise.all([new Promise<Response>((r) => setTimeout(() => r(doLink()), 2)), doUndo()]);
+      assert.equal(undoRes.status, 200);
+      assert.ok([200, 404].includes(linkRes.status), `unexpected link status ${linkRes.status}`);
+      const [row] = await q('SELECT is_deleted FROM tasks WHERE id = $1', [task.id]);
+      const links = await q(`SELECT id FROM wiki_citations WHERE source_type = 'task' AND source_id = $1`, [task.id]);
+      if (linkRes.status === 200) {
+        assert.equal(row.is_deleted, false, 'winning link keeps the task');
+        assert.equal(links.length, 1);
+      } else {
+        assert.equal(row.is_deleted, true, 'winning undo removes the task');
+        assert.equal(links.length, 0);
+      }
+    }
+  } finally {
+    await q(`DELETE FROM wiki_citations WHERE page_id = ANY($1::text[])`, [[ownPage, deletedOwnPage, foreignPage]]);
+    await q(`DELETE FROM wiki_pages WHERE id = ANY($1::text[])`, [[ownPage, deletedOwnPage, foreignPage]]);
+  }
+});
+
+test('undo names kept tasks under the asker rights, repeats identically, handles older imports, and caps at 50', async () => {
+  const done = (await bring(P.member, 'Title\nAlpha\nBeta\nSecret\nGone')).body.import;
+  const rows = await live();
+  const byTitle = Object.fromEntries(rows.map((t) => [t.title, t]));
+  for (const title of ['Alpha', 'Beta']) {
+    const res = await as(P.second).request(`/api/tasks/${byTitle[title].id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'todo' }),
+    });
+    assert.equal(res.status, 200);
+  }
+  await q(
+    `UPDATE tasks SET created_by = $1, assignee_id = $1, metadata = '{"visibility":"restricted"}'::jsonb, updated_at = updated_at + interval '1 second' WHERE id = $2`,
+    [P.owner, byTitle.Secret.id],
+  );
+
+  const expectedVisible = [
+    { key: `IMA-${byTitle.Alpha.number}`, title: 'Alpha' },
+    { key: `IMA-${byTitle.Beta.number}`, title: 'Beta' },
+  ];
+  const expectedAll = [...expectedVisible, { key: `IMA-${byTitle.Secret.number}`, title: 'Secret' }];
+
+  const first = await undo(P.member, done.id);
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.import.undone, { removed: 1, kept: 3, kept_tasks: expectedVisible });
+
+  // Asking again returns the same answer; an owner who can see the restricted task gets its name too.
+  const again = await undo(P.member, done.id);
+  assert.deepEqual(again.body.import.undone, { removed: 1, kept: 3, kept_tasks: expectedVisible });
+  const asOwner = await undo(P.owner, done.id);
+  assert.deepEqual(asOwner.body.import.undone, { removed: 1, kept: 3, kept_tasks: expectedAll });
+
+  // Names are read under the asker's present rights.
+  await q(
+    `UPDATE tasks SET created_by = $1, assignee_id = $1, metadata = '{"visibility":"restricted"}'::jsonb WHERE id = $2`,
+    [P.owner, byTitle.Beta.id],
+  );
+  const later = await undo(P.member, done.id);
+  assert.deepEqual(later.body.import.undone, { removed: 1, kept: 3, kept_tasks: [expectedVisible[0]] });
+
+  // An older undone import without kept marks in made keeps only the number.
+  await q(`UPDATE task_imports SET made = (SELECT jsonb_agg(e - 'kept') FROM jsonb_array_elements(made) e) WHERE id = $1`, [done.id]);
+  const legacy = await undo(P.owner, done.id);
+  assert.deepEqual(legacy.body.import.undone, { removed: 1, kept: 3, kept_tasks: [] });
+
+  // At most 50 kept task names are returned; the full count stays.
+  const csv53 = `Title\n${Array.from({ length: 53 }, (_, i) => `Kept ${i + 1}`).join('\n')}`;
+  const big = (await bring(P.member, csv53)).body.import;
+  await q(`UPDATE tasks SET updated_at = updated_at + interval '1 second' WHERE project_id = $1 AND is_deleted = false`, [project]);
+  const bigUndone = await undo(P.member, big.id);
+  assert.equal(bigUndone.status, 200);
+  assert.equal(bigUndone.body.import.undone.removed, 0);
+  assert.equal(bigUndone.body.import.undone.kept, 53);
+  assert.equal(bigUndone.body.import.undone.kept_tasks.length, 50);
+  assert.equal(bigUndone.body.import.undone.kept_tasks[0].title, 'Kept 1');
+  assert.equal(bigUndone.body.import.undone.kept_tasks[49].title, 'Kept 50');
 });

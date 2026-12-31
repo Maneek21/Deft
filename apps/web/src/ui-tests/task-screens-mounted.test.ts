@@ -773,6 +773,33 @@ test('Next moves when its rows are there; a page that fails says so and offers R
   await page.getByText('Page 1 · 3 tasks').waitFor();
 });
 
+test('INVALID_CURSOR in the middle of a list restarts at page one without emptying or doubling rows', async (t) => {
+  const pages = {
+    first: { data: TASKS.slice(0, 2), total: 3, next_cursor: 'c1' },
+    c1: { data: TASKS.slice(2), total: 3, next_cursor: 'c2' },
+  };
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', pages });
+  await page.getByText('Page 1 · 3 tasks').waitFor();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByText('Page 2 · 3 tasks').waitFor();
+  await page.evaluate(() => {
+    const w = window as any;
+    const prev = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (method === 'GET' && bare === '/api/tasks/table' && new URLSearchParams(full.split('?')[1]).get('cursor') === 'c2') {
+        return { status: 400, body: { error: 'Cursor does not match query', code: 'INVALID_CURSOR' } };
+      }
+      return prev(method, bare, full);
+    };
+  });
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByText('Page 1 · 3 tasks').waitFor();
+  assert.equal(await page.getByText('That page did not load.').count(), 0);
+  assert.equal(await page.getByRole('row', { name: /Saddle stitch and trim/ }).count(), 1, 'page one rows shown once');
+  assert.equal(await page.getByRole('row', { name: /Spot-check colour against the proof/ }).count(), 0, 'page two rows replaced');
+  assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).isDisabled(), true);
+});
+
 const EXPORT = '/api/tasks/table/export';
 /** Answers the export with a file, or with `refusal`; keeps it back until `letGo`. */
 const answerExport = (page: any, refusal?: { status: number; body: unknown }) => page.evaluate(([path, no]: any[]) => {
