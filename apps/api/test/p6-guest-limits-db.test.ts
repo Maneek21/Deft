@@ -38,7 +38,7 @@ if (!DATABASE_URL) {
 }
 
 const EMOJI_DIR = join(process.cwd(), 'uploads', 'emoji');
-const VALID_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const VALID_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 const ORG_ID = randomUUID();
 const OWNER_ID = randomUUID();

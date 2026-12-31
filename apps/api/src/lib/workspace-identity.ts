@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { orgs } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { db } from './db.js';
-import { detectEmojiImage } from './emoji-image.js';
+import { detectRasterImage } from './emoji-image.js';
 import { isValidTimezone } from './task-dates.js';
 import { workspaceLogoFiles } from './uploaded-media.js';
 
@@ -23,7 +23,7 @@ export const workspaceTimezoneSchema = z.string().max(64)
 
 /** PNG, JPEG or WebP, by the bytes. */
 export function detectWorkspaceLogo(bytes: Buffer) {
-  const image = detectEmojiImage(bytes);
+  const image = detectRasterImage(bytes);
   return image && image.extension !== 'gif' ? image : null;
 }
 
