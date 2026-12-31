@@ -2135,6 +2135,14 @@ test('Drive page: a folder opens and closes by a click on its name, and is renam
     await move.waitFor({ state: 'detached' });
     await tab.waitForFunction(() => document.querySelectorAll('[role="treegrid"] [data-row][aria-level="1"]').length === 4);
 
+    // Moving a document in the same drive shows the same chat-folder access notice.
+    await tab.getByRole('button', { name: 'Actions for Launch spec', exact: true }).click();
+    await tab.getByRole('menuitem', { name: 'Move…' }).click();
+    const docMove = tab.getByRole('dialog', { name: 'Move document' });
+    await docMove.getByText('A chat has a folder in this drive. Moving into or out of it changes who can open what is inside.', { exact: true }).waitFor();
+    await docMove.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await docMove.waitFor({ state: 'detached' });
+
     await choose('Plans', 'Delete');
     const remove = tab.getByRole('dialog', { name: /Delete/ });
     await remove.getByText('with everything in it: 1 document and 1 folder.').waitFor();

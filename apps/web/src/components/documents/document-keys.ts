@@ -53,6 +53,8 @@ export const documentCapabilitiesKey = (scope: SessionScope) => scoped(scope, '/
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);
+export const docFolderContentsKey = (scope: SessionScope, folderId: string) =>
+  scoped(scope, `/api/doc-folders/${enc(folderId)}/contents`);
 /** Owners and admins only: the private drives with no manager (U11's Settings → Drives). Callers pass null for anyone else. */
 export const withoutManagerKey = (scope: SessionScope) => scoped(scope, '/api/drives/without-manager');
 

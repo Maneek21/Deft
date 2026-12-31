@@ -1831,3 +1831,181 @@ test('Move dialog: disables Move during pending Retry, follows live placement up
     await browser.close();
   }
 });
+
+test('Move dialog: shows the chat-folder access notice when the chosen drive has a chat-linked folder and hides it otherwise', async () => {
+  const browser = await launch();
+  const chatNotice = 'A chat has a folder in this drive. Moving into or out of it changes who can open what is inside.';
+  try {
+    const emptyDrive = {
+      ...MOVE_DRIVES[1],
+      id: 'd3',
+      name: 'Notes',
+    };
+    const drivesWithThird = [...MOVE_DRIVES, emptyDrive];
+    const nestedD1Tree = {
+      folders: [
+        { id: 'f-specs', parent_folder_id: null, name: 'Specs', position: 0 },
+        { id: 'f-chat', parent_folder_id: 'f-specs', name: 'Team chat', position: 0 },
+      ],
+      documents: [
+        { id: 'doc-chat-page', title: 'Meeting notes', kind: 'document', icon: null, folder_id: 'f-chat', parent_document_id: null, position: 0, updated_at: '2026-12-01T00:00:00Z' },
+        { id: 'doc-budget', title: 'Budget', kind: 'document', icon: null, folder_id: null, parent_document_id: null, position: 1, updated_at: '2026-12-01T00:00:00Z' },
+      ],
+    };
+
+    for (const width of [1280, 390]) {
+      const contentsCalls: string[] = [];
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        width,
+        cfg: {
+          documentId: 'doc-budget',
+          currentDriveId: 'd1',
+          currentFolderId: null,
+          currentParentDocumentId: null,
+        },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: drivesWithThird });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            await send(200, nestedD1Tree);
+            return true;
+          }
+          if (url.pathname === '/api/drives/d2/tree' && method === 'GET') {
+            await send(200, MOVE_D2_TREE);
+            return true;
+          }
+          if (url.pathname === '/api/drives/d3/tree' && method === 'GET') {
+            await send(200, { folders: [], documents: [] });
+            return true;
+          }
+          const contentsMatch = /^\/api\/doc-folders\/([^/]+)\/contents$/.exec(url.pathname);
+          if (contentsMatch && method === 'GET') {
+            const folderId = decodeURIComponent(contentsMatch[1]!);
+            contentsCalls.push(folderId);
+            await send(200, {
+              contents: { folders: 0, documents: 1, files: 0 },
+              chat_folders: {
+                inside: folderId === 'f-chat' ? 1 : 0,
+                in_drive: folderId === 'f-chat' || folderId === 'f-specs',
+              },
+            });
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const note = dialog.getByText(chatNotice, { exact: true });
+      await note.waitFor();
+      assert.deepEqual(contentsCalls, ['f-chat'], `${width}: probes a leaf folder once per drive`);
+
+      const layout = await dialog.evaluate((el: HTMLElement) => ({
+        width: el.getBoundingClientRect().width,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      }));
+      assert.ok(layout.overflow <= 0, `${width}: notice causes no horizontal overflow (${layout.overflow})`);
+      if (width === 390) {
+        assert.ok(layout.width <= 359, `phone dialog keeps gutters with chat-folder notice (${layout.width})`);
+      }
+
+      // Choosing the chat folder, a page inside it, or Top of the drive keeps the notice visible without extra /contents calls.
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Team chat', exact: true }).click();
+      assert.equal(await note.isVisible(), true, `${width}: visible when moving into a chat-linked folder`);
+
+      await dialog.getByRole('button', { name: 'Place: Specs / Team chat' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Team chat / Meeting notes', exact: true }).click();
+      assert.equal(await note.isVisible(), true, `${width}: visible when moving under a page inside a chat-linked folder`);
+
+      await dialog.getByRole('button', { name: 'Place: Specs / Team chat / Meeting notes' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Top of the drive', exact: true }).click();
+      assert.equal(await note.isVisible(), true, `${width}: visible when moving back out within the drive`);
+      assert.deepEqual(contentsCalls, ['f-chat'], `${width}: changing Place within the same drive does not refetch /contents`);
+
+      // Switching to a drive without chat folders hides the notice.
+      const archiveContents = tab.waitForResponse((res: any) => (
+        new URL(res.url()).pathname === '/api/doc-folders/f-old/contents' && res.status() === 200
+      ));
+      await dialog.getByRole('button', { name: 'Drive: Engineering' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Archive', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+      await archiveContents;
+      await note.waitFor({ state: 'detached' });
+      assert.deepEqual(contentsCalls, ['f-chat', 'f-old']);
+
+      // Switching to a drive with zero folders makes no /contents request and keeps the notice hidden.
+      const notesTree = tab.waitForResponse((res: any) => (
+        new URL(res.url()).pathname === '/api/drives/d3/tree' && res.status() === 200
+      ));
+      await dialog.getByRole('button', { name: 'Drive: Archive' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Notes', exact: true }).click();
+      await notesTree;
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+      assert.equal(await note.count(), 0);
+      assert.deepEqual(contentsCalls, ['f-chat', 'f-old']);
+
+      // Switching back to Engineering shows the notice again.
+      await dialog.getByRole('button', { name: 'Drive: Notes' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Engineering', exact: true }).click();
+      await note.waitFor();
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // Advisory /contents failure keeps Move enabled and shows no error alert.
+    {
+      const moves: unknown[] = [];
+      let notifyContentsFailed!: () => void;
+      const contentsFailed = new Promise<void>((resolve) => {
+        notifyContentsFailed = resolve;
+      });
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: {
+          documentId: 'doc-budget',
+          currentDriveId: 'd1',
+          currentFolderId: null,
+        },
+        onRoute: async (url, method, request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: MOVE_DRIVES });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            await send(200, MOVE_D1_TREE);
+            return true;
+          }
+          if (url.pathname === '/api/doc-folders/f-specs/contents' && method === 'GET') {
+            await send(500, { error: 'Temporary failure', code: 'INTERNAL' });
+            notifyContentsFailed();
+            return true;
+          }
+          if (url.pathname === '/api/documents/doc-budget/move' && method === 'POST') {
+            moves.push(request.postDataJSON());
+            await send(200, { moved_ids: ['doc-budget'], links_work_again: false });
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await contentsFailed;
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Specs', exact: true }).click();
+      assert.equal(await dialog.getByText(chatNotice, { exact: true }).count(), 0);
+      assert.equal(await dialog.getByRole('alert').count(), 0);
+      const moveBtn = dialog.getByRole('button', { name: 'Move', exact: true });
+      assert.equal(await moveBtn.isEnabled(), true);
+      await moveBtn.click();
+      await tab.getByTestId('closed').waitFor();
+      assert.deepEqual(moves, [{ drive_id: 'd1', folder_id: 'f-specs', parent_document_id: null }]);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

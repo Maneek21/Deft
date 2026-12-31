@@ -5,7 +5,8 @@
 // The move needs edit on the document and on both drives, so only drives the
 // viewer can edit and that are not frozen are offered; its sub-pages move with
 // it. Moving into a private drive can take access away from people who had it
-// through the old drive. Drive and Place use the shared MenuSelect.
+// through the old drive, and moving into or out of a chat-linked folder changes
+// who can open what is inside. Drive and Place use the shared MenuSelect.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
@@ -23,6 +24,7 @@ import {
   isPlaceStale,
   isUnchangedPlacement,
   movePayloadOf,
+  pickChatFolderProbeId,
   TOP_PLACE,
   type DocumentKind,
   type DocumentPlacement,
@@ -33,6 +35,7 @@ import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import { AppDialog } from '@/components/overlay-primitives';
 import { MenuSelect } from '@/components/controls/menu-select';
 import {
+  docFolderContentsKey,
   driveTreeListKey,
   drivesListKey,
   fetchScopedJson,
@@ -48,6 +51,13 @@ export function moveTargets(drives: DriveListItem[]): DriveListItem[] {
 type DriveTreeResponse = {
   folders?: FolderDto[];
   documents?: DocumentDto[];
+};
+
+type FolderContentsResponse = {
+  chat_folders?: {
+    inside?: number;
+    in_drive?: boolean;
+  };
 };
 
 export type DocumentMoveDialogProps = {
@@ -68,6 +78,7 @@ const TOP_ONLY_OPTIONS: readonly PlaceOption[] = [
   { value: TOP_PLACE, label: 'Top of the drive' },
 ];
 const PAUSED_DIALOG_MESSAGE = 'This workspace is paused. Nothing can be moved right now.';
+const CHAT_FOLDER_ACCESS_NOTE = 'A chat has a folder in this drive. Moving into or out of it changes who can open what is inside.';
 
 function isAccessRefusalStatus(status: number | null | undefined): boolean {
   return status === 401 || status === 403 || status === 404;
@@ -238,6 +249,50 @@ function DocumentMoveDialogContent({
     ?? (treeAccessError ? accessRefusalMessage(treeAccessError.status, 'tree') : null);
 
   const effectivePaused = paused || pausedRefused || drivesPausedError || treePausedError;
+
+  const probeFolderId = useMemo(() => {
+    if (
+      !chosen
+      || !treeReady
+      || !tree.data
+      || allChoicesClearedMessage
+      || treeAccessDenied
+      || treePausedError
+      || effectivePaused
+      || reloadingTree
+    ) {
+      return null;
+    }
+    const folders = Array.isArray(tree.data.folders) ? tree.data.folders : [];
+    return pickChatFolderProbeId(folders);
+  }, [
+    chosen,
+    treeReady,
+    tree.data,
+    allChoicesClearedMessage,
+    treeAccessDenied,
+    treePausedError,
+    effectivePaused,
+    reloadingTree,
+  ]);
+
+  const folderContentsKey = probeFolderId ? docFolderContentsKey(scope, probeFolderId) : null;
+  const folderContents = useSWR<FolderContentsResponse>(
+    folderContentsKey,
+    fetchScopedJson,
+    {
+      dedupingInterval: 0,
+      shouldRetryOnError: false,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+    },
+  );
+  const hasChatFolderInDrive = Boolean(
+    probeFolderId
+    && !folderContents.error
+    && !folderContents.isValidating
+    && folderContents.data?.chat_folders?.in_drive === true,
+  );
 
   const placeOptions = useMemo<readonly PlaceOption[]>(() => {
     if (!chosen || allChoicesClearedMessage || treeAccessDenied || treePausedError) {
@@ -543,6 +598,14 @@ function DocumentMoveDialogContent({
                   }}
                 />
               </div>
+            )}
+            {hasChatFolderInDrive && (
+              <p
+                className="break-words text-[13px] leading-relaxed"
+                style={{ color: 'var(--on-surface-variant)' }}
+              >
+                {CHAT_FOLDER_ACCESS_NOTE}
+              </p>
             )}
             {chosen && treePausedError && (
               <p
