@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
@@ -211,6 +211,15 @@ function rowsEqual(prev: readonly TocRow[], next: readonly TocRow[]): boolean {
   return true;
 }
 
+/** The entry of the same heading in a later list: by its id, else by its node, else the one edited in its place. */
+function entryAfterwards(row: TocRow, before: readonly TocRow[], after: readonly TocRow[]): TocRow | undefined {
+  const sameNode = after.filter((other) => other.node === row.node);
+  return after.find((other) => row.uniqueId !== null && other.uniqueId === row.uniqueId)
+    ?? (sameNode.length === 1 ? sameNode[0] : undefined)
+    ?? after.find((other) => other.key === row.key && headingBlockId(other.node) === headingBlockId(row.node)
+      && !before.some((old) => old.node === other.node));
+}
+
 function resolveLiveHeading(editor: Editor, row: TocRow): IndexedHeading | null {
   const visible = scanVisibleHeadings(editor);
   if (row.uniqueId !== null) {
@@ -246,6 +255,12 @@ function resolveLiveHeading(editor: Editor, row: TocRow): IndexedHeading | null 
 export function TableOfContentsView({ node, editor }: NodeViewProps) {
   const [rows, setRows] = useState<readonly TocRow[]>(() => computeVisibleRows(editor));
   const [editable, setEditable] = useState(() => editor.isEditable);
+  const rowsRef = useRef<readonly TocRow[]>(rows);
+  const drawnRowsRef = useRef<readonly TocRow[]>(rows);
+  const navRef = useRef<HTMLElement | null>(null);
+  const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  /** Where the keyboard focus goes with the next render, and the entry that has it now. */
+  const pendingFocusRef = useRef<{ from: Element; key: string | null } | null>(null);
   const ownCleanupRef = useRef<(() => void) | null>(null);
   const pendingEnterRef = useRef<PendingEnter | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -263,8 +278,49 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
       return;
     }
     const next = computeVisibleRows(editor);
-    setRows((prev) => (!force && rowsEqual(prev, next) ? prev : next));
+    if (!force && rowsEqual(rowsRef.current, next)) {
+      return;
+    }
+    // The keyboard focus stays with its heading. When that heading disappears it goes to the nearest entry that stays:
+    // the next one, else the one before it, else the list itself.
+    const drawn = drawnRowsRef.current;
+    const active = navRef.current?.ownerDocument.activeElement ?? null;
+    const at = drawn.findIndex((row) => active !== null && buttonRefs.current.get(row.key) === active);
+    pendingFocusRef.current = null;
+    if (active && at >= 0) {
+      let nearest: TocRow | undefined;
+      for (const row of [...drawn.slice(at), ...drawn.slice(0, at).reverse()]) {
+        nearest ??= entryAfterwards(row, drawn, next);
+      }
+      if (nearest?.key !== drawn[at]!.key) pendingFocusRef.current = { from: active, key: nearest?.key ?? null };
+    }
+    rowsRef.current = next;
+    setRows(next);
   }, [clearSyncTimer, editor]);
+
+  useLayoutEffect(() => {
+    drawnRowsRef.current = rows;
+    const target = pendingFocusRef.current;
+    const nav = navRef.current;
+    if (!target || !nav || rows !== rowsRef.current) {
+      return;
+    }
+    pendingFocusRef.current = null;
+    const active = nav.ownerDocument.activeElement;
+    if (active && active !== nav.ownerDocument.body && active !== target.from) {
+      return;
+    }
+    if (target.key !== null) {
+      buttonRefs.current.get(target.key)?.focus({ preventScroll: true });
+      return;
+    }
+    // Only for as long as it has the focus, so that a click on the list still selects it in the editor.
+    const release = () => nav.removeAttribute('tabindex');
+    nav.tabIndex = -1;
+    nav.addEventListener('blur', release, { once: true });
+    nav.focus({ preventScroll: true });
+    if (nav.ownerDocument.activeElement !== nav) release();
+  }, [rows]);
 
   const scheduleOwnCleanup = useCallback(() => {
     if (ownCleanupRef.current) {
@@ -404,7 +460,12 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper data-id={blockId} data-table-of-contents="" contentEditable={false} className="min-w-0 max-w-full select-none">
-      <nav data-toc-nav="" aria-label="Contents" className="my-3.5 min-w-0 rounded-[8px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3 [font-family:var(--font-sans)] print:bg-[var(--surface)]">
+      <nav
+        ref={navRef}
+        data-toc-nav=""
+        aria-label="Contents"
+        className="my-3.5 min-w-0 rounded-[8px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3 [font-family:var(--font-sans)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary-container)] print:bg-[var(--surface)]"
+      >
         <div className="mb-1 text-[13px] font-semibold leading-5 text-[var(--on-surface)]">Contents</div>
         {rows.length === 0 ? (
           <p className="m-0! text-[13px] leading-5 text-[var(--on-surface-variant)]">{editable ? 'Add a heading to start your contents.' : 'No headings yet.'}</p>
@@ -413,6 +474,10 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
             {rows.map((row) => (
               <li key={row.key} className="[&&]:my-0! [&&]:p-0!">
                 <button
+                  ref={(el) => {
+                    if (el) buttonRefs.current.set(row.key, el);
+                    else buttonRefs.current.delete(row.key);
+                  }}
                   type="button"
                   onClick={(event) => {
                     pendingEnterRef.current = null;
