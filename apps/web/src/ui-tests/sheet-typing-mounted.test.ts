@@ -64,9 +64,17 @@ function Restless() {
 }
 window.__restless = (on) => restless(on);
 /** The next event of this kind finds so many updates in a row that React refuses the first one made for it. */
-window.__crowd = (kind) => window.addEventListener(kind, () => {
-  for (let update = 0; update < 52; update += 1) flushSync(() => restless(update + 1));
-}, { capture: true, once: true });
+window.__crowd = (kind) => {
+  // An update left over from the crowd before would count too, and React would then refuse one of these and not the letter.
+  flushSync(() => restless(false));
+  window.addEventListener(kind, () => {
+    try {
+      for (let update = 0; update < 52; update += 1) flushSync(() => restless(update + 1));
+    } catch {
+      throw new Error('React refused the crowd, not what was typed');
+    }
+  }, { capture: true, once: true });
+};
 function App() {
   const [canEdit, setCanEdit] = useState(!window.__viewer);
   window.__setCanEdit = setCanEdit;
@@ -1240,25 +1248,26 @@ for (const production of [false, true]) {
     await cell('A1').click();
     await crowd(page, 'keydown');
     await keyboard.press('x');
-    assert.equal(refusals(errors), 1, 'the key was refused once');
+    // The count comes after the text each time: reading the page waits for the errors it reported before.
     assert.equal(await editor.inputValue(), 'x');
+    assert.equal(refusals(errors), 1, 'the key was refused once');
     await crowd(page, 'input');
     await keyboard.press('y');
-    assert.equal(refusals(errors), 2);
     assert.equal(await editor.inputValue(), 'xy');
+    assert.equal(refusals(errors), 2);
     // Straight on to the next cell: nothing of the first one follows.
     await keyboard.press('Enter');
     assert.equal(await selected(), 'A2');
     await crowd(page, 'input');
     await insert('é');
-    assert.equal(refusals(errors), 3);
     assert.equal(await cell('A2').innerText(), 'é');
     assert.equal(await bar(), 'é');
+    assert.equal(refusals(errors), 3);
     await crowd(page, 'input');
     await insert('ü');
-    assert.equal(refusals(errors), 4);
     assert.equal(await cell('A2').innerText(), 'éü');
     assert.equal(await bar(), 'éü');
+    assert.equal(refusals(errors), 4);
     await keyboard.press('Enter');
     await restless(page, false);
     assert.equal(await selected(), 'A3');
