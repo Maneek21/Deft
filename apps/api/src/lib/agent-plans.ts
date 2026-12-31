@@ -87,6 +87,8 @@ export interface PlanStep {
     | 'skipped_due_to_failure';
   result?: any;
   error?: string;
+  /** Set when execution has already moved past this step's failure. */
+  failure_passed?: true;
   /** M7 (rule C4): set once a document tool's step keeps references only (documentStepForStorage). */
   content_omitted?: true;
 }
@@ -447,7 +449,7 @@ function conditionValue(condition: Record<string, unknown>): { value?: unknown }
  * `description`, `tool`, `params`, `depends_on` and `condition`, each only in
  * its own type (a condition's value capped, consult confirm C5), and only
  * for a `stored` step, the fields the executor and the routes write
- * (`status`, `result`, `error`, `content_omitted`, `approved_by_user_id`):
+ * (`status`, `result`, `error`, `content_omitted`, `failure_passed`, `approved_by_user_id`):
  * a caller sets none of them (consult confirm C5). Every other key is
  * dropped, so no text survives in a field nothing reviews. A step that isn't
  * an object is returned as it is.
@@ -468,6 +470,7 @@ function allowlistedStep(step: unknown, system: 'caller' | 'stored'): unknown {
     if (typeof step.error === 'string') out.error = step.error;
     if ('result' in step && step.result !== undefined) out.result = step.result;
     if (step.content_omitted === true) out.content_omitted = true;
+    if (step.failure_passed === true) out.failure_passed = true;
     if (typeof step.approved_by_user_id === 'string') out.approved_by_user_id = step.approved_by_user_id;
   }
   return out;
@@ -897,6 +900,25 @@ function begunStepsWaitAgainSql() {
     from jsonb_array_elements(${agentPlans.steps}) with ordinality listed(step, place))`;
 }
 
+// Older plans only record which failures were passed through the cursor.
+// Preserve that information before an edit or a progress write moves it.
+export function stepsWithPassedFailures(steps: PlanStep[], cursor: number): PlanStep[] {
+  return steps.map((step, i) => step?.status === 'failed' && i < cursor
+    ? { ...step, failure_passed: true }
+    : step);
+}
+
+function isSettledPlanStep(step: PlanStep): boolean {
+  return step.status === 'completed' || step.status === 'skipped'
+    || step.status === 'skipped_due_to_failure'
+    || (step.status === 'failed' && step.failure_passed === true);
+}
+
+export function earliestUnfinishedStepIndex(steps: readonly PlanStep[]): number {
+  const index = steps.findIndex((step) => !isSettledPlanStep(step));
+  return index < 0 ? steps.length : index;
+}
+
 export async function executePlan(
   planId: string,
   orgId: string,
@@ -1170,7 +1192,7 @@ async function executePlanUnlocked(
   // whenever the plan was stored (I2); a step not yet run keeps the literals
   // written for it (fix round 2). The first progress write below stores it so.
   const rebuilt = planWithDocumentReferences({ steps: plan.steps, context: plan.context, status: plan.status }, { literals: true, freeText: true });
-  const steps = rebuilt.steps as PlanStep[];
+  const steps = stepsWithPassedFailures(rebuilt.steps as PlanStep[], plan.current_step ?? 0);
   const context: PlanContext = (rebuilt.context as PlanContext) ?? {};
   const planStepIds: ReadonlySet<string> = new Set(steps.map((candidate) => candidate.id));
   // M7 (rule C4): a document tool's full result, for this run's later steps
@@ -1209,6 +1231,8 @@ async function executePlanUnlocked(
   const settledPlan = () => planWithDocumentReferences({ steps, context }, { freeText: true });
   const completeStep = (step: PlanStep, ranWith: Record<string, any>, result: unknown) => {
     step.status = 'completed';
+    delete step.error;
+    delete step.failure_passed;
     liveResults[step.id] = { result };
     const kept = documentStepForStorage(step.tool, ranWith, result);
     if (kept) {
@@ -1226,7 +1250,7 @@ async function executePlanUnlocked(
   // M7 fix round 5: a plan stored before the rule still never hands a draft step to an employee.
   const draftStepsRefused = steps.some((candidate) => isDraftTextAction(candidate.tool))
     && await draftStepsWouldReachEmployee(orgId, plan.user_id, plan.agent_employee_id);
-  const startIdx = plan.current_step ?? 0;
+  const startIdx = earliestUnfinishedStepIndex(steps);
   const failFast = plan.fail_fast === true;
   const rollbackOnFail = plan.rollback_on_fail === true;
   // Task 3.10 — if the plan is bound to a task, progress events carry the
@@ -1296,6 +1320,9 @@ async function executePlanUnlocked(
       }
     }
 
+    // A newly inserted step can precede work that already finished.
+    if (isSettledPlanStep(step)) continue;
+
     // CONN-A1 (fix round 1): a plan stored before write_canvas was retired
     // stops at that step whatever gates it. Its dependencies and condition
     // are not looked at: a condition would read again the documents it names,
@@ -1313,7 +1340,8 @@ async function executePlanUnlocked(
       if (!allDepsCompleted) {
         step.status = 'failed';
         step.error = 'Dependencies not met';
-        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i)) {
+        step.failure_passed = true;
+        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
           await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
           return;
         }
@@ -1328,7 +1356,7 @@ async function executePlanUnlocked(
       const shouldRun = evaluateCondition(step.condition, readableContext());
       if (!shouldRun) {
         step.status = 'skipped';
-        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i)) {
+        if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
           await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
           return;
         }
@@ -1507,7 +1535,6 @@ async function executePlanUnlocked(
 
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);
-          delete step.error;
         } else if (execResult.requiresApproval) {
           step.status = 'waiting_approval';
           step.error = execResult.error;
@@ -1564,6 +1591,7 @@ async function executePlanUnlocked(
       if (err instanceof PlanApprovalBoundaryError) {
         step.status = 'failed';
         step.error = errorMsg;
+        delete step.failure_passed;
         await updateIfExecuting(
           { steps, context, current_step: i, status: 'paused', error: errorMsg },
           { type: 'plan:pause', stepId: step.id, data: { reason: 'approval_boundary_failed', error: errorMsg } },
@@ -1578,7 +1606,7 @@ async function executePlanUnlocked(
         step.status = 'failed';
         step.error = errorMsg;
         for (let j = i + 1; j < steps.length; j++) {
-          steps[j]!.status = 'skipped_due_to_failure';
+          if (!isSettledPlanStep(steps[j]!)) steps[j]!.status = 'skipped_due_to_failure';
         }
         if (rollbackOnFail) {
           await rollbackCompletedSteps(steps.slice(0, i), orgId);
@@ -1616,6 +1644,7 @@ async function executePlanUnlocked(
         if (recovery.text.includes('ESCALATE')) {
           step.status = 'failed';
           step.error = errorMsg;
+          delete step.failure_passed;
           await updateIfExecuting(
             { steps, context, current_step: i, status: 'paused' },
             { type: 'plan:pause', stepId: step.id, data: { reason: 'step_failed_escalated', error: errorMsg } },
@@ -1626,6 +1655,7 @@ async function executePlanUnlocked(
         // Agent provided an alternative — mark step as failed but continue
         step.status = 'failed';
         step.error = errorMsg;
+        step.failure_passed = true;
         context[step.id] = { result: { error: errorMsg, recovery: recovery.text } };
         if (!await updatePlanProgress(planId, orgId, userId, steps, context, i + 1)) {
           await emitCurrentExternalStop(planId, orgId, userId, onEvent, step.id);
@@ -1640,6 +1670,7 @@ async function executePlanUnlocked(
         // Recovery itself failed — pause the plan
         step.status = 'failed';
         step.error = errorMsg;
+        delete step.failure_passed;
         await updateIfExecuting(
           { steps, context, current_step: i, status: 'paused' },
           { type: 'plan:pause', stepId: step.id, data: { reason: 'step_failed', error: errorMsg } },
@@ -1657,7 +1688,7 @@ async function executePlanUnlocked(
   if (failedSteps.length > 0) {
     const error = `${failedSteps.length} plan step${failedSteps.length === 1 ? '' : 's'} failed`;
     await updateIfExecuting(
-      { status: 'failed', ...settledPlan(), error },
+      { status: 'failed', ...settledPlan(), current_step: steps.length, error },
       { type: 'plan:fail', data: { reason: 'step_failures', error } },
     );
     return;
@@ -1677,7 +1708,7 @@ async function executePlanUnlocked(
 
   // All applicable steps completed or were conditionally skipped.
   await updateIfExecuting(
-    { status: 'completed', ...settledPlan(), error: null },
+    { status: 'completed', ...settledPlan(), current_step: steps.length, error: null },
     { type: 'plan:complete' },
   );
 }
@@ -1875,10 +1906,11 @@ function mergeCompletedStep(
   if (!Array.isArray(storedSteps)) return null;
   const stepIndex = storedSteps.findIndex((candidate) => isPlainRecord(candidate) && candidate.id === completedStep.id);
   if (stepIndex === -1 || storedSteps[stepIndex].tool !== completedStep.tool) return null;
-  const nextSteps = storedSteps.map((candidate, idx) => {
+  const nextSteps = stepsWithPassedFailures(storedSteps, currentStep).map((candidate, idx) => {
     if (idx !== stepIndex || !isPlainRecord(candidate)) return candidate as PlanStep;
     const merged: Record<string, unknown> = { ...candidate, status: 'completed' };
     delete merged.error;
+    delete merged.failure_passed;
     if (completedStep.result !== undefined) merged.result = completedStep.result;
     if (completedStep.content_omitted === true) {
       merged.params = completedStep.params;
@@ -1890,7 +1922,13 @@ function mergeCompletedStep(
   if (completedContextEntry !== undefined && !RESERVED_PLAN_CONTEXT_KEYS.has(completedStep.id)) {
     nextContext[completedStep.id] = completedContextEntry;
   }
-  return { steps: nextSteps, context: nextContext, current_step: Math.max(currentStep, stepIndex + 1) };
+  // Keep the cursor at the earliest unfinished step so a late completion
+  // never jumps past new pending work inserted before it.
+  return {
+    steps: nextSteps,
+    context: nextContext,
+    current_step: earliestUnfinishedStepIndex(nextSteps),
+  };
 }
 
 /**

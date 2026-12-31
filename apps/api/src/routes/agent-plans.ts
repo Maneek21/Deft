@@ -11,6 +11,8 @@ import {
   assertPlanMayRun,
   assertPlanStepsAllowedFor,
   createPlanRow,
+  earliestUnfinishedStepIndex,
+  stepsWithPassedFailures,
   PLAN_DRAFT_STEP_EMPLOYEE_ERROR,
   PLAN_EMPLOYEE_UNAVAILABLE_ERROR,
   PLAN_STEP_ID_ERROR,
@@ -351,6 +353,7 @@ agentPlanRoutes.put('/:id', async (c) => {
           ...(typeof prior?.error === 'string' ? { error: prior.error } : {}),
           ...(prior && prior.result !== undefined ? { result: prior.result } : {}),
           ...(prior?.content_omitted === true ? { content_omitted: true } : {}),
+          ...(prior?.failure_passed ? { failure_passed: true as const } : {}),
         };
       });
     }
@@ -363,15 +366,17 @@ agentPlanRoutes.put('/:id', async (c) => {
     const [updated] = await db.transaction(async (tx) => {
       await lockPlanRoomAccess(tx, existing.org_id, existing.user_id, planId);
       if (editedSteps) {
-        const [held] = await tx.select({ steps: agentPlans.steps }).from(agentPlans)
+        const [held] = await tx.select({ steps: agentPlans.steps, current_step: agentPlans.current_step }).from(agentPlans)
           .where(editable).for('update');
         // Nothing is said of a plan that is not this person's to edit any more.
         if (!held) return [];
         const stored = (held.steps ?? []) as PlanStep[];
-        updates.steps = editedSteps(stored);
+        const nextSteps = editedSteps(stepsWithPassedFailures(stored, held.current_step ?? 0));
+        updates.steps = nextSteps;
+        updates.current_step = earliestUnfinishedStepIndex(nextSteps);
         const begun = await startedPlanSteps(tx, existing.org_id, existing.user_id, planId);
         const input = ({ tool, params }: PlanStep) => JSON.parse(JSON.stringify({ tool, params: params ?? {} })) as unknown;
-        started = (updates.steps as PlanStep[]).some((step) => {
+        started = nextSteps.some((step) => {
           if (!begun.has(step.id) || step.status === 'completed' || step.status === 'skipped') return false;
           const prior = planStepsForStorage(stored).find((one) => one.id === step.id);
           return !prior || !isDeepStrictEqual(input(prior), input(step));
