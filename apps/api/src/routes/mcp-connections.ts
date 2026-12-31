@@ -1,11 +1,12 @@
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { appActionBindings, mcpConnections, mcpToolOverrides } from '@deft/db/schema';
-import { mcpClientManager } from '@deft/mcp';
+import { mcpClientManager, type MCPToolOverride } from '@deft/mcp';
 import { capabilityService } from '../lib/capability-service.js';
-import { canonicalMcpToolName } from '../lib/mcp-tools.js';
+import { canonicalMcpToolName, mergeMcpToolOverrides } from '../lib/mcp-tools.js';
 import {
   mcpAuthTypeSchema,
   mcpCredentialInputSchema,
@@ -33,8 +34,67 @@ function slugify(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
+function connectionSlug(name: string): string {
+  const base = slugify(name);
+  if (base) return base;
+  // Names with no ASCII letters or digits still need a stable [a-z0-9-]+ slug
+  // so tool names stay parseable and distinct names do not share one fallback.
+  return `tools-${createHash('sha256').update(name.trim().normalize('NFC')).digest('hex').slice(0, 12)}`;
+}
+
+const nonBlankNameSchema = z.string().min(1).refine((value) => value.trim().length > 0);
+
+type McpToolOverrideRow = typeof mcpToolOverrides.$inferSelect;
+type DbTrustTier = McpToolOverrideRow['trust_tier_override'];
+
+function dbTierToMcpTier(tier: DbTrustTier): MCPToolOverride['approvalTier'] {
+  if (tier === 'auto') return 'auto-execute';
+  if (tier === 'quick') return 'quick-approve';
+  if (tier === 'full') return 'full-review';
+  return undefined;
+}
+
+function mcpTierToDbTier(tier: MCPToolOverride['approvalTier']): DbTrustTier {
+  if (tier === 'auto-execute') return 'auto';
+  if (tier === 'quick-approve') return 'quick';
+  if (tier === 'full-review') return 'full';
+  return null;
+}
+
+function mergeOverrideRows(toolName: string, rows: readonly McpToolOverrideRow[]): MCPToolOverride {
+  let merged: MCPToolOverride | undefined;
+  for (const row of rows) {
+    merged = mergeMcpToolOverrides(merged, {
+      toolName,
+      approvalTier: dbTierToMcpTier(row.trust_tier_override),
+      disabled: row.is_disabled,
+    });
+  }
+  return merged ?? { toolName, disabled: false };
+}
+
+function collapseOverrideRows(rows: readonly McpToolOverrideRow[]): McpToolOverrideRow[] {
+  const grouped = new Map<string, McpToolOverrideRow[]>();
+  for (const row of rows) {
+    const toolName = canonicalMcpToolName(row.tool_name);
+    const group = grouped.get(toolName);
+    if (group) group.push(row);
+    else grouped.set(toolName, [row]);
+  }
+  return Array.from(grouped.entries(), ([toolName, group]) => {
+    const merged = mergeOverrideRows(toolName, group);
+    const primary = group.find((row) => row.tool_name === toolName) ?? group[0]!;
+    return {
+      ...primary,
+      tool_name: toolName,
+      trust_tier_override: mcpTierToDbTier(merged.approvalTier),
+      is_disabled: Boolean(merged.disabled),
+    };
+  });
+}
+
 const createSchema = z.object({
-  name: z.string().min(1),
+  name: nonBlankNameSchema,
   transport: z.enum(['stdio', 'sse', 'streamable-http']).default('streamable-http'),
   server_url: z.string().nullable().optional(),
   stdio_command: z.string().nullable().optional(),
@@ -46,7 +106,7 @@ const createSchema = z.object({
 }).strict();
 
 const updateSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: nonBlankNameSchema.optional(),
   transport: z.enum(['stdio', 'sse', 'streamable-http']).optional(),
   server_url: z.string().nullable().optional(),
   stdio_command: z.string().nullable().optional(),
@@ -101,7 +161,10 @@ mcpConnectionRoutes.get('/:id', async (c) => {
       eq(mcpToolOverrides.org_id, user.org_id),
     ));
 
-  return c.json({ ...redactMcpConnection(connection), tool_overrides: overrides });
+  return c.json({
+    ...redactMcpConnection(connection),
+    tool_overrides: collapseOverrideRows(overrides),
+  });
 });
 
 // POST / — Create connection
@@ -116,7 +179,7 @@ mcpConnectionRoutes.post('/', async (c) => {
   }
 
   const data = parsed.data;
-  const slug = slugify(data.name);
+  const slug = connectionSlug(data.name);
 
   if (data.auth_type === 'api_key' && !data.credential) {
     return c.json({ error: 'API key authentication requires a credential', code: 'VALIDATION_ERROR' }, 400);
@@ -145,23 +208,32 @@ mcpConnectionRoutes.post('/', async (c) => {
     return c.json({ error: 'A connection with this name already exists', code: 'DUPLICATE_SLUG' }, 409);
   }
 
-  const [connection] = await db
-    .insert(mcpConnections)
-    .values({
-      org_id: user.org_id,
-      name: data.name,
-      slug,
-      transport: data.transport,
-      server_url: data.server_url ?? null,
-      stdio_command: data.stdio_command ?? null,
-      stdio_args: data.stdio_args ?? null,
-      auth_type: data.auth_type,
-      auth_config_encrypted: data.credential ? storeMcpCredential(data.credential) : null,
-      default_trust_tier: data.default_trust_tier ?? 'full',
-      enabled_tools: data.enabled_tools ?? null,
-      created_by: user.id,
-    })
-    .returning();
+  let connection: typeof mcpConnections.$inferSelect | undefined;
+  try {
+    [connection] = await db
+      .insert(mcpConnections)
+      .values({
+        org_id: user.org_id,
+        name: data.name,
+        slug,
+        transport: data.transport,
+        server_url: data.server_url ?? null,
+        stdio_command: data.stdio_command ?? null,
+        stdio_args: data.stdio_args ?? null,
+        auth_type: data.auth_type,
+        auth_config_encrypted: data.credential ? storeMcpCredential(data.credential) : null,
+        default_trust_tier: data.default_trust_tier ?? 'full',
+        enabled_tools: data.enabled_tools ?? null,
+        created_by: user.id,
+      })
+      .returning();
+  } catch (error: any) {
+    const cause = error?.cause ?? error;
+    if (cause?.code === '23505' && cause?.constraint === 'mcp_conn_slug_unique') {
+      return c.json({ error: 'A connection with this name already exists', code: 'DUPLICATE_SLUG' }, 409);
+    }
+    throw error;
+  }
 
   if (!connection) {
     return c.json({ error: 'Failed to create connection', code: 'CREATE_FAILED' }, 500);
@@ -380,7 +452,6 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
   }
 
-  // Load overrides for this connection
   const overrideRows = await db
     .select()
     .from(mcpToolOverrides)
@@ -388,13 +459,14 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
       eq(mcpToolOverrides.mcp_connection_id, id),
       eq(mcpToolOverrides.org_id, user.org_id),
     ));
-
-  const overrides = overrideRows.map((row) => ({
+  // The list is kept with every tool of the server, so that a switched-off one
+  // stays on the page and can be switched on again. Agents are offered, and can
+  // run, only what mcp_tool_overrides allows at that moment. The approval
+  // settings go along: the list is also the one agents' tools are read from.
+  const overrides = collapseOverrideRows(overrideRows).map((row) => ({
     toolName: row.tool_name,
-    approvalTier: row.trust_tier_override
-      ? (row.trust_tier_override === 'auto' ? 'auto-execute' as const : row.trust_tier_override === 'quick' ? 'quick-approve' as const : 'full-review' as const)
-      : undefined,
-    disabled: row.is_disabled,
+    approvalTier: dbTierToMcpTier(row.trust_tier_override),
+    disabled: false,
   }));
 
   try {
@@ -414,7 +486,7 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
         last_connected_at: new Date(),
         connection_error: null,
       })
-      .where(eq(mcpConnections.id, id));
+      .where(and(eq(mcpConnections.id, id), eq(mcpConnections.org_id, user.org_id)));
 
     return c.json({ success: true, tools_count: tools.length, tools });
   } catch (err) {
@@ -423,7 +495,7 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
     await db
       .update(mcpConnections)
       .set({ connection_error: errorMessage })
-      .where(eq(mcpConnections.id, id));
+      .where(and(eq(mcpConnections.id, id), eq(mcpConnections.org_id, user.org_id)));
 
     return c.json({ success: false, error: errorMessage }, 502);
   }
@@ -442,15 +514,11 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  // Verify connection belongs to org
-  const [connection] = await db
-    .select({ id: mcpConnections.id, slug: mcpConnections.slug })
-    .from(mcpConnections)
-    .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.org_id, user.org_id)))
-    .limit(1);
-
-  if (!connection) {
-    return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
+  const data = parsed.data;
+  const hasTrustTier = data.trust_tier_override !== undefined;
+  const hasIsDisabled = data.is_disabled !== undefined;
+  if (!hasTrustTier && !hasIsDisabled) {
+    return c.json({ error: 'At least one tool setting must be provided', code: 'VALIDATION_ERROR' }, 400);
   }
 
   const toolName = canonicalMcpToolName(requestedToolName);
@@ -458,53 +526,80 @@ mcpConnectionRoutes.put('/:id/tools/:toolName', async (c) => {
     return c.json({ error: 'Invalid tool name', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  const data = parsed.data;
+  const result = await db.transaction(async (tx) => {
+    // Lock the scoped connection row first (matching DELETE CASCADE and strong
+    // enough for the AFTER trigger updating mcp_connections) so concurrent
+    // override writes serialize cleanly, including first-time inserts.
+    const [connection] = await tx
+      .select({ id: mcpConnections.id, slug: mcpConnections.slug })
+      .from(mcpConnections)
+      .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.org_id, user.org_id)))
+      .limit(1)
+      .for('update');
 
-  // Read all rows so historical legacy-prefixed duplicates can be collapsed
-  // to the stable connection-local name in one transaction.
-  const overrideRows = await db
-    .select({ id: mcpToolOverrides.id, tool_name: mcpToolOverrides.tool_name })
-    .from(mcpToolOverrides)
-    .where(and(
-      eq(mcpToolOverrides.org_id, user.org_id),
-      eq(mcpToolOverrides.mcp_connection_id, connectionId),
-    ));
-  const matchingRows = overrideRows.filter((row) => canonicalMcpToolName(row.tool_name) === toolName);
+    if (!connection) return null;
 
-  if (matchingRows.length > 0) {
-    const primary = matchingRows.find((row) => row.tool_name === toolName) ?? matchingRows[0]!;
-    const duplicateIds = matchingRows.filter((row) => row.id !== primary.id).map((row) => row.id);
-    const updated = await db.transaction(async (tx) => {
+    // Read all rows so historical legacy-prefixed duplicates are merged with
+    // the stricter policy before applying the sent field and collapsing to one.
+    const overrideRows = await tx
+      .select()
+      .from(mcpToolOverrides)
+      .where(and(
+        eq(mcpToolOverrides.org_id, user.org_id),
+        eq(mcpToolOverrides.mcp_connection_id, connectionId),
+      ));
+    const matchingRows = overrideRows.filter((row) => canonicalMcpToolName(row.tool_name) === toolName);
+
+    if (matchingRows.length > 0) {
+      const merged = mergeOverrideRows(toolName, matchingRows);
+      const nextTrustTier = hasTrustTier
+        ? (data.trust_tier_override ?? null)
+        : mcpTierToDbTier(merged.approvalTier);
+      const nextIsDisabled = hasIsDisabled
+        ? data.is_disabled!
+        : Boolean(merged.disabled);
+      const primary = matchingRows.find((row) => row.tool_name === toolName) ?? matchingRows[0]!;
+      const duplicateIds = matchingRows.filter((row) => row.id !== primary.id).map((row) => row.id);
       if (duplicateIds.length > 0) {
-        await tx.delete(mcpToolOverrides).where(inArray(mcpToolOverrides.id, duplicateIds));
+        await tx.delete(mcpToolOverrides).where(and(
+          eq(mcpToolOverrides.org_id, user.org_id),
+          eq(mcpToolOverrides.mcp_connection_id, connectionId),
+          inArray(mcpToolOverrides.id, duplicateIds),
+        ));
       }
       const [row] = await tx
         .update(mcpToolOverrides)
         .set({
           tool_name: toolName,
-          trust_tier_override: data.trust_tier_override ?? null,
-          is_disabled: data.is_disabled ?? false,
+          trust_tier_override: nextTrustTier,
+          is_disabled: nextIsDisabled,
         })
-        .where(eq(mcpToolOverrides.id, primary.id))
+        .where(and(
+          eq(mcpToolOverrides.id, primary.id),
+          eq(mcpToolOverrides.org_id, user.org_id),
+          eq(mcpToolOverrides.mcp_connection_id, connectionId),
+        ))
         .returning();
-      return row;
-    });
+      return { created: false as const, row };
+    }
 
-    await mcpClientManager.disconnect(connectionId);
-    return c.json(updated);
-  } else {
-    const [created] = await db
+    const [created] = await tx
       .insert(mcpToolOverrides)
       .values({
         org_id: user.org_id,
         mcp_connection_id: connectionId,
         tool_name: toolName,
-        trust_tier_override: data.trust_tier_override ?? null,
-        is_disabled: data.is_disabled ?? false,
+        trust_tier_override: hasTrustTier ? (data.trust_tier_override ?? null) : null,
+        is_disabled: hasIsDisabled ? data.is_disabled! : false,
       })
       .returning();
+    return { created: true as const, row: created };
+  });
 
-    await mcpClientManager.disconnect(connectionId);
-    return c.json(created, 201);
+  if (!result) {
+    return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
   }
+
+  await mcpClientManager.disconnect(connectionId);
+  return result.created ? c.json(result.row, 201) : c.json(result.row);
 });

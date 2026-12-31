@@ -159,3 +159,15 @@ test('Defty reads a day on the calendar as the asker\'s', async () => {
   assert.deepEqual(await day(india), inIndia.events);
   assert.deepEqual(await day(unset), inLa.events);
 });
+
+test('an event at 23:30 local time stays on its day when the next midnight is skipped', async () => {
+  // Africa/Cairo springs forward from 00:00 to 01:00 on 2026-04-24 (22:00Z).
+  // 23:30 local on 2026-04-23 (UTC+2) is 21:30Z.
+  await c.query(
+    `INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+     VALUES($1,$2,$3,'native','calendar_event',$1,'late night in Cairo','2026-04-23 21:30:00','{}'::jsonb)`,
+    [randomUUID(), org, india],
+  );
+  assert.deepEqual((await calendar(india, '2026-04-23', '2026-04-23', 'Africa/Cairo')).events, ['late night in Cairo']);
+  assert.deepEqual((await calendar(india, '2026-04-24', '2026-04-24', 'Africa/Cairo')).events, []);
+});

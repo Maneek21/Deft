@@ -10,7 +10,7 @@
 // (`approvalReviewFacts`), so the same action says the same thing everywhere,
 // whichever columns a route selects and whatever it hides from its reader.
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, mcpConnections, orgMembers, projects, tasks, users } from '@deft/db/schema';
+import { agentActions, agentEmployees, mcpConnections, mcpToolOverrides, orgMembers, projects, tasks, users } from '@deft/db/schema';
 import { documents, drives } from '@deft/db/documents';
 import { db } from './db.js';
 import { agentOwnerLeftSql } from './agent-management.js';
@@ -26,6 +26,7 @@ import { visibleDocumentCondition, visibleDriveCondition } from './document-acce
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { actionRowVersion, readActionContentAnswers, type ActionContentAnswers } from './action-content.js';
+import { canonicalMcpToolName } from './mcp-tool-identity.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { recordActionFacts, type RecordActionFacts } from './approval-record-facts.js';
@@ -459,7 +460,10 @@ export async function withApprovalReviewFacts<T extends { id: string }>(
   return rows.map((row) => ({ ...row, ...facts.get(row.id) }));
 }
 
-/** Each connection's kept tool list, read once for the whole list of actions. */
+/**
+ * Each connection's kept tool list, read once for the whole list of actions.
+ * A switched-off tool is on that list, but no agent has it: it reads as one that is not listed.
+ */
 async function connectedToolAnnotations(
   orgId: string, rows: ReadonlyArray<{ action: string; mcp_connection_id: string | null }>,
 ): Promise<(row: { action: string; mcp_connection_id: string | null }) => ToolAnnotations> {
@@ -468,8 +472,16 @@ async function connectedToolAnnotations(
     .select({ id: mcpConnections.id, tools_cache: mcpConnections.tools_cache })
     .from(mcpConnections)
     .where(and(inArray(mcpConnections.id, ids), eq(mcpConnections.org_id, orgId)));
+  const switchedOff = ids.length === 0 ? [] : await db
+    .select({ id: mcpToolOverrides.mcp_connection_id, tool_name: mcpToolOverrides.tool_name })
+    .from(mcpToolOverrides)
+    .where(and(
+      inArray(mcpToolOverrides.mcp_connection_id, ids), eq(mcpToolOverrides.org_id, orgId), eq(mcpToolOverrides.is_disabled, true),
+    ));
+  const off = new Set(switchedOff.map((row) => `${row.id} ${canonicalMcpToolName(row.tool_name)}`));
   const byId = new Map(caches.map((connection) => [connection.id, connection.tools_cache]));
-  return (row) => row.mcp_connection_id ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
+  return (row) => row.mcp_connection_id && !off.has(`${row.mcp_connection_id} ${canonicalMcpToolName(row.action)}`)
+    ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
 }
 
 type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string; before_state?: unknown };

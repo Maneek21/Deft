@@ -734,6 +734,7 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     }
     if (folderId && !(await liveFolderInDrive(tx, orgId, toDriveId, folderId))) throw folderNotInDrive();
     const position = input.position ?? await nextDocumentPosition(tx, orgId, toDriveId, folderId, parentId, document.id);
+    const previousParentId = document.parent_document_id;
     const isRoot = sql`${documents.id} = ${document.id}`;
     const workingLinksBefore = await workingDocumentLinkIds(tx, orgId, ids);
     await tx.update(documents).set({
@@ -746,13 +747,18 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     // Inside one drive, a move changes access only through a chat's folder: into one, out of one, or between two.
     const changesAccess = fromDriveId !== toDriveId || await hasFolderLinksInTx(tx, orgId, fromDriveId);
     const loss = changesAccess ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
-    return { ids, fromDriveId, loss, workingLinksBefore };
+    return { ids, fromDriveId, previousParentId, loss, workingLinksBefore };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
   // finishLoss told the old drive; a move to another drive tells the new one too.
   if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
-  await emitDocumentUpdated(orgId, outcome.ids);
+  const parentInOldDrive = outcome.previousParentId && outcome.fromDriveId !== toDriveId ? [outcome.previousParentId] : [];
+  await emitDocumentUpdated(
+    orgId,
+    parentInOldDrive.length > 0 ? [...outcome.ids, ...parentInOldDrive] : outcome.ids,
+    parentInOldDrive.length > 0 ? { driveViewersOnlyFor: parentInOldDrive } : undefined,
+  );
   return { movedIds: outcome.ids, workingLinksBefore: outcome.workingLinksBefore };
 }
 
@@ -780,11 +786,16 @@ export async function softDeleteDocument(input: { orgId: string; userId: string;
     const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
     const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
     const visibleIds = visible.map((row) => row.id).filter((id) => deletedIds.includes(id)).sort();
-    return { driveId: document.drive_id, deletedIds, visibleIds, loss };
+    return { driveId: document.drive_id, parentDocumentId: document.parent_document_id, deletedIds, visibleIds, loss };
   });
-  // No document:updated: nobody can view a deleted document (header).
+  // No document:updated for a deleted document itself (rule C4). For a deleted
+  // sub-page, its live parent gets document:updated for drive viewers only, so
+  // open Subpages lists refresh without telling share-only viewers of the parent.
   await finishLoss(outcome.loss);
   emitDocumentEvent({ type: 'deleted', orgId, documentIds: outcome.deletedIds, fromDriveId: outcome.driveId, actorId: userId });
+  if (outcome.parentDocumentId) {
+    await emitDocumentUpdated(orgId, [outcome.parentDocumentId], { driveViewersOnlyFor: [outcome.parentDocumentId] });
+  }
   return { deletedIds: outcome.deletedIds, visibleIds: outcome.visibleIds };
 }
 

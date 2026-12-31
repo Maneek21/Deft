@@ -3,6 +3,7 @@ import { holdReminderApp, prepareAppReminderProposal, saveApprovedAppReminder } 
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
+import { clearAdditionalAssigneeForPrimary } from './task-additional-assignees.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -2584,6 +2585,7 @@ export async function executeAction(
         let assigneeChanged = false;
         let lockedTaskFound = false;
         let nextAssignmentRevisionId: string | null = null;
+        let removedAdditionalAssignee = false;
         await db.transaction(async (tx) => {
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
@@ -2602,10 +2604,20 @@ export async function executeAction(
           }
           assigneeChanged = true;
           nextAssignmentRevisionId = globalThis.crypto.randomUUID();
-          await tx.update(tasks).set({
+          const updated = await tx.update(tasks).set({
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
-          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+            .returning({ id: tasks.id });
+          if (updated.length === 0) {
+            lockedTaskFound = false;
+            assigneeChanged = false;
+            return;
+          }
+          if (newAssigneeId) {
+            const removed = await clearAdditionalAssigneeForPrimary(tx, orgId, taskId, newAssigneeId);
+            removedAdditionalAssignee = removed.length > 0;
+          }
           await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
@@ -2636,7 +2648,11 @@ export async function executeAction(
           .update(agentActions)
           .set({
             result: { task_id: taskId, assignee_id: newAssigneeId },
-            before_state: { assignee_id: oldAssigneeId, task_id: taskId },
+            before_state: {
+              assignee_id: oldAssigneeId,
+              task_id: taskId,
+              ...(removedAdditionalAssignee ? { removed_additional_assignee_id: newAssigneeId } : {}),
+            },
             after_state: { assignee_id: newAssigneeId, task_id: taskId },
             executed_at: new Date(),
           })

@@ -1,4 +1,4 @@
-import { isConversationMessageSql } from '../thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.js';
 /**
  * Phase 4 — task_create, task_update, message_post MCP tools.
@@ -28,6 +28,7 @@ import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.j
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../task-additional-assignees.js';
 import { recordManualAnswer } from '../agent-delivery-line.js';
 import {
   tasks,
@@ -941,6 +942,9 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        if (typeof update.assignee_id === 'string' && update.assignee_id) {
+          await clearAdditionalAssigneeForPrimary(tx, ctx.org_id, saved[0].id, update.assignee_id);
+        }
         // Finishing a repeating task and making the next one: both, or neither.
         if (statusActuallyChanged) {
           nextTask = await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);
@@ -1169,7 +1173,7 @@ async function announceEmployeeMessage(row: typeof messages.$inferSelect, author
         latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       })
       .from(messages)
-      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata)));
     io.to(`space:${row.space_id}`).emit('thread:updated', {
       parent_id: row.parent_id,
       reply_count: replyStats?.count ?? 1,
