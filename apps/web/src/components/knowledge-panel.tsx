@@ -289,7 +289,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
     setSaving(true);
     setError(null);
     const metadata: any = {};
-    if (type === 'resource' && url) metadata.url = url;
+    if (type === 'resource' && url.trim()) metadata.url = url.trim();
     if (type === 'decision') metadata.status = 'accepted';
     if (type === 'procedure') metadata.status = 'open';
 
@@ -351,8 +351,20 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
   );
 }
 
+export function safeResourceUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 // ── Entry Card ──────────────────────────────────────────────
-function EntryCard({
+export function EntryCard({
   entry, isExpanded, isEditing, onToggle, onEdit, onCancelEdit, onSaved, onDelete, deleteFailed, spaceId,
 }: {
   entry: KnowledgeEntry;
@@ -370,6 +382,7 @@ function EntryCard({
   // Edit and Delete only where the API takes them: a guest never writes company (org) memory (W2-AI-001).
   const { user } = useAuth();
   const canWrite = canWriteMemoryScope(user?.role, entry.scope);
+  const resourceUrl = entry.type === 'resource' ? safeResourceUrl(entry.metadata?.url) : null;
   const sourceHref = entry.source_message_id
     ? `/chat?space=${entry.source_space_id || entry.space_id || spaceId}&message=${entry.source_message_id}`
     : null;
@@ -411,11 +424,11 @@ function EntryCard({
               {entry.content}
             </p>
           )}
-          {entry.type === 'resource' && entry.metadata?.url && (
-            <a href={entry.metadata.url} target="_blank" rel="noopener noreferrer"
+          {resourceUrl && (
+            <a href={resourceUrl} target="_blank" rel="noopener noreferrer"
               className="mb-2 inline-flex max-w-full items-center gap-1 break-all text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}>
-              <ExternalLink size={10} aria-hidden="true" /> {entry.metadata.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
+              <ExternalLink size={10} aria-hidden="true" /> {resourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
             </a>
           )}
           {sourceHref && (
@@ -437,7 +450,7 @@ function EntryCard({
                 </button>
               </>
             )}
-            <a href={`/knowledge?slug=${entry.slug}`} className="deft-btn deft-btn-ghost deft-btn-sm">
+            <a href={`/knowledge?slug=${encodeURIComponent(entry.slug ?? '')}`} className="deft-btn deft-btn-ghost deft-btn-sm">
               <ExternalLink size={11} aria-hidden="true" /> View in Wiki
             </a>
           </div>
@@ -457,8 +470,8 @@ function EntryCard({
 function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry; spaceId: string; onDone: () => void; onCancel: () => void }) {
   const [title, setTitle] = useState(entry.title);
   const [content, setContent] = useState(entry.content || '');
-  const [url, setUrl] = useState(entry.metadata?.url || '');
-  const [status, setStatus] = useState(entry.metadata?.status || '');
+  const [url, setUrl] = useState(typeof entry.metadata?.url === 'string' ? entry.metadata.url : '');
+  const [status, setStatus] = useState(typeof entry.metadata?.status === 'string' ? entry.metadata.status : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // An entry that has a text keeps one: what is missing is said at the field.
@@ -478,8 +491,14 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
       return;
     }
     setSaving(true);
-    const metadata = { ...entry.metadata };
-    if (entry.type === 'resource') metadata.url = url;
+    const metadata: Record<string, unknown> = entry.metadata && typeof entry.metadata === 'object' && !Array.isArray(entry.metadata)
+      ? { ...entry.metadata }
+      : {};
+    if (entry.type === 'resource') {
+      const trimmedUrl = url.trim();
+      if (trimmedUrl) metadata.url = trimmedUrl;
+      else delete metadata.url;
+    }
     if (status) metadata.status = status;
 
     try {

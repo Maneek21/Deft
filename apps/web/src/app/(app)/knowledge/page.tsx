@@ -951,7 +951,7 @@ export default function KnowledgePage() {
         .map(t => t.trim())
         .filter(Boolean)
         .filter((t, i, arr) => arr.indexOf(t) === i);
-      const res = await api.patch(`/api/wiki/${detail.slug}`, {
+      const res = await api.patch(`/api/wiki/${encodeURIComponent(detail.slug)}`, {
         title: editForm.title.trim(),
         content: editForm.content.trim(),
         summary: editForm.summary.trim() || null,
@@ -1004,7 +1004,7 @@ export default function KnowledgePage() {
     const request = loadWikiHistory<any>({
       key: historyKey,
       slug: selectedSlug,
-      request: (slug, signal) => api.fetch(`/api/wiki/${slug}/history`, { method: 'GET', signal }),
+      request: (slug, signal) => api.fetch(`/api/wiki/${encodeURIComponent(slug)}/history`, { method: 'GET', signal }),
       publish: setHistorySnapshot,
     });
     return request.dispose;
@@ -1229,7 +1229,16 @@ export default function KnowledgePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, showGraph]);
 
-  const detailResourceUrl = getMetadataString(detail?.metadata, 'url');
+  const rawDetailResourceUrl = getMetadataString(detail?.metadata, 'url');
+  const detailResourceUrl = (() => {
+    if (!rawDetailResourceUrl || !/^https?:\/\//i.test(rawDetailResourceUrl.trim())) return null;
+    try {
+      const parsed = new URL(rawDetailResourceUrl.trim());
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? rawDetailResourceUrl.trim() : null;
+    } catch {
+      return null;
+    }
+  })();
 
   // A filter or a search with nothing under it is not an empty wiki.
   const filtered = filter !== 'all' || scopeFilter !== 'all' || debouncedSearchQuery !== '';

@@ -269,13 +269,25 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ title, editable, onSave, onEnter }: {
+export function TitleField({ title, editable, onSave, onEnter }: {
   title: string; editable: boolean; onSave: (next: string) => void;
   /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
   onEnter?: () => boolean;
 }) {
   const className = `deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere] ${PAPER_TITLE}`;
   const field = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraft] = useState(title);
+  const focusedRef = useRef(false);
+  const dirtyRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current && !dirtyRef.current) setDraft(title);
+  }, [title]);
+
+  useEffect(() => {
+    if (!editable) focusedRef.current = false;
+  }, [editable]);
+
   /** The field's height follows its wrapped text. */
   const fit = useCallback(() => {
     const element = field.current;
@@ -283,6 +295,9 @@ function TitleField({ title, editable, onSave, onEnter }: {
     element.style.height = 'auto';
     element.style.height = `${element.scrollHeight}px`;
   }, []);
+  useEffect(() => {
+    if (editable) fit();
+  }, [editable, draft, fit]);
   useEffect(() => {
     const element = field.current;
     if (!editable || !element) return;
@@ -303,29 +318,43 @@ function TitleField({ title, editable, onSave, onEnter }: {
       window.removeEventListener('resize', fit);
       document.fonts?.removeEventListener('loadingdone', fit);
     };
-  }, [editable, title, fit]);
+  }, [editable, fit]);
   if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   const commit = (value: string) => {
     const next = oneLine(value).trim();
     if (next !== title.trim()) onSave(next);
+    else setDraft(title);
   };
   return (
     <>
       <textarea
         ref={field}
-        key={title}
-        defaultValue={title}
+        value={draft}
         rows={1}
         placeholder="Untitled"
         aria-label="Document title"
         maxLength={500}
-        onInput={(event) => {
-          const element = event.currentTarget;
-          if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
-          fit();
+        onFocus={() => { focusedRef.current = true; }}
+        onChange={(event) => {
+          const raw = event.currentTarget.value;
+          const next = /[\r\n]/.test(raw) ? oneLine(raw) : raw;
+          dirtyRef.current = true;
+          setDraft(next);
         }}
-        onBlur={(event) => commit(event.target.value)}
+        onBlur={(event) => {
+          focusedRef.current = false;
+          const wasDirty = dirtyRef.current;
+          dirtyRef.current = false;
+          if (wasDirty) commit(event.target.value);
+          else setDraft(title);
+        }}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+          if (event.key === 'Escape') {
+            dirtyRef.current = false;
+            setDraft(title);
+            event.currentTarget.blur();
+            return;
+          }
           if (event.key !== 'Enter' || isComposingKey(event)) return;
           event.preventDefault();
           // Straight from field to field: on a phone the keyboard stays.
@@ -1009,7 +1038,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
               {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+                <TitleField key={document.id} title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
                 {/* The dot and the edited line stay together, as on a document. */}
                 <span className="flex min-w-0 items-center gap-2.5">
                   <DocumentKnowledgeDot pages={knowledgePages} />
@@ -1030,7 +1059,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               </div>
               <div ref={setTitleElement}>
-                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
+                <TitleField key={document.id} title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
                   onEnter={() => {
                     if (!liveEditor || liveEditor.isDestroyed || !liveEditor.isEditable) return false;
                     liveEditor.commands.focus('start');

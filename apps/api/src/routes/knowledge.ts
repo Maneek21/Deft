@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
@@ -10,12 +10,13 @@ import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition, writableWikiPageCondition } from '../lib/wiki-visibility.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { escapeSearchLike } from '../lib/search-like.js';
 import { MESSAGE_KNOWLEDGE_IDS_PER_READ, messageKnowledgeSources } from '../lib/message-knowledge-sources.js';
 import {
   guardedOriginMessageIdSql,
@@ -77,9 +78,38 @@ function toKnowledgeEntry(row: any) {
   };
 }
 
-function cleanMetadata(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+const INVALID_METADATA_URL_ERROR = 'metadata.url must be a valid http or https URL';
+
+function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function parseMetadata(value: unknown): { ok: true; value: Record<string, unknown> | null } | { ok: false; error: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: true, value: null };
+  const cleaned: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  if ('url' in cleaned) {
+    const rawUrl = cleaned.url;
+    if (rawUrl === undefined || rawUrl === null || (typeof rawUrl === 'string' && rawUrl.trim() === '')) {
+      delete cleaned.url;
+    } else if (typeof rawUrl !== 'string') {
+      return { ok: false, error: INVALID_METADATA_URL_ERROR };
+    } else {
+      const trimmed = rawUrl.trim();
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { ok: false, error: INVALID_METADATA_URL_ERROR };
+        }
+        cleaned.url = trimmed;
+      } catch {
+        return { ok: false, error: INVALID_METADATA_URL_ERROR };
+      }
+    }
+  }
+  return { ok: true, value: cleaned };
 }
 
 async function latestMessageCitation(
@@ -128,8 +158,8 @@ knowledgeAggRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const typeFilter = c.req.query('type');
-    const page = parseInt(c.req.query('page') || '1');
-    const limit = Math.min(parseInt(c.req.query('limit') || '50'), 100);
+    const page = parseBoundedInt(c.req.query('page'), 1, 1, 100_000);
+    const limit = parseBoundedInt(c.req.query('limit'), 50, 1, 100);
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [
@@ -233,7 +263,7 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
     const user = c.get('user');
     const spaceId = c.req.param('spaceId');
     const typeFilter = c.req.query('type');
-    const limitParam = Math.min(parseInt(c.req.query('limit') || '50'), 100);
+    const limitParam = parseBoundedInt(c.req.query('limit'), 50, 1, 100);
 
     // Reading: a member of the space, or a member of the workspace (never a
     // guest) reading a public space before joining it. Which pages are listed
@@ -348,12 +378,17 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     const body = await c.req.json();
     const { type, title, source_message_id } = body;
     let content = body.content;
-    const metadata = cleanMetadata(body.metadata);
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
+
+    const parsedMetadata = parseMetadata(body.metadata);
+    if (!parsedMetadata.ok) {
+      return c.json({ error: parsedMetadata.error, code: 'VALIDATION_ERROR' }, 400);
+    }
+    const metadata = parsedMetadata.value;
 
     if (!type || !title) {
       return c.json({ error: 'type and title are required', code: 'VALIDATION_ERROR' }, 400);
@@ -466,18 +501,24 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
 
     const content = entryContentSchema.safeParse(body.content);
     if (!content.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    const parsedMetadata = body.metadata !== undefined ? parseMetadata(body.metadata) : null;
+    if (parsedMetadata && !parsedMetadata.ok) {
+      return c.json({ error: parsedMetadata.error, code: 'VALIDATION_ERROR' }, 400);
+    }
+    const panelEntryAccess = and(
+      eq(wikiPages.id, entryId),
+      eq(wikiPages.org_id, user.org_id),
+      wikiPageRelevantToSpaceCondition(spaceId, user.org_id)!,
+      writableWikiPageCondition(user.id, user.org_id),
+      eq(wikiPages.is_deleted, false),
+      // W2-AI-001: a guest never writes team-wide (org) memory.
+      // The answer about a page this person may not change is the same whatever the text is.
+      ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
+    );
     const emptied = content.data !== undefined && !content.data?.trim();
     if (emptied || isKnowledgePageTooLong(body.content)) {
       const [stored] = await db.select({ content: wikiPages.content }).from(wikiPages)
-        .where(and(
-          eq(wikiPages.id, entryId),
-          eq(wikiPages.org_id, user.org_id),
-          eq(wikiPages.space_id, spaceId),
-          visibleWikiPageCondition(user.id),
-          eq(wikiPages.is_deleted, false),
-          // The answer about a page this person may not change is the same whatever the text is.
-          ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
-        )).limit(1);
+        .where(panelEntryAccess).limit(1);
       if (!stored) return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
       if (isKnowledgePageTooLong(body.content, stored.content)) {
         return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
@@ -492,7 +533,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     const updates: Record<string, unknown> = {};
     if (body.title !== undefined) updates.title = body.title;
     if (body.content !== undefined) updates.content = body.content;
-    if (body.metadata !== undefined) updates.metadata = cleanMetadata(body.metadata);
+    if (parsedMetadata) updates.metadata = parsedMetadata.value;
     if (body.type !== undefined) {
       const wikiType = LEGACY_TO_WIKI[body.type] || (WIKI_TYPES.includes(body.type as WikiType) ? body.type : null);
       if (wikiType) updates.type = wikiType;
@@ -513,15 +554,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       if (newText) updates.version = before.version + 1;
       const [row] = await tx.update(wikiPages)
         .set(updates)
-        .where(and(
-          eq(wikiPages.id, entryId),
-          eq(wikiPages.org_id, user.org_id),
-          eq(wikiPages.space_id, spaceId),
-          visibleWikiPageCondition(user.id),
-          eq(wikiPages.is_deleted, false),
-          // W2-AI-001: a guest never writes team-wide (org) memory.
-          ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
-        ))
+        .where(panelEntryAccess)
         .returning();
       // A new text or title is a new version, and the one before stays in the history, as on the Knowledge page.
       if (row && newText) {
@@ -581,7 +614,13 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     // The notice names a message only of the room it goes to: the message must be in this room, and a room recorded
     // beside the citation, if any, must be this room too. Otherwise it names none.
     const ownMessage = messageSpaceId === spaceId && (recordedSpaceId === null || recordedSpaceId === spaceId);
-    void emitKnowledgeChange('knowledge:updated', spaceId, updated, ownMessage ? citation.source_message_id : null);
+    const emitSpaces = new Set<string>([spaceId]);
+    const homeSpaceId = updated.space_id ?? updated.origin_space_id;
+    if (homeSpaceId) emitSpaces.add(homeSpaceId);
+    for (const targetSpaceId of emitSpaces) {
+      const targetMessageId = targetSpaceId === spaceId && ownMessage ? citation.source_message_id : null;
+      void emitKnowledgeChange('knowledge:updated', targetSpaceId, updated, targetMessageId);
+    }
 
     return c.json(result);
   } catch (err) {
@@ -607,8 +646,9 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
       .where(and(
         eq(wikiPages.id, entryId),
         eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.space_id, spaceId),
-        visibleWikiPageCondition(user.id),
+        wikiPageRelevantToSpaceCondition(spaceId, user.org_id)!,
+        writableWikiPageCondition(user.id, user.org_id),
+        eq(wikiPages.is_deleted, false),
         // W2-AI-001: a guest never writes team-wide (org) memory.
         ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
       ))
@@ -618,7 +658,12 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
     }
 
-    void emitKnowledgeChange('knowledge:deleted', spaceId, deleted);
+    const emitSpaces = new Set<string>([spaceId]);
+    const homeSpaceId = deleted.space_id ?? deleted.origin_space_id;
+    if (homeSpaceId) emitSpaces.add(homeSpaceId);
+    for (const targetSpaceId of emitSpaces) {
+      void emitKnowledgeChange('knowledge:deleted', targetSpaceId, deleted);
+    }
 
     return c.json({ success: true });
   } catch (err) {
@@ -627,24 +672,34 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
   }
 });
 
-// GET /api/spaces/:spaceId/knowledge/search — search entries
-knowledgeRoutes.get('/knowledge/search', async (c) => {
+async function handleKnowledgeSearch(c: Context, spaceId?: string) {
   try {
     const user = c.get('user');
     const query = c.req.query('q') || '';
     const typeFilter = c.req.query('type');
 
+    if (spaceId !== undefined) {
+      const canRead = await canReadSpace(spaceId, user.id, user.org_id);
+      if (!canRead) {
+        return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+      }
+    }
+
     if (!query) {
       return c.json({ entries: [] });
     }
 
-    const pattern = `%${query}%`;
+    const pattern = `%${escapeSearchLike(query)}%`;
     const conditions: any[] = [
       eq(wikiPages.org_id, user.org_id),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(user.id),
+      visibleWikiPageCondition(user.id, user.org_id),
       or(ilike(wikiPages.title, pattern), ilike(wikiPages.content, pattern)),
     ];
+
+    if (spaceId !== undefined) {
+      conditions.push(wikiPageRelevantToSpaceCondition(spaceId, user.org_id)!);
+    }
 
     if (typeFilter) {
       const wikiType = LEGACY_TO_WIKI[typeFilter] || (WIKI_TYPES.includes(typeFilter as WikiType) ? typeFilter : null);
@@ -698,4 +753,10 @@ knowledgeRoutes.get('/knowledge/search', async (c) => {
     console.error('Failed to search knowledge:');
     return c.json({ error: 'Failed to search', code: 'INTERNAL_ERROR' }, 500);
   }
-});
+}
+
+// GET /api/spaces/:spaceId/knowledge/search — search entries relevant to a space
+knowledgeRoutes.get('/:spaceId/knowledge/search', (c) => handleKnowledgeSearch(c, c.req.param('spaceId')));
+
+// GET /api/spaces/knowledge/search — legacy cross-space visible search endpoint
+knowledgeRoutes.get('/knowledge/search', (c) => handleKnowledgeSearch(c));

@@ -162,7 +162,7 @@ const ELSEWHERE = new Set(['document-suggestion-card.tsx', 'task-view-pills.tsx'
 const FILES = [
   ...readdirSync(path.join(src, 'components/documents')).filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name) && !ELSEWHERE.has(name)).map((name) => `components/documents/${name}`),
   ...readdirSync(path.join(src, 'components/editor')).filter((name) => /\.tsx?$/.test(name)).map((name) => `components/editor/${name}`),
-  'components/canvas-panel.tsx', 'components/protected-file.tsx', 'components/receipt-viewer.tsx', 'components/lightbox.tsx',
+  'components/protected-file.tsx', 'components/receipt-viewer.tsx', 'components/lightbox.tsx',
   'app/(app)/notes/page.tsx', 'app/(app)/d/[documentId]/page.tsx',
 ];
 
@@ -186,6 +186,18 @@ test('the document screens hold no text under 11px, no capitals by style, no bro
 test('views switch with the shared tabs and a delete uses the shared red button', () => {
   for (const file of ['components/documents/document-right-panel.tsx', 'components/documents/document-history-panel.tsx']) assert.match(read(file), /<SegmentedTabs\b/, file);
   for (const file of FILES) assert.doesNotMatch(read(file), /background: 'var\(--danger-fill\)'/, `${file}: use deft-btn-danger`);
+});
+
+test('no web component calls the retired PATCH /api/spaces/:spaceId/canvas endpoint', () => {
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === 'ui-tests' ? [] : walk(full);
+    return /\.(ts|tsx)$/.test(entry.name) && !/\.test\./.test(entry.name) ? [full] : [];
+  });
+  for (const file of walk(src)) {
+    const text = readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /api\.patch\(\s*[`'"][^`'"]*\/api\/spaces\/[^`'"]*\/canvas/, `${path.relative(src, file)} still patches retired canvas endpoint`);
+  }
 });
 
 test('the PDF viewer stands on the ground colours of the app', () => {
