@@ -5,7 +5,7 @@ import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
-import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
+import { tasks, taskAssignees, projects, users, orgs, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
 import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
@@ -385,23 +385,29 @@ dashboardRoutes.get('/', async (c) => {
       },
       // 9. Today's standup
       // The org standup is withheld from guests, matching POST /standup (S4-e).
+      // It is written once per workspace day (standup-automation.ts), so it is today's when it is from the workspace's
+      // day or from the viewer's own. The newest one the viewer may read: an older kind belongs to one person only.
       standup: async (): Promise<{ summary: string; date: string; generator?: string; model?: string | null } | null> => {
         if (!isWorkspaceMember(user.role)) return null;
         try {
-          const [todayStandup] = await db
-            .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by })
+          // Longer than any day, also one on which the clocks change.
+          const around = 48 * 60 * 60 * 1000;
+          const near = await db
+            .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by, zone: orgs.timezone })
             .from(standups)
+            .innerJoin(orgs, eq(orgs.id, standups.org_id))
             .where(
               and(
                 eq(standups.org_id, user.org_id),
-                gte(standups.date, todayStart),
-                lt(standups.date, todayEnd),
+                gte(standups.date, new Date(now.getTime() - around)),
+                lt(standups.date, new Date(now.getTime() + around)),
               ),
             )
-            .orderBy(desc(standups.created_at))
-            .limit(1);
+            .orderBy(desc(standups.created_at), desc(standups.id));
+          const todayStandup = near.find((standup) => standupReadableBy(standup, user)
+            && [viewerTz, standup.zone ?? ''].some((zone) => calendarDayInZone(zone, 0, standup.date) === calendarDayInZone(zone, 0, now)));
 
-          if (todayStandup && standupReadableBy(todayStandup, user)) {
+          if (todayStandup) {
             const rawData = todayStandup.raw_data as Record<string, unknown> | null;
             return {
               summary: todayStandup.summary,
