@@ -838,7 +838,7 @@ test('reader-based and pre-update approval identities never collide for tasks or
         mode: 'source_link' as const,
       };
       const newPubReview = await svc.review(callerB, pubChatInput);
-      assert.equal(newPubReview.audience.label, 'Everyone who can open this room', 'public room uses open-room label');
+      assert.equal(newPubReview.audience.label, 'Everyone who can open public unseated room', 'the card names the room');
       assert.equal(newPubReview.audience.member_count, 3);
       const unchangedNewPub = await svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: newPubReview.review_digest });
       assert.equal(unchangedNewPub.destination_kind, 'chat');
