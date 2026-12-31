@@ -41,6 +41,8 @@ import {
 export type TeamAccessContext = {
   org_id: string;
   user_id?: string | null;
+  /** The agent employee that asks: its own limits hold, not those of another on the same account. */
+  employee_id?: string;
   role?: 'owner' | 'admin' | 'member' | 'guest' | null;
   can_read_tasks?: boolean;
   can_read_messages?: boolean;
@@ -118,6 +120,7 @@ export async function teamAccessForEmployee(
   return {
     org_id: ctx.org_id,
     user_id: access.userId,
+    employee_id: ctx.employee_id,
     role: 'member',
     employee_project_access: access,
     audience: ctx.room?.audience,
@@ -614,7 +617,8 @@ function mentionNamesFor(access: TeamAccessContext): MentionLabelResolver {
     if (!access.user_id || told.length === 0) return [];
     // Loaded on first use, as in lib/mention-preview-text.ts: it loads much of the app.
     const { resolveNativeMentions } = await import('../native-mentions.js');
-    return resolveNativeMentions({ ...reader, ...(access.audience ? { audience: access.audience } : {}) }, told);
+    return resolveNativeMentions({ ...reader, ...(access.employee_id ? { employeeId: access.employee_id } : {}),
+      ...(access.audience ? { audience: access.audience } : {}) }, told);
   };
 }
 

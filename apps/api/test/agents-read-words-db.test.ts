@@ -420,3 +420,36 @@ test('team context names a mention only as the caller may read it and everyone w
     await q('DELETE FROM projects WHERE id = $1', [project]);
   }
 });
+
+test('of two agents on one account, each is told the names its own projects allow', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const { buildHeartbeatPrompt } = await import('../src/lib/heartbeat-prompt.js');
+  const { teamContext } = await import('../src/lib/mcp-tools/team-context.js');
+  const [project, otherProject, task, message, limited] = Array.from({ length: 5 }, () => randomUUID());
+  for (const id of [project, otherProject]) {
+    await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Rollout',$3,$4)", [id, orgId, `R${id.slice(0, 5).toUpperCase()}`, owner]);
+  }
+  await q("INSERT INTO tasks(id,org_id,project_id,title,number,created_by) VALUES($1,$2,$3,'Draft the rollout note',1,$4)", [task, orgId, project, owner]);
+  await q(
+    `INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_byoa,is_active,heartbeat_enabled,space_ids,project_ids,created_by)
+     VALUES($1,$2,$3,'Older Bot',$4,'custom','Test.','conservative',true,true,false,$5::text[],$6::text[],$7)`,
+    [limited, orgId, shadow, `arw-older-${limited.slice(0, 8)}`, [publicSpace], [otherProject], owner]);
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES($1,$2,$3,$4,$5,'{}'::jsonb,NOW())",
+    [message, orgId, publicSpace, owner, `<p>See [[deft:task:${task}]] today</p>`]);
+  try {
+    const prompt = JSON.stringify(await buildHeartbeatPrompt(limited));
+    assert.match(prompt, /See @Task today/);
+    assert.doesNotMatch(prompt, /Draft the rollout note/);
+    const answer = await teamContext({ team_id: teamId, include_recent_messages: true },
+      { org_id: orgId, employee_id: limited } as Parameters<typeof teamContext>[1]);
+    const text = JSON.stringify(answer);
+    assert.match(text, /See @Task today/);
+    assert.doesNotMatch(text, /Draft the rollout note/);
+  } finally {
+    await q('DELETE FROM messages WHERE id = $1', [message]);
+    await q('DELETE FROM agent_employees WHERE id = $1', [limited]);
+    await q('DELETE FROM tasks WHERE id = $1', [task]);
+    await q('DELETE FROM projects WHERE id = ANY($1)', [[project, otherProject]]);
+  }
+});

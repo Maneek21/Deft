@@ -261,9 +261,10 @@ export async function buildHeartbeatPrompt(
     .orderBy(desc(tasks.created_at))
     .limit(10);
 
-  // Names as this employee may be told them; without an account of its own, a mention stays its kind ("@Person").
-  const recentPreviews = await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id ?? '' },
-    recentMessages.map((m) => m.content), 400, employee.user_id ? undefined : async () => []);
+  // Names as this employee, not another on its account, may be told them; the rest stays its kind ("@Person").
+  const recentPreviews = await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id },
+    recentMessages.map((m) => m.content), 400, async (reader, refs) =>
+      (await import('./native-mentions.js')).resolveNativeMentions({ ...reader, employeeId: employee.id }, refs));
 
   // 4. Compose the final prompt. The checklist is primary; the context
   //    sections are read-only data points the agent can reference.
