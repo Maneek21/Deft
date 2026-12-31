@@ -256,7 +256,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
-  const isHtml = content.startsWith('<') && /<\/?[a-z][\s>]/i.test(content);
+  const isHtml = content.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(content);
   const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(content) : null;
   if (forwarded) {
     return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, metadata, true)}>
@@ -268,13 +268,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
   }
 
   if (isHtml) {
-    // Process mentions within HTML
-    const processed = content
-      .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
-      .replace(/<@([^|]+)\|([^>]+)>/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(content, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
