@@ -45,7 +45,10 @@ async function assets() {
   const source = (await readFile(path.join(web, 'src/app/globals.css'), 'utf8'))
     .replace('@import "tailwindcss";', `@import "tailwindcss" source(none);
       @source "../components/rich-composer.tsx";
-      @source "../components/thread-panel.tsx";`);
+      @source "../components/thread-panel.tsx";
+      @source "../components/mobile-action-sheet.tsx";
+      @source "../components/overlay-primitives.tsx";
+      @source "../components/clip-recorder.tsx";`);
   const css = await postcss([tailwind({base: web})]).process(source, {from: path.join(web, 'src/app/globals.css')});
   return { js: result.outputFiles[0].text, css: css.css };
 }
@@ -103,6 +106,17 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
             await codeBlockBtn.click();
             assert.equal(await codeBlockBtn.getAttribute('aria-pressed'), 'false');
             assert.equal(await editor.locator('pre').count(), 0);
+            // Desktop live rail exposes the Mic trigger right after Emoji.
+            const liveTitles = await send.evaluate(button => {
+              const toolbar = button.parentElement.parentElement.parentElement;
+              return [...toolbar.querySelectorAll('button')]
+                .filter(control => control.getClientRects().length > 0)
+                .map(control => control.title || control.getAttribute('aria-label'));
+            });
+            const emojiIdx = liveTitles.indexOf('Emoji');
+            const micIdx = liveTitles.indexOf('Record audio clip');
+            assert.ok(emojiIdx >= 0 && micIdx === emojiIdx + 1,
+              `expected Record audio clip after Emoji, got ${JSON.stringify(liveTitles)}`);
             // All desktop actions remain reachable even below today's 400px panel width.
             for (const panelWidth of [400, 320, 240]) {
               await page.locator('.w-\\[400px\\]').evaluate((panel, size) => { panel.style.width = `${size}px`; }, panelWidth);
@@ -117,6 +131,25 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
               assert.deepEqual(blocked, [], `all controls reachable at panel width ${panelWidth}`);
             }
             await page.locator('.w-\\[400px\\]').evaluate(panel => { panel.style.width = ''; });
+          } else {
+            // Phone shows Mic beside Emoji on the dock and Voice beside Emoji inside the + sheet.
+            const dockTitles = await send.evaluate(button => {
+              const toolbar = button.parentElement.parentElement.parentElement;
+              return [...toolbar.querySelectorAll('button')]
+                .filter(control => control.getClientRects().length > 0)
+                .map(control => control.title || control.getAttribute('aria-label'));
+            });
+            const emojiIdx = dockTitles.indexOf('Emoji');
+            const micIdx = dockTitles.indexOf('Record audio clip');
+            assert.ok(emojiIdx >= 0 && micIdx === emojiIdx + 1, `phone dock puts mic after emoji: ${JSON.stringify(dockTitles)}`);
+            await page.getByRole('button', { name: 'Open composer actions', exact: true }).click();
+            const sheet = page.getByRole('dialog', { name: 'Compose actions' });
+            await sheet.waitFor();
+            const voiceBtn = sheet.getByRole('button', { name: 'Record audio clip', exact: true });
+            await voiceBtn.waitFor();
+            assert.equal((await voiceBtn.innerText()).trim(), 'Voice');
+            await page.keyboard.press('Escape');
+            await sheet.waitFor({ state: 'detached' });
           }
           const centre = await send.evaluate(button => {
             const rect = button.getBoundingClientRect();

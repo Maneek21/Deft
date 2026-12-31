@@ -23,6 +23,7 @@ import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { holdAndValidateTaskParentForCreate, normalizeTaskParentId } from '../lib/task-parent.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
@@ -820,8 +821,9 @@ projectRoutes.post('/:id/tasks', async (c) => {
     // A subtask's parent is a live task of this workspace that they may see
     // (lib/task-visibility.ts). A missing task, another
     // workspace's task and a hidden one all answer like an unknown task.
-    if (parsed.data.parent_task_id) {
-      const refusal = await taskLinkRefusal(parsed.data.parent_task_id, user.org_id, user.id);
+    const parentTaskId = normalizeTaskParentId(parsed.data.parent_task_id);
+    if (parentTaskId) {
+      const refusal = await taskLinkRefusal(parentTaskId, user.org_id, user.id);
       if (refusal) return c.json(refusal.body, refusal.status);
     }
 
@@ -837,6 +839,14 @@ projectRoutes.post('/:id/tasks', async (c) => {
       key: requestKey, payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
+      if (parentTaskId) {
+        await holdAndValidateTaskParentForCreate(tx, {
+          orgId: user.org_id,
+          userId: user.id,
+          parentTaskId,
+          assigneeId,
+        });
+      }
       const taskNumber = await reserveNextTaskNumber({
         projectId,
         orgId: user.org_id,
@@ -856,7 +866,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         due_date: parsed.data.due_date ? new Date(parsed.data.due_date) : undefined,
         sort_order: parsed.data.sort_order ?? newTaskPlaceSql(user.org_id, projectId),
         source_message_id: parsed.data.source_message_id || undefined,
-        parent_task_id: parsed.data.parent_task_id || undefined,
+        parent_task_id: parentTaskId ?? undefined,
         metadata: createMetadata ?? undefined,
       }).returning();
 

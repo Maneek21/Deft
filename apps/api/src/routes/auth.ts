@@ -453,7 +453,9 @@ authRoutes.get('/me', async (c) => {
     }
 
     // A paused install tells its signed-in people why, so the app can say so.
-    const paused = pausedNotice();
+    // A payment is the workspace's own matter: a guest reads only that it is paused.
+    const notice = pausedNotice();
+    const paused = notice?.reason === 'billing' && payload.role === 'guest' ? { reason: 'read_only' as const } : notice;
     return c.json({
       user: { ...withoutEndedStatus(user), role: payload.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,

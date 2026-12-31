@@ -206,10 +206,123 @@ test('a change back to the earlier value beside another change is written, not t
   }
 });
 
-test('a step back that is not allowed from the status by then is refused', async () => {
-  const answer = await between(TASK_ROW, ["UPDATE tasks SET status = 'cancelled' WHERE id = $1", [task]], () => patch(mara, { status: 'todo', expected: { status: ['todo', 'cancelled'] } }));
-  assert.deepEqual([answer.status, answer.body.code, answer.body.current_status], [400, 'INVALID_TRANSITION', 'cancelled']);
+test('under lock, cancelled -> todo succeeds while cancelled -> done is still refused', { timeout: 20_000 }, async () => {
+  const resumed = await between(
+    TASK_ROW,
+    ["UPDATE tasks SET status = 'cancelled' WHERE id = $1", [task]],
+    () => patch(mara, { status: 'todo', expected: { status: ['todo', 'cancelled'] } }),
+  );
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal((await held()).status, 'todo');
+  assert.deepEqual(await history(), [{ field: 'status', old_value: 'cancelled', new_value: 'todo' }]);
+
+  await c.query(`UPDATE tasks SET status = 'done' WHERE id = $1`, [task]);
+  await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+  const refused = await between(
+    TASK_ROW,
+    ["UPDATE tasks SET status = 'cancelled' WHERE id = $1", [task]],
+    () => patch(mara, { status: 'done', expected: { status: ['done', 'cancelled'] } }),
+  );
+  assert.deepEqual(
+    [refused.status, refused.body.code, refused.body.current_status, refused.body.allowed_next_statuses],
+    [400, 'INVALID_TRANSITION', 'cancelled', ['backlog', 'todo', 'in_progress']],
+  );
   assert.equal((await held()).status, 'cancelled');
+  assert.deepEqual(await history(), []);
+});
+
+test('PATCH and bulk update allow returning to todo and resuming cancelled work without breaking illegal-batch rollback', { timeout: 20_000 }, async () => {
+  for (const [from, to] of [
+    ['in_progress', 'todo'],
+    ['in_review', 'todo'],
+    ['done', 'todo'],
+    ['cancelled', 'todo'],
+    ['cancelled', 'in_progress'],
+  ] as const) {
+    await c.query(`UPDATE tasks SET status = $2, recurrence = 'weekly', due_date = '2026-12-24' WHERE id = $1`, [task, from]);
+    await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+    const moved = await patch(mara, { status: to });
+    assert.equal(moved.status, 200, `${from} -> ${to}: ${JSON.stringify(moved.body)}`);
+    assert.equal((await held()).status, to, `${from} -> ${to}`);
+    assert.deepEqual(await history(), [{ field: 'status', old_value: from, new_value: to }], `${from} -> ${to}`);
+  }
+  assert.equal((await c.query('SELECT count(*)::int AS n FROM tasks WHERE recurrence_source_id = $1', [task])).rows[0].n, 0, 'reopening creates no successor');
+
+  for (const [from, to, allowed] of [
+    ['cancelled', 'done', ['backlog', 'todo', 'in_progress']],
+    ['cancelled', 'in_review', ['backlog', 'todo', 'in_progress']],
+    ['done', 'cancelled', ['in_progress', 'backlog', 'todo']],
+    ['backlog', 'in_review', ['todo', 'in_progress', 'done', 'cancelled']],
+    ['todo', 'in_review', ['in_progress', 'done', 'backlog', 'cancelled']],
+  ] as const) {
+    await c.query(`UPDATE tasks SET status = $2 WHERE id = $1`, [task, from]);
+    await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+    const refused = await patch(mara, { status: to });
+    assert.deepEqual(
+      [refused.status, refused.body.code, refused.body.current_status, refused.body.allowed_next_statuses],
+      [400, 'INVALID_TRANSITION', from, [...allowed]],
+      `${from} -> ${to}`,
+    );
+    assert.equal((await held()).status, from, `${from} -> ${to}`);
+    assert.deepEqual(await history(), [], `${from} -> ${to}`);
+  }
+
+  const bulk = async (body: unknown) => {
+    const res = await app.request('/api/tasks/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-user': mara },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() as any };
+  };
+  const extra = randomUUID();
+  await c.query(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status, priority, recurrence, due_date)
+     VALUES ($1, $2, $3, 2, 'Bind', $4, 'cancelled', 'p2', 'weekly', '2026-12-24')`,
+    [extra, org, project, mara],
+  );
+  try {
+    await c.query(`UPDATE tasks SET status = 'done', recurrence = 'weekly', due_date = '2026-12-24' WHERE id = $1`, [task]);
+    await c.query('DELETE FROM task_activity WHERE task_id = ANY($1::text[])', [[task, extra]]);
+    const reopened = await bulk({ task_ids: [task, extra], updates: { status: 'todo' } });
+    assert.deepEqual([reopened.status, reopened.body.updated], [200, 2]);
+    const statuses = (await c.query('SELECT id, status FROM tasks WHERE id = ANY($1::text[])', [[task, extra]])).rows;
+    assert.deepEqual(
+      Object.fromEntries(statuses.map((row: { id: string; status: string }) => [row.id, row.status])),
+      { [task]: 'todo', [extra]: 'todo' },
+    );
+    const bulkHistory = (await c.query(
+      'SELECT task_id, field, old_value, new_value FROM task_activity WHERE task_id = ANY($1::text[]) ORDER BY task_id',
+      [[task, extra]],
+    )).rows;
+    assert.deepEqual(
+      new Set(bulkHistory.map((row: { task_id: string; field: string; old_value: string; new_value: string }) => `${row.task_id}:${row.field}:${row.old_value}->${row.new_value}`)),
+      new Set([`${task}:status:done->todo`, `${extra}:status:cancelled->todo`]),
+    );
+    assert.equal(
+      (await c.query('SELECT count(*)::int AS n FROM tasks WHERE recurrence_source_id = ANY($1::text[])', [[task, extra]])).rows[0].n,
+      0,
+      'bulk reopen creates no recurring successor',
+    );
+
+    await c.query(`UPDATE tasks SET status = 'todo' WHERE id = $1`, [task]);
+    await c.query(`UPDATE tasks SET status = 'cancelled' WHERE id = $1`, [extra]);
+    await c.query('DELETE FROM task_activity WHERE task_id = ANY($1::text[])', [[task, extra]]);
+    const badBatch = await bulk({ task_ids: [task, extra], updates: { status: 'done' } });
+    assert.deepEqual([badBatch.status, badBatch.body.code], [400, 'INVALID_STATUS_TRANSITION']);
+    const afterBad = (await c.query('SELECT id, status FROM tasks WHERE id = ANY($1::text[])', [[task, extra]])).rows;
+    assert.deepEqual(
+      Object.fromEntries(afterBad.map((row: { id: string; status: string }) => [row.id, row.status])),
+      { [task]: 'todo', [extra]: 'cancelled' },
+    );
+    assert.equal(
+      (await c.query('SELECT count(*)::int AS n FROM task_activity WHERE task_id = ANY($1::text[])', [[task, extra]])).rows[0].n,
+      0,
+    );
+  } finally {
+    await c.query('DELETE FROM task_activity WHERE task_id = $1', [extra]);
+    await c.query('DELETE FROM tasks WHERE id = $1', [extra]);
+  }
 });
 
 test('whoever loses the task before their change holds it changes nothing, and hears what they would of a task that is not there', async () => {

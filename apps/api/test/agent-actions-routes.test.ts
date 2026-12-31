@@ -261,6 +261,14 @@ async function insertPendingLegacyTaskCreate(title: string): Promise<string> {
   });
 }
 
+/** An approver who is assigned reads what the request says, and why it could not be carried out. */
+async function assignApprover(actionId: string): Promise<void> {
+  await withClient(async (c) => {
+    await c.query('INSERT INTO agent_action_approvers (id, org_id, action_id, user_id) VALUES (gen_random_uuid()::text, $1, $2, $3)',
+      [ORG_ID, actionId, APPROVER_USER_ID]);
+  });
+}
+
 async function insertPendingModuleCreate(sentinel: string, idempotencyKey: string): Promise<string> {
   return withClient(async (c) => {
     const action = await c.query(
@@ -1808,6 +1816,7 @@ test('POST reject after Defty work capture approval leaves the intent converted'
 test('POST approve: a real database error returns no SQL, parameter values or table names', async () => {
   const title = `routes-db-error-secret-${Date.now()}`;
   const actionId = await insertPendingLegacyTaskCreate(title);
+  await assignApprover(actionId);
   const fn = `test_fail_task_insert_${Date.now()}`;
   await withClient(async (c) => {
     await c.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1842,6 +1851,7 @@ test('POST approve: a real database error returns no SQL, parameter values or ta
 test('POST approve on failed legacy action answers pending-and-retryable (200) and leaves it pending', async () => {
   const title = `routes-legacy-fail-${Date.now()}`;
   const actionId = await insertLegacyCreateTaskWithoutProject(title);
+  await assignApprover(actionId);
 
   const res = await app().request(`/api/agent/actions/${actionId}/approve`, {
     method: 'POST',
