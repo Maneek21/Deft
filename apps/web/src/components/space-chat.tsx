@@ -25,7 +25,7 @@ import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel, type KnowledgeMark } from '@/lib/knowledge-dot';
-import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice, savingToKnowledge } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { openingJoinHandled, spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -809,13 +809,11 @@ export function SpaceChat({
   useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
-  /** The messages being saved: a second save meanwhile would make a second page. */
-  const savingToKnowledge = useRef(new Set<string>());
   const saveMessageToKnowledge = async (msg: Message) => {
-    if (savingToKnowledge.current.has(msg.id)) return;
-    savingToKnowledge.current.add(msg.id);
+    if (savingToKnowledge.has(msg.id)) return;
+    savingToKnowledge.add(msg.id);
     const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg)));
-    savingToKnowledge.current.delete(msg.id);
+    savingToKnowledge.delete(msg.id);
     if (done) {
       refreshKnowledgeDots();
       say(knowledgeSavedNotice(messageHasAttachments(msg)));
