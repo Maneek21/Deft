@@ -347,7 +347,8 @@ test('Health check reads the pages once before the first link is made', { skip: 
       const [query, values] = args as unknown as [string | pg.QueryConfig, unknown[]];
       return typeof query === 'string' ? { text: query, values } : { text: query.text, values: query.values ?? values };
     }).filter(({ text }) => text.includes('wiki_links'));
-    assert.equal(statements.length, 2, 'orphaned pages and their count');
+    // Orphaned pages and their total count are fetched in one query via count(*) OVER().
+    assert.equal(statements.length, 1, 'orphaned pages and their count in one query');
 
     // Fresh tables have the usual indexes but no statistics. Only this connection sees them.
     await f.client.query('SET jit = off');
