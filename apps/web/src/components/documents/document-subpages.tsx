@@ -83,15 +83,14 @@ function findDocumentNode(nodes: DriveTreeNode[], documentId: string): DriveTree
   return null;
 }
 
-function directSubpagesOf(tree: DriveTreeResponse, documentId: string): DriveTreeNode[] {
+function findCurrentDocumentNode(
+  tree: DriveTreeResponse,
+  documentId: string,
+): DriveTreeNode | null {
   const folders = Array.isArray(tree.folders) ? tree.folders : [];
   const documents = Array.isArray(tree.documents) ? tree.documents : [];
   const roots = buildDriveTree({ folders, documents });
-  const current = findDocumentNode(roots, documentId);
-  if (!current) {
-    return [];
-  }
-  return current.children.filter((child) => child.type === 'document');
+  return findDocumentNode(roots, documentId);
 }
 
 export function DocumentSubpages({
@@ -132,19 +131,26 @@ export function DocumentSubpages({
     if (!Array.isArray(list)) {
       return undefined;
     }
-    return list.find((item) => item.id === driveId);
+    return list.find((item: DriveListItem) => item.id === driveId);
   }, [drives.data, driveId]);
 
-  const subpages = useMemo(() => {
+  const currentDocumentNode = useMemo(() => {
     if (!tree.data || tree.error) {
+      return null;
+    }
+    return findCurrentDocumentNode(tree.data, documentId);
+  }, [tree.data, tree.error, documentId]);
+
+  const subpages = useMemo(() => {
+    if (!currentDocumentNode) {
       return [];
     }
-    return directSubpagesOf(tree.data, documentId);
-  }, [tree.data, tree.error, documentId]);
+    return currentDocumentNode.children.filter((child: DriveTreeNode) => child.type === 'document');
+  }, [currentDocumentNode]);
 
   const canAddSubpage = expanded
     && canEdit
-    && Boolean(tree.data)
+    && currentDocumentNode !== null
     && !tree.error
     && !drives.error
     && isEditableUnfrozenDrive(listedDrive);
@@ -172,24 +178,27 @@ export function DocumentSubpages({
         }),
         'Could not create the subpage.',
       );
-      if (!mountedRef.current) {
-        return;
-      }
       if (!outcome.ok) {
-        setWriteError(outcome.refusal.message);
+        if (mountedRef.current) {
+          setWriteError(outcome.refusal.message);
+        }
         if (isAccessRefusalStatus(outcome.refusal.status)) {
-          void tree.mutate();
-          void drives.mutate();
+          await Promise.allSettled([tree.mutate(), drives.mutate()]);
         }
         return;
       }
       const rawId = outcome.body?.document?.id;
       const createdId = typeof rawId === 'string' ? rawId.trim() : '';
       if (!createdId) {
-        setWriteError('Could not open the new subpage.');
+        if (mountedRef.current) {
+          setWriteError('Could not open the new subpage.');
+        }
         return;
       }
       onSubpageCreated();
+      if (!mountedRef.current) {
+        return;
+      }
       onNavigate(`/d/${encodeURIComponent(createdId)}`);
     } finally {
       creatingRef.current = false;
@@ -260,7 +269,7 @@ export function DocumentSubpages({
 
     return (
       <ul className="m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
-        {subpages.map((subpage) => {
+        {subpages.map((subpage: DriveTreeNode) => {
           const label = subpage.title.trim() || 'Untitled';
           return (
             <li key={subpage.id} className="min-w-0">

@@ -3931,20 +3931,17 @@ test('mounted: "+ Add subpage" appears only for editable pages on unfrozen edita
       { role: 'edit', frozen: true },
       { role: 'view', frozen: false },
     ]) {
-      let markDrivesAnswered!: () => void;
-      const drivesAnswered = new Promise<void>((resolve) => {
-        markDrivesAnswered = resolve;
+      let releaseTree!: () => void;
+      const treeGate = new Promise<void>((resolve) => {
+        releaseTree = resolve;
       });
       const restricted = await open(browser, 1280, {
-        drivesReply: () => {
-          markDrivesAnswered();
-          return {
-            status: 200,
-            body: { notes_move_pending: false, drives: [driveRow(driveOverrides)] },
-          };
-        },
+        drivesReply: () => ({
+          status: 200,
+          body: { notes_move_pending: false, drives: [driveRow(driveOverrides)] },
+        }),
         driveTree: async () => {
-          await drivesAnswered;
+          await treeGate;
           return {
             status: 200,
             body: { folders: [], documents: [treeDocRow({})] },
@@ -3952,7 +3949,23 @@ test('mounted: "+ Add subpage" appears only for editable pages on unfrozen edita
         },
       });
       const section = restricted.tab.getByRole('region', { name: 'Subpages' });
+      const drivesResponse = restricted.tab.waitForResponse(
+        (response: { url: () => string; status: () => number }) =>
+          new URL(response.url()).pathname === '/api/drives' && response.status() === 200,
+      );
       await section.getByRole('button', { name: 'Subpages' }).click();
+      const fulfilledDrives = await drivesResponse;
+      await fulfilledDrives.finished();
+      await restricted.tab.evaluate(
+        () => new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+        }),
+      );
+      releaseTree();
       await section.getByText('No subpages yet.').waitFor();
       assert.equal(
         restricted.requests.some((req) => req.path === '/api/drives'),
@@ -4213,6 +4226,86 @@ test('mounted: subpages handles tree 403/404, transient retry, workspace pause a
     assert.equal(await pausedRefusal.tab.evaluate(() => window.location.pathname), '/d/doc1');
     assert.deepEqual(pausedRefusal.errors, []);
     await pausedRefusal.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: POST 404 whose refreshed tree omits the parent hides "+ Add subpage" and blocks writes during recovery', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    let parentDeleted = false;
+    let postCount = 0;
+    let markRefreshStarted!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve;
+    });
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    const missingParent = await open(browser, 1280, {
+      driveTree: async () => {
+        if (!parentDeleted) {
+          return {
+            status: 200,
+            body: {
+              folders: [],
+              documents: [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+              ],
+            },
+          };
+        }
+        markRefreshStarted();
+        await refreshGate;
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({ id: 'other-doc', title: 'Other page', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: () => {
+        postCount += 1;
+        parentDeleted = true;
+        return {
+          status: 404,
+          body: { error: 'Parent document not found.', code: 'NOT_FOUND' },
+        };
+      },
+    });
+
+    const section = missingParent.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('button', { name: 'Subpages' }).click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor();
+    await section.getByRole('button', { name: '+ Add subpage' }).click();
+
+    await section.getByRole('alert').filter({ hasText: 'Parent document not found.' }).waitFor();
+    await refreshStarted;
+
+    const recoveringButton = section.getByRole('button', { name: 'Adding…' });
+    await recoveringButton.waitFor();
+    assert.equal(await recoveringButton.isDisabled(), true);
+    assert.equal(await recoveringButton.getAttribute('aria-busy'), 'true');
+    await recoveringButton.click({ force: true });
+    assert.equal(postCount, 1, 'second write is prevented while refusal revalidation is pending');
+
+    releaseRefresh();
+
+    await section.getByText('No subpages yet.').waitFor();
+    assert.equal(await section.getByRole('link').count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(postCount, 1);
+    assert.equal(await missingParent.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(missingParent.errors, []);
+    await missingParent.tab.close();
   } finally {
     await browser.close();
   }
