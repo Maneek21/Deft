@@ -1,6 +1,7 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
 import { holdAccount, holdAccounts, tasksStillOpen } from '../src/lib/task-held.js';
+import { holdAccountsForTaskParent } from '../src/lib/task-parent.js';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -20,7 +21,7 @@ const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<strin
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
   WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
   // What the writers ask again once they hold the task, as it is.
-  holdAccount, holdAccounts, tasksStillOpen };
+  holdAccount, holdAccounts, holdAccountsForTaskParent, tasksStillOpen };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 

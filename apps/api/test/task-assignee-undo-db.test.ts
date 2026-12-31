@@ -278,6 +278,7 @@ test('undoing assign_task refuses when the former primary is someone else person
     const [act] = (await fx.client.query('SELECT undone_at FROM agent_actions WHERE id = $1', [actionId])).rows;
     assert.equal(act?.undone_at, null);
   } finally {
+    await fx.client.query('DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE assignee_id = $1)', [agentUserId]);
     await fx.client.query('DELETE FROM agent_employees WHERE id = $1', [employeeId]);
     await fx.client.query('DELETE FROM tasks WHERE assignee_id = $1', [agentUserId]);
     await fx.client.query('DELETE FROM users WHERE id = $1', [agentUserId]);
