@@ -7,19 +7,34 @@ import {createAppIntegrationDestination} from '../src/lib/app-integration-destin
 import {appIntegrationSourceDigest} from '../src/lib/app-integration-source.js';
 const uuid=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 function fixture(withState=false){
- let now=1000,inTx=false,writes=0,after=0,version=1,changed=false,expireOnCreate=false,sourceAllowed=true;
+ let now=1000,inTx=false,writes=0,after=0,version=1,changed=false,expireOnCreate=false,sourceAllowed=true,audienceAllowed=true,changeAudienceOnCreate=false;
  let receipts=new Map<string,any>();
  let destinationRevision=1,stateReads=0;
  const caller={org_id:uuid(1),user_id:uuid(2),kind:'human' as const,principal_id:uuid(3)};
  const source={installation_id:uuid(4),account_ref:'account_one',store_key:'inbox',ref:{resource_key:'message',record_id:uuid(5),content_digest:'sha256:'+'a'.repeat(64)}};
  const snapshot=()=>({caller,purpose:'transfer',publication:{target:{...source,resource_binding_id:uuid(6),projection_id:uuid(7)},checkpoint_id:uuid(8),generation:1,cursor_sequence:1,projection_revision:'r1',applied_sequence:1,payload_digest:'sha256:'+'b'.repeat(64),observed_at:'2026-10-11T00:00:00Z',partial:true},authority:{identity:'grant1',expires_at:2000},resource:{record_id:source.ref.record_id,content_digest:changed?'sha256:'+'c'.repeat(64):source.ref.content_digest},presentation:{plain_text:'Observed source body'}});
- const service=createAppIntegrationDestination<any>({clock:()=>now,transaction:async fn=>{assert.equal(inTx,false);inTx=true;const old=new Map(receipts),oldWrites=writes;try{return await fn({});}catch(e){receipts=old;writes=oldWrites;throw e;}finally{inTx=false;}},source:{resolve:async()=>{assert.equal(inTx,false);return snapshot().publication.target;},read:async()=>{assert.equal(inTx,false);if(!sourceAllowed)throw Error('SOURCE_DENIED');return snapshot() as any;},guard:async()=>{}},audience:async()=>({identity:{version},visibility:'private',label:'Only you',member_count:1}),
- ...(withState?{reviewState:async()=>{assert.equal(inTx,true);stateReads++;return {identity:{revision:destinationRevision},summary:{has_local_edits:destinationRevision>1}};}}:{}),receipt:async(_tx,c,id)=>receipts.get(c.user_id+id)??null,reserve:async(_tx,c,input)=>{const key=c.user_id+input.request_id;if(receipts.has(key))return false;receipts.set(key,{...input});return true;},create:async()=>{writes++;destinationRevision++;if(expireOnCreate)now=2001;return {destination_kind:'note',destination_id:uuid(9),destination_url:'/notes/'+uuid(9),replayed:false};},visibleResult:async()=>{},complete:async(_tx,c,id,result)=>{receipts.set(c.user_id+id,{...receipts.get(c.user_id+id),result});},afterCommit:async()=>{assert.equal(inTx,false);after++;}});
+ const service=createAppIntegrationDestination<any>({clock:()=>now,transaction:async fn=>{assert.equal(inTx,false);inTx=true;const old=new Map(receipts),oldWrites=writes;try{return await fn({});}catch(e){receipts=old;writes=oldWrites;throw e;}finally{inTx=false;}},source:{resolve:async()=>{assert.equal(inTx,false);return snapshot().publication.target;},read:async()=>{assert.equal(inTx,false);if(!sourceAllowed)throw Error('SOURCE_DENIED');return snapshot() as any;},guard:async()=>{}},audience:async()=>{if(!audienceAllowed)throw Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');return {identity:{version},visibility:'private',label:'Only you',member_count:1};},
+ ...(withState?{reviewState:async()=>{assert.equal(inTx,true);stateReads++;return {identity:{revision:destinationRevision},summary:{has_local_edits:destinationRevision>1}};}}:{}),receipt:async(_tx,c,id)=>receipts.get(c.user_id+id)??null,reserve:async(_tx,c,input)=>{const key=c.user_id+input.request_id;if(receipts.has(key))return false;receipts.set(key,{...input});return true;},create:async()=>{writes++;destinationRevision++;if(changeAudienceOnCreate)version++;if(expireOnCreate)now=2001;return {destination_kind:'note',destination_id:uuid(9),destination_url:'/notes/'+uuid(9),replayed:false};},visibleResult:async()=>{},complete:async(_tx,c,id,result)=>{receipts.set(c.user_id+id,{...receipts.get(c.user_id+id),result});},afterCommit:async()=>{assert.equal(inTx,false);after++;}});
  const input={source,destination:{kind:'note',visibility:'private',space_id:null},title:'Reviewed note',mode:'excerpt',excerpt:'Observed source'};
- return {service,caller,input,snapshot,changeDestination:()=>{destinationRevision++},get stateReads(){return stateReads},get writes(){return writes},get after(){return after},revokeSource:()=>{sourceAllowed=false},restoreSource:()=>{sourceAllowed=true},changeSource:()=>{changed=true},changeAudience:()=>{version++},expire:()=>{expireOnCreate=true}};
+ return {service,caller,input,snapshot,changeDestination:()=>{destinationRevision++},get stateReads(){return stateReads},get writes(){return writes},get after(){return after},revokeSource:()=>{sourceAllowed=false},restoreSource:()=>{sourceAllowed=true},denyAudience:()=>{audienceAllowed=false},changeSource:()=>{changed=true},changeAudience:()=>{version++},changeAudienceDuringCreate:()=>{changeAudienceOnCreate=true},advanceClock:(t:number)=>{now=t},expire:()=>{expireOnCreate=true}};
 }
+const isReviewChanged=(error:unknown)=>error instanceof Error&&error.name==='AppIntegrationDestinationReviewChangedError'&&(error as {code?:string}).code==='APP_INTEGRATION_DESTINATION_REVIEW_CHANGED'&&error.message==='APP_INTEGRATION_DESTINATION_REVIEW_CHANGED';
 test('exact review, original UUID replay and lost ACK status create once',async()=>{const f=fixture(),r=await f.service.review(f.caller,f.input);const input={...f.input,request_id:uuid(10),review_digest:r.review_digest};await f.service.commit(f.caller,input);assert.equal((await f.service.commit(f.caller,input)).replayed,true);assert.equal((await f.service.status(f.caller,uuid(10))).replayed,true);assert.equal(f.writes,1);assert.equal(f.after,1);await assert.rejects(f.service.commit(f.caller,{...input,title:'Changed'}),/CONFLICT/);});
-test('source digest or audience changed after review denies native creation',async()=>{for(const kind of ['source','audience']){const f=fixture(),r=await f.service.review(f.caller,f.input);kind==='source'?f.changeSource():f.changeAudience();await assert.rejects(f.service.commit(f.caller,{...f.input,request_id:uuid(10),review_digest:r.review_digest}),/CHANGED_OR_DENIED/);assert.equal(f.writes,0);assert.equal(f.after,0);}});
+test('source digest or audience changed after review reports review changed and writes nothing',async()=>{for(const kind of ['source','audience','during-create']){const f=fixture(),r=await f.service.review(f.caller,f.input);if(kind==='source')f.changeSource();else if(kind==='audience')f.changeAudience();else f.changeAudienceDuringCreate();await assert.rejects(f.service.commit(f.caller,{...f.input,request_id:uuid(10),review_digest:r.review_digest}),isReviewChanged);assert.equal(f.writes,0);assert.equal(f.after,0);await assert.rejects(f.service.status(f.caller,uuid(10)),/CHANGED_OR_DENIED/);}});
+test('access denial and expired review stay changed-or-denied even when audience also changed',async()=>{
+ const deniedDest=fixture(),r1=await deniedDest.service.review(deniedDest.caller,deniedDest.input);
+ deniedDest.changeAudience();deniedDest.denyAudience();
+ await assert.rejects(deniedDest.service.commit(deniedDest.caller,{...deniedDest.input,request_id:uuid(10),review_digest:r1.review_digest}),/CHANGED_OR_DENIED/);
+ assert.equal(deniedDest.writes,0);
+ const deniedSource=fixture(),r2=await deniedSource.service.review(deniedSource.caller,deniedSource.input);
+ deniedSource.changeAudience();deniedSource.revokeSource();
+ await assert.rejects(deniedSource.service.commit(deniedSource.caller,{...deniedSource.input,request_id:uuid(10),review_digest:r2.review_digest}),/SOURCE_DENIED/);
+ assert.equal(deniedSource.writes,0);
+ const expiredBefore=fixture(),r3=await expiredBefore.service.review(expiredBefore.caller,expiredBefore.input);
+ expiredBefore.changeAudience();expiredBefore.advanceClock(2001);
+ await assert.rejects(expiredBefore.service.commit(expiredBefore.caller,{...expiredBefore.input,request_id:uuid(10),review_digest:r3.review_digest}),/CHANGED_OR_DENIED/);
+ assert.equal(expiredBefore.writes,0);
+});
 test('expiry at final guard rolls native write and reserved UUID back',async()=>{const f=fixture(),r=await f.service.review(f.caller,f.input);f.expire();await assert.rejects(f.service.commit(f.caller,{...f.input,request_id:uuid(10),review_digest:r.review_digest}),/CHANGED_OR_DENIED/);assert.equal(f.writes,0);assert.equal(f.after,0);});
 test('unobserved excerpt, capture policy and foreign receipt owner denied',async()=>{const f=fixture();await assert.rejects(f.service.review(f.caller,{...f.input,excerpt:'Invented'}));await assert.rejects(f.service.review({...f.caller,kind:'capture_policy'},f.input));const r=await f.service.review(f.caller,f.input);await f.service.commit(f.caller,{...f.input,request_id:uuid(10),review_digest:r.review_digest});await assert.rejects(f.service.status({...f.caller,user_id:uuid(20)},uuid(10)));});
 
@@ -32,7 +47,7 @@ test('checked status retains public result, current transfer source and foreign-
 test('Task details are bounded, task-only and included in review and original-request identity',async()=>{
  const f=fixture(),input={...f.input,destination:{kind:'task',project_id:uuid(40)},title:'Follow up',task_details:{description:'Discuss the proposal',status:'todo',priority:'p1',assignee_id:uuid(2),due_date:'2026-10-20'}};
  const reviewed=await f.service.review(f.caller,input);
- await assert.rejects(f.service.commit(f.caller,{...input,task_details:{...input.task_details,assignee_id:uuid(41)},request_id:uuid(42),review_digest:reviewed.review_digest}),/CHANGED_OR_DENIED/);
+ await assert.rejects(f.service.commit(f.caller,{...input,task_details:{...input.task_details,assignee_id:uuid(41)},request_id:uuid(42),review_digest:reviewed.review_digest}),isReviewChanged);
  assert.equal(f.writes,0);await f.service.commit(f.caller,{...input,request_id:uuid(42),review_digest:reviewed.review_digest});assert.equal(f.writes,1);
  for(const bad of [{...input,task_details:{due_date:'2026-02-30'}},{...input,task_details:{priority:'p9'}},{...input,task_details:{description:'x'.repeat(20001)}},{...input,task_details:{assignee_id:'foreign'}},{...f.input,task_details:input.task_details}])await assert.rejects(f.service.review(f.caller,bad));
 });
@@ -66,7 +81,7 @@ test('destination revision changes require fresh review; own writes and exact re
  const f=fixture(true),review=await f.service.review(f.caller,f.input);
  assert.deepEqual(review.destination_state,{has_local_edits:false});
  f.changeDestination();
- await assert.rejects(f.service.commit(f.caller,{...f.input,request_id:uuid(90),review_digest:review.review_digest}),/CHANGED_OR_DENIED/);
+ await assert.rejects(f.service.commit(f.caller,{...f.input,request_id:uuid(90),review_digest:review.review_digest}),isReviewChanged);
  assert.equal(f.writes,0);
  const fresh=await f.service.review(f.caller,f.input);
  assert.notEqual(fresh.review_digest,review.review_digest);
@@ -105,12 +120,12 @@ test('a waiting task approval signed with legacy_identity commits while unchange
  await service.commit(caller,{...taskInput,request_id:uuid(11),review_digest:legacyTaskDigest});
  assert.equal(writes,1);
  legacyVersion=99;
- await assert.rejects(service.commit(caller,{...taskInput,request_id:uuid(12),review_digest:legacyTaskDigest}),/CHANGED_OR_DENIED/);
+ await assert.rejects(service.commit(caller,{...taskInput,request_id:uuid(12),review_digest:legacyTaskDigest}),isReviewChanged);
  assert.equal(writes,1);
 
  // Public chat room returns no legacy_identity: a waiting old approval is refused and writes nothing, while a fresh one commits.
  const legacyChatDigest=appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,chatInput,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{space:uuid(30),members:[currentVersion]}]);
- await assert.rejects(service.commit(caller,{...chatInput,request_id:uuid(13),review_digest:legacyChatDigest}),/CHANGED_OR_DENIED/);
+ await assert.rejects(service.commit(caller,{...chatInput,request_id:uuid(13),review_digest:legacyChatDigest}),isReviewChanged);
  assert.equal(writes,1);
  const freshChatReview=await service.review(caller,chatInput);
  await service.commit(caller,{...chatInput,request_id:uuid(14),review_digest:freshChatReview.review_digest});

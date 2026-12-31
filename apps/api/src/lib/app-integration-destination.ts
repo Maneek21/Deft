@@ -23,6 +23,10 @@ complete(tx:Tx,caller:AppIntegrationSourceCaller,request_id:string,result:Destin
 }
 const denied=()=>new Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
 const conflict=()=>new Error('APP_INTEGRATION_DESTINATION_REQUEST_CONFLICT');
+export class AppIntegrationDestinationReviewChangedError extends Error{
+ readonly code='APP_INTEGRATION_DESTINATION_REVIEW_CHANGED' as const;
+ constructor(){super('APP_INTEGRATION_DESTINATION_REVIEW_CHANGED');this.name='AppIntegrationDestinationReviewChangedError';}
+}
 const evidence=(s:AppIntegrationSourceSnapshot)=>({publication:s.publication,authority_identity:s.authority.identity,resource:s.resource});
 /** Network source verification precedes the destination transaction. This binds
  * an exact observed publication, not remote provider-global freshness. */
@@ -54,11 +58,11 @@ export function createAppIntegrationDestination<Tx>(ports:AppIntegrationDestinat
     const state=await ports.reviewState?.(tx,caller,input);
     const matches=(a:DestinationAudience,kind:'current'|'legacy')=>(kind==='current'?reviewDigest(caller,input,snapshot,a.identity,state):a.legacy_identity!==undefined?reviewDigest(caller,input,snapshot,a.legacy_identity,state):null)===review_digest;
     const digestKind=matches(audience,'current')?'current':matches(audience,'legacy')?'legacy':null;
-    if(!digestKind)throw denied();
+    if(!digestKind){current(caller,snapshot,signal);throw new AppIntegrationDestinationReviewChangedError();}
     if(!await ports.reserve(tx,caller,{request_id,request_digest:requestDigest,review_digest,source:input.source,destination:input.destination})){
      const receipt=await ports.receipt(tx,caller,request_id);if(!receipt||receipt.request_digest!==requestDigest)throw conflict();await ports.visibleResult(tx,caller,receipt.result);await ports.source.guard(tx,caller,snapshot,'transfer');current(caller,snapshot,signal);return {...receipt.result,replayed:true};
     }
-    const created=await ports.create(tx,caller,input,snapshot,request_id);await ports.source.guard(tx,caller,snapshot,'transfer');audience=await ports.audience(tx,caller,input.destination,input.task_details);if(!matches(audience,digestKind))throw denied();
+    const created=await ports.create(tx,caller,input,snapshot,request_id);await ports.source.guard(tx,caller,snapshot,'transfer');audience=await ports.audience(tx,caller,input.destination,input.task_details);if(!matches(audience,digestKind)){current(caller,snapshot,signal);throw new AppIntegrationDestinationReviewChangedError();}
     await ports.complete(tx,caller,request_id,created);await ports.source.guard(tx,caller,snapshot,'transfer');current(caller,snapshot,signal);return created;
    });if(!result.replayed&&ports.afterCommit)await ports.afterCommit(result).catch(()=>undefined);return result;
   },

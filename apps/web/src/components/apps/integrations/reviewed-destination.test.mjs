@@ -7,10 +7,10 @@ const ts=createRequire(import.meta.url)('typescript');
 const source=ts.createSourceFile('review.tsx',readFileSync(new URL('./reviewed-destination.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const fn=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ReviewedDestination');
 const code=ts.transpileModule('('+fn.getText(source).replace(/^export /u,'')+')',{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText;
-function fixture(replies,{journal={read:()=>undefined,save:()=>assert.fail('No commit before explicit Create'),clear(){}},uuid=()=>assert.fail('No mutation on retry')}={}){
+function fixture(replies,{journal={read:()=>undefined,save:()=>assert.fail('No commit before explicit Create'),clear(){}},uuid=()=>assert.fail('No mutation on retry'),onClose=()=>{}}={}){
  const state=[],refs=[],requests=[];let cursor=0,refCursor=0,previous,cleanup,alive=true;
  const input={destination:{kind:'task',project_id:'project'},title:'Received handoff',mode:'source_link',task_details:{description:'Preserved details',due_date:'2026-10-21'}};
- const props={input,current:()=>alive,journal,onClose(){}};
+ const props={input,current:()=>alive,journal,onClose};
  const Component=runInNewContext(code,{React:{createElement:(type,props,...children)=>({type,props:{...props,children:children.flat(Infinity)}})},useState:initial=>{const i=cursor++;if(!(i in state))state[i]=initial;return [state[i],next=>{state[i]=typeof next==='function'?next(state[i]):next;}];},useRef:initial=>{const i=refCursor++;if(!(i in refs))refs[i]={current:initial};return refs[i];},useEffect:(effect,deps)=>{if(!previous||deps.some((v,i)=>v!==previous[i])){cleanup?.();previous=deps;cleanup=effect();}},AbortController,Date,crypto:{randomUUID:uuid},AppIntegrationDestinationReviewInputSchema:{parse:v=>v},boundedConfirmationJson:async r=>{if(!r.ok)throw Error('denied');return r.value;},boundedConfirmationErrorCode:async r=>r.value.code,api:{fetch:async(path,options)=>{requests.push({path,options});const reply=replies[requests.length-1];return typeof reply==='function'?reply(path,options):reply;}}});
  return {input,requests,revoke:()=>{alive=false;},render(){cursor=0;refCursor=0;const all=[],visit=n=>{if(!n||typeof n!=='object')return;all.push(n);n.props.children.forEach(visit);};visit(Component(props));return all;}};
 }
@@ -50,4 +50,60 @@ test('public room review names the room and everyone who can open it while priva
  assert.ok(pub.render().some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Everyone who can open general (200)'));
  const priv=fixture([privateReply]);priv.render();await new Promise(setImmediate);
  assert.ok(priv.render().some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Team room members (4)'));
+});
+
+test('review-changed refusal clears journal, re-reads audience, allows Close, and retries with a new request id',async()=>{
+ let saved,cleared=0,closed=0,uuids=['00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102'];
+ const journal={read:()=>saved,save:id=>{assert.equal(saved,undefined);saved=id;},clear:()=>{cleared++;saved=undefined;}};
+ const refreshed={ok:true,status:200,value:{schema_version:'deft.app_integration_destination_review.v1',review_digest:'sha256:'+'d'.repeat(64),audience:{label:'Project members',member_count:6},observed_at:'2026-10-18T12:28:00Z',partial:true,expires_at:'2099-10-18T12:29:00Z'}};
+ const created={ok:true,status:200,value:{destination_url:'/tasks?task=created-second',destination_id:'created-second',replayed:false}};
+ const f=fixture([ready,{ok:false,status:409,value:{code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED',error:'Who can see this has changed. Please look again.'}},refreshed,created],{journal,uuid:()=>uuids.shift(),onClose:()=>{closed++;}});
+ f.render();await new Promise(setImmediate);
+ let nodes=f.render();
+ nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Create task').props.onClick();
+ await new Promise(setImmediate);
+ f.render();await new Promise(setImmediate);
+ nodes=f.render();
+ assert.equal(saved,undefined,'journal must be cleared after definite review-changed refusal');
+ assert.equal(cleared,1);
+ assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('')==='Who can see this has changed. Please look again.'));
+ assert.ok(nodes.some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Project members (6)'));
+ const closeButton=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Close');
+ assert.equal(closeButton.props.disabled,false,'Close must stay available after review-changed refusal');
+ closeButton.props.onClick();assert.equal(closed,1);
+ const createButton=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Create task');
+ assert.ok(createButton,'Create must be offered again instead of Check original request');
+ assert.equal(createButton.props.disabled,false);
+ createButton.props.onClick();await new Promise(setImmediate);
+ nodes=f.render();
+ assert.ok(nodes.some(n=>n.type==='a'&&n.props.href==='/tasks?task=created-second'));
+ assert.ok(!nodes.some(n=>n.props.role==='status'),'notice clears once the retry succeeds');
+ assert.deepEqual(f.requests.map(r=>r.path),['/api/app-integrations/destinations/review','/api/app-integrations/destinations/commit','/api/app-integrations/destinations/review','/api/app-integrations/destinations/commit']);
+ const firstCommit=JSON.parse(f.requests[1].options.body),secondCommit=JSON.parse(f.requests[3].options.body);
+ assert.equal(firstCommit.request_id,'00000000-0000-4000-8000-000000000101');
+ assert.equal(secondCommit.request_id,'00000000-0000-4000-8000-000000000102');
+ assert.notEqual(secondCommit.request_id,firstCommit.request_id);
+ assert.equal(secondCommit.review_digest,refreshed.value.review_digest);
+});
+
+for(const [name,reply] of [
+ ['network error',()=>{throw Error('Network disconnected');}],
+ ['500 server error',{ok:false,status:500,value:{code:'INTERNAL_ERROR'}}],
+ ['403 denied',{ok:false,status:403,value:{code:'APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED'}}],
+ ['409 other code',{ok:false,status:409,value:{code:'APP_INTEGRATION_SOURCE_PENDING'}}],
+])test('unconfirmed commit keeps request id and Check original request on '+name,async()=>{
+ let saved,cleared=0;const requestId='00000000-0000-4000-8000-000000000201';
+ const journal={read:()=>saved,save:id=>{assert.equal(saved,undefined);saved=id;},clear:()=>{cleared++;saved=undefined;}};
+ const f=fixture([ready,reply],{journal,uuid:()=>requestId});
+ f.render();await new Promise(setImmediate);
+ f.render().find(n=>n.type==='button'&&n.props.children.join('')==='Create task').props.onClick();
+ await new Promise(setImmediate);
+ const nodes=f.render();
+ assert.equal(saved,requestId);
+ assert.equal(cleared,0);
+ assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('')==='The result is not confirmed. Check the original request before creating another copy.'));
+ const checkButton=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Check original request');
+ assert.ok(checkButton);assert.equal(checkButton.props.disabled,false);
+ assert.equal(nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Close').props.disabled,true);
+ assert.deepEqual(f.requests.map(r=>r.path),['/api/app-integrations/destinations/review','/api/app-integrations/destinations/commit']);
 });
