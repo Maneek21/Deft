@@ -132,7 +132,11 @@ async function queueDueScans(upkeep: UpkeepDue | null): Promise<void> {
 
 const DEFAULT_JOB_TIMEOUT_MS = 120_000;
 const JOB_TIMEOUT_MS = Number.parseInt(process.env.DEFT_JOB_TIMEOUT_MS ?? String(DEFAULT_JOB_TIMEOUT_MS), 10);
-const WORKER_POLL_INTERVAL_MS = Number.parseInt(process.env.DEFT_WORKER_POLL_INTERVAL_MS ?? '1000', 10);
+const EXPLICIT_WORKER_POLL_INTERVAL = Boolean(process.env.DEFT_WORKER_POLL_INTERVAL_MS?.trim());
+const WORKER_POLL_INTERVAL_MS = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_POLL_INTERVAL_MS ?? '1000', 10));
+const IDLE_POLL_MAX_INTERVAL_MS = EXPLICIT_WORKER_POLL_INTERVAL
+  ? WORKER_POLL_INTERVAL_MS
+  : Math.max(WORKER_POLL_INTERVAL_MS, 10_000);
 // Wake on the queue's LISTEN channel and known run times, with a slow
 // fallback poll (lib/queue-wake.ts). DEFT_WORKER_QUEUE_WAKE=off keeps the
 // fixed WORKER_POLL_INTERVAL_MS loop above.
@@ -149,6 +153,8 @@ const JOB_LEASE_MS = Math.max(
 const LEASE_RENEW_INTERVAL_MS = Math.max(1_000, Math.floor(JOB_LEASE_MS / 3));
 /** The upkeep tick: at most half a lease, so a lost lease is found as soon. */
 const STALE_CLEANUP_INTERVAL_MS = Math.max(5_000, Math.min(60_000, Math.floor(JOB_LEASE_MS / 2)));
+/** When inFlight === 0 and the previous upkeep tick had no due work, slow down up to 2x (capped at 120s). */
+const IDLE_STALE_CLEANUP_INTERVAL_MS = Math.min(120_000, Math.max(STALE_CLEANUP_INTERVAL_MS * 2, 60_000));
 const RETENTION_SWEEP_INTERVAL_MS = Math.max(
   60_000,
   Number.parseInt(process.env.DEFT_JOB_RETENTION_SWEEP_MS ?? '3600000', 10),
@@ -866,9 +872,15 @@ async function pollQueueBatch(
   }
   if (jobs.length === 0) {
     if (claimError) throw claimError;
-    if (workersRunning || opts?.claimWhenStopped) lastPollAt = new Date();
+    if (workersRunning || opts?.claimWhenStopped) {
+      lastPollAt = new Date();
+      lastTickAt = lastPollAt;
+    }
     return full;
   }
+  idlePollIntervalMs = WORKER_POLL_INTERVAL_MS;
+  queueWaker?.resetDisconnectedBackoff();
+  lastTickAt = new Date();
   const projectionGroups = new Map<string, DequeuedJob[]>();
   const ordinaryJobs: DequeuedJob[] = [];
   for (const job of jobs) {
@@ -921,13 +933,16 @@ export function _resetPreviewTurnForTest(): void {
 }
 
 // ─── Lifecycle ───
-let pollingInterval: ReturnType<typeof setInterval> | null = null;
+let pollingInterval: ReturnType<typeof setTimeout> | null = null;
 let queueWaker: QueueWaker | null = null;
-let staleCleanupInterval: ReturnType<typeof setInterval> | null = null;
+let staleCleanupInterval: ReturnType<typeof setTimeout> | null = null;
 let retentionInterval: ReturnType<typeof setInterval> | null = null;
 let workersRunning = false;
 let workerStartedAt: Date | null = null;
 let lastPollAt: Date | null = null;
+let lastTickAt: Date | null = null;
+let idlePollIntervalMs = WORKER_POLL_INTERVAL_MS;
+let lastUpkeepIdle = false;
 let startingPromise: Promise<void> | null = null;
 let stoppingPromise: Promise<void> | null = null;
 const pollInFlight = new Map<QueueName, Promise<void>>();
@@ -949,7 +964,10 @@ const fallbackLook = new QueueFallbackLook<QueueName>({
   busy: (queueName) => pollInFlight.has(queueName)
     || (reservedQueueSlots.get(queueName) ?? 0) >= queueBatchSize(queueName),
   isRunning: () => workersRunning,
-  onLooked: () => { lastPollAt = new Date(); },
+  onLooked: () => {
+    lastPollAt = new Date();
+    lastTickAt = lastPollAt;
+  },
   track: (look) => { void trackBackground(look); },
 });
 const backgroundInFlight = new Set<Promise<unknown>>();
@@ -1025,7 +1043,13 @@ export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<v
 async function runStaleMaintenance(): Promise<void> {
   const due = await checkUpkeep(await recurringKeys()).catch(() => null);
   if (!workersRunning) return;
-  if (!due) console.warn('[workers] upkeep check failed; running every upkeep pass');
+  if (due) {
+    lastTickAt = new Date();
+    lastUpkeepIdle = !Object.values(due).some(Boolean);
+  } else {
+    lastUpkeepIdle = false;
+    console.warn('[workers] upkeep check failed; running every upkeep pass');
+  }
   await Promise.all([
     (async () => {
       const count = !due || due.staleJobs ? await cleanupStaleJobs() : 0;
@@ -1162,16 +1186,66 @@ export type WorkerStatus = {
   startedAt: string | null;
   lastPollAt: string | null;
   inFlight: number;
+  listenState?: string | null;
+  lastPingAt?: string | null;
+  lastTickAt?: string | null;
 };
 
+function currentInFlightCount(): number {
+  return Array.from(reservedQueueSlots.values()).reduce((total, count) => total + count, 0)
+    + Array.from(activeControllers.values()).reduce((total, active) => total + (active.capacityReserved ? 0 : active.jobs), 0);
+}
+
 export function getWorkerStatus(): WorkerStatus {
+  const listenState = queueWaker?.state ?? null;
+  const lastPingAt = queueWaker?.lastPongAt?.toISOString() ?? null;
+  const lastTickAtIso = lastTickAt?.toISOString() ?? null;
   return {
     running: workersRunning,
     startedAt: workerStartedAt?.toISOString() ?? null,
     lastPollAt: lastPollAt?.toISOString() ?? null,
-    inFlight: Array.from(reservedQueueSlots.values()).reduce((total, count) => total + count, 0)
-      + Array.from(activeControllers.values()).reduce((total, active) => total + (active.capacityReserved ? 0 : active.jobs), 0),
+    inFlight: currentInFlightCount(),
+    ...(listenState !== null ? { listenState } : {}),
+    ...(lastPingAt !== null ? { lastPingAt } : {}),
+    ...(lastTickAtIso !== null ? { lastTickAt: lastTickAtIso } : {}),
   };
+}
+
+function scheduleNextUpkeep(opts?: { disableWorkDispatch?: boolean }): void {
+  if (!workersRunning) return;
+  const idle = currentInFlightCount() === 0 && lastUpkeepIdle;
+  const delay = idle ? IDLE_STALE_CLEANUP_INTERVAL_MS : STALE_CLEANUP_INTERVAL_MS;
+  staleCleanupInterval = setTimeout(() => {
+    staleCleanupInterval = null;
+    if (!workersRunning) return;
+    if (opts?.disableWorkDispatch) {
+      scheduleNextUpkeep(opts);
+      return;
+    }
+    void upkeepTick()
+      .catch(() => {
+        console.warn('[workers] stale lease maintenance failed:');
+      })
+      .finally(() => {
+        scheduleNextUpkeep(opts);
+      });
+  }, delay);
+  staleCleanupInterval.unref?.();
+}
+
+function scheduleNextFallbackPoll(opts?: { disableWorkDispatch?: boolean }): void {
+  if (!workersRunning) return;
+  const delay = idlePollIntervalMs;
+  pollingInterval = setTimeout(() => {
+    pollingInterval = null;
+    if (!workersRunning) return;
+    if (!opts?.disableWorkDispatch) {
+      idlePollIntervalMs = Math.min(IDLE_POLL_MAX_INTERVAL_MS, idlePollIntervalMs * 2);
+      dispatchPolls();
+    }
+    scheduleNextFallbackPoll(opts);
+  }, delay);
+  pollingInterval.unref?.();
 }
 
 async function startWorkersInternal(opts?: {
@@ -1219,14 +1293,11 @@ async function startWorkersInternal(opts?: {
   workersRunning = true;
   workerStartedAt = new Date();
   lastPollAt = null;
+  lastTickAt = null;
+  lastUpkeepIdle = false;
+  idlePollIntervalMs = WORKER_POLL_INTERVAL_MS;
 
-  staleCleanupInterval = setInterval(() => {
-    if (opts?.disableWorkDispatch) return;
-    void upkeepTick().catch(() => {
-      console.warn('[workers] stale lease maintenance failed:');
-    });
-  }, STALE_CLEANUP_INTERVAL_MS);
-  staleCleanupInterval.unref?.();
+  scheduleNextUpkeep(opts);
 
   retentionInterval = setInterval(() => {
     if (opts?.disableWorkDispatch) return;
@@ -1244,6 +1315,7 @@ async function startWorkersInternal(opts?: {
       pollTogether: (queues) => fallbackLook.run(queues as readonly QueueName[]),
       fallbackMs: QUEUE_WAKE.fallbackMs,
       disconnectedPollMs: QUEUE_WAKE.disconnectedPollMs,
+      disconnectedMaxPollMs: IDLE_POLL_MAX_INTERVAL_MS,
     });
     queueWaker.start();
     console.log(`[workers] PostgreSQL job worker started (wakes on enqueue, ${logNumber(QUEUE_WAKE.fallbackMs)}ms fallback, batch ${logNumber(WORKER_BATCH_SIZE)})`
@@ -1251,13 +1323,10 @@ async function startWorkersInternal(opts?: {
     return;
   }
 
-  pollingInterval = setInterval(() => {
-    if (!opts?.disableWorkDispatch) dispatchPolls();
-  }, WORKER_POLL_INTERVAL_MS);
-  pollingInterval.unref?.();
   if (!opts?.disableWorkDispatch) dispatchPolls();
+  scheduleNextFallbackPoll(opts);
 
-  console.log(`[workers] PostgreSQL job poller started (${logNumber(WORKER_POLL_INTERVAL_MS)}ms interval, batch ${logNumber(WORKER_BATCH_SIZE)})`
+  console.log(`[workers] PostgreSQL job poller started (${logNumber(WORKER_POLL_INTERVAL_MS)}ms-${logNumber(IDLE_POLL_MAX_INTERVAL_MS)}ms idle backoff, batch ${logNumber(WORKER_BATCH_SIZE)})`
   );
 }
 
@@ -1306,17 +1375,20 @@ export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> 
       // existing bounded pass even then; importing does not allocate its pool.
       void trackBackground(import('../lib/app-attachment-cleanup.js').then(mod=>mod.appAttachmentCleanup.stop()));
     }
-    if (pollingInterval) clearInterval(pollingInterval);
+    if (pollingInterval) clearTimeout(pollingInterval);
     if (queueWaker) {
       void trackBackground(queueWaker.stop());
       queueWaker = null;
     }
     pollDispatcher.stop();
-    if (staleCleanupInterval) clearInterval(staleCleanupInterval);
+    if (staleCleanupInterval) clearTimeout(staleCleanupInterval);
     if (retentionInterval) clearInterval(retentionInterval);
     pollingInterval = null;
     staleCleanupInterval = null;
     retentionInterval = null;
+    lastTickAt = null;
+    idlePollIntervalMs = WORKER_POLL_INTERVAL_MS;
+    lastUpkeepIdle = false;
 
     const started = performance.now();
     const drainUntil = async (deadline: number, reason?: Error): Promise<boolean> => {

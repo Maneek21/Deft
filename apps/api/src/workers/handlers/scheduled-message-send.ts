@@ -3,7 +3,8 @@ import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm
 import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
 import { againAfterDeadlock } from '../../lib/deadlock.js';
-import { enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
+import { QUEUE_NAMES } from '../../lib/queues.js';
+import { queueWakeNotify } from '../../lib/queue-wake-sql.js';
 import { getIO } from '../../socket.js';
 import type { JobData } from '../types.js';
 import {
@@ -212,6 +213,8 @@ export async function handleScheduledMessageSend(job: JobData): Promise<void> {
  * whose job failed for good there gets its tries again: it goes out, or its
  * sender is told.
  */
+const REHYDRATE_CHUNK_SIZE = 200;
+
 export async function rehydratePendingScheduledMessages(): Promise<number> {
   const pending = await db
     .select({
@@ -223,18 +226,56 @@ export async function rehydratePendingScheduledMessages(): Promise<number> {
     .where(eq(scheduledMessages.status, 'pending'))
     .orderBy(asc(scheduledMessages.scheduled_for));
 
-  for (const scheduled of pending) {
-    await enqueueOrRearmFailed(
-      QUEUE_NAMES.SCHEDULED_JOBS,
-      'scheduled-message-send',
-      { scheduledId: scheduled.id },
-      {
-        delay: Math.max(0, scheduled.scheduledFor.getTime() - Date.now()),
-        maxAttempts: 5,
-        orgId: scheduled.orgId,
-        dedupeKey: `scheduled-message:${scheduled.id}`,
-      },
-    );
+  const now = Date.now();
+  for (let i = 0; i < pending.length; i += REHYDRATE_CHUNK_SIZE) {
+    const chunk = pending.slice(i, i + REHYDRATE_CHUNK_SIZE);
+    const insertRows = chunk.map((scheduled) => {
+      const delay = Math.max(0, scheduled.scheduledFor.getTime() - now);
+      return sql`(${crypto.randomUUID()}, ${scheduled.orgId}, ${QUEUE_NAMES.SCHEDULED_JOBS}, 'scheduled-message-send', ${JSON.stringify({ scheduledId: scheduled.id })}::jsonb, 'pending', 5, now() + (${delay} * interval '1 millisecond'), ${`scheduled-message:${scheduled.id}`})`;
+    });
+    await db.execute(sql`
+      WITH queued AS (
+        INSERT INTO job_queue (
+          id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
+        ) VALUES ${sql.join(insertRows, sql`, `)}
+        ON CONFLICT DO NOTHING
+        RETURNING queue, run_at
+      ), earliest AS (
+        SELECT queue, min(run_at) AS run_at FROM queued GROUP BY queue
+      )
+      SELECT ${queueWakeNotify(sql`earliest.queue`, sql`earliest.run_at`)} AS woke FROM earliest
+    `);
+
+    const rearmRows = chunk.map((scheduled) => {
+      const delay = Math.max(0, scheduled.scheduledFor.getTime() - now);
+      return sql`(${scheduled.orgId}::text, ${`scheduled-message:${scheduled.id}`}::text, ${JSON.stringify({ scheduledId: scheduled.id })}::jsonb, ${delay}::double precision)`;
+    });
+    await db.execute(sql`
+      WITH rearmed AS (
+        UPDATE job_queue jq
+        SET status = 'pending',
+            data = v.data,
+            attempts = 0,
+            max_attempts = 5,
+            run_at = now() + (v.delay_ms * interval '1 millisecond'),
+            started_at = NULL,
+            completed_at = NULL,
+            error = NULL,
+            locked_by = NULL,
+            lock_token = NULL,
+            lock_expires_at = NULL
+        FROM (VALUES ${sql.join(rearmRows, sql`, `)}) AS v(org_id, dedupe_key, data, delay_ms)
+        WHERE jq.org_id IS NOT DISTINCT FROM v.org_id
+          AND jq.queue = ${QUEUE_NAMES.SCHEDULED_JOBS}
+          AND jq.name = 'scheduled-message-send'
+          AND jq.dedupe_key = v.dedupe_key
+          AND jq.status = 'failed'
+        RETURNING jq.queue, jq.run_at
+      ), earliest AS (
+        SELECT queue, min(run_at) AS run_at FROM rearmed GROUP BY queue
+      )
+      SELECT ${queueWakeNotify(sql`earliest.queue`, sql`earliest.run_at`)} AS woke FROM earliest
+    `);
   }
 
   return pending.length;

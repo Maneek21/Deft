@@ -8,8 +8,9 @@ import { logId } from '../lib/log-metadata.js';
 // private room, DM or group DM they are not in contributes nothing.
 import { db } from '../lib/db.js';
 import { llm } from '../lib/llm.js';
-import { getOrgAIConfig } from '../lib/org-ai-config.js';
+import { getOrgAIConfig, hasAnyAIProvider } from '../lib/org-ai-config.js';
 import {
+  orgs,
   orgMembers,
   users,
   messages,
@@ -21,12 +22,12 @@ import {
   tasks,
   taskAssignees,
 } from '@deft/db/schema';
-import { eq, and, gte, lt, sql, isNotNull, or } from 'drizzle-orm';
+import { eq, and, gte, lt, inArray, sql, isNotNull, or } from 'drizzle-orm';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { emitVisibleNotifications } from '../lib/notification-delivery.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
-import { calendarDayInZone, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, chosenTimezone, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 
 interface BurnoutSignal {
@@ -230,220 +231,347 @@ export async function detectTaskOverload(
   };
 }
 
-export async function detectBurnout(orgId: string): Promise<void> {
-  // BYOK — resolve once, reuse for all per-member llm() calls below.
-  const orgConfig = await getOrgAIConfig(orgId);
+export async function detectBurnout(orgId: string, opts?: { signal?: AbortSignal }): Promise<void> {
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('burnout-detect aborted');
+  }
 
-  // Get all active org members
-  const members = await db
-    .select({
-      userId: orgMembers.user_id,
-      name: users.name,
-      role: orgMembers.role,
-    })
-    .from(orgMembers)
-    .innerJoin(users, eq(orgMembers.user_id, users.id))
-    .where(
-      and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.is_active, true),
+  // Get org timezone + active org members + owners/admins + AI availability in parallel
+  const [[orgRow], members, managers, aiEnabled] = await Promise.all([
+    db.select({ timezone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId)).limit(1),
+    db
+      .select({
+        userId: orgMembers.user_id,
+        name: users.name,
+        role: orgMembers.role,
+        timezone: users.timezone,
+      })
+      .from(orgMembers)
+      .innerJoin(users, eq(orgMembers.user_id, users.id))
+      .where(
+        and(
+          eq(orgMembers.org_id, orgId),
+          eq(orgMembers.is_active, true),
+        ),
       ),
-    );
+    // The org's owners and admins. The alert about a member goes to one of them
+    // (never the member), and every signal is computed from that recipient's
+    // view, so it is chosen before anything is read.
+    db
+      .select({ userId: orgMembers.user_id })
+      .from(orgMembers)
+      .where(
+        and(
+          eq(orgMembers.org_id, orgId),
+          eq(orgMembers.is_active, true),
+          sql`${orgMembers.role} IN ('owner', 'admin')`,
+        ),
+      ),
+    hasAnyAIProvider(orgId),
+  ]);
 
-  // The org's owners and admins. The alert about a member goes to one of them
-  // (never the member), and every signal is computed from that recipient's
-  // view, so it is chosen before anything is read.
-  const managers = await db
-    .select({ userId: orgMembers.user_id })
-    .from(orgMembers)
-    .where(
-      and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.is_active, true),
-        sql`${orgMembers.role} IN ('owner', 'admin')`,
-      ),
-    );
+  if (members.length === 0 || managers.length === 0) return;
+
+  const orgConfig = aiEnabled ? await getOrgAIConfig(orgId) : null;
+  const orgTimezone = orgRow?.timezone ?? null;
 
   const now = new Date();
   const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
   const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+  const stalledThreshold = 5;
+  const taskOverloadThreshold = 15;
 
+  // Group members by recipient managerId (usually 1-2 distinct recipients for the whole org).
+  const byManager = new Map<string, Array<(typeof members)[number] & { resolvedTz: string }>>();
   for (const member of members) {
-    try {
-      const recipient = managers.find((m) => m.userId !== member.userId);
-      if (!recipient) continue;
-      const managerId = recipient.userId;
+    const recipient = managers.find((m) => m.userId !== member.userId);
+    if (!recipient) continue;
+    const list = byManager.get(recipient.userId) ?? [];
+    list.push({ ...member, resolvedTz: chosenTimezone(member.timezone, orgTimezone) });
+    byManager.set(recipient.userId, list);
+  }
 
-      const signals: BurnoutSignal[] = [];
+  if (byManager.size === 0) return;
 
-      // Weights renormalized from the original 7-signal composite (summing to 1.0)
-      // after adding SIGNAL 8 (task_overload @ 0.10). Each existing signal is
-      // scaled by 0.9 to preserve proportions while carving out 0.10.
-      //   working_hours_shift        0.15 → 0.135
-      //   declining_sentiment        0.15 → 0.135
-      //   social_withdrawal          0.10 → 0.09
-      //   response_time_degradation  0.15 → 0.135
-      //   overwork                   0.25 → 0.225
-      //   authorship_overload        0.10 → 0.09
-      //   stalled_commitments        0.10 → 0.09
-      //   task_overload              (new) 0.10
-      // Total = 1.00
+  // Preload burnout_alerts_enabled for all recipient managers once.
+  const managerIds = [...byManager.keys()];
+  const mgrSettingsRows = await db
+    .select({
+      user_id: managerSettings.user_id,
+      burnout_alerts_enabled: managerSettings.burnout_alerts_enabled,
+    })
+    .from(managerSettings)
+    .where(
+      and(
+        eq(managerSettings.org_id, orgId),
+        inArray(managerSettings.user_id, managerIds),
+      ),
+    );
+  const alertsEnabledByManager = new Map(
+    mgrSettingsRows.map((row) => [row.user_id, row.burnout_alerts_enabled ?? true]),
+  );
 
-      // SIGNALS 1, 2 and 4 (working hours shift, declining sentiment, response
-      // time degradation) compare against a per-person baseline. The only
-      // baselines are the shared people_patterns rows, built from every message
-      // the person sent (private rooms and DMs included), so they cannot be
-      // narrowed to what the recipient can read. They are recorded as not
-      // evaluated. (The fields they read were never written by the pattern
-      // analysis, so they could not fire before either.)
-      const notEvaluated = 'Not evaluated: no baseline built only from content the recipient can read';
+  // Per-recipient grouped signal queries preserve exact visibility semantics.
+  const socialByMgrUser = new Map<string, { recent: number; baseline: number }>();
+  const lateNightByMgrUser = new Map<string, number>();
+  const authorshipByMgrUser = new Map<string, { recent: number; baseline: number }>();
+  const stalledByMgrUser = new Map<string, number>();
+  const taskOverloadByMgrUser = new Map<string, number>();
 
-      // --- SIGNAL 1: Working hours shift (weight 0.135) ---
-      signals.push({
-        name: 'working_hours_shift',
-        weight: 0.135,
-        detected: false,
-        detail: notEvaluated,
-      });
+  for (const [managerId, group] of byManager) {
+    if (opts?.signal?.aborted) {
+      throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('burnout-detect aborted');
+    }
+    const groupUserIds = group.map((m) => m.userId);
 
-      // --- SIGNAL 2: Declining sentiment (weight 0.135) ---
-      signals.push({
-        name: 'declining_sentiment',
-        weight: 0.135,
-        detected: false,
-        detail: notEvaluated,
-      });
-
-      // --- SIGNAL 3: Social withdrawal (weight 0.09) ---
-      // Count messages in social/non-work spaces the recipient can read
-      const [recentSocialRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
+    const [socialRows, authorshipRows, stalledRows] = await Promise.all([
+      db
+        .select({
+          user_id: messages.user_id,
+          recent: sql<number>`count(*) FILTER (WHERE ${messages.created_at} >= ${fourteenDaysAgo})::int`.as('recent'),
+          baseline: sql<number>`count(*)::int`.as('baseline'),
+        })
         .from(messages)
         .innerJoin(spaces, eq(messages.space_id, spaces.id))
         .where(
           and(
             eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, fourteenDaysAgo),
-            sql`(LOWER(${spaces.name}) LIKE '%random%' OR LOWER(${spaces.name}) LIKE '%watercooler%' OR LOWER(${spaces.name}) LIKE '%social%' OR LOWER(${spaces.name}) LIKE '%fun%')`,
-            readableSpaceSql(managerId, messages.space_id, messages.org_id),
-          ),
-        );
-      const recentSocialCount = Number(recentSocialRow?.count ?? 0);
-
-      // 30-day baseline: average per 14-day window
-      const [baselineSocialRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(messages)
-        .innerJoin(spaces, eq(messages.space_id, spaces.id))
-        .where(
-          and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
+            inArray(messages.user_id, groupUserIds),
             eq(messages.is_deleted, false),
             gte(messages.created_at, thirtyDaysAgo),
             sql`(LOWER(${spaces.name}) LIKE '%random%' OR LOWER(${spaces.name}) LIKE '%watercooler%' OR LOWER(${spaces.name}) LIKE '%social%' OR LOWER(${spaces.name}) LIKE '%fun%')`,
             readableSpaceSql(managerId, messages.space_id, messages.org_id),
           ),
-        );
-      const baselineSocialCount = Number(baselineSocialRow?.count ?? 0);
-      // Normalize baseline to 14-day equivalent
-      const baselinePer14Days = (baselineSocialCount / 30) * 14;
-
-      let socialWithdrawalDetected = false;
-      let socialWithdrawalDetail = 'Social engagement within normal range';
-
-      if (baselinePer14Days > 2 && recentSocialCount < baselinePer14Days * 0.4) {
-        socialWithdrawalDetected = true;
-        const dropPercent = Math.round(((baselinePer14Days - recentSocialCount) / baselinePer14Days) * 100);
-        socialWithdrawalDetail = `Social channel activity dropped ${dropPercent}% compared to 30-day baseline`;
-      }
-
-      signals.push({
-        name: 'social_withdrawal',
-        weight: 0.09,
-        detected: socialWithdrawalDetected,
-        detail: socialWithdrawalDetail,
-      });
-
-      // --- SIGNAL 4: Response time degradation (weight 0.135) ---
-      signals.push({
-        name: 'response_time_degradation',
-        weight: 0.135,
-        detected: false,
-        detail: notEvaluated,
-      });
-
-      // --- SIGNAL 5: Overwork (weight 0.225) ---
-      // Count days with messages after 10 PM in user's timezone, in spaces the
-      // recipient can read
-      const userTimezone = await resolveViewerTimezone({ userId: member.userId, orgId });
-
-      const [lateNightRow] = await db
-        .select({ count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}))::int` })
-        .from(messages)
+        )
+        .groupBy(messages.user_id),
+      db
+        .select({
+          user_id: wikiPages.user_id,
+          recent: sql<number>`count(*) FILTER (WHERE ${wikiPages.created_at} >= ${fourteenDaysAgo})::int`.as('recent'),
+          baseline: sql<number>`count(*) FILTER (WHERE ${wikiPages.created_at} >= ${sixtyDaysAgo} AND ${wikiPages.created_at} < ${thirtyDaysAgo})::int`.as('baseline'),
+        })
+        .from(wikiPages)
         .where(
           and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, fourteenDaysAgo),
-            sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}) >= 22`,
-            readableSpaceSql(managerId, messages.space_id, messages.org_id),
+            eq(wikiPages.org_id, orgId),
+            isNotNull(wikiPages.user_id),
+            inArray(wikiPages.user_id, groupUserIds),
+            eq(wikiPages.is_deleted, false),
+            gte(wikiPages.created_at, sixtyDaysAgo),
+            visibleWikiPageCondition(managerId, orgId),
           ),
-        );
-      const lateNightDays = Number(lateNightRow?.count ?? 0);
+        )
+        .groupBy(wikiPages.user_id),
+      db.execute<{ user_id: string; count: number }>(sql`
+        SELECT uid AS user_id, count(DISTINCT ${wikiPages.id})::int AS count
+        FROM ${wikiPages}, unnest(${wikiPages.referenced_user_ids}) AS uid
+        WHERE ${wikiPages.org_id} = ${orgId}
+          AND ${wikiPages.is_deleted} = false
+          AND ${wikiPages.tags} @> ARRAY['commitment']::text[]
+          AND ${wikiPages.updated_at} < NOW() - INTERVAL '30 days'
+          AND uid IN (${sql.join(groupUserIds.map((id) => sql`${id}`), sql`, `)})
+          AND ${visibleWikiPageCondition(managerId, orgId)}
+        GROUP BY uid
+      `),
+    ]);
 
-      let overworkDetected = false;
-      let overworkDetail = 'Work hours within normal range';
-
-      if (lateNightDays >= 5) {
-        overworkDetected = true;
-        overworkDetail = `${lateNightDays} days with late-night activity (after 10 PM) in the last 14 days`;
-      }
-
-      signals.push({
-        name: 'overwork',
-        weight: 0.225,
-        detected: overworkDetected,
-        detail: overworkDetail,
+    for (const row of socialRows) {
+      socialByMgrUser.set(`${managerId}\0${row.user_id}`, {
+        recent: Number(row.recent ?? 0),
+        baseline: Number(row.baseline ?? 0),
       });
+    }
+    for (const row of authorshipRows) {
+      if (!row.user_id) continue;
+      authorshipByMgrUser.set(`${managerId}\0${row.user_id}`, {
+        recent: Number(row.recent ?? 0),
+        baseline: Number(row.baseline ?? 0),
+      });
+    }
+    for (const row of stalledRows.rows) {
+      stalledByMgrUser.set(`${managerId}\0${row.user_id}`, Number(row.count ?? 0));
+    }
 
-      // --- SIGNAL 6: Wiki authorship overload (weight 0.09) ---
-      const authorshipSignal = await detectAuthorshipOverload(member.userId, orgId, managerId);
-      signals.push(authorshipSignal);
+    // Group by timezone inside this manager bucket for late-night activity + task overload.
+    const byTz = new Map<string, string[]>();
+    for (const member of group) {
+      const ids = byTz.get(member.resolvedTz) ?? [];
+      ids.push(member.userId);
+      byTz.set(member.resolvedTz, ids);
+    }
 
-      // --- SIGNAL 7: Stalled commitments (weight 0.09) ---
-      const stalledCommitmentsSignal = await detectStalledCommitments(member.userId, orgId, managerId);
-      signals.push(stalledCommitmentsSignal);
-
-      // --- SIGNAL 8: Task overload (weight 0.10) ---
-      const taskOverloadSignal = await detectTaskOverload(member.userId, orgId, managerId);
-      signals.push(taskOverloadSignal);
-
-      // --- 5B: Score Calculation ---
-      const burnoutScore = signals.reduce(
-        (sum, signal) => sum + (signal.detected ? signal.weight : 0),
-        0,
-      );
-
-      if (burnoutScore < 0.5) {
-        // Below the alert threshold: nothing is stored. (The score used to be
-        // written into the member's shared activity_trend pattern, which the
-        // member's own dashboard returns; it is computed from the recipient's
-        // view, which may include content the member cannot read.)
-        continue;
+    for (const [tz, tzUserIds] of byTz) {
+      if (opts?.signal?.aborted) {
+        throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('burnout-detect aborted');
       }
+      const lastDay = calendarDayInZone(tz, 14);
+      const [lateNightRows, taskRows] = await Promise.all([
+        db
+          .select({
+            user_id: messages.user_id,
+            count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${tz}))::int`.as('count'),
+          })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.org_id, orgId),
+              inArray(messages.user_id, tzUserIds),
+              eq(messages.is_deleted, false),
+              gte(messages.created_at, fourteenDaysAgo),
+              sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${tz}) >= 22`,
+              readableSpaceSql(managerId, messages.space_id, messages.org_id),
+            ),
+          )
+          .groupBy(messages.user_id),
+        db.execute<{ user_id: string; count: number }>(sql`
+          SELECT u.user_id, count(DISTINCT ${tasks.id})::int AS count
+          FROM ${tasks}
+          LEFT JOIN ${taskAssignees} ON ${taskAssignees.task_id} = ${tasks.id}
+          CROSS JOIN LATERAL (VALUES (${tasks.assignee_id}), (${taskAssignees.user_id})) AS u(user_id)
+          WHERE ${tasks.org_id} = ${orgId}
+            AND ${tasks.is_deleted} = false
+            AND ${tasks.status} IN ('todo', 'in_progress', 'in_review')
+            AND ${tasks.due_date} IS NOT NULL
+            AND ${dueDaySql} <= ${lastDay}::date
+            AND ${visibleTaskSql(managerId)}
+            AND u.user_id IN (${sql.join(tzUserIds.map((id) => sql`${id}`), sql`, `)})
+          GROUP BY u.user_id
+        `),
+      ]);
+      for (const row of lateNightRows) {
+        lateNightByMgrUser.set(`${managerId}\0${row.user_id}`, Number(row.count ?? 0));
+      }
+      for (const row of taskRows.rows) {
+        taskOverloadByMgrUser.set(`${managerId}\0${row.user_id}`, Number(row.count ?? 0));
+      }
+    }
+  }
 
-      // --- 5C: Alert Generation (score >= 0.5) ---
+  const notEvaluated = 'Not evaluated: no baseline built only from content the recipient can read';
 
-      // PRIVACY: Generate a sensitive alert message. NEVER quote specific messages. Only describe patterns.
-      const detectedDetails = signals.filter((s) => s.detected).map((s) => s.detail);
-      const fallbackAlert = `${member.name} is showing changes in work patterns that may indicate strain: ${detectedDetails.join('; ')}. Consider scheduling a casual check-in to see how they're doing.`;
-      let alertMessage: string;
+  for (const [managerId, group] of byManager) {
+    for (const member of group) {
+      if (opts?.signal?.aborted) {
+        throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('burnout-detect aborted');
+      }
       try {
-        const alertPrompt = `You are generating a private, sensitive notification for a manager about a team member showing signs of strain.
+        const key = `${managerId}\0${member.userId}`;
+        const signals: BurnoutSignal[] = [];
+
+        // --- SIGNAL 1: Working hours shift (weight 0.135) ---
+        signals.push({
+          name: 'working_hours_shift',
+          weight: 0.135,
+          detected: false,
+          detail: notEvaluated,
+        });
+
+        // --- SIGNAL 2: Declining sentiment (weight 0.135) ---
+        signals.push({
+          name: 'declining_sentiment',
+          weight: 0.135,
+          detected: false,
+          detail: notEvaluated,
+        });
+
+        // --- SIGNAL 3: Social withdrawal (weight 0.09) ---
+        const social = socialByMgrUser.get(key) ?? { recent: 0, baseline: 0 };
+        const baselinePer14Days = (social.baseline / 30) * 14;
+        let socialWithdrawalDetected = false;
+        let socialWithdrawalDetail = 'Social engagement within normal range';
+        if (baselinePer14Days > 2 && social.recent < baselinePer14Days * 0.4) {
+          socialWithdrawalDetected = true;
+          const dropPercent = Math.round(((baselinePer14Days - social.recent) / baselinePer14Days) * 100);
+          socialWithdrawalDetail = `Social channel activity dropped ${dropPercent}% compared to 30-day baseline`;
+        }
+        signals.push({
+          name: 'social_withdrawal',
+          weight: 0.09,
+          detected: socialWithdrawalDetected,
+          detail: socialWithdrawalDetail,
+        });
+
+        // --- SIGNAL 4: Response time degradation (weight 0.135) ---
+        signals.push({
+          name: 'response_time_degradation',
+          weight: 0.135,
+          detected: false,
+          detail: notEvaluated,
+        });
+
+        // --- SIGNAL 5: Overwork (weight 0.225) ---
+        const lateNightDays = lateNightByMgrUser.get(key) ?? 0;
+        let overworkDetected = false;
+        let overworkDetail = 'Work hours within normal range';
+        if (lateNightDays >= 5) {
+          overworkDetected = true;
+          overworkDetail = `${lateNightDays} days with late-night activity (after 10 PM) in the last 14 days`;
+        }
+        signals.push({
+          name: 'overwork',
+          weight: 0.225,
+          detected: overworkDetected,
+          detail: overworkDetail,
+        });
+
+        // --- SIGNAL 6: Wiki authorship overload (weight 0.09) ---
+        const authorship = authorshipByMgrUser.get(key) ?? { recent: 0, baseline: 0 };
+        const baseline14d = authorship.baseline / 2.14;
+        let authorshipDetected = false;
+        let authorshipRatio = 0;
+        if (baseline14d > 0 && authorship.recent >= 3) {
+          authorshipRatio = authorship.recent / baseline14d;
+          authorshipDetected = authorshipRatio > 3;
+        }
+        signals.push({
+          name: 'authorship_overload',
+          weight: 0.09,
+          detected: authorshipDetected,
+          detail: {
+            recent_14d: authorship.recent,
+            baseline_14d: Math.round(baseline14d * 100) / 100,
+            ratio: Math.round(authorshipRatio * 100) / 100,
+          },
+        });
+
+        // --- SIGNAL 7: Stalled commitments (weight 0.09) ---
+        const stalledCount = stalledByMgrUser.get(key) ?? 0;
+        signals.push({
+          name: 'stalled_commitments',
+          weight: 0.09,
+          detected: stalledCount >= stalledThreshold,
+          detail: { stalled_count: stalledCount, threshold: stalledThreshold },
+        });
+
+        // --- SIGNAL 8: Task overload (weight 0.10) ---
+        const activeDueSoonCount = taskOverloadByMgrUser.get(key) ?? 0;
+        signals.push({
+          name: 'task_overload',
+          weight: 0.10,
+          detected: activeDueSoonCount > taskOverloadThreshold,
+          detail: { active_due_soon_count: activeDueSoonCount, threshold: taskOverloadThreshold },
+        });
+
+        // --- 5B: Score Calculation ---
+        const burnoutScore = signals.reduce(
+          (sum, signal) => sum + (signal.detected ? signal.weight : 0),
+          0,
+        );
+
+        if (burnoutScore < 0.5) {
+          // Below the alert threshold: nothing is stored.
+          continue;
+        }
+
+        // --- 5C: Alert Generation (score >= 0.5) ---
+        // PRIVACY: Generate a sensitive alert message. NEVER quote specific messages. Only describe patterns.
+        const detectedDetails = signals.filter((s) => s.detected).map((s) => s.detail);
+        const fallbackAlert = `${member.name} is showing changes in work patterns that may indicate strain: ${detectedDetails.join('; ')}. Consider scheduling a casual check-in to see how they're doing.`;
+        let alertMessage = fallbackAlert;
+        if (aiEnabled && orgConfig) {
+          try {
+            const alertPrompt = `You are generating a private, sensitive notification for a manager about a team member showing signs of strain.
 
 Signals detected for ${member.name}:
 ${signals.filter((s) => s.detected).map((s) => `- ${s.detail}`).join('\n')}
@@ -457,74 +585,65 @@ RULES:
 - Suggest 1-2 concrete actions the manager can take.
 - Keep it to 3-4 sentences.`;
 
-        const alertResponse = await llm({
-          task: 'summarize',
-          messages: [{ role: 'user', content: alertPrompt }],
-          maxTokens: 300,
-          orgConfig,
+            const alertResponse = await llm({
+              task: 'summarize',
+              messages: [{ role: 'user', content: alertPrompt }],
+              maxTokens: 300,
+              orgConfig,
+            });
+
+            alertMessage = alertResponse.text || fallbackAlert;
+          } catch (err) {
+            console.error(`[burnout-detect] LLM alert generation failed for ${logId(member.userId)}:`);
+            alertMessage = fallbackAlert;
+          }
+        }
+
+        // Insert burnout alert
+        // PRIVACY: Never include message content in alerts. Only patterns.
+        await db.insert(burnoutAlerts).values({
+          org_id: orgId,
+          user_id: member.userId,
+          alerted_to: managerId,
+          signals: signals.map((s) => ({
+            name: s.name,
+            weight: s.weight,
+            detected: s.detected,
+            detail: s.detail,
+          })),
+          confidence: burnoutScore,
+          status: 'active',
         });
 
-        alertMessage = alertResponse.text || fallbackAlert;
+        const burnoutAlertsEnabled = alertsEnabledByManager.get(managerId) ?? true;
+
+        if (burnoutAlertsEnabled) {
+          // Create notification for manager
+          const [notice] = await db.insert(notifications).values({
+            org_id: orgId,
+            user_id: managerId,
+            type: 'system',
+            title: `Signs of strain detected for ${member.name}`,
+            body: alertMessage,
+            metadata: {
+              type: 'burnout_alert',
+              subject_user_id: member.userId,
+              confidence: burnoutScore,
+            },
+          }).returning();
+          if (notice) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[burnout-detect] notice attention copy failed'));
+
+          // Live, if they still lead the workspace: writing it takes a while.
+          if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[burnout-detect] live notice failed'));
+        }
+
+        console.log(`[burnout-detect] Alert created for <redacted> (score: <redacted>) — notified manager ${logId(managerId)}`
+        );
       } catch (err) {
-        console.error(`[burnout-detect] LLM alert generation failed for ${logId(member.userId)}:`);
-        alertMessage = fallbackAlert;
+        if (opts?.signal?.aborted) throw err;
+        console.error(`[burnout-detect] Error processing member ${logId(member.userId)}:`);
+        // Continue to next member
       }
-
-      // Insert burnout alert
-      // PRIVACY: Never include message content in alerts. Only patterns.
-      await db.insert(burnoutAlerts).values({
-        org_id: orgId,
-        user_id: member.userId,
-        alerted_to: managerId,
-        signals: signals.map((s) => ({
-          name: s.name,
-          weight: s.weight,
-          detected: s.detected,
-          detail: s.detail,
-        })),
-        confidence: burnoutScore,
-        status: 'active',
-      });
-
-      // Check manager settings before notifying
-      const [mgrSettings] = await db
-        .select()
-        .from(managerSettings)
-        .where(
-          and(
-            eq(managerSettings.user_id, managerId),
-            eq(managerSettings.org_id, orgId),
-          ),
-        )
-        .limit(1);
-
-      const burnoutAlertsEnabled = mgrSettings?.burnout_alerts_enabled ?? true;
-
-      if (burnoutAlertsEnabled) {
-        // Create notification for manager
-        const [notice] = await db.insert(notifications).values({
-          org_id: orgId,
-          user_id: managerId,
-          type: 'system',
-          title: `Signs of strain detected for ${member.name}`,
-          body: alertMessage,
-          metadata: {
-            type: 'burnout_alert',
-            subject_user_id: member.userId,
-            confidence: burnoutScore,
-          },
-        }).returning();
-        if (notice) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[burnout-detect] notice attention copy failed'));
-
-        // Live, if they still lead the workspace: writing it takes a while.
-        if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[burnout-detect] live notice failed'));
-      }
-
-      console.log(`[burnout-detect] Alert created for <redacted> (score: <redacted>) — notified manager ${logId(managerId)}`
-      );
-    } catch (err) {
-      console.error(`[burnout-detect] Error processing member ${logId(member.userId)}:`);
-      // Continue to next member
     }
   }
 }

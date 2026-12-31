@@ -203,6 +203,8 @@ export type QueueWakerOptions = {
   pollTogether?(queues: readonly string[]): void;
   fallbackMs: number;
   disconnectedPollMs: number;
+  /** Optional ceiling for idle exponential backoff (1s -> 2s -> 4s -> 8s -> 10s) when LISTEN is down or unavailable. */
+  disconnectedMaxPollMs?: number;
   reconnectMinMs?: number;
   reconnectMaxMs?: number;
   /** Added to every moment so a check never fires before the row is claimable. */
@@ -238,6 +240,8 @@ const realTimers: QueueWakeTimers = {
 export class QueueWaker {
   private readonly queues: ReadonlySet<string>;
   private readonly timers: QueueWakeTimers;
+  private readonly disconnectedMaxPollMs: number;
+  private disconnectedIntervalMs: number;
   private readonly reconnectMinMs: number;
   private readonly reconnectMaxMs: number;
   private readonly slackMs: number;
@@ -249,6 +253,7 @@ export class QueueWaker {
   /** The self-ping this session must hear next (null: none outstanding). */
   private pingToken: string | null = null;
   private pingSeq = 0;
+  private lastPongTimestamp: Date | null = null;
   private readonly serial = ++wakerSerial;
   /** Gives the session up when its LISTENs or its self-ping are not done in time. */
   private livenessDeadline: unknown = null;
@@ -279,6 +284,11 @@ export class QueueWaker {
   constructor(private readonly options: QueueWakerOptions) {
     this.queues = new Set(options.queues);
     this.timers = options.timers ?? realTimers;
+    this.disconnectedMaxPollMs = Math.max(
+      Math.max(1, options.disconnectedPollMs),
+      options.disconnectedMaxPollMs ?? options.disconnectedPollMs,
+    );
+    this.disconnectedIntervalMs = Math.max(1, options.disconnectedPollMs);
     this.reconnectMinMs = Math.max(1, options.reconnectMinMs ?? 1_000);
     this.reconnectMaxMs = Math.max(this.reconnectMinMs, options.reconnectMaxMs ?? 30_000);
     this.slackMs = Math.max(0, options.deadlineSlackMs ?? 15);
@@ -291,6 +301,15 @@ export class QueueWaker {
 
   get state(): QueueWakeState {
     return this.current;
+  }
+
+  get lastPongAt(): Date | null {
+    return this.lastPongTimestamp;
+  }
+
+  /** Reset idle disconnected poll backoff back to disconnectedPollMs when work is observed. */
+  resetDisconnectedBackoff(): void {
+    this.disconnectedIntervalMs = Math.max(1, this.options.disconnectedPollMs);
   }
 
   /** The queue's next check, timer clock, or null (test seam). */
@@ -328,6 +347,8 @@ export class QueueWaker {
     this.next.clear();
     this.offsetMs = null;
     this.offsetSentAt = Number.NEGATIVE_INFINITY;
+    this.lastPongTimestamp = null;
+    this.resetDisconnectedBackoff();
     const client = this.client;
     this.client = null;
     if (client) this.destroy(client, true);
@@ -372,17 +393,19 @@ export class QueueWaker {
     }, wait);
   }
 
-  /** While not listening: poll every disconnectedPollMs (the old loop). */
+  /** While not listening: poll with optional idle exponential backoff up to disconnectedMaxPollMs. */
   private armDisconnected(): void {
     if (this.disconnectedTimer !== null) this.timers.clearTimeout(this.disconnectedTimer);
     this.disconnectedTimer = null;
     if (this.current === 'stopped' || this.current === 'listening') return;
+    const delay = this.disconnectedIntervalMs;
     this.disconnectedTimer = this.timers.setTimeout(() => {
       this.disconnectedTimer = null;
       if (this.current === 'stopped' || this.current === 'listening') return;
+      this.disconnectedIntervalMs = Math.min(this.disconnectedMaxPollMs, this.disconnectedIntervalMs * 2);
       this.armDisconnected();
       this.pollAll('fallback');
-    }, Math.max(1, this.options.disconnectedPollMs));
+    }, delay);
   }
 
   private destroy(client: QueueWakeListenClient, reason: Error | true): void {
@@ -528,6 +551,7 @@ export class QueueWaker {
   private pong(client: QueueWakeListenClient, payload: string | undefined): void {
     if (this.pingToken === null || payload !== this.pingToken) return; // stale or foreign: never validates
     this.pingToken = null;
+    this.lastPongTimestamp = new Date();
     if (this.livenessDeadline !== null) this.timers.clearTimeout(this.livenessDeadline);
     this.livenessDeadline = null;
     if (this.pingTimer !== null) this.timers.clearTimeout(this.pingTimer);
@@ -535,6 +559,7 @@ export class QueueWaker {
     if (this.current === 'listening') return;
     this.current = 'listening';
     this.backoffMs = this.reconnectMinMs;
+    this.resetDisconnectedBackoff();
     this.downLogged = false;
     this.armDisconnected(); // listening: the 1 s loop stops
     // Anything committed before LISTEN is found by this poll, whose empty
@@ -559,6 +584,7 @@ export class QueueWaker {
     if (this.client !== client) return;
     this.client = null;
     this.generation += 1;
+    this.lastPongTimestamp = null;
     this.clearLiveness();
     this.destroy(client, error ?? true);
     if (this.current === 'stopped') return;
@@ -567,8 +593,10 @@ export class QueueWaker {
     this.warnDown(reason);
     // From LISTEN mode the 1 s loop starts now; a session that never got
     // there keeps the loop already running (same cadence).
-    if (wasListening) this.armDisconnected();
-    else this.armDisconnectedIfIdle();
+    if (wasListening) {
+      this.resetDisconnectedBackoff();
+      this.armDisconnected();
+    } else this.armDisconnectedIfIdle();
     this.scheduleReconnect();
   }
 

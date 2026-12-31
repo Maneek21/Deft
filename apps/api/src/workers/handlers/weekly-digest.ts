@@ -8,8 +8,8 @@ import {
   managerSettings,
   notifications,
 } from '@deft/db/schema';
-import { eq, and } from 'drizzle-orm';
-import { generateWeeklyDigest } from '../../services/weekly-digest.js';
+import { eq, and, inArray } from 'drizzle-orm';
+import { computeOrgWeeklyDigestStats, generateWeeklyDigest } from '../../services/weekly-digest.js';
 import { syncNotificationToAttention } from '../../lib/attention.js';
 import { emitVisibleNotifications } from '../../lib/notification-delivery.js';
 import type { JobData } from '../types.js';
@@ -21,9 +21,14 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
   const allOrgs = await db.select({ id: orgs.id, name: orgs.name }).from(orgs);
 
   for (const org of allOrgs) {
+    if (job.signal?.aborted) {
+      throw job.signal.reason instanceof Error
+        ? job.signal.reason
+        : new Error('weekly-digest job aborted');
+    }
     try {
       // Find managers (owners + admins) in this org
-      const managers = await db
+      const managerMembers = await db
         .select({
           userId: orgMembers.user_id,
           role: orgMembers.role,
@@ -33,34 +38,45 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
           and(
             eq(orgMembers.org_id, org.id),
             eq(orgMembers.is_active, true),
+            inArray(orgMembers.role, ['owner', 'admin']),
           ),
         );
 
-      const managerMembers = managers.filter(
-        (m) => m.role === 'owner' || m.role === 'admin',
-      );
+      if (managerMembers.length === 0) continue;
 
-      for (const manager of managerMembers) {
+      const managerIds = managerMembers.map((m) => m.userId);
+      const settingsRows = await db
+        .select({
+          user_id: managerSettings.user_id,
+          weekly_digest_enabled: managerSettings.weekly_digest_enabled,
+        })
+        .from(managerSettings)
+        .where(
+          and(
+            eq(managerSettings.org_id, org.id),
+            inArray(managerSettings.user_id, managerIds),
+          ),
+        );
+      const settingsByUser = new Map(settingsRows.map((s) => [s.user_id, s.weekly_digest_enabled]));
+      // Default to enabled if no settings exist
+      const enabledManagers = managerMembers.filter((m) => settingsByUser.get(m.userId) !== false);
+      if (enabledManagers.length === 0) continue;
+
+      // Compute org-wide stats once per org instead of once per manager
+      const orgStats = await computeOrgWeeklyDigestStats(org.id);
+
+      for (const manager of enabledManagers) {
+        if (job.signal?.aborted) {
+          throw job.signal.reason instanceof Error
+            ? job.signal.reason
+            : new Error('weekly-digest job aborted');
+        }
         try {
-          // Check if weekly digest is enabled for this manager
-          const [settings] = await db
-            .select({ weekly_digest_enabled: managerSettings.weekly_digest_enabled })
-            .from(managerSettings)
-            .where(
-              and(
-                eq(managerSettings.user_id, manager.userId),
-                eq(managerSettings.org_id, org.id),
-              ),
-            )
-            .limit(1);
-
-          // Default to enabled if no settings exist
-          if (settings && !settings.weekly_digest_enabled) {
-            continue;
-          }
-
           // Generate digest
-          const digest = await generateWeeklyDigest(manager.userId, org.id);
+          const digest = await generateWeeklyDigest(manager.userId, org.id, {
+            orgStats,
+            signal: job.signal,
+          });
 
           // Create notification
           const [notification] = await db
@@ -85,11 +101,13 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
           console.log(`[weekly-digest] Generated digest for manager ${logId(manager.userId)} in org ${logId(org.id)}`
           );
         } catch (err) {
+          if (job.signal?.aborted) throw err;
           console.error(`[weekly-digest] Failed for manager ${logId(manager.userId)}:`
           );
         }
       }
     } catch (err) {
+      if (job.signal?.aborted) throw err;
       console.error(`[weekly-digest] Failed for org ${logId(org.id)}:`);
     }
   }

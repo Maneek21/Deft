@@ -62,6 +62,7 @@ const actualConfig = await import('../src/lib/org-ai-config.js');
 mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { namedExports: {
   ...actualConfig,
   getOrgAIConfig: async () => config,
+  hasAnyAIProvider: async () => true,
 } });
 
 const { generateManagerPulse } = await import('../src/services/manager-pulse.js');

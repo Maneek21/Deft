@@ -1,7 +1,7 @@
 // Service: Weekly Digest — generates a comprehensive weekly summary for managers
 import { db } from '../lib/db.js';
 import { llm } from '../lib/llm.js';
-import { getOrgAIConfig } from '../lib/org-ai-config.js';
+import { getOrgAIConfig, hasAnyAIProvider } from '../lib/org-ai-config.js';
 import {
   tasks,
   taskActivity,
@@ -18,184 +18,226 @@ import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
+export type OrgWeeklyDigestStats = {
+  now: Date;
+  oneWeekAgo: Date;
+  velocity: Awaited<ReturnType<typeof velocityCalculator>>;
+  completedCount: number;
+  createdCount: number;
+  overdueCount: number;
+  openBlockers: number;
+  resolvedBlockers: number;
+  notableWins: Array<{
+    title: string;
+    number: number;
+    prefix: string;
+    assignee: string | null;
+  }>;
+  overloadedMemberNames: string[];
+  aiEnabled: boolean;
+};
+
+export async function computeOrgWeeklyDigestStats(
+  orgId: string,
+  now = new Date(),
+): Promise<OrgWeeklyDigestStats> {
+  const today = calendarDayInZone(await getOrgTimezone(orgId), 0, now);
+  const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const blockerCutoff = new Date(now.getTime() - 26 * 60 * 60 * 1000);
+
+  const [
+    velocity,
+    [completedRow],
+    [createdRow],
+    [overdueRow],
+    [openBlockersRow],
+    [resolvedBlockersRow],
+    notableWins,
+    workload,
+    aiEnabled,
+  ] = await Promise.all([
+    velocityCalculator(orgId),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(taskActivity)
+      .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
+      .where(
+        and(
+          eq(tasks.org_id, orgId),
+          eq(tasks.is_deleted, false),
+          // The digest goes to several people: no restricted task (lib/task-visibility.ts).
+          unrestrictedTaskCondition(),
+          eq(taskActivity.action, 'status_changed'),
+          sql`${taskActivity.new_value} = 'done'`,
+          gte(taskActivity.created_at, oneWeekAgo),
+        ),
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.org_id, orgId),
+          eq(tasks.is_deleted, false),
+          // The digest goes to several people: no restricted task (lib/task-visibility.ts).
+          unrestrictedTaskCondition(),
+          gte(tasks.created_at, oneWeekAgo),
+        ),
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.org_id, orgId),
+          eq(tasks.is_deleted, false),
+          // The digest goes to several people: no restricted task (lib/task-visibility.ts).
+          unrestrictedTaskCondition(),
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+          // Written for several people: the workspace's day (lib/task-dates.ts).
+          overdueSql(today),
+        ),
+      ),
+    // Blockers: the tasks that are stalled or overdue now. A task still so is
+    // nudged again every day by the hourly check, so it is counted once.
+    db
+      .select({ count: sql<number>`count(DISTINCT ${agentNudges.task_id})::int` })
+      .from(agentNudges)
+      .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
+      .where(
+        and(
+          eq(agentNudges.org_id, orgId),
+          eq(agentNudges.is_dismissed, false),
+          inArray(agentNudges.nudge_type, ['stalled', 'overdue']),
+          gte(agentNudges.created_at, blockerCutoff),
+          eq(tasks.is_deleted, false),
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+          // A nudge about a restricted task is not counted (lib/task-visibility.ts).
+          unrestrictedTaskCondition(),
+        ),
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(agentNudges)
+      .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
+      .where(
+        and(
+          eq(agentNudges.org_id, orgId),
+          eq(agentNudges.is_dismissed, true),
+          gte(agentNudges.updated_at, oneWeekAgo),
+          unrestrictedTaskCondition(),
+        ),
+      ),
+    // Notable wins — recently completed high-priority tasks
+    db
+      .select({
+        title: tasks.title,
+        number: tasks.number,
+        prefix: projects.prefix,
+        assignee: users.name,
+      })
+      .from(taskActivity)
+      .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
+      .innerJoin(projects, eq(tasks.project_id, projects.id))
+      .leftJoin(users, eq(tasks.assignee_id, users.id))
+      .where(
+        and(
+          eq(tasks.org_id, orgId),
+          eq(tasks.is_deleted, false),
+          // The digest goes to several people: no restricted task (lib/task-visibility.ts).
+          unrestrictedTaskCondition(),
+          eq(taskActivity.action, 'status_changed'),
+          sql`${taskActivity.new_value} = 'done'`,
+          gte(taskActivity.created_at, oneWeekAgo),
+          sql`${tasks.priority} IN ('p0', 'p1')`,
+        ),
+      )
+      .limit(5),
+    workloadAnalyzer(orgId),
+    hasAnyAIProvider(orgId),
+  ]);
+
+  return {
+    now,
+    oneWeekAgo,
+    velocity,
+    completedCount: Number(completedRow?.count ?? 0),
+    createdCount: Number(createdRow?.count ?? 0),
+    overdueCount: Number(overdueRow?.count ?? 0),
+    openBlockers: Number(openBlockersRow?.count ?? 0),
+    resolvedBlockers: Number(resolvedBlockersRow?.count ?? 0),
+    notableWins,
+    overloadedMemberNames: workload.members.filter((m) => m.status === 'overloaded').map((m) => m.name),
+    aiEnabled,
+  };
+}
+
 export async function generateWeeklyDigest(
   managerId: string,
   orgId: string,
+  opts?: { orgStats?: OrgWeeklyDigestStats; signal?: AbortSignal },
 ): Promise<string> {
-  const now = new Date();
-  const today = calendarDayInZone(await getOrgTimezone(orgId), 0, now);
-  const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('weekly-digest aborted');
+  }
 
-  // 1. Team velocity this week vs last 4 weeks
-  const velocity = await velocityCalculator(orgId);
+  const stats = opts?.orgStats ?? await computeOrgWeeklyDigestStats(orgId);
+  const { oneWeekAgo } = stats;
 
-  // 2. Tasks completed this week
-  const [completedRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(taskActivity)
-    .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-    .where(
-      and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        // The digest goes to several people: no restricted task (lib/task-visibility.ts).
-        unrestrictedTaskCondition(),
-        eq(taskActivity.action, 'status_changed'),
-        sql`${taskActivity.new_value} = 'done'`,
-        gte(taskActivity.created_at, oneWeekAgo),
+  // Per-manager visibility-filtered queries:
+  // Decisions made this week (sourced from wiki_pages WHERE type='decision')
+  // and burnout alerts directed to this recipient.
+  const [weekDecisions, activeBurnoutAlerts] = await Promise.all([
+    db
+      .select({
+        decision_text: wikiPages.title,
+        type: wikiPages.type,
+        tags: wikiPages.tags,
+        decided_by_name: users.name,
+      })
+      .from(wikiPages)
+      .leftJoin(users, eq(wikiPages.user_id, users.id))
+      .where(
+        and(
+          eq(wikiPages.org_id, orgId),
+          eq(wikiPages.type, 'decision'),
+          eq(wikiPages.is_deleted, false),
+          // The worker generates once per recipient; filter before either AI or fallback.
+          visibleWikiPageCondition(managerId, orgId),
+          gte(wikiPages.created_at, oneWeekAgo),
+        ),
+      )
+      .orderBy(desc(wikiPages.created_at))
+      .limit(10),
+    db
+      .select({
+        user_name: users.name,
+        confidence: burnoutAlerts.confidence,
+      })
+      .from(burnoutAlerts)
+      .innerJoin(users, eq(burnoutAlerts.user_id, users.id))
+      .where(
+        and(
+          eq(burnoutAlerts.org_id, orgId),
+          eq(burnoutAlerts.status, 'active'),
+          // Each alert is built from what its one recipient can read
+          // (services/burnout-detector.ts): only that recipient's digest uses it.
+          eq(burnoutAlerts.alerted_to, managerId),
+        ),
       ),
-    );
-  const completedCount = Number(completedRow?.count ?? 0);
-
-  // 3. Tasks created this week
-  const [createdRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        // The digest goes to several people: no restricted task (lib/task-visibility.ts).
-        unrestrictedTaskCondition(),
-        gte(tasks.created_at, oneWeekAgo),
-      ),
-    );
-  const createdCount = Number(createdRow?.count ?? 0);
-
-  // 4. Overdue tasks
-  const [overdueRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        // The digest goes to several people: no restricted task (lib/task-visibility.ts).
-        unrestrictedTaskCondition(),
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        // Written for several people: the workspace's day (lib/task-dates.ts).
-        overdueSql(today),
-      ),
-    );
-  const overdueCount = Number(overdueRow?.count ?? 0);
-
-  // 5. Decisions made this week (sourced from wiki_pages WHERE type='decision').
-  //    The legacy `decisions` table was retired 2026-05-12. wikiPages.user_id is
-  //    nullable (agent-authored pages have no human author), so we left-join.
-  const weekDecisions = await db
-    .select({
-      decision_text: wikiPages.title,
-      type: wikiPages.type,
-      tags: wikiPages.tags,
-      decided_by_name: users.name,
-    })
-    .from(wikiPages)
-    .leftJoin(users, eq(wikiPages.user_id, users.id))
-    .where(
-      and(
-        eq(wikiPages.org_id, orgId),
-        eq(wikiPages.type, 'decision'),
-        eq(wikiPages.is_deleted, false),
-        // The worker generates once per recipient; filter before either AI or fallback.
-        visibleWikiPageCondition(managerId, orgId),
-        gte(wikiPages.created_at, oneWeekAgo),
-      ),
-    )
-    .orderBy(desc(wikiPages.created_at))
-    .limit(10);
-
-  // 6. Blockers: the tasks that are stalled or overdue now. A task still so is
-  // nudged again every day by the hourly check, so it is counted once.
-  const [openBlockersRow] = await db
-    .select({ count: sql<number>`count(DISTINCT ${agentNudges.task_id})::int` })
-    .from(agentNudges)
-    .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
-    .where(
-      and(
-        eq(agentNudges.org_id, orgId),
-        eq(agentNudges.is_dismissed, false),
-        inArray(agentNudges.nudge_type, ['stalled', 'overdue']),
-        gte(agentNudges.created_at, new Date(Date.now() - 26 * 60 * 60 * 1000)),
-        eq(tasks.is_deleted, false),
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        // A nudge about a restricted task is not counted (lib/task-visibility.ts).
-        unrestrictedTaskCondition(),
-      ),
-    );
-  const openBlockers = Number(openBlockersRow?.count ?? 0);
-
-  const [resolvedBlockersRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(agentNudges)
-    .innerJoin(tasks, eq(tasks.id, agentNudges.task_id))
-    .where(
-      and(
-        eq(agentNudges.org_id, orgId),
-        eq(agentNudges.is_dismissed, true),
-        gte(agentNudges.updated_at, oneWeekAgo),
-        unrestrictedTaskCondition(),
-      ),
-    );
-  const resolvedBlockers = Number(resolvedBlockersRow?.count ?? 0);
-
-  // 7. Notable wins — recently completed high-priority tasks
-  const notableWins = await db
-    .select({
-      title: tasks.title,
-      number: tasks.number,
-      prefix: projects.prefix,
-      assignee: users.name,
-    })
-    .from(taskActivity)
-    .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-    .innerJoin(projects, eq(tasks.project_id, projects.id))
-    .leftJoin(users, eq(tasks.assignee_id, users.id))
-    .where(
-      and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        // The digest goes to several people: no restricted task (lib/task-visibility.ts).
-        unrestrictedTaskCondition(),
-        eq(taskActivity.action, 'status_changed'),
-        sql`${taskActivity.new_value} = 'done'`,
-        gte(taskActivity.created_at, oneWeekAgo),
-        sql`${tasks.priority} IN ('p0', 'p1')`,
-      ),
-    )
-    .limit(5);
-
-  // 8. Risks — workload imbalances, burnout alerts
-  const workload = await workloadAnalyzer(orgId);
-  const overloadedMembers = workload.members.filter((m) => m.status === 'overloaded');
-
-  const activeBurnoutAlerts = await db
-    .select({
-      user_name: users.name,
-      confidence: burnoutAlerts.confidence,
-    })
-    .from(burnoutAlerts)
-    .innerJoin(users, eq(burnoutAlerts.user_id, users.id))
-    .where(
-      and(
-        eq(burnoutAlerts.org_id, orgId),
-        eq(burnoutAlerts.status, 'active'),
-        // Each alert is built from what its one recipient can read
-        // (services/burnout-detector.ts): only that recipient's digest uses it.
-        eq(burnoutAlerts.alerted_to, managerId),
-      ),
-    );
+  ]);
 
   // Build the data for the LLM
   const digestData = {
     velocity: {
-      this_week: velocity.weeks[3]?.completed ?? 0,
-      avg_prior_weeks: velocity.avg_velocity,
-      trend: velocity.trend,
+      this_week: stats.velocity.weeks[3]?.completed ?? 0,
+      avg_prior_weeks: stats.velocity.avg_velocity,
+      trend: stats.velocity.trend,
     },
     tasks: {
-      completed: completedCount,
-      created: createdCount,
-      overdue: overdueCount,
+      completed: stats.completedCount,
+      created: stats.createdCount,
+      overdue: stats.overdueCount,
     },
     decisions: weekDecisions.map((d) => ({
       decision: d.decision_text,
@@ -203,20 +245,29 @@ export async function generateWeeklyDigest(
       ...decisionState(d),
     })),
     blockers: {
-      open: openBlockers,
-      resolved_this_week: resolvedBlockers,
+      open: stats.openBlockers,
+      resolved_this_week: stats.resolvedBlockers,
     },
-    notable_wins: notableWins.map(
+    notable_wins: stats.notableWins.map(
       (w) => `${w.prefix}-${w.number}: ${w.title} (${w.assignee || 'unassigned'})`,
     ),
     risks: {
-      overloaded_members: overloadedMembers.map((m) => m.name),
+      overloaded_members: stats.overloadedMemberNames,
       burnout_alerts: activeBurnoutAlerts.map((a) => ({
         person: a.user_name,
         confidence: a.confidence,
       })),
     },
   };
+
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('weekly-digest aborted');
+  }
+
+  // Gate LLM on configured AI provider
+  if (!stats.aiEnabled) {
+    return generateFallbackDigest(digestData);
+  }
 
   // Generate digest with LLM
   try {
