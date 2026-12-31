@@ -1,6 +1,7 @@
 /**
  * A CSV import asked of Defty is for workspace members, by the role they have
  * now, and its answer names an app only where everybody who reads it is one.
+ * The same goes for the projects and people in its answer about a plan.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -9,9 +10,11 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import type { DeftyAudience } from '../src/lib/defty-audience.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { compileMessageModuleCsvImport } from '../src/lib/module-csv-import.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
+import { compileMessageWorkspacePlanImport } from '../src/lib/workspace-plan-import.js';
 import { handleAgentReply } from '../src/workers/handlers/agent-reply.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -51,6 +54,13 @@ before(async () => {
     await client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $1, $3, $4)', [room, org, type, member]);
     for (const person of [...people, defty]) await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, person]);
   }
+  // Two people with one first name, and a project, that the guest does not know.
+  for (const name of ['Robin Field', 'Robin Lake']) {
+    const id = randomUUID();
+    await client.query(`INSERT INTO users (id, email, name, email_verified) VALUES ($1, $1 || '@example.test', $2, true)`, [id, name]);
+    await client.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`, [randomUUID(), org, id]);
+  }
+  await client.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Harbour', 'HRB', $3)`, [randomUUID(), org, member]);
   const actor = humanModuleActor({ orgId: org, userId: owner, role: 'owner' });
   await installModuleFromManifest(actor, {
     schema_version: '1', id: `test.deft.stockroom${run}`, slug: 'stockroom', version: '1.0.0', name: 'Stockroom',
@@ -119,5 +129,58 @@ test('for a guest, or somebody who left, there is no import', { skip }, async ()
       const messageId = await csvMessage(person, rooms.withGuest, promptContent, 'Name\nFirst\n');
       assert.equal(await compileMessageModuleCsvImport({ orgId: org, userId: person, messageId, promptContent }), null);
     }
+  }
+});
+
+const PLAN = '@Defty set up this project plan';
+const plan = (project: string, prefix: string, assignee = '') => `Project,Prefix,Task,Assignee\n${project},${prefix},First step,${assignee}\n`;
+
+test('an answer about a plan names projects and people where every reader is a member', { skip }, async () => {
+  for (const room of [rooms.direct, rooms.members]) {
+    assert.match(await answer(member, room, PLAN, plan('Harbour', 'OTH')), /prefix does not match existing project HRB/, room);
+    assert.match(await answer(member, room, PLAN, plan('Harbour', 'HRB', 'Robin')), /'Robin' is ambiguous: Robin \w+, Robin \w+/, room);
+    assert.match(await answer(member, room, PLAN, plan('Beacon', 'BCN')), /1 task across 1 project from list\.csv for full review, including 1 new project\./, room);
+  }
+});
+
+test('where a guest reads it, an answer about a plan says nothing of them', { skip }, async () => {
+  for (const csv of [plan('Harbour', 'OTH'), plan('Harbour', 'HRB', 'Robin')]) {
+    const said = await answer(member, rooms.withGuest, PLAN, csv);
+    assert.match(said, /^I can't prepare this plan as it is\. Ask me in a direct message and I can say why\./);
+    assert.doesNotMatch(said, /HRB|Harbour|Robin|Field|Lake/);
+  }
+  for (const csv of [plan('Beacon', 'BCN'), plan('Harbour', 'HRB')]) {
+    const said = await answer(member, rooms.withGuest, PLAN, csv);
+    assert.match(said, /1 task across 1 project from list\.csv for full review\./);
+    assert.doesNotMatch(said, /new project|HRB|Harbour/);
+  }
+  // What is wrong with the file itself is said as before.
+  assert.match(await answer(member, rooms.withGuest, PLAN, 'Project\nHarbour\n'), /requires Project and Task columns/);
+});
+
+test('who reads an answer changes its words, not what is prepared', { skip }, async () => {
+  const read = (readerIds: string[], narrowReaderIds: string[]): DeftyAudience => ({
+    orgId: org, conversationId: rooms.withGuest, askerId: member, shared: true, readerIds, narrowReaderIds, agentProjectScopes: [],
+  });
+  // A guest, an agent, and readers nobody could name.
+  const others = [read([guest, member], [guest]), read([defty, member], [defty]), read([], [])];
+  for (const csv of [plan('Harbour', 'HRB'), plan('Beacon', 'BCN')]) {
+    const messageId = await csvMessage(member, rooms.withGuest, PLAN, csv);
+    const prepare = async (readers: DeftyAudience | null) => {
+      const draft = await compileMessageWorkspacePlanImport({ orgId: org, actorUserId: member, messageId, promptContent: PLAN, readers });
+      return { summary: draft?.summary, actions: draft?.actions };
+    };
+    const alone = await prepare(null);
+    assert.equal(alone.actions?.length, 1);
+    for (const readers of others) {
+      const prepared = await prepare(readers);
+      assert.deepEqual(prepared.actions, alone.actions);
+      assert.doesNotMatch(prepared.summary!, /new project/);
+    }
+  }
+  const messageId = await csvMessage(member, rooms.withGuest, EITHER, 'Name\nFirst\n');
+  for (const audience of others) {
+    const draft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: EITHER, audience });
+    assert.match(draft?.clarification ?? '', /Name the app and its collection/);
   }
 });
