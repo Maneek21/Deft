@@ -235,6 +235,44 @@ test('a status or assignee somebody changed since is not undone, also when it wa
   }
 });
 
+test('an undo that waits for its task reads the project again once it has it', skip, async () => {
+  const parts = { status: 'in_progress', assigneeId: f.requesterId };
+  const status = await f.insertTask({ title: 'Status, project gone meanwhile', ...parts });
+  const assigned = await f.insertTask({ title: 'Assignee, project gone meanwhile', ...parts });
+  const made = await createdTask('Made, project gone meanwhile');
+  const waits: Array<[string, string]> = [
+    [await f.insertAction({ action: 'update_task_status', params: {}, result: { task_id: status }, beforeState: { status: 'todo', task_id: status }, afterState: { status: 'in_progress', task_id: status } }), status],
+    [await f.insertAction({ action: 'assign_task', params: {}, result: { task_id: assigned }, beforeState: { assignee_id: null, task_id: assigned }, afterState: { assignee_id: f.requesterId, task_id: assigned } }), assigned],
+    [made.id, made.parent],
+  ];
+  const { rows: [{ project_id: project }] } = await f.client.query('SELECT project_id FROM tasks WHERE id=$1', [status]);
+  for (const [id, task] of waits) {
+    await f.client.query('BEGIN');
+    try {
+      await f.client.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [task]);
+      const waiting = undo(id);
+      const until = Date.now() + 20_000;
+      while ((await f.client.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))')).rowCount === 0) {
+        assert.ok(Date.now() < until, 'the undo waits for the task');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await f.client.query('UPDATE projects SET is_deleted=true WHERE id=$1', [project]);
+      await f.client.query('COMMIT');
+      const response = await waiting;
+      assert.equal(response.status, 409, await response.clone().text());
+      const { rows: [after] } = await f.client.query(
+        'SELECT t.status, t.assignee_id, t.is_deleted, a.undone_at FROM tasks t, agent_actions a WHERE t.id=$1 AND a.id=$2', [task, id]);
+      assert.equal(after.undone_at, null);
+      assert.equal(after.is_deleted, false);
+      if (task !== made.parent) assert.deepEqual([after.status, after.assignee_id], ['in_progress', f.requesterId]);
+    } finally {
+      await f.client.query('ROLLBACK');
+      await f.client.query('UPDATE projects SET is_deleted=false WHERE id=$1', [project]);
+    }
+    assert.equal((await undo(id)).status, 200, 'with the project back, the undo works');
+  }
+});
+
 test('a done task that an agent took back, and that repeats since, has its next one when the step is undone, once', skip, async () => {
   // Above the numbers that the fixture gives by itself.
   await f.client.query('UPDATE projects SET task_counter=5000 WHERE org_id=$1', [f.orgId]);
