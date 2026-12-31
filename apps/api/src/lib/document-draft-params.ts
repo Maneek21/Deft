@@ -241,6 +241,15 @@ export function documentTextParamsForViewer<T extends { action: string; params?:
     const params = noteToWikiParamsWithoutTitle(row.action, row.params);
     return params === row.params ? row : { ...row, params };
   }
+  // The page's text before and after stands beside a change of that text. Any other change keeps the versions.
+  if (row.action === 'wiki_write') {
+    if (isRecord(row.params) && typeof row.params.content === 'string' && row.params.content.length > 0) return row;
+    const states: Record<string, unknown> = {};
+    for (const key of ['before_state', 'after_state'] as const) {
+      if (Object.hasOwn(row, key)) states[key] = withoutKey((row as unknown as Record<string, unknown>)[key], 'content');
+    }
+    return Object.keys(states).length > 0 ? { ...row, ...states } : row;
+  }
   if (!isDraftTextAction(row.action)) return row;
   const outcomes: Record<string, unknown> = {};
   for (const key of ['result', 'after_state', 'before_state'] as const) {
