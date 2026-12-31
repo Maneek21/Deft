@@ -42,12 +42,12 @@ test('actual Task adapter checks current assignee membership and forwards review
  let rulesStartedFor=0;const nativeSource=readFileSync(new URL('../src/lib/native-task-create.ts',import.meta.url),'utf8'),nativeBody=stripTypeScriptTypes(nativeSource.slice(nativeSource.indexOf('export async function createNativeTask')).replace('export async function','async function'),{mode:'transform'});
  const createNative=new Function('reserveNextTaskNumber','tasks','taskActivity','taskPrioritySchema','taskStatusSchema','newTaskChanges','startTaskRules','newTaskPlaceSql',nativeBody+';return createNativeTask;')(async()=>7,'tasks','activity',taskPrioritySchema,taskStatusSchema,
   (made:unknown[])=>made,async(_tx:unknown,input:{changes:unknown[]})=>{rulesStartedFor+=input.changes.length;return [];},(orgId:string,projectId:string)=>['end of',orgId,projectId]);
- const adapter=new Function('and','eq','orgMembers','projects','createNativeTask',stripTypeScriptTypes(source.slice(start,end).replace('export const','const'),{mode:'transform'})+';return appIntegrationTaskAdapter;')((...v:unknown[])=>v,(...v:unknown[])=>v,{}, {},createNative);
+ const adapter=new Function('and','eq','sql','orgMembers','projects','visibleTaskSql','createNativeTask',stripTypeScriptTypes(source.slice(start,end).replace('export const','const'),{mode:'transform'})+';return appIntegrationTaskAdapter;')((...v:unknown[])=>v,(...v:unknown[])=>v,(...v:unknown[])=>v,{},{},(...v:unknown[])=>v,createNative);
  const pgSource=readFileSync(new URL('../src/lib/app-integration-destination-postgres.ts',import.meta.url),'utf8'),pgBody=stripTypeScriptTypes(pgSource.slice(pgSource.indexOf('export function appIntegrationDestinationPostgres')).replace('export function','function'),{mode:'transform'});
  const postgres=new Function('deny',pgBody+';return appIntegrationDestinationPostgres;')(()=>Error('denied'))({task:adapter});
  const caller={org_id:uuid(1),user_id:uuid(2)},details={description:'Review proposal',status:'todo',priority:'p1',assignee_id:uuid(50),due_date:'2026-10-20'},destination={kind:'task',project_id:uuid(40)};let member=true,created:any;
  const tx={select:()=>({from:(table:unknown)=>({where:()=>({for:async()=>table===undefined?[]:[]})})}),insert:(table:string)=>({values:(value:any)=>{if(table==='tasks')created=value;return {returning:async()=>[{id:uuid(70),...value}]};}})};
- const audienceTx=()=>{let calls=0;return {select:()=>({from:()=>({where:()=>({for:async()=>++calls===1?[{id:uuid(40),name:'Project'}]:[{id:uuid(51),user_id:caller.user_id},...(member?[{id:uuid(52),user_id:details.assignee_id}]:[])]})})})};};
+ const audienceTx=()=>{let calls=0;const rows=()=>[{id:uuid(51),user_id:caller.user_id},...(member?[{id:uuid(52),user_id:details.assignee_id}]:[])];return {select:()=>({from:()=>({where:()=>({for:async()=>++calls===1?[{id:uuid(40),name:'Project'}]:rows(),then:(resolve:(v:unknown)=>void)=>resolve(rows())})})})};};
  await postgres.audience(audienceTx(),caller,destination,details);member=false;await assert.rejects(postgres.audience(audienceTx(),caller,destination,details),/CHANGED_OR_DENIED/);member=true;
  await postgres.create(tx,caller,{destination,title:'Follow up',mode:'source_link',task_details:details},{publication:{observed_at:'2026-10-16T00:00:00Z',partial:true}},uuid(60));
  assert.equal(created.assignee_id,details.assignee_id);assert.equal(created.status,'todo');assert.deepEqual(created.sort_order,['end of',uuid(1),uuid(40)]);assert.equal(created.priority,'p1');assert.equal(created.due_date.toISOString(),'2026-10-20T00:00:00.000Z');assert.match(created.description,/Review proposal/);assert.ok(created.description.includes('/apps/source/transfer/'+uuid(60)));assert.equal(created.source_message_id,undefined);assert.equal(created.org_id,caller.org_id);assert.equal(rulesStartedFor,1,'the new task starts the task rules');
@@ -84,5 +84,26 @@ test('destinations without a revision port keep their original public review sha
  const c=f.caller,s=f.snapshot();
  assert.equal(review.review_digest,appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',c.org_id,c.user_id,c.kind,c.principal_id,f.input,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{version:1}]));
  assert.equal(Object.hasOwn(review,'destination_state'),false);
+ assert.equal(Object.hasOwn(review.audience,'legacy_identity'),false);
  assert.equal(f.stateReads,0);
+});
+
+test('a waiting approval signed with legacy_identity still commits while unchanged, and fails if legacy_identity changes',async()=>{
+ let currentVersion=2,legacyVersion=1,writes=0;
+ const receipts=new Map<string,any>();
+ const caller={org_id:uuid(1),user_id:uuid(2),kind:'human' as const,principal_id:uuid(3)};
+ const source={installation_id:uuid(4),account_ref:'account_one',store_key:'inbox',ref:{resource_key:'message',record_id:uuid(5),content_digest:'sha256:'+'a'.repeat(64)}};
+ const snapshot=()=>({caller,purpose:'transfer',publication:{target:{...source,resource_binding_id:uuid(6),projection_id:uuid(7)},checkpoint_id:uuid(8),generation:1,cursor_sequence:1,projection_revision:'r1',applied_sequence:1,payload_digest:'sha256:'+'b'.repeat(64),observed_at:'2026-10-11T00:00:00Z',partial:true},authority:{identity:'grant1',expires_at:2000},resource:{record_id:source.ref.record_id,content_digest:source.ref.content_digest},presentation:{plain_text:'Observed source body'}});
+ const service=createAppIntegrationDestination<any>({clock:()=>1000,transaction:async fn=>fn({}),source:{resolve:async()=>snapshot().publication.target,read:async()=>snapshot() as any,guard:async()=>{}},audience:async()=>({identity:{version:currentVersion},legacy_identity:{version:legacyVersion},visibility:'space',label:'Room members',member_count:4}),receipt:async(_tx,c,id)=>receipts.get(c.user_id+id)??null,reserve:async(_tx,c,input)=>{const k=c.user_id+input.request_id;if(receipts.has(k))return false;receipts.set(k,{...input});return true;},create:async()=>{writes++;return {destination_kind:'chat',destination_id:uuid(9),destination_url:'/chat',replayed:false};},visibleResult:async()=>{},complete:async(_tx,c,id,result)=>{receipts.set(c.user_id+id,{...receipts.get(c.user_id+id),result});}});
+ const input={source,destination:{kind:'chat' as const,space_id:uuid(30)},title:'Reviewed chat',mode:'source_link' as const};
+ const s=snapshot();
+ const legacyDigest=appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,input,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{version:1}]);
+ const freshReview=await service.review(caller,input);
+ assert.notEqual(freshReview.review_digest,legacyDigest);
+ assert.equal(Object.hasOwn(freshReview.audience,'legacy_identity'),false);
+ await service.commit(caller,{...input,request_id:uuid(11),review_digest:legacyDigest});
+ assert.equal(writes,1);
+ legacyVersion=99;
+ await assert.rejects(service.commit(caller,{...input,request_id:uuid(12),review_digest:legacyDigest}),/CHANGED_OR_DENIED/);
+ assert.equal(writes,1);
 });
