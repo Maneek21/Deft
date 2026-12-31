@@ -20,6 +20,7 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockSchedulesInTx, stopSchedulesInTx, type StoppedSchedule } from './agent-schedules.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
+import { clearAdditionalAssigneeForPrimary } from './task-additional-assignees.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
 import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
@@ -337,10 +338,7 @@ async function transferTasks(
       .where(and(open, eq(tasks.assignee_id, oldId)))
       .returning({ id: tasks.id });
     if (primaryTasks.length) {
-      await tx.delete(taskAssignees).where(and(
-        eq(taskAssignees.user_id, oldId),
-        inArray(taskAssignees.task_id, primaryTasks.map((row) => row.id)),
-      ));
+      await clearAdditionalAssigneeForPrimary(tx, orgId, primaryTasks.map((row) => row.id), oldId);
     }
     await tx.update(taskAssignees).set({ user_id: userId }).where(secondary);
     await tx.update(taskWatchers).set({ user_id: userId }).where(watching);

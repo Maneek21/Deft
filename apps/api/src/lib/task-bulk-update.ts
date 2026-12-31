@@ -4,10 +4,10 @@ import {
   labels,
   projects,
   taskActivity,
-  taskAssignees,
   taskLabels,
   tasks,
 } from '@deft/db/schema';
+import { clearAdditionalAssigneeForPrimary } from './task-additional-assignees.js';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
 import { startTaskRules, type TaskRuleChange } from './task-rules.js';
@@ -443,7 +443,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
     }
     if (updates.assignee_id !== undefined && nextAssigneeId && actualAssigneeChangedIds.size) {
-      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
+      await clearAdditionalAssigneeForPrimary(tx, actor.orgId, [...actualAssigneeChangedIds], nextAssigneeId);
     }
     if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
     // The live rows decided what really changed.

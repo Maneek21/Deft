@@ -1,7 +1,9 @@
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { taskAssignees, tasks, users } from '@deft/db/schema';
+import { agentEmployees, taskAssignees, tasks, users } from '@deft/db/schema';
+import { personalEmployeeSql } from './agent-personal-program.js';
 import { asksForAvatarAddresses, avatarInRows, withAvatars } from './avatar-address.js';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { personVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleLiveMemberForOrg } from './member-visibility.js';
@@ -41,6 +43,35 @@ export type AdditionalAssigneesActor = Readonly<{
 export type CompactAdditionalAssigneesActor = Omit<AdditionalAssigneesActor, 'context' | 'hydrateAvatars'>;
 
 export type SelectExecutor = Pick<typeof db, 'execute'>;
+
+/**
+ * Removes an account's `task_assignees` row(s) after it becomes primary
+ * assignee, except when the account is a personal agent whose `task_assignees`
+ * row records owner-granted work (`lib/agent-personal-work.ts`).
+ */
+export async function clearAdditionalAssigneeForPrimary(
+  tx: Pick<CoreDatabaseTransaction, 'delete'>,
+  orgId: string,
+  taskIds: string | readonly string[],
+  userId: string,
+): Promise<Array<{ id: string }>> {
+  const ids = typeof taskIds === 'string' ? [taskIds] : [...new Set(taskIds.filter(Boolean))];
+  if (ids.length === 0 || !userId) return [];
+  const taskCond = ids.length === 1 ? eq(taskAssignees.task_id, ids[0]!) : inArray(taskAssignees.task_id, ids);
+  return tx.delete(taskAssignees)
+    .where(and(
+      taskCond,
+      eq(taskAssignees.user_id, userId),
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${agentEmployees}
+        WHERE agent_employees.org_id = ${orgId}
+          AND agent_employees.user_id = ${userId}
+          AND agent_employees.is_deleted = false
+          AND ${personalEmployeeSql()}
+      )`,
+    ))
+    .returning({ id: taskAssignees.id });
+}
 
 /** Group visible junction rows by task in query order, excluding the stored primary and duplicate users. */
 export function groupAdditionalAssignees(rows: readonly RawTaskAssigneeRow[]): Map<string, AdditionalAssignee[]> {

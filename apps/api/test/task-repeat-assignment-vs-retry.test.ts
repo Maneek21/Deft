@@ -978,6 +978,7 @@ describe('repeat task assignment vs job retry', () => {
         ...proposalBasis,
         personalWorkAllowedSql,
         writableTaskCondition,
+        clearAdditionalAssigneeForPrimary: async () => [],
         taskVisibleToAudienceSql,
       };
 
@@ -1150,6 +1151,7 @@ describe('repeat task assignment vs job retry', () => {
         };
         await bind(`async function run(){ switch('assign_task') { ${undoCode} } }`, {
           ...schema, ...revTools, ...orm, tx,
+          clearAdditionalAssigneeForPrimary: async () => [],
           logUndo: noop, emitOrgTaskEvent: noop,
           user: { org_id: ORG_ID, id: 'user-reviewer' }, targetId: TASK_ID,
           beforeState: { assignee_id: prev }, afterState: { assignee_id: HUMAN_USER_ID },
@@ -1287,6 +1289,7 @@ describe('repeat task assignment vs job retry', () => {
         textResult: (r: unknown) => r,
         errorResult: (m: string) => { throw new Error(m); },
         spawnNextRecurringTaskIfNeeded: noop,
+        clearAdditionalAssigneeForPrimary: async () => [],
         publishTaskChannelEventForAssignee: noop,
         isRecurrenceTerminalStatus: () => false,
         emitOrgTaskEvent: noop,
@@ -1511,6 +1514,7 @@ describe('repeat task assignment vs job retry', () => {
           return { created: true, nextTaskId: `next-${p.task.id}` };
         },
         createNotificationIfAllowed: async () => null,
+        clearAdditionalAssigneeForPrimary: async () => [],
         emitToUser: () => {},
         emitOrgTaskEvent: (_orgId: string, event: string, payload: any) => {
           emittedEvents.push({ event, payload });
@@ -1715,6 +1719,7 @@ describe('repeat task assignment vs job retry', () => {
           return { created: true, nextTaskId: 'next-1' };
         },
         createNotificationIfAllowed: async () => null,
+        clearAdditionalAssigneeForPrimary: async () => [],
         emitToUser: () => {},
         emitOrgTaskEvent: () => {},
       };
@@ -2148,6 +2153,7 @@ describe('repeat task assignment vs job retry', () => {
         parseDueDate: () => null,
         ...proposalBasis,
         writableTaskCondition,
+        clearAdditionalAssigneeForPrimary: async () => [],
         taskVisibleToAudienceSql,
       };
 

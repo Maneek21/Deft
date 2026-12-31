@@ -46,6 +46,7 @@ import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { agentBesidePeople } from '../lib/agent-diagnostics.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -516,10 +517,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     ))
     .returning({ id: tasks.id });
   if (reassignedTasks.length > 0) {
-    await tx.delete(taskAssignees).where(and(
-      inArray(taskAssignees.task_id, reassignedTasks.map((task) => task.id)),
-      eq(taskAssignees.user_id, replacementUserId),
-    ));
+    await clearAdditionalAssigneeForPrimary(tx, orgId, reassignedTasks.map((task) => task.id), replacementUserId);
   }
   await startTaskRules(tx, {
     orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),

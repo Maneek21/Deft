@@ -23,6 +23,7 @@ import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { receiptTold } from '../lib/agent-action-people.js';
 import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -2319,7 +2320,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
           })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           if (oldAssigneeId) {
-            await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, targetId), eq(taskAssignees.user_id, oldAssigneeId)));
+            await clearAdditionalAssigneeForPrimary(tx, user.org_id, targetId!, oldAssigneeId);
           }
           if (restoredAdditionalAssigneeId && restoredAdditionalAssigneeId !== oldAssigneeId) {
             const [stillActive] = await tx.select({ id: users.id }).from(users)

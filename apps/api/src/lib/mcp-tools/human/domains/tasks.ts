@@ -6,7 +6,8 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { orgMembers, projects, taskActivity, taskAssignees, taskComments, tasks, savedViews, users } from '@deft/db/schema';
+import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
+import { clearAdditionalAssigneeForPrimary } from '../../../task-additional-assignees.js';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskSql } from '../../../task-visibility.js';
 import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
@@ -627,7 +628,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .returning();
         if (!updated) return { task: undefined, wrote: false };
         if (assigneeChanged && updated.assignee_id) {
-          await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, updated.assignee_id)));
+          await clearAdditionalAssigneeForPrimary(tx, ctx.org_id, taskId, updated.assignee_id);
         }
         // Finishing a repeating task and making the next one: both, or neither.
         if (statusChanged) nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: committedNextStatus, actorUserId: ctx.user_id }, tx);

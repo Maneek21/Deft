@@ -20,9 +20,10 @@ import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import {
   workflowRules, workflowRuns,
-  tasks, taskAssignees, taskComments, taskLabels, labels,
+  tasks, taskComments, taskLabels, labels,
   taskRelationships, orgMembers, projects,
 } from '@deft/db/schema';
+import { clearAdditionalAssigneeForPrimary } from '../../lib/task-additional-assignees.js';
 import { workflowRuleSettings } from '@deft/db/task-rules';
 import { eq, and, or, sql } from 'drizzle-orm';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -223,7 +224,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 break;
               }
               if (assigned.was !== action.user_id) changed.push('assignee_id');
-              await tx.delete(taskAssignees).where(and(eq(taskAssignees.task_id, task.id), eq(taskAssignees.user_id, action.user_id)));
+              await clearAdditionalAssigneeForPrimary(tx, rule.org_id, task.id, action.user_id);
               results.push({ kind: 'assign_to', ok: true });
               break;
             }
