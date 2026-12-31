@@ -26,3 +26,11 @@ test('ordinary whole words match, longer words and handles do not', () => {
   assert.equal(match('relaunch'), null);
   assert.equal(match('@launch'), null);
 });
+
+test('voice clip markers never trigger keyword alerts', () => {
+  const keywords = ['clip', 'uploading', 'ready', 'failed', 'abc'];
+  for (const marker of ['[[clip:abc-123:uploading]]', '[[clip:abc-123:ready]]', '[[clip:abc-123:failed]]', '[[clip:abc-123]]']) {
+    assert.equal(matchedKeyword(keywordSearchText(marker), keywords), null, marker);
+  }
+  assert.equal(match('[[clip:abc-123:ready]] launch'), 'launch');
+});

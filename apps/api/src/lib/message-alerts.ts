@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { messages, messageVersions, notifications, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { clips, messages, messageVersions, notifications, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { getOnlineUserIds, getUserStatus } from '../socket.js';
 import { syncNotificationsToAttention } from './attention.js';
@@ -104,6 +104,7 @@ async function inRoomOrder(spaceId: string, run: () => Promise<void>): Promise<v
   try { await mine; } finally { if (lastInRoom.get(spaceId) === mine) lastInRoom.delete(spaceId); }
 }
 
+/** The message as it is now; none when it, or the voice message it shows, was deleted meanwhile. */
 async function readMessage(orgId: string, spaceId: string, messageId: string) {
   const [message] = await db.select({
     parent_id: messages.parent_id, content: messages.content, edited_at: messages.edited_at,
@@ -112,7 +113,8 @@ async function readMessage(orgId: string, spaceId: string, messageId: string) {
   }).from(messages)
     .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
     .leftJoin(users, eq(users.id, messages.user_id))
-    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId), eq(messages.is_deleted, false))).limit(1);
+    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId), eq(messages.is_deleted, false),
+      sql`NOT EXISTS (SELECT 1 FROM ${clips} WHERE ${clips.id} = ${messages.metadata}->>'clip_id' AND ${clips.is_deleted} = true)`)).limit(1);
   return message;
 }
 

@@ -22,6 +22,7 @@ import { redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
+import { isVoiceMessageText, VOICE_MESSAGE_PREVIEW } from '../lib/preview-cut.js';
 import { asStoredNotificationType, type AnyNotificationType, type NotificationType } from '../lib/notification-types.js';
 
 export const inboxRoutes = new Hono();
@@ -243,16 +244,17 @@ inboxRoutes.get('/', async (c) => {
       if (!agg) continue;
       const count = agg.count ?? 0;
       if (count <= 0) continue;
+      const preview = agg.preview !== null && isVoiceMessageText(agg.preview) ? VOICE_MESSAGE_PREVIEW : agg.preview;
       dmItems.push({
         id: `dm:${s.space_id}`,
         kind: 'dm_unread',
         title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
-        body: agg.preview,
+        body: preview,
         link: `/chat?space=${s.space_id}`,
         created_at: (agg.latest ?? new Date()).toISOString(),
         read: false,
         source: 'dm',
-        dm: { space_id: s.space_id, unread_count: count, last_message_preview: agg.preview },
+        dm: { space_id: s.space_id, unread_count: count, last_message_preview: preview },
       });
     }
 

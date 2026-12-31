@@ -1,15 +1,15 @@
-import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 // Clip routes — upload, process, retrieve, play async voice/video clips
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql } from 'drizzle-orm';
+import { announceChatMessage } from '../lib/announce-chat-message.js';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
+import { announcingMessage, enqueueMessageAlerts } from '../lib/message-alerts.js';
 import { holdRoomForMember } from '../lib/space-membership.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { getIO } from '../socket.js';
 import { randomUUID } from 'node:crypto';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
@@ -132,6 +132,11 @@ clipRoutes.post(
     onError: (c) => c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
   }),
   async (c) => {
+  let announced: (() => void) | undefined;
+  const release = () => {
+    announced?.();
+    announced = undefined;
+  };
   try {
     const user = c.get('user');
     const body = await c.req.parseBody();
@@ -200,8 +205,8 @@ clipRoutes.post(
       }
     }
 
-    // Look up user name
-    const [userRecord] = await db.select({ name: users.name, kind: users.kind })
+    // Look up user name and avatar
+    const [userRecord] = await db.select({ name: users.name, avatar_url: users.avatar_url, kind: users.kind })
       .from(users).where(eq(users.id, user.id)).limit(1);
     const userName = userRecord?.name || 'Unknown';
 
@@ -213,42 +218,79 @@ clipRoutes.post(
     // The hosted storage limit applies (file-store.ts put).
     await clipFiles.put(fileKey, buffer);
 
-    // The clip, its placeholder message in the space/thread and their link are saved together, while the person's seat
-    // is held. When nothing is saved, the stored file goes. Once all is written only the commit is left, and the clip may
-    // be there although its answer was lost: then the file stays.
+    // The clip, its placeholder message in the space/thread, their link and the alert/processing jobs are saved
+    // together while the person's seat is held. When nothing is saved, the stored file goes. Once all is written only
+    // the commit is left, and the clip may be there although its answer was lost: then the file stays.
     let written = false;
-    const saved = await againAfterDeadlock(() => db.transaction(async (tx) => {
-      const room = await holdRoomForMember(tx, targetSpaceId, user.id);
-      if (!room) return null;
-      if (room.is_archived) return 'archived' as const;
-      const [clip] = await tx.insert(clips).values({
-        org_id: user.org_id,
-        space_id: targetSpaceId || null,
-        context_type: contextType as any,
-        context_id: contextId,
-        mode: 'async',
-        created_by: user.id,
-        duration_s: parseRecordedSeconds(durationStr),
-        file_key: fileKey,
-        file_size: file.size,
-        mime_type: file.type || 'audio/webm',
-        status: 'transcribing',
-        participants: [{ id: user.id, name: userName }],
-      }).returning();
-      const [msg] = await tx.insert(messages).values({
-        org_id: user.org_id,
-        space_id: targetSpaceId || contextId,
-        user_id: user.id,
-        content: `[[clip:${clip!.id}:uploading]]`,
-        parent_id: threadId,
-        metadata: { clip_id: clip!.id, clip_status: 'processing' },
-      }).returning();
-      await tx.update(clips)
-        .set({ message_id: msg!.id })
-        .where(eq(clips.id, clip!.id));
-      written = true;
-      return { clip, msg };
-    })).catch(async (error) => {
+    const saved = await againAfterDeadlock(async () => {
+      written = false;
+      release();
+      try {
+        return await db.transaction(async (tx) => {
+          const room = await holdRoomForMember(tx, targetSpaceId, user.id);
+          if (!room) return null;
+          if (room.is_archived) return 'archived' as const;
+          const [clip] = await tx.insert(clips).values({
+            org_id: user.org_id,
+            space_id: targetSpaceId || null,
+            context_type: contextType as any,
+            context_id: contextId,
+            mode: 'async',
+            created_by: user.id,
+            duration_s: parseRecordedSeconds(durationStr),
+            file_key: fileKey,
+            file_size: file.size,
+            mime_type: file.type || 'audio/webm',
+            status: 'transcribing',
+            participants: [{ id: user.id, name: userName }],
+          }).returning();
+          if (!clip) throw new Error('Failed to persist clip');
+          const [msg] = await tx.insert(messages).values({
+            org_id: user.org_id,
+            space_id: targetSpaceId,
+            user_id: user.id,
+            content: `[[clip:${clip.id}:uploading]]`,
+            parent_id: threadId,
+            metadata: { clip_id: clip.id, clip_status: 'processing' },
+          }).returning();
+          if (!msg) throw new Error('Failed to persist clip message');
+          await tx.update(clips)
+            .set({ message_id: msg.id })
+            .where(eq(clips.id, clip.id));
+          await enqueueMessageAlerts(tx, {
+            orgId: user.org_id,
+            spaceId: targetSpaceId,
+            messageId: msg.id,
+            senderId: user.id,
+            mentionedUserIds: [],
+            nativeRecipientIds: [],
+            content: msg.content,
+            parentId: threadId,
+          });
+          await enqueue(QUEUE_NAMES.AGENT_JOBS, 'clip-process', {
+            clip_id: clip.id,
+            org_id: user.org_id,
+            message_id: msg.id,
+            space_id: targetSpaceId,
+            file_key: fileKey,
+            context_type: contextType,
+            context_id: contextId,
+            user_id: user.id,
+            user_name: userName,
+          }, {
+            executor: tx,
+            orgId: user.org_id,
+            dedupeKey: `clip-process:${clip.id}`,
+          });
+          announced = announcingMessage(msg.id);
+          written = true;
+          return { clip, msg };
+        });
+      } catch (error) {
+        release();
+        throw error;
+      }
+    }).catch(async (error) => {
       if (!written) await clipFiles.delete(fileKey);
       throw error;
     });
@@ -259,43 +301,28 @@ clipRoutes.post(
     }
     const { clip, msg } = saved;
 
-    // Broadcast the message in real time
-    const io = getIO();
-    await emitCurrentMessageToSpaceViewers(io, targetSpaceId, 'message:new', {
-      id: msg!.id,
-      content: msg!.content,
-      user_id: user.id,
-      user_name: userName,
-      user_avatar: null,
-      is_deleted: false,
-      edited_at: null,
-      created_at: msg!.created_at,
-      reactions: [],
-      reply_count: 0,
-      latest_reply_at: null,
-      file_ids: [],
-      files: [],
-      metadata: { clip_id: clip!.id, clip_status: 'processing' },
-      space_id: targetSpaceId || contextId,
-      parent_id: msg!.parent_id,
+    // Broadcast the message (and thread counts for replies) before releasing the alert wait.
+    await announceChatMessage({
+      spaceId: targetSpaceId,
+      message: {
+        ...msg,
+        user_name: userName,
+        user_avatar: userRecord?.avatar_url ?? null,
+        user_kind: userRecord?.kind,
+        reactions: [],
+        reply_count: 0,
+        latest_reply_at: null,
+        file_ids: [],
+        files: [],
+      },
+      typedContent: '',
+      parentId: msg.parent_id,
     });
-
-    // Enqueue transcription + summarization job
-    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'clip-process', {
-      clip_id: clip!.id,
-      org_id: user.org_id,
-      message_id: msg!.id,
-      space_id: targetSpaceId || contextId,
-      file_key: fileKey,
-      context_type: contextType,
-      context_id: contextId,
-      user_id: user.id,
-      user_name: userName,
-    });
+    release();
 
     return c.json({
-      id: clip!.id,
-      message_id: msg!.id,
+      id: clip.id,
+      message_id: msg.id,
       user_kind: userRecord?.kind ?? 'human',
       status: 'transcribing',
     }, 201);
@@ -303,6 +330,8 @@ clipRoutes.post(
     if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
     console.error('[clips] Upload failed:');
     return c.json({ error: 'Failed to upload clip', code: 'INTERNAL_ERROR' }, 500);
+  } finally {
+    release();
   }
 });
 

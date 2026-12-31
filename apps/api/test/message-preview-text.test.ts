@@ -35,6 +35,14 @@ test('push alerts: byte for byte what they were before the helper was shared', a
   }
 });
 
+test('a voice message is named as one, never by its marker, in an alert and on Home', async () => {
+  for (const state of ['uploading', 'ready', 'failed']) {
+    assert.equal(await alertMessageText(reader, `[[clip:clip-1:${state}]]`), 'Voice message');
+    assert.equal(await unread(`[[clip:clip-1:${state}]]`), 'Voice message');
+  }
+  assert.equal(await unread('See [[clip:clip-1:ready]]'), 'See [[clip:clip-1:ready]]');
+});
+
 test('a cut the stored text would have made inside markup shows none of it', async () => {
   const cases: Array<{ what: string; content: string; rawCut: RegExp; shown: string }> = [
     {
