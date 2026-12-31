@@ -20,11 +20,11 @@ import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import {
   workflowRules, workflowRuns,
-  tasks, taskComments, taskLabels, labels,
+  tasks, taskAssignees, taskComments, taskLabels, labels,
   taskRelationships, orgMembers, projects,
 } from '@deft/db/schema';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, ne, notInArray, or, sql } from 'drizzle-orm';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
@@ -222,6 +222,10 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                   error: asked?.allowed ? 'assignee may not see the task' : 'only the owner of this personal agent can send it work' });
                 break;
               }
+              await tx.delete(taskAssignees).where(and(
+                eq(taskAssignees.task_id, task.id),
+                eq(taskAssignees.user_id, action.user_id),
+              ));
               if (assigned.was !== action.user_id) changed.push('assignee_id');
               results.push({ kind: 'assign_to', ok: true });
               break;
@@ -267,6 +271,10 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
               // (source_task_id = this task, type = 'blocks') and DM that
               // task's assignee that their blocker is done. Skips tasks that
               // have no assignee and tasks that are themselves done/cancelled.
+              if (task.status !== 'done') {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
+                break;
+              }
               const edges = await tx
                 .select({
                   dependent_id: taskRelationships.target_task_id,
@@ -293,6 +301,22 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 if (!dep || !dep.assignee_id) continue;
                 if (dep.status === 'done' || dep.status === 'cancelled') continue;
                 if (!(await isActiveMember(rule.org_id, dep.assignee_id, tx))) continue;
+                const [remainingBlocker] = await tx
+                  .select({ id: tasks.id })
+                  .from(taskRelationships)
+                  .innerJoin(tasks, and(
+                    eq(tasks.id, taskRelationships.source_task_id),
+                    eq(tasks.org_id, rule.org_id),
+                    writableTaskCondition(),
+                  ))
+                  .where(and(
+                    eq(taskRelationships.target_task_id, dep.id),
+                    eq(taskRelationships.type, 'blocks' as any),
+                    ne(taskRelationships.source_task_id, task.id),
+                    notInArray(tasks.status, ['done', 'cancelled']),
+                  ))
+                  .limit(1);
+                if (remainingBlocker) continue;
                 // The assignee may not see the finished task (restricted, or for a
                 // guest outside their projects: task-visibility.ts): then the note
                 // does not name it, and a guest gets none.

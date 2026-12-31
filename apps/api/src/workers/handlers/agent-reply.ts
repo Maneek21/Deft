@@ -15,7 +15,7 @@ import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  audienceIsWider, deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  audienceIsWider, deftyConversationAudience, fullWorkspaceViewForAudienceSql, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -2085,12 +2085,23 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           messageId,
           promptContent,
         });
-        compiledActionDraft ??= await compileMessageModuleCsvImport({
-          orgId,
-          userId,
-          messageId,
-          promptContent,
-        });
+        if (!compiledActionDraft) {
+          const callerMembership = await getActiveOrgMembership(orgId, userId);
+          if (callerMembership && callerMembership.role !== 'guest' && audience.readerIds.length > 0) {
+            const [audienceView] = (await db.execute(
+              sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS ok`,
+            )).rows as Array<{ ok?: boolean }>;
+            if (audienceView?.ok === true) {
+              compiledActionDraft = await compileMessageModuleCsvImport({
+                orgId,
+                userId,
+                messageId,
+                promptContent,
+                audience,
+              });
+            }
+          }
+        }
       } catch (err) {
         console.warn('[agent-reply] Deterministic module CSV compiler failed; using the general reasoning path');
       }

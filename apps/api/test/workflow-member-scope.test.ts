@@ -47,7 +47,7 @@ before(async () => {
     [t.blocker, 1, null], [t.depMember, 2, u.member], [t.depRemoved, 3, u.removed], [t.depOutsider, 4, u.outsider],
   ];
   await db.insert(tasks).values(rows.map(([id, number, assignee_id]) => ({
-    id, org_id: ORG, project_id: projectId, number, title: `${stamp} ${number}`, status: 'todo', assignee_id, created_by: u.actor,
+    id, org_id: ORG, project_id: projectId, number, title: `${stamp} ${number}`, status: id === t.blocker ? 'done' : 'todo', assignee_id, created_by: u.actor,
   })) as any);
   await db.insert(taskRelationships).values([t.depMember, t.depRemoved, t.depOutsider].map((target) => ({
     source_task_id: t.blocker, target_task_id: target, type: 'blocks',

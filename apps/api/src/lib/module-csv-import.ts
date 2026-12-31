@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
+import { messages, orgMembers, spaceMembers } from '@deft/db/schema';
 import {
   validateModuleRecordData,
   type DeftModuleManifest,
@@ -7,12 +9,16 @@ import {
 } from '@deft/shared/modules';
 import { buildActionGraph } from './agent-action-graph.js';
 import type { CompiledActionDraft, ProposedAgentAction } from './agent-action-proposals.js';
-import { deftyModuleActor, getModuleSchema, listModuleSummaries } from './module-service.js';
+import { db } from './db.js';
+import { fullWorkspaceViewForAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { assertBaseWriteAccess, assertInstallationAccess } from './module-access-policy.js';
+import { deftyModuleActor, listModuleInstallations } from './module-service.js';
 import { getMessageTextAttachments } from './agent-message-attachments.js';
 import {
   MAX_MODULE_BULK_CREATE_ROWS,
   MODULE_RECORD_BULK_CREATE_ACTION,
 } from './module-record-bulk-create.js';
+import { getActiveOrgMembership, type OrgRole } from './org-membership.js';
 
 type CsvImportTarget = {
   moduleId: string;
@@ -200,33 +206,80 @@ function scoreTarget(prompt: string, target: CsvImportTarget): number {
   return score;
 }
 
-async function resolveTarget(orgId: string, userId: string, prompt: string): Promise<{
+async function audienceAllowsWorkspaceApps(
+  orgId: string,
+  messageId: string,
+  audience?: DeftyAudience | null,
+): Promise<boolean> {
+  if (audience) {
+    if (audience.readerIds.length === 0) return false;
+    const rows = (await db.execute(
+      sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS ok`,
+    )).rows as Array<{ ok?: boolean }>;
+    return rows[0]?.ok === true;
+  }
+  const [msg] = await db
+    .select({ space_id: messages.space_id })
+    .from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId)))
+    .limit(1);
+  if (!msg) return true;
+  const [guestInSpace] = await db
+    .select({ user_id: spaceMembers.user_id })
+    .from(spaceMembers)
+    .innerJoin(orgMembers, and(
+      eq(orgMembers.org_id, orgId),
+      eq(orgMembers.user_id, spaceMembers.user_id),
+      eq(orgMembers.is_active, true),
+      eq(orgMembers.role, 'guest'),
+    ))
+    .where(eq(spaceMembers.space_id, msg.space_id))
+    .limit(1);
+  return !guestInSpace;
+}
+
+async function resolveTarget(
+  orgId: string,
+  userId: string,
+  role: OrgRole,
+  prompt: string,
+): Promise<{
   target?: CsvImportTarget;
   clarification?: string;
 }> {
-  const actor = deftyModuleActor({ orgId, userId, role: 'member' });
-  const summaries = await listModuleSummaries(actor);
+  const actor = deftyModuleActor({ orgId, userId, role });
+  assertBaseWriteAccess(actor);
+  const installations = await listModuleInstallations(actor);
   const targets: CsvImportTarget[] = [];
-  for (const summary of summaries) {
-    const schema = await getModuleSchema(actor, summary.module_id);
-    for (const collection of schema.manifest.collections) {
+  for (const installation of installations) {
+    try {
+      assertInstallationAccess(
+        actor,
+        { is_enabled: installation.enabled, agent_access: installation.agent_access },
+        'write',
+      );
+    } catch {
+      continue;
+    }
+    for (const collection of installation.manifest.collections) {
       targets.push({
-        moduleId: summary.module_id,
-        moduleName: summary.name,
-        moduleSlug: summary.slug,
-        manifestDigest: schema.manifest_digest,
-        manifest: schema.manifest,
+        moduleId: installation.module_id,
+        moduleName: installation.manifest.name,
+        moduleSlug: installation.slug,
+        manifestDigest: installation.manifest_digest,
+        manifest: installation.manifest,
         collectionKey: collection.key,
         collectionName: collection.name,
         ...(collection.singular_name ? { collectionSingularName: collection.singular_name } : {}),
       });
     }
   }
+  if (targets.length === 0) return {};
   const scored = targets.map((target) => ({ target, score: scoreTarget(prompt, target) }))
     .filter((candidate) => candidate.score > 0)
     .sort((left, right) => right.score - left.score);
   if (scored.length === 0) {
-    return { clarification: 'Which enabled module collection should I import this CSV into?' };
+    return {};
   }
   const winners = scored.filter((candidate) => candidate.score === scored[0]!.score);
   if (winners.length !== 1) {
@@ -250,8 +303,15 @@ export async function compileMessageModuleCsvImport(params: {
   userId: string;
   messageId: string;
   promptContent: string;
+  audience?: DeftyAudience | null;
 }): Promise<CompiledActionDraft | null> {
   if (!importIntent(params.promptContent)) return null;
+  const membership = await getActiveOrgMembership(params.orgId, params.userId);
+  if (!membership || membership.role === 'guest') return null;
+  if (!(await audienceAllowsWorkspaceApps(params.orgId, params.messageId, params.audience))) {
+    return null;
+  }
+
   const attachments = (await getMessageTextAttachments({ messageId: params.messageId, orgId: params.orgId }))
     .filter((file) => file.filename.toLowerCase().endsWith('.csv')
       || file.mime_type.toLowerCase().split(';', 1)[0]?.trim() === 'text/csv'
@@ -263,8 +323,10 @@ export async function compileMessageModuleCsvImport(params: {
     return clarificationDraft(`I could not read ${file.filename} (${file.unavailable_reason ?? 'file unavailable'}).`);
   }
 
-  const resolved = await resolveTarget(params.orgId, params.userId, params.promptContent);
-  if (!resolved.target) return clarificationDraft(resolved.clarification!);
+  const resolved = await resolveTarget(params.orgId, params.userId, membership.role, params.promptContent);
+  if (!resolved.target) {
+    return resolved.clarification ? clarificationDraft(resolved.clarification) : null;
+  }
   try {
     const parsed = parseCsv(file.content);
     const rows = compileCsvRows(parsed, resolved.target.manifest, resolved.target.collectionKey);

@@ -53,7 +53,7 @@ before(async () => {
   blockerId = crypto.randomUUID();
   await db.insert(tasks).values({
     id: blockerId, org_id: testOrgId, project_id: projectId, number: 1,
-    title: 'Blocker task', status: 'in_progress' as any,
+    title: 'Blocker task', status: 'done' as any,
     created_by: testUserId,
   });
 

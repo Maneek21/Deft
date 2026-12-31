@@ -783,6 +783,7 @@ test('live task events: a guest hears of a link only when they see both of its t
 test('a finished task tells a guest who waited for it only when they see it; a member is told without its name', async () => {
   const blocker = randomUUID(), forGuest = randomUUID(), forMember = randomUUID(), rule = randomUUID();
   await insertTask(blocker, 'hidden-blocker', { project: pIn, restricted: true, createdBy: owner }, 9001);
+  await c.query(`UPDATE tasks SET status = 'done' WHERE id = $1`, [blocker]);
   await insertTask(forGuest, 'guest-waits', { project: pIn, assignee: guest }, 9002);
   await insertTask(forMember, 'member-waits', { project: pIn, assignee: member }, 9003);
   for (const waiting of [forGuest, forMember]) {

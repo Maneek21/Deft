@@ -179,15 +179,15 @@ function planWorkAllowedSql() {
   })})`;
 }
 
-async function planMayRun(orgId: string, planId: string): Promise<boolean> {
-  const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
+async function planMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const [permitted] = await executor.select({ id: agentPlans.id }).from(agentPlans).where(and(
     eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
   ));
   return permitted !== undefined;
 }
 
-export async function assertPlanMayRun(orgId: string, planId: string) {
-  if (!await planMayRun(orgId, planId)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+export async function assertPlanMayRun(orgId: string, planId: string, executor: Pick<typeof db, 'select'> = db) {
+  if (!await planMayRun(orgId, planId, executor)) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**
@@ -1219,7 +1219,12 @@ async function executePlanUnlocked(
   // M7 fix round 5: a plan stored before the rule still never hands a draft step to an employee.
   const draftStepsRefused = steps.some((candidate) => isDraftTextAction(candidate.tool))
     && await draftStepsWouldReachEmployee(orgId, plan.user_id, plan.agent_employee_id);
-  const startIdx = plan.current_step ?? 0;
+  const firstIncompleteIdx = steps.findIndex(
+    (step) => step.status !== 'completed' && step.status !== 'skipped',
+  );
+  const startIdx = firstIncompleteIdx === -1
+    ? steps.length
+    : Math.min(Math.max(0, plan.current_step ?? 0), firstIncompleteIdx);
   const failFast = plan.fail_fast === true;
   const rollbackOnFail = plan.rollback_on_fail === true;
   // Task 3.10 — if the plan is bound to a task, progress events carry the
@@ -1261,6 +1266,9 @@ async function executePlanUnlocked(
     }
 
     const step = steps[i]!;
+    if (step.status === 'completed' || step.status === 'skipped') {
+      continue;
+    }
     // Keep step results separate from the plan's room and task references.
     if (RESERVED_PLAN_CONTEXT_KEYS.has(step.id)) {
       const reserved = `Plan step id '${step.id}' is reserved`;

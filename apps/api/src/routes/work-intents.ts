@@ -272,6 +272,10 @@ workIntentRoutes.get('/', async (c) => {
   return c.json({ intents: await projectWorkIntents(user, rows) });
 });
 
+type ObservationStatus = typeof messageObservations.$inferSelect['status'];
+const isObservationStatus = (value: string): value is ObservationStatus =>
+  (messageObservations.status.enumValues as readonly string[]).includes(value);
+
 workIntentRoutes.get('/observations', async (c) => {
   const user = c.get('user') as AuthedUser;
   const rawLimit = parseInt(c.req.query('limit') ?? '50', 10);
@@ -284,7 +288,10 @@ workIntentRoutes.get('/observations', async (c) => {
     visibleObservationSourceSql(user),
   ];
   if (status) {
-    filters.push(eq(messageObservations.status, status as any));
+    if (!isObservationStatus(status)) {
+      return c.json({ error: 'Invalid observation status', code: 'VALIDATION_ERROR' }, 400);
+    }
+    filters.push(eq(messageObservations.status, status));
   }
   if (marker) {
     filters.push(sql`${messages.content} ILIKE ${`%${marker}%`}`);
