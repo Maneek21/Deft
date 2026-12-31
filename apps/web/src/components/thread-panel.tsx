@@ -1220,22 +1220,26 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
 
   const [reactionError, setReactionError] = useState<string | null>(null);
+  const pendingReactionsRef = useRef(new Set<string>());
+  const [pendingReactions, setPendingReactions] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => { setReactionError(null); }, [messageId]);
-  const handleReaction = async (msgId: string, emoji: string) => {
-    setEmojiPickerMsgId(null);
-    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    setReactionError(done ? null : paused && said ? said : "Couldn't add your reaction. Try again.");
-  };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
+    setEmojiPickerMsgId(null);
     const msg = msgId === messageId ? shownParent : replies.find((r) => r.id === msgId);
-    if (!msg) return;
-    const reaction = msg.reactions?.find((r) => r.emoji === emoji);
-    if (reaction && user && reaction.users.includes(user.id)) {
-      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      setReactionError(done ? null : paused && said ? said : "Couldn't remove your reaction. Try again.");
-    } else {
-      await handleReaction(msgId, emoji);
+    const key = `${msgId}:${emoji}`;
+    if (!msg || pendingReactionsRef.current.has(key)) return;
+    const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
+    pendingReactionsRef.current.add(key);
+    setPendingReactions(new Set(pendingReactionsRef.current));
+    try {
+      const { done, said, paused } = removing
+        ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
+        : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+      setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
+    } finally {
+      pendingReactionsRef.current.delete(key);
+      setPendingReactions(new Set(pendingReactionsRef.current));
     }
   };
 
@@ -1490,7 +1494,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     return (
                       <button
                         key={reaction.emoji}
-                        onClick={() => toggleReaction(msg.id, reaction.emoji)}
+                        onClick={() => { void toggleReaction(msg.id, reaction.emoji); }}
+                        disabled={pendingReactions.has(`${msg.id}:${reaction.emoji}`)}
                         type="button"
                         aria-pressed={userReacted}
                         className="deft-chip justify-center"
@@ -1523,7 +1528,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
                         enableCustomEmoji
-                        onSelect={(emoji) => handleReaction(msg.id, emoji)}
+                        onSelect={(emoji) => { void toggleReaction(msg.id, emoji); }}
                         // Without a reaction the button beside it goes too, and the focus with it.
                         onClose={() => { setEmojiPickerMsgId(null); focusMenuButton(msg.id); }}
                       />
