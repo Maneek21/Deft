@@ -5,8 +5,10 @@ import {getAppIntegrationDestinationRuntime} from '../lib/app-integration-destin
 import type {AppIntegrationSourceCaller} from '../lib/app-integration-source.js';
 import {getAppIntegrationCalendar} from '../lib/app-integration-calendar.js';
 import {AppIntegrationSourcePendingError} from '../lib/app-integration-source-projection.js';
+import {AppIntegrationDestinationReviewChangedError} from '../lib/app-integration-destination.js';
 export function appIntegrationDestinationFailure(error:unknown){
  if(error instanceof AppIntegrationSourcePendingError)return {status:409 as const,body:{error:'This source is still syncing. Wait a moment, then check source availability again.',code:'APP_INTEGRATION_SOURCE_PENDING'}};
+ if(error instanceof AppIntegrationDestinationReviewChangedError)return {status:409 as const,body:{error:'Something has changed since you looked. Please check again.',code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED'}};
  return {status:error instanceof z.ZodError?400 as const:403 as const,body:{error:'Source or destination changed or is unavailable',code:error instanceof z.ZodError?'APP_INTEGRATION_DESTINATION_INVALID':'APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED'}};
 }
 /** Mounted by root behind ordinary authMiddleware. Public bodies never supply

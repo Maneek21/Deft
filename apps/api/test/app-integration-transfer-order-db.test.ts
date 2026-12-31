@@ -614,7 +614,7 @@ test('public chat preview counts all workspace readers plus joined guests, refus
   );
   await assert.rejects(
     svc.commit(callerB, { ...chatInput, request_id: randomUUID(), review_digest: legacyDigest }),
-    /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+    /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
     'waiting pre-update approval for a public room must be refused as changed',
   );
   const { rows: [afterLegacy] } = await admin.query<{ count: number }>(
@@ -638,7 +638,7 @@ test('public chat preview counts all workspace readers plus joined guests, refus
     try {
       await assert.rejects(
         svc.commit(callerB, { ...chatInput, request_id: randomUUID(), review_digest: withGuest.review_digest }),
-        /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+        /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
         'new workspace member reading the public room invalidates stale review',
       );
       const afterJoin = await svc.review(callerB, chatInput);
@@ -720,7 +720,7 @@ test('task preview counts only people who can see the task, excludes hidden gues
     await admin.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [linkedRoom, guest]);
     await assert.rejects(
       svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: review.review_digest }),
-      /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+      /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
       'a guest gaining project access invalidates a stale task review',
     );
     const afterAccess = await svc.review(callerA, taskInput);
@@ -785,7 +785,7 @@ test('a task card counts the person a rule of the project hands the new task to'
     // A rule made after the card was read: it is read again before anything is made.
     const review = await svc.review(callerA, input());
     await rule('task.created');
-    await assert.rejects(svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: review.review_digest }), /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/);
+    await assert.rejects(svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: review.review_digest }), /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/);
     assert.equal((await admin.query('SELECT 1 FROM tasks WHERE project_id = $1', [projectId])).rowCount, 0);
     const again = await svc.review(callerA, input());
     const created = await svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: again.review_digest });
@@ -841,7 +841,7 @@ test('reader-based and pre-update approval identities never collide for tasks or
     await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [linkedRoom, guest]);
     await assert.rejects(
       svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: newTaskReview.review_digest }),
-      /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+      /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
       'new task approval must not fall back to legacy org-members digest when a reader loses project access',
     );
     await admin.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [linkedRoom, guest]);
@@ -868,7 +868,7 @@ test('reader-based and pre-update approval identities never collide for tasks or
     try {
       await assert.rejects(
         svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: legacyTaskDigest }),
-        /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+        /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
         'old task approval must not match current readers digest when org membership grows',
       );
     } finally {
@@ -910,7 +910,7 @@ test('reader-based and pre-update approval identities never collide for tasks or
       try {
         await assert.rejects(
           svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: newPubReview.review_digest }),
-          /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+          /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
           'new public-room approval must not match legacy joined-members digest when org readers grow',
         );
       } finally {
@@ -940,7 +940,7 @@ test('reader-based and pre-update approval identities never collide for tasks or
       );
       await assert.rejects(
         svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: legacyPubDigest }),
-        /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+        /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/,
         'pre-update public-room approval is refused even when every reader has joined',
       );
       const { rows: [afterAllJoined] } = await admin.query<{ count: number }>(
