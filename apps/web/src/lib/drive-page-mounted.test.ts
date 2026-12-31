@@ -141,6 +141,10 @@ type Mode = {
   chatFolders?: { inside: number; in_drive: boolean };
   /** Import and New spreadsheet are offered too (GET /api/documents/capabilities). */
   importAndSheets?: boolean;
+  /** Whether /api/auth/me reports the workspace as paused. */
+  paused?: boolean;
+  /** Additional drive trees keyed by drive id (d2, etc.). */
+  extraTrees?: Record<string, { folders: unknown[]; documents: unknown[] }>;
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -223,7 +227,11 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/drive/d1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' }, org: { id: 'org', name: mode.shared?.orgName ?? 'Org', slug: 'org' } });
+      return send(200, {
+        user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' },
+        org: { id: 'org', name: mode.shared?.orgName ?? 'Org', slug: 'org' },
+        ...(mode.paused ? { paused: { reason: 'read_only' } } : {}),
+      });
     }
     const method = request.method();
     const adminPath = mode.adminPath?.() === true;
@@ -299,7 +307,16 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     }
     const moveMatch = /^\/api\/documents\/([^/]+)\/move$/.exec(url.pathname);
     if (moveMatch && method === 'POST') {
-      store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
+      const body = request.postDataJSON() as { drive_id: string; folder_id?: string | null; parent_document_id?: string | null };
+      if (body.drive_id !== 'd1') {
+        store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
+      } else {
+        store.documents = store.documents.map((d) => (
+          d.id === moveMatch[1]
+            ? { ...d, folder_id: body.folder_id ?? null, parent_document_id: body.parent_document_id ?? null }
+            : d
+        ));
+      }
       return send(200, { moved_ids: [moveMatch[1]], links_work_again: mode.linksWorkAgain === true });
     }
     const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
@@ -333,7 +350,10 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         return send(200, { folder: {} });
       }
     }
-    if (/^\/api\/drives\/d[2-9]\/tree$/.test(url.pathname) && method === 'GET') return send(200, { folders: [], documents: [] });
+    const extraTreeMatch = /^\/api\/drives\/(d[2-9])\/tree$/.exec(url.pathname);
+    if (extraTreeMatch && method === 'GET') {
+      return send(200, mode.extraTrees?.[extraTreeMatch[1]] ?? { folders: [], documents: [] });
+    }
     if (url.pathname.startsWith('/api/drives/d1') && method === 'GET') {
       if (mode.gone()) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
       if (url.pathname === '/api/drives/d1/members') {
@@ -1171,22 +1191,34 @@ test('Drive page (U9b g): Move… from the row menu moves the document to anothe
     await tab.getByRole('menuitem', { name: 'Move…' }).click();
     const dialog = tab.getByRole('dialog', { name: 'Move document' });
     await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false, 'unchanged Move is disabled');
     // The move dialog's Drive picker is a MenuSelect (DOCS-UI U13): open it and choose Archive.
     await dialog.getByRole('button', picker('Drive')).click();
     await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
+    await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
     const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
     await dialog.getByRole('button', { name: 'Move', exact: true }).click();
-    assert.equal((await posted).postDataJSON().drive_id, 'd2');
+    assert.deepEqual((await posted).postDataJSON(), { drive_id: 'd2', folder_id: null, parent_document_id: null });
     await dialog.waitFor({ state: 'detached' });
     await tab.getByRole('link', { name: 'Budget' }).waitFor({ state: 'detached' });
     await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
     assert.equal(await tab.getByText('Its links for people outside work again.').count(), 0);
     await tab.close();
-    // A move that makes its links outside work again says so.
+
+    // A real move that makes its links outside work again says so.
     const back = await open(browser, { ...still('edit'), extraDrives: [archive], linksWorkAgain: true });
     await back.tab.getByRole('button', { name: 'Actions for Budget' }).click();
     await back.tab.getByRole('menuitem', { name: 'Move…' }).click();
-    await back.tab.getByRole('dialog', { name: 'Move document' }).getByRole('button', { name: 'Move', exact: true }).click();
+    const backDialog = back.tab.getByRole('dialog', { name: 'Move document' });
+    await backDialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+    assert.equal(await backDialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+    await backDialog.getByRole('button', picker('Drive')).click();
+    await back.tab.getByRole('menuitemradio', { name: 'Archive' }).click();
+    await backDialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+    const backPosted = back.tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
+    await backDialog.getByRole('button', { name: 'Move', exact: true }).click();
+    assert.deepEqual((await backPosted).postDataJSON(), { drive_id: 'd2', folder_id: null, parent_document_id: null });
     await back.tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
     await back.tab.close();
   } finally {
@@ -2087,6 +2119,98 @@ test('Drive page: a folder opens and closes by a click on its name, and is renam
     await openTab(tab, 'Documents');
     await tab.getByRole('button', { name: 'Plans', exact: true }).waitFor();
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: Move passes kind, folder_id, parent_document_id, and paused across desktop and phone', async () => {
+  const browser = await launch();
+  try {
+    const nestedTree = {
+      folders: [{ id: 'f-specs', parent_folder_id: null, name: 'Specs', position: 0 }],
+      documents: [
+        { id: 'doc1', title: 'Launch spec', kind: 'document', icon: null, folder_id: 'f-specs', parent_document_id: null, position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(5), last_edited_by: 'u-ana' },
+        { id: 'doc2', title: 'Budget', kind: 'document', icon: null, folder_id: null, parent_document_id: 'doc1', position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(2), last_edited_by: 'viewer' },
+        { id: 'doc-costs', title: 'Costs', kind: 'document', icon: null, folder_id: null, parent_document_id: 'doc2', position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(1), last_edited_by: 'viewer' },
+        { id: 'doc3', title: 'Roadmap', kind: 'document', icon: null, folder_id: 'f-specs', parent_document_id: null, position: 1, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(1), last_edited_by: 'viewer' },
+        { id: 'sheet1', title: 'Metrics', kind: 'spreadsheet', icon: null, folder_id: 'f-specs', parent_document_id: null, position: 2, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(1), last_edited_by: 'viewer' },
+      ],
+    };
+
+    // 1. Desktop: nested page preselects Specs / Launch spec, prunes self+subtree+sheet, moves under Roadmap; sheet hides Pages.
+    {
+      const { tab } = await open(browser, { ...still('edit'), tree: nestedTree });
+      await tab.getByRole('button', { name: 'Expand Launch spec' }).click();
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const placeBtn = dialog.getByRole('button', { name: 'Place: Specs / Launch spec' });
+      await placeBtn.waitFor();
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+
+      await placeBtn.click();
+      assert.deepEqual(
+        await tab.getByRole('menuitemradio').allInnerTexts(),
+        ['Top of the drive', 'Specs', 'Specs / Launch spec', 'Specs / Roadmap'],
+      );
+      await tab.getByRole('menuitemradio', { name: 'Specs / Roadmap' }).click();
+      const movedPage = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
+      await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+      assert.deepEqual((await movedPage).postDataJSON(), { drive_id: 'd1', folder_id: null, parent_document_id: 'doc3' });
+      await dialog.waitFor({ state: 'detached' });
+
+      // Spreadsheet hides Pages choices and moves to top of the drive.
+      await tab.getByRole('button', { name: 'Actions for Metrics' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const sheetDialog = tab.getByRole('dialog', { name: 'Move document' });
+      const sheetPlace = sheetDialog.getByRole('button', { name: 'Place: Specs' });
+      await sheetPlace.waitFor();
+      assert.equal(await sheetDialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      await sheetPlace.click();
+      assert.deepEqual(await tab.getByRole('menuitemradio').allInnerTexts(), ['Top of the drive', 'Specs']);
+      await tab.getByRole('menuitemradio', { name: 'Top of the drive' }).click();
+      const movedSheet = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/sheet1/move' && r.method() === 'POST');
+      await sheetDialog.getByRole('button', { name: 'Move', exact: true }).click();
+      assert.deepEqual((await movedSheet).postDataJSON(), { drive_id: 'd1', folder_id: null, parent_document_id: null });
+      await sheetDialog.waitFor({ state: 'detached' });
+      await tab.close();
+    }
+
+    // 2. Paused workspace keeps Move disabled even after selecting a new place.
+    {
+      const { tab, requests } = await open(browser, { ...still('edit'), tree: nestedTree, paused: true });
+      await tab.getByRole('button', { name: 'Expand Launch spec' }).click();
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await dialog.getByText(/workspace is paused/i).waitFor();
+      await dialog.getByRole('button', { name: 'Place: Specs / Launch spec' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Roadmap' }).click();
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      assert.equal(requests.some((p) => p.endsWith('/move')), false);
+      await tab.close();
+    }
+
+    // 3. Phone 390px: opens Place in raised sheet and moves with zero horizontal overflow.
+    {
+      const { tab } = await open(browser, { ...still('edit'), tree: nestedTree }, { width: 390, height: 844, touch: true });
+      await tab.getByRole('button', { name: 'Expand Launch spec' }).click();
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const placeBtn = dialog.getByRole('button', { name: 'Place: Specs / Launch spec' });
+      await placeBtn.waitFor();
+      await placeBtn.click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Roadmap' }).click();
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `phone drive move has no horizontal overflow (${overflow})`);
+      const movedPhone = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
+      await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+      assert.deepEqual((await movedPhone).postDataJSON(), { drive_id: 'd1', folder_id: null, parent_document_id: 'doc3' });
+      await dialog.waitFor({ state: 'detached' });
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }
