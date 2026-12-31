@@ -800,9 +800,12 @@ spaceRoutes.post('/:id/members', async (c) => {
 
     const member = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // The person who adds may leave at this moment, and the one they add may
-      // become a guest or leave, or an agent may be paused or restricted. All
-      // of it takes the same lock, so read the adder's seat (their own Claude
-      // or Codex goes with it) and the other's membership again under it.
+      // become a guest or leave. Those take the same room-access lock, so read
+      // the adder's seat (their own Claude or Codex goes with it) and the
+      // other's membership again under it. Agent active/invite rules are asked
+      // again in every attempt (the room-access lock does not hold back a
+      // change on the agent row itself, so a pause after that read is a
+      // separate, known moment).
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
       const [target] = await tx.select({
