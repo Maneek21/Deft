@@ -1433,6 +1433,7 @@ test('clicking a TOC entry immediately after paragraph typing or during the 150m
         { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
         { type: 'paragraph', attrs: { id: 'p-gap' }, content: [{ type: 'text', text: 'Gap body' }] },
         { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Unkeyed section' }] },
+        { type: 'paragraph', attrs: { id: 'p-tail' }, content: [{ type: 'text', text: 'Tail body' }] },
       ],
     },
     editable: true,
@@ -1667,4 +1668,189 @@ test('pending 150ms heading debounce timer tears down cleanly on TOC unmount and
   assert.deepEqual(outgoingRequests, []);
   assert.deepEqual(errors, []);
   assert.deepEqual(consoleErrors, []);
+});
+
+test('stale out-of-range row position falls back safely to PmNode lookup, hidden duplicate IDs do not block visible jumps, and appended heading edits refresh TOC', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+
+  // (a) P2-1: deleting large preceding paragraph text leaves an ID-less heading's cached row.pos > currentDoc.content.size.
+  const longText = 'A'.repeat(260);
+  await evalBounded(page, (body: string) => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-shrink' } },
+        { type: 'paragraph', attrs: { id: 'p-long' }, content: [{ type: 'text', text: body }] },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Unkeyed after long body' }] },
+        { type: 'paragraph', attrs: { id: 'p-end' }, content: [{ type: 'text', text: 'End' }] },
+      ],
+    },
+    editable: true,
+    tallParagraphs: true,
+  }), longText);
+
+  const nav = page.locator('[data-toc-nav]');
+  const unkeyedBtn = nav.locator('button', { hasText: 'Unkeyed after long body' });
+  await waitFor(unkeyedBtn, undefined, 'unkeyed heading after long paragraph mounted');
+  await nextFrames(page);
+
+  const shrinkCheck = await evalBounded(page, () => {
+    const w = window as any;
+    const ed = w.editor;
+    const navEl = document.querySelector<HTMLElement>('[data-toc-nav]')!;
+    w.__shrinkMutations = 0;
+    const obs = new MutationObserver((records) => {
+      w.__shrinkMutations += records.length;
+    });
+    obs.observe(navEl, { subtree: true, childList: true, attributes: true, characterData: true });
+
+    let paraPos = -1;
+    let paraTextLen = 0;
+    let initialHeadingPos = -1;
+    ed.state.doc.descendants((node: any, pos: number) => {
+      if (node.type.name === 'paragraph' && node.attrs.id === 'p-long') {
+        paraPos = pos;
+        paraTextLen = node.textContent.length;
+      }
+      if (node.type.name === 'heading') {
+        initialHeadingPos = pos;
+      }
+      return true;
+    });
+
+    // Inline delete inside p-long so transactionCouldAffectHeadings fast-skips and cached row.pos stays > new doc size.
+    ed.view.dispatch(ed.state.tr.delete(paraPos + 2, paraPos + 1 + paraTextLen));
+    obs.disconnect();
+    return {
+      initialHeadingPos,
+      docSizeAfter: ed.state.doc.content.size,
+      mutations: w.__shrinkMutations,
+    };
+  });
+  assert.ok(
+    shrinkCheck.initialHeadingPos > shrinkCheck.docSizeAfter,
+    `cached pos ${shrinkCheck.initialHeadingPos} exceeds shrunk doc size ${shrinkCheck.docSizeAfter}`,
+  );
+  assert.equal(shrinkCheck.mutations, 0, 'inline paragraph deletion fast-skipped TOC re-render');
+
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await click(unkeyedBtn, 'click ID-less heading whose cached pos exceeds doc size');
+  const afterShrinkClick = await evalBounded(page, () => (window as any).scrollCalls.at(-1));
+  assert.equal(afterShrinkClick?.text, 'Unkeyed after long body');
+
+  await focusEl(unkeyedBtn, 'focus ID-less heading button for Enter jump');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  const afterShrinkEnter = await evalBounded(page, () => ({
+    lastScrollText: (window as any).scrollCalls.at(-1)?.text ?? null,
+    activeText: document.activeElement?.textContent ?? null,
+    tabIndex: document.activeElement?.getAttribute('tabindex') ?? null,
+  }));
+  assert.equal(afterShrinkEnter.lastScrollText, 'Unkeyed after long body');
+  assert.equal(afterShrinkEnter.activeText, 'Unkeyed after long body');
+  assert.equal(afterShrinkEnter.tabIndex, '-1');
+  assert.deepEqual(errors, []);
+
+  // (b) P2-2: a visible heading sharing an attrs.id with a heading inside a collapsed toggle stays clickable and jumpable.
+  await evalBounded(page, () => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-hidden-dup' } },
+        { type: 'paragraph', attrs: { id: 'p-top' }, content: [{ type: 'text', text: 'Top copy' }] },
+        { type: 'heading', attrs: { id: 'shared-id', level: 2 }, content: [{ type: 'text', text: 'Visible duplicate id' }] },
+        {
+          type: 'details',
+          attrs: { id: 't-collapsed', open: false },
+          content: [
+            { type: 'detailsSummary', content: [{ type: 'text', text: 'Folded details' }] },
+            {
+              type: 'detailsContent',
+              content: [
+                { type: 'heading', attrs: { id: 'shared-id', level: 2 }, content: [{ type: 'text', text: 'Hidden duplicate id' }] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    editable: true,
+    tallParagraphs: true,
+  }));
+
+  const dupBtn = nav.locator('button', { hasText: 'Visible duplicate id' });
+  await waitFor(dupBtn, undefined, 'visible heading with hidden duplicate id mounted');
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Visible duplicate id']);
+
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await click(dupBtn, 'click visible heading sharing id with collapsed-toggle heading');
+  const afterDupClick = await evalBounded(page, () => (window as any).scrollCalls.at(-1));
+  assert.equal(afterDupClick?.id, 'shared-id');
+  assert.equal(afterDupClick?.text, 'Visible duplicate id');
+
+  await focusEl(dupBtn, 'focus visible heading sharing id with collapsed-toggle heading');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  const afterDupEnter = await evalBounded(page, () => ({
+    lastScrollText: (window as any).scrollCalls.at(-1)?.text ?? null,
+    activeText: document.activeElement?.textContent ?? null,
+    tabIndex: document.activeElement?.getAttribute('tabindex') ?? null,
+  }));
+  assert.equal(afterDupEnter.lastScrollText, 'Visible duplicate id');
+  assert.equal(afterDupEnter.activeText, 'Visible duplicate id');
+  assert.equal(afterDupEnter.tabIndex, '-1');
+
+  // (c) P3-1: appended heading transaction attached to a paragraph-only root edit still refreshes TOC.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    let applied = false;
+    // Reuse ProseMirror Plugin via editor's existing plugin constructor to avoid extra imports in harness.
+    const BasePlugin = ed.state.plugins[0].constructor;
+    ed.registerPlugin(new BasePlugin({
+      appendTransaction(transactions: any[], _oldState: any, newState: any) {
+        if (applied || !transactions.some((tr: any) => tr.docChanged)) {
+          return null;
+        }
+        let targetPos = -1;
+        newState.doc.descendants((node: any, pos: number) => {
+          if (node.type.name === 'heading' && node.textContent === 'Visible duplicate id') {
+            targetPos = pos;
+            return false;
+          }
+          return true;
+        });
+        if (targetPos < 0) {
+          return null;
+        }
+        applied = true;
+        return newState.tr.insertText(' (synced)', targetPos + 1 + 'Visible duplicate id'.length);
+      },
+    }));
+    let topPos = -1;
+    ed.state.doc.descendants((node: any, pos: number) => {
+      if (node.type.name === 'paragraph' && node.attrs.id === 'p-top') {
+        topPos = pos;
+        return false;
+      }
+      return true;
+    });
+    ed.view.dispatch(ed.state.tr.insertText('!', topPos + 2));
+  });
+  await waitFor(
+    nav.locator('button', { hasText: 'Visible duplicate id (synced)' }),
+    undefined,
+    'TOC refreshed from appended heading transaction',
+  );
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
 });

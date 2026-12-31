@@ -146,16 +146,39 @@ export function transactionCouldAffectHeadings(transaction: Transaction): boolea
   return false;
 }
 
-function computeVisibleRows(editor: Editor): readonly TocRow[] {
+/** Returns true when any transaction in a root + appended batch could affect headings. */
+export function transactionsCouldAffectHeadings(
+  transaction: Transaction,
+  appendedTransactions?: readonly Transaction[],
+): boolean {
+  if (transactionCouldAffectHeadings(transaction)) {
+    return true;
+  }
+  if (!appendedTransactions || appendedTransactions.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < appendedTransactions.length; i += 1) {
+    if (transactionCouldAffectHeadings(appendedTransactions[i]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanVisibleHeadings(editor: Editor): readonly IndexedHeading[] {
   if (editor.isDestroyed) {
     return [];
   }
   const doc = editor.state.doc;
   const view = activeView(editor);
-  const visible = scanAllHeadings(doc).filter((row) => {
+  return scanAllHeadings(doc).filter((row) => {
     const dom = view && view.state.doc === doc ? safeNodeDom(view, row.pos) : null;
     return dom ? !isHeadingHiddenInDom(dom, view!.dom) : row.persistedOpen;
   });
+}
+
+function computeVisibleRows(editor: Editor): readonly TocRow[] {
+  const visible = scanVisibleHeadings(editor);
   const idCounts = new Map<string, number>();
   for (const row of visible) {
     const blockId = headingBlockId(row.node);
@@ -188,11 +211,11 @@ function rowsEqual(prev: readonly TocRow[], next: readonly TocRow[]): boolean {
   return true;
 }
 
-function resolveLiveHeading(currentDoc: PmNode, row: TocRow): IndexedHeading | null {
-  const all = scanAllHeadings(currentDoc);
+function resolveLiveHeading(editor: Editor, row: TocRow): IndexedHeading | null {
+  const visible = scanVisibleHeadings(editor);
   if (row.uniqueId !== null) {
     let match: IndexedHeading | null = null;
-    for (const candidate of all) {
+    for (const candidate of visible) {
       if (headingBlockId(candidate.node) === row.uniqueId) {
         if (match !== null) {
           return null;
@@ -202,12 +225,13 @@ function resolveLiveHeading(currentDoc: PmNode, row: TocRow): IndexedHeading | n
     }
     return match;
   }
-  if (currentDoc.nodeAt(row.pos) === row.node) {
-    const exact = all.find((candidate) => candidate.pos === row.pos && candidate.node === row.node);
+  const currentDoc = editor.state.doc;
+  if (row.pos >= 0 && row.pos < currentDoc.content.size && currentDoc.nodeAt(row.pos) === row.node) {
+    const exact = visible.find((candidate) => candidate.pos === row.pos && candidate.node === row.node);
     return exact ?? null;
   }
   let match: IndexedHeading | null = null;
-  for (const candidate of all) {
+  for (const candidate of visible) {
     if (candidate.node === row.node) {
       if (match !== null) {
         return null;
@@ -258,15 +282,18 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
       setEditable(editor.isEditable);
       refreshRowsNow();
     };
-    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+    const onTransaction = ({
+      transaction,
+      appendedTransactions,
+    }: {
+      transaction: Transaction;
+      appendedTransactions?: readonly Transaction[];
+    }) => {
       if (!active || editor.isDestroyed) {
         return;
       }
       setEditable(editor.isEditable);
-      if (!transaction.docChanged) {
-        return;
-      }
-      if (!transactionCouldAffectHeadings(transaction)) {
+      if (!transactionsCouldAffectHeadings(transaction, appendedTransactions)) {
         return;
       }
       clearSyncTimer();
@@ -312,8 +339,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
     if (editor.isDestroyed) {
       return;
     }
-    const currentDoc = editor.state.doc;
-    const liveRow = resolveLiveHeading(currentDoc, row);
+    const liveRow = resolveLiveHeading(editor, row);
     if (!liveRow) {
       refreshRowsNow(true);
       return;

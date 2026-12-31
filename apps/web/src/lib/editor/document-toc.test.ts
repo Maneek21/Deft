@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Editor, type Extensions, type JSONContent } from '@tiptap/core';
-import { EditorState, TextSelection } from '@tiptap/pm/state';
+import { EditorState, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { DecorationSet } from '@tiptap/pm/view';
 import { prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
 import { getDocumentSchema } from '@deft/doc-schema/extensions';
 import {
   extractDocumentHeadings,
   transactionCouldAffectHeadings,
+  transactionsCouldAffectHeadings,
 } from '@/components/documents/table-of-contents-node';
 import { registerBuiltInCommands } from './built-in-commands';
 import { filterCommands, slashRegistry, type EditorSurface } from './commands';
@@ -500,4 +501,73 @@ test('transactionCouldAffectHeadings fast-skips inline non-heading edits and fla
   const mappedHeadingPos = mixed.mapping.map(positions['h-1']!) + 2;
   mixed.insertText('y', mappedHeadingPos);
   assert.equal(transactionCouldAffectHeadings(mixed), true);
+});
+
+test('transactionsCouldAffectHeadings checks appendedTransactions when the root transaction cannot affect headings', () => {
+  const schema = getDocumentSchema();
+  const doc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-1' } },
+      { type: 'paragraph', attrs: { id: 'p-1' }, content: [{ type: 'text', text: 'Body paragraph' }] },
+      { type: 'heading', attrs: { id: 'h-1', level: 2 }, content: [{ type: 'text', text: 'Title' }] },
+    ],
+  });
+
+  let paraPos = -1;
+  let headingPos = -1;
+  doc.descendants((node, pos) => {
+    if (node.attrs.id === 'p-1') {
+      paraPos = pos;
+    }
+    if (node.attrs.id === 'h-1') {
+      headingPos = pos;
+    }
+    return true;
+  });
+
+  const state0 = EditorState.create({ doc });
+  const rootPara = state0.tr.insertText('!', paraPos + 2);
+  const state1 = state0.apply(rootPara);
+  const appendedPara = state1.tr.insertText('?', paraPos + 3);
+  const mappedHeadingPos = rootPara.mapping.map(headingPos);
+  const appendedHeading = state1.tr.insertText(' synced', mappedHeadingPos + 1);
+  const selectionOnly = state0.tr.setSelection(TextSelection.create(doc, paraPos + 2));
+
+  assert.equal(transactionCouldAffectHeadings(rootPara), false);
+  assert.equal(transactionsCouldAffectHeadings(rootPara, []), false);
+  assert.equal(transactionsCouldAffectHeadings(rootPara, [appendedPara]), false);
+  assert.equal(transactionsCouldAffectHeadings(rootPara, [appendedHeading]), true);
+  assert.equal(transactionsCouldAffectHeadings(selectionOnly, [appendedHeading]), true);
+
+  // Verify with a real ProseMirror appendTransaction plugin mutating a heading after a paragraph-only root edit.
+  let triggered = false;
+  const appendHeadingPlugin = new Plugin({
+    key: new PluginKey('testAppendHeadingEdit'),
+    appendTransaction(transactions, _oldState, newState) {
+      if (triggered || !transactions.some((tr) => tr.docChanged)) {
+        return null;
+      }
+      let targetPos = -1;
+      newState.doc.descendants((node, pos) => {
+        if (node.type.name === 'heading' && node.attrs.id === 'h-1') {
+          targetPos = pos;
+          return false;
+        }
+        return true;
+      });
+      if (targetPos < 0) {
+        return null;
+      }
+      triggered = true;
+      return newState.tr.insertText(' appended', targetPos + 1);
+    },
+  });
+  const pluginState = EditorState.create({ doc, plugins: [appendHeadingPlugin] });
+  const applied = pluginState.applyTransaction(pluginState.tr.insertText('x', paraPos + 2));
+  const [rootTx, ...appendedTxs] = applied.transactions;
+  assert.ok(rootTx, 'root transaction returned');
+  assert.equal(transactionCouldAffectHeadings(rootTx), false, 'root transaction is paragraph-only');
+  assert.equal(appendedTxs.length, 1, 'plugin appended one heading transaction');
+  assert.equal(transactionsCouldAffectHeadings(rootTx, appendedTxs), true, 'batch classifier catches appended heading edit');
 });
