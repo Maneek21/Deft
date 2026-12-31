@@ -27,6 +27,7 @@ let hiddenSpaceId = '';
 let sourceMessageId = '';
 let testApp: Hono | null = null;
 const storageKeys = new Set<string>();
+const extraUserIds: string[] = [];
 
 async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
   const client = new pg.Client({ connectionString: DATABASE_URL });
@@ -147,7 +148,7 @@ after(async () => {
     await client.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [orgId]);
     await client.query(`DELETE FROM spaces WHERE org_id = $1`, [orgId]);
     await client.query(`DELETE FROM org_members WHERE org_id = $1`, [orgId]);
-    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [[humanUserId, agentUserId, outsiderUserId]]);
+    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [[humanUserId, agentUserId, outsiderUserId, ...extraUserIds]]);
     await client.query(`DELETE FROM orgs WHERE id = $1`, [orgId]);
   });
 });
@@ -710,4 +711,353 @@ test('a document send is confirmed only once its file and folder are synced, als
   failing.mock.restore();
   assert.equal((await send()).replayed, true);
   assert.equal((await localFileStore.get(key)).toString('utf8'), content);
+});
+
+async function createOrgMember(name: string, tag: string): Promise<string> {
+  const userId = await withClient(async (client) => {
+    const user = await client.query<{ id: string }>(
+      `INSERT INTO users (id, email, name, kind, is_agent, email_verified)
+       VALUES (gen_random_uuid()::text, $1, $2, 'human', false, true)
+       RETURNING id`,
+      [`${tag}-${suffix}@test.local`, name],
+    );
+    const id = user.rows[0]!.id;
+    await client.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, is_active)
+       VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`,
+      [orgId, id],
+    );
+    return id;
+  });
+  extraUserIds.push(userId);
+  return userId;
+}
+
+async function createApprovedDirectSend(tag: string, targetUserId: string) {
+  const params = {
+    source_message_id: sourceMessageId,
+    target: { user_id: targetUserId },
+    filename: `${tag}.txt`,
+    mime_type: 'text/plain' as const,
+    content: `Text of ${tag}`,
+    caption: `Caption of ${tag}`,
+    idempotency_key: `${tag}-${suffix}`,
+  };
+  const actionId = await withClient(async (client) => (await client.query<{ id: string }>(
+    `INSERT INTO agent_actions (
+       id, org_id, user_id, agent_employee_id, conversation_id, message_id,
+       source, action, params, approval_tier, approval_status
+     ) VALUES (
+       gen_random_uuid()::text, $1, $2, $3, $4, $5,
+       'mcp', 'document_send', $6::jsonb, 'full', 'approved'
+     ) RETURNING id`,
+    [orgId, agentUserId, employeeId, sourceSpaceId, sourceMessageId, JSON.stringify(params)],
+  )).rows[0]!.id);
+  return { actionId, params };
+}
+
+async function roomState(spaceId: string) {
+  return withClient(async (client) => {
+    const space = (await client.query<{ type: string; is_archived: boolean }>(
+      `SELECT type, is_archived FROM spaces WHERE id = $1 AND org_id = $2`,
+      [spaceId, orgId],
+    )).rows[0]!;
+    const seats = (await client.query<{ user_id: string }>(
+      `SELECT user_id FROM space_members WHERE space_id = $1 ORDER BY user_id ASC`,
+      [spaceId],
+    )).rows.map((row) => row.user_id);
+    const messageIds = (await client.query<{ id: string }>(
+      `SELECT id FROM messages WHERE space_id = $1 AND org_id = $2 ORDER BY created_at ASC, id ASC`,
+      [spaceId, orgId],
+    )).rows.map((row) => row.id);
+    return { ...space, seats, messageIds };
+  });
+}
+
+test('a document sent to one person uses a new two-person chat after widening, archiving, or leaving, and replays the saved room', async () => {
+  const recipientId = await createOrgMember('Nora Park', 'dm-recipient');
+  const pair = [agentUserId, recipientId].sort();
+  const roomCount = () => withClient(async (client) => (await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM spaces WHERE org_id = $1`,
+    [orgId],
+  )).rows[0]!.count);
+
+  const firstAction = await createApprovedDirectSend('dm-initial', recipientId);
+  const first = await executeDocumentSend({
+    actionId: firstAction.actionId,
+    actionParams: firstAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  storageKeys.add(`${first.file_id}-dm-initial.txt`);
+  assert.equal(first.replayed, false);
+  assert.deepEqual(await roomState(first.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: pair,
+    messageIds: [first.message_id],
+  });
+
+  // Widening the chat leaves it untouched; the next send opens a fresh two-person chat.
+  await withClient((client) => client.query(
+    `INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`,
+    [first.space_id, outsiderUserId],
+  ));
+  const afterWidenAction = await createApprovedDirectSend('dm-after-widen', recipientId);
+  const afterWiden = await executeDocumentSend({
+    actionId: afterWidenAction.actionId,
+    actionParams: afterWidenAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  storageKeys.add(`${afterWiden.file_id}-dm-after-widen.txt`);
+  assert.equal(afterWiden.replayed, false);
+  assert.notEqual(afterWiden.space_id, first.space_id);
+  assert.deepEqual(await roomState(afterWiden.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: pair,
+    messageIds: [afterWiden.message_id],
+  });
+  assert.deepEqual(await roomState(first.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: [agentUserId, recipientId, outsiderUserId].sort(),
+    messageIds: [first.message_id],
+  });
+  assert.ok(await getVisibleAttachment(afterWiden.file_id, orgId, recipientId));
+  assert.equal(await getVisibleAttachment(afterWiden.file_id, orgId, outsiderUserId), null);
+  const storedAfterWiden = await withClient(async (client) => (await client.query<{
+    resolved_space_id: string | null;
+    user_id: string | null;
+    result_space_id: string | null;
+  }>(
+    `SELECT params->>'resolved_space_id' AS resolved_space_id,
+            params->>'user_id' AS user_id,
+            result->>'space_id' AS result_space_id
+     FROM agent_actions WHERE id = $1`,
+    [afterWidenAction.actionId],
+  )).rows[0]!);
+  assert.deepEqual(storedAfterWiden, {
+    resolved_space_id: afterWiden.space_id,
+    user_id: recipientId,
+    result_space_id: afterWiden.space_id,
+  });
+
+  // Replaying the first action after widening (with another live DM present), leaving, and archiving returns the saved room without making a new one.
+  const roomsBeforeReplay = await roomCount();
+  const replayWidened = await executeDocumentSend({
+    actionId: firstAction.actionId,
+    actionParams: firstAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  assert.equal(replayWidened.replayed, true);
+  assert.equal(replayWidened.space_id, first.space_id);
+  assert.equal(replayWidened.message_id, first.message_id);
+  assert.equal(await roomCount(), roomsBeforeReplay);
+  assert.deepEqual((await roomState(first.space_id)).messageIds, [first.message_id]);
+  assert.deepEqual((await roomState(afterWiden.space_id)).messageIds, [afterWiden.message_id]);
+  const replayedStoredSpace = await withClient(async (client) => (await client.query<{ resolved_space_id: string | null }>(
+    `SELECT params->>'resolved_space_id' AS resolved_space_id FROM agent_actions WHERE id = $1`,
+    [firstAction.actionId],
+  )).rows[0]!.resolved_space_id);
+  assert.equal(replayedStoredSpace, first.space_id);
+
+  await withClient((client) => client.query(
+    `DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`,
+    [first.space_id, agentUserId],
+  ));
+  const replayLeft = await executeDocumentSend({
+    actionId: firstAction.actionId,
+    actionParams: firstAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  assert.equal(replayLeft.replayed, true);
+  assert.equal(replayLeft.space_id, first.space_id);
+  assert.equal(await roomCount(), roomsBeforeReplay);
+  assert.deepEqual((await roomState(first.space_id)).seats, [recipientId, outsiderUserId].sort());
+
+  await withClient((client) => client.query(
+    `UPDATE spaces SET is_archived = true WHERE id = $1`,
+    [first.space_id],
+  ));
+  const replayArchived = await executeDocumentSend({
+    actionId: firstAction.actionId,
+    actionParams: firstAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  assert.equal(replayArchived.replayed, true);
+  assert.equal(replayArchived.space_id, first.space_id);
+  assert.equal(await roomCount(), roomsBeforeReplay);
+  assert.equal((await roomState(first.space_id)).is_archived, true);
+
+  // Sender identity is still checked on replay.
+  await assert.rejects(
+    executeDocumentSend({
+      actionId: firstAction.actionId,
+      actionParams: firstAction.params,
+      orgId,
+      actorUserId: humanUserId,
+    }),
+    /partial or conflicting result/,
+  );
+
+  // Archiving the live two-person chat leaves it archived; the next send opens a new chat.
+  await withClient((client) => client.query(
+    `UPDATE spaces SET is_archived = true WHERE id = $1`,
+    [afterWiden.space_id],
+  ));
+  const afterArchiveAction = await createApprovedDirectSend('dm-after-archive', recipientId);
+  const afterArchive = await executeDocumentSend({
+    actionId: afterArchiveAction.actionId,
+    actionParams: afterArchiveAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  storageKeys.add(`${afterArchive.file_id}-dm-after-archive.txt`);
+  assert.equal(afterArchive.replayed, false);
+  assert.notEqual(afterArchive.space_id, afterWiden.space_id);
+  assert.notEqual(afterArchive.space_id, first.space_id);
+  assert.deepEqual(await roomState(afterArchive.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: pair,
+    messageIds: [afterArchive.message_id],
+  });
+  assert.deepEqual(await roomState(afterWiden.space_id), {
+    type: 'dm',
+    is_archived: true,
+    seats: pair,
+    messageIds: [afterWiden.message_id],
+  });
+
+  // When one person leaves the chat, it is not re-seated; the next send opens a new chat.
+  await withClient((client) => client.query(
+    `DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`,
+    [afterArchive.space_id, recipientId],
+  ));
+  const afterLeaveAction = await createApprovedDirectSend('dm-after-leave', recipientId);
+  const afterLeave = await executeDocumentSend({
+    actionId: afterLeaveAction.actionId,
+    actionParams: afterLeaveAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  storageKeys.add(`${afterLeave.file_id}-dm-after-leave.txt`);
+  assert.equal(afterLeave.replayed, false);
+  assert.notEqual(afterLeave.space_id, afterArchive.space_id);
+  assert.deepEqual(await roomState(afterLeave.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: pair,
+    messageIds: [afterLeave.message_id],
+  });
+  assert.deepEqual(await roomState(afterArchive.space_id), {
+    type: 'dm',
+    is_archived: false,
+    seats: [agentUserId],
+    messageIds: [afterArchive.message_id],
+  });
+});
+
+test('two concurrent document sends to the same person create one two-person chat', { timeout: 60_000 }, async () => {
+  const recipientId = await createOrgMember('Omar Diaz', 'dm-concurrent');
+  const firstAction = await createApprovedDirectSend('dm-pair-a', recipientId);
+  const secondAction = await createApprovedDirectSend('dm-pair-b', recipientId);
+
+  const [first, second] = await Promise.all([
+    executeDocumentSend({
+      actionId: firstAction.actionId,
+      actionParams: firstAction.params,
+      orgId,
+      actorUserId: agentUserId,
+      employeeId,
+    }),
+    executeDocumentSend({
+      actionId: secondAction.actionId,
+      actionParams: secondAction.params,
+      orgId,
+      actorUserId: agentUserId,
+      employeeId,
+    }),
+  ]);
+  storageKeys.add(`${first.file_id}-dm-pair-a.txt`);
+  storageKeys.add(`${second.file_id}-dm-pair-b.txt`);
+
+  assert.equal(first.replayed, false);
+  assert.equal(second.replayed, false);
+  assert.equal(first.space_id, second.space_id);
+  const dmRooms = await withClient(async (client) => (await client.query<{ id: string }>(
+    `SELECT s.id FROM spaces s
+     INNER JOIN space_members sm ON sm.space_id = s.id
+     WHERE s.org_id = $1 AND s.type = 'dm' AND sm.user_id = $2`,
+    [orgId, recipientId],
+  )).rows);
+  assert.equal(dmRooms.length, 1);
+  const state = await roomState(first.space_id);
+  assert.deepEqual(state.seats, [agentUserId, recipientId].sort());
+  assert.deepEqual(state.messageIds.sort(), [first.message_id, second.message_id].sort());
+});
+
+test('a direct document waits for an uncommitted widening of its chat and refuses if committed', { timeout: 60_000 }, async () => {
+  const recipientId = await createOrgMember('Tessa Wu', 'dm-hold-race');
+  const initialAction = await createApprovedDirectSend('dm-race-seed', recipientId);
+  const seeded = await executeDocumentSend({
+    actionId: initialAction.actionId,
+    actionParams: initialAction.params,
+    orgId,
+    actorUserId: agentUserId,
+    employeeId,
+  });
+  storageKeys.add(`${seeded.file_id}-dm-race-seed.txt`);
+  const dmId = seeded.space_id;
+
+  await withClient(async (other) => withClient(async (client) => {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    for (const keeps of [true, false]) {
+      const tag = `dm-race-${keeps ? 'kept' : 'widened'}`;
+      const { actionId, params } = await createApprovedDirectSend(tag, recipientId);
+      await other.query('BEGIN');
+      await other.query(
+        `INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`,
+        [dmId, outsiderUserId],
+      );
+      const sent = executeDocumentSend({
+        actionId,
+        actionParams: params,
+        orgId,
+        actorUserId: agentUserId,
+        employeeId,
+      }).then((result) => {
+        storageKeys.add(`${result.file_id}-${tag}.txt`);
+        return 'sent';
+      }, (error: Error) => error.message);
+      try {
+        for (const deadline = Date.now() + 5_000; ;) {
+          if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+          assert.ok(Date.now() < deadline, 'the document never waited');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } finally {
+        await other.query(keeps ? 'ROLLBACK' : 'COMMIT');
+      }
+      assert.equal(await sent, keeps ? 'sent' : 'Document target access was revoked before approval', tag);
+      const { rows: [stored] } = await client.query<{ messages: number; files: number }>(
+        `SELECT (SELECT count(*)::int FROM messages WHERE org_id = $1 AND content = $2) AS messages,
+                (SELECT count(*)::int FROM files WHERE org_id = $1 AND filename = $3) AS files`,
+        [orgId, params.caption, params.filename],
+      );
+      assert.deepEqual(stored, { messages: keeps ? 1 : 0, files: keeps ? 1 : 0 }, tag);
+    }
+  }));
 });

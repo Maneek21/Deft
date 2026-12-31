@@ -210,20 +210,37 @@ async function actorCanAccessSpace(executor: any, params: {
   return result.rows.length > 0;
 }
 
+function dmSpaceOfPairSql(orgId: string, userIdA: string, userIdB: string) {
+  return sql`(
+    s.org_id = ${orgId}
+    AND s.type = 'dm'
+    AND s.is_archived = false
+    AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdA})
+    AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdB})
+    AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
+  )`;
+}
+
 async function existingDmSpace(executor: any, orgId: string, userIdA: string, userIdB: string) {
   const result = await executor.execute(sql`
     SELECT s.id
     FROM spaces s
-    WHERE s.org_id = ${orgId}
-      AND s.type = 'dm'
-      AND s.is_archived = false
-      AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdA})
-      AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userIdB})
-      AND (SELECT count(*) FROM space_members sm WHERE sm.space_id = s.id) = ${userIdA === userIdB ? 1 : 2}
+    WHERE ${dmSpaceOfPairSql(orgId, userIdA, userIdB)}
     ORDER BY s.created_at ASC
     LIMIT 1
   `);
   return (result.rows[0] as { id?: string } | undefined)?.id ?? null;
+}
+
+async function isDmSpaceOfPair(executor: any, orgId: string, spaceId: string, userIdA: string, userIdB: string): Promise<boolean> {
+  const result = await executor.execute(sql`
+    SELECT s.id
+    FROM spaces s
+    WHERE s.id = ${spaceId}
+      AND ${dmSpaceOfPairSql(orgId, userIdA, userIdB)}
+    LIMIT 1
+  `);
+  return result.rows.length > 0;
 }
 
 export async function prepareDocumentSend(params: {
@@ -397,19 +414,18 @@ async function resolveExecutionSpace(tx: any, params: {
   const existing = await existingDmSpace(tx, params.orgId, params.actorUserId, targetUserId);
   if (existing) return existing;
 
-  const dmId = stableUuid(`deft:document-dm:${params.orgId}:${[params.actorUserId, targetUserId].sort().join(':')}`);
-  await tx.insert(spaces).values({
-    id: dmId,
+  const [created] = await tx.insert(spaces).values({
     org_id: params.orgId,
     name: 'DM',
     type: 'dm',
     created_by: params.actorUserId,
-  }).onConflictDoNothing();
+  }).returning({ id: spaces.id });
+  if (!created) throw new Error('Direct chat insert returned no row');
   await tx.insert(spaceMembers).values([
-    { space_id: dmId, user_id: params.actorUserId },
-    { space_id: dmId, user_id: targetUserId },
-  ]).onConflictDoNothing();
-  return dmId;
+    { space_id: created.id, user_id: params.actorUserId },
+    { space_id: created.id, user_id: targetUserId },
+  ]);
+  return created.id;
 }
 
 export async function executeDocumentSend(params: {
@@ -462,6 +478,79 @@ export async function executeDocumentSend(params: {
       spaceId: prepared.source_space_id,
     })) || !(await personPostsIn(prepared.source_space_id))) throw new Error('Source message access was revoked before approval');
 
+    const replayIfSaved = async (expectedSpaceId: string | null) => {
+      const [existingMessage] = await tx.select({
+        id: messages.id,
+        space_id: messages.space_id,
+        user_id: messages.user_id,
+        parent_id: messages.parent_id,
+        metadata: messages.metadata,
+      }).from(messages).where(and(eq(messages.id, messageId), eq(messages.org_id, params.orgId))).limit(1);
+      const [existingFile] = await tx.select({
+        id: files.id,
+        message_id: files.message_id,
+        content_sha256: files.content_sha256,
+        filename: files.filename,
+        storage_key: files.storage_key,
+      }).from(files).where(and(eq(files.id, fileId), eq(files.org_id, params.orgId))).limit(1);
+      const [existingLink] = await tx.select({ file_id: messageAttachments.file_id })
+        .from(messageAttachments)
+        .where(and(
+          eq(messageAttachments.org_id, params.orgId),
+          eq(messageAttachments.message_id, messageId),
+          eq(messageAttachments.file_id, fileId),
+        )).limit(1);
+      const [existingDerivative] = await tx.select({ file_id: attachmentDerivatives.file_id })
+        .from(attachmentDerivatives)
+        .where(and(
+          eq(attachmentDerivatives.org_id, params.orgId),
+          eq(attachmentDerivatives.file_id, fileId),
+          eq(attachmentDerivatives.kind, 'text'),
+        )).limit(1);
+      if (!existingMessage && !existingFile && !existingLink && !existingDerivative) return null;
+      const metadata = existingMessage?.metadata as Record<string, unknown> | null;
+      if (
+        !existingMessage || !existingFile || !existingLink || !existingDerivative
+        || (expectedSpaceId !== null && existingMessage.space_id !== expectedSpaceId)
+        || existingMessage.user_id !== params.actorUserId
+        || existingMessage.parent_id !== prepared.parent_id
+        || metadata?.agent_action_id !== params.actionId
+        || existingFile.message_id !== messageId
+        || existingFile.content_sha256 !== prepared.content_sha256
+        || existingFile.filename !== prepared.filename
+        || existingFile.storage_key !== storageKey
+      ) throw new Error('Document send replay found a partial or conflicting result');
+      const replaySpaceId = existingMessage.space_id;
+      // A file already there may be from a try whose folder sync failed.
+      if (await localFileStore.stat(storageKey)) await syncDirectory(localFileStore.rootDir);
+      else await localFileStore.put(storageKey, bytes);
+      const result = {
+        replayed: true,
+        message_id: messageId,
+        file_id: fileId,
+        space_id: replaySpaceId,
+        parent_id: prepared.parent_id,
+        filename: prepared.filename,
+        mime_type: prepared.mime_type,
+        size_bytes: prepared.size_bytes,
+        content_sha256: prepared.content_sha256,
+        url: `/api/files/${fileId}`,
+      };
+      await tx.update(agentActions).set({
+        params: sanitizeDocumentSendParams({ ...prepared, resolved_space_id: replaySpaceId }),
+        result,
+        error: null,
+        executed_at: new Date(),
+      }).where(and(eq(agentActions.id, params.actionId), eq(agentActions.org_id, params.orgId)));
+      return result;
+    };
+
+    // A direct send already saved answers with that room without making or choosing another.
+    if (prepared.target_user_id) {
+      const replayed = await replayIfSaved(null);
+      if (replayed) return replayed;
+    }
+
     const spaceId = await resolveExecutionSpace(tx, {
       prepared,
       actionId: params.actionId,
@@ -483,74 +572,16 @@ export async function executeDocumentSend(params: {
       actorUserId: params.actorUserId,
       ...(params.employeeId ? { employeeId: params.employeeId } : {}),
       spaceId,
-      // The direct chat Defty opens with the person it is sent to is not the sender's own.
-    })) || !(prepared.target_user_id || await personPostsIn(spaceId))) throw new Error('Document target access was revoked before approval');
+      // The direct chat Defty opens with the person it is sent to is not the sender's own; check it is still only the two.
+    })) || !(prepared.target_user_id
+      ? await isDmSpaceOfPair(tx, params.orgId, spaceId, params.actorUserId, prepared.target_user_id)
+      : await personPostsIn(spaceId))) throw new Error('Document target access was revoked before approval');
 
     if (thread?.rows.length === 0) throw new Error('Target thread was deleted before approval');
 
-    const [existingMessage] = await tx.select({
-      id: messages.id,
-      space_id: messages.space_id,
-      user_id: messages.user_id,
-      parent_id: messages.parent_id,
-      metadata: messages.metadata,
-    }).from(messages).where(and(eq(messages.id, messageId), eq(messages.org_id, params.orgId))).limit(1);
-    const [existingFile] = await tx.select({
-      id: files.id,
-      message_id: files.message_id,
-      content_sha256: files.content_sha256,
-      filename: files.filename,
-      storage_key: files.storage_key,
-    }).from(files).where(and(eq(files.id, fileId), eq(files.org_id, params.orgId))).limit(1);
-    const [existingLink] = await tx.select({ file_id: messageAttachments.file_id })
-      .from(messageAttachments)
-      .where(and(
-        eq(messageAttachments.org_id, params.orgId),
-        eq(messageAttachments.message_id, messageId),
-        eq(messageAttachments.file_id, fileId),
-      )).limit(1);
-    const [existingDerivative] = await tx.select({ file_id: attachmentDerivatives.file_id })
-      .from(attachmentDerivatives)
-      .where(and(
-        eq(attachmentDerivatives.org_id, params.orgId),
-        eq(attachmentDerivatives.file_id, fileId),
-        eq(attachmentDerivatives.kind, 'text'),
-      )).limit(1);
-    if (existingMessage || existingFile || existingLink || existingDerivative) {
-      const metadata = existingMessage?.metadata as Record<string, unknown> | null;
-      if (
-        !existingMessage || !existingFile || !existingLink || !existingDerivative
-        || existingMessage.space_id !== spaceId
-        || existingMessage.user_id !== params.actorUserId
-        || existingMessage.parent_id !== prepared.parent_id
-        || metadata?.agent_action_id !== params.actionId
-        || existingFile.message_id !== messageId
-        || existingFile.content_sha256 !== prepared.content_sha256
-        || existingFile.filename !== prepared.filename
-        || existingFile.storage_key !== storageKey
-      ) throw new Error('Document send replay found a partial or conflicting result');
-      // A file already there may be from a try whose folder sync failed.
-      if (await localFileStore.stat(storageKey)) await syncDirectory(localFileStore.rootDir);
-      else await localFileStore.put(storageKey, bytes);
-      const result = {
-        replayed: true,
-        message_id: messageId,
-        file_id: fileId,
-        space_id: spaceId,
-        parent_id: prepared.parent_id,
-        filename: prepared.filename,
-        mime_type: prepared.mime_type,
-        size_bytes: prepared.size_bytes,
-        content_sha256: prepared.content_sha256,
-        url: `/api/files/${fileId}`,
-      };
-      await tx.update(agentActions).set({
-        params: sanitizeDocumentSendParams(prepared),
-        result,
-        error: null,
-        executed_at: new Date(),
-      }).where(and(eq(agentActions.id, params.actionId), eq(agentActions.org_id, params.orgId)));
-      return result;
+    if (!prepared.target_user_id) {
+      const replayed = await replayIfSaved(spaceId);
+      if (replayed) return replayed;
     }
 
     await localFileStore.put(storageKey, bytes);
@@ -615,7 +646,7 @@ export async function executeDocumentSend(params: {
       url: `/api/files/${fileId}`,
     };
     await tx.update(agentActions).set({
-      params: sanitizeDocumentSendParams(prepared),
+      params: sanitizeDocumentSendParams({ ...prepared, resolved_space_id: spaceId }),
       result,
       before_state: null,
       after_state: result,
