@@ -336,11 +336,17 @@ dashboardBeforeRoutes.get('/', async (c) => {
     const projectStats = [];
     for (const p of myProjects) {
       const [total] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)));
+        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.is_template, false), visibleTaskSql(user.id)));
       const [done] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.status, 'done'), visibleTaskSql(user.id)));
+        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.is_template, false), eq(tasks.status, 'done'), visibleTaskSql(user.id)));
       const [myCount] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.assignee_id, user.id)));
+        .from(tasks).where(and(
+          eq(tasks.project_id, p.id),
+          eq(tasks.is_deleted, false),
+          eq(tasks.is_template, false),
+          sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
+          visibleTaskSql(user.id),
+        ));
 
       projectStats.push({
         ...p,

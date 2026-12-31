@@ -28,8 +28,13 @@ export async function createNativeTask(tx:AppRunTransaction,input:{org_id:string
  if(input.status!=null&&!taskStatusSchema.safeParse(input.status).success)throw Error('INVALID_TASK_STATUS');
  let dueDate:Date|undefined;
  if(input.due_date){
-  const parsedDue=parseStrictTaskDate(input.due_date);
-  if(!parsedDue)throw Error('INVALID_TASK_DUE_DATE');
+  const trimmed=input.due_date.trim();
+  const match=/^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$)/.exec(trimmed);
+  if(!match)throw Error('INVALID_TASK_DUE_DATE');
+  const year=Number(match[1]),month=Number(match[2]),day=Number(match[3]);
+  const cal=new Date(Date.UTC(year,month-1,day));
+  const parsedDue=new Date(trimmed);
+  if(year<1||month<1||month>12||day<1||day>31||cal.getUTCFullYear()!==year||cal.getUTCMonth()+1!==month||cal.getUTCDate()!==day||!Number.isFinite(parsedDue.getTime()))throw Error('INVALID_TASK_DUE_DATE');
   dueDate=parsedDue;
  }
  const number=await reserveNextTaskNumber({projectId:input.project_id,orgId:input.org_id,executor:tx});

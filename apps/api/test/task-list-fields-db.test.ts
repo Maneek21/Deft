@@ -156,7 +156,7 @@ test('a guest is told nothing of a task another one waits for in a project they 
       for (const secret of ['AWY', 'Away', T.away, link]) assert.ok(!said.includes(secret), `${path}: ${secret}`);
     }
     const links = await (await fx.request(guest, 'GET', paths[4]!)).json();
-    assert.deepEqual(links, { blocks: [], blocked_by: [], relates_to: [] });
+    assert.deepEqual(links, { blocks: [], blocked_by: [], relates_to: [], duplicates: [], duplicated_by: [] });
   } finally {
     await client.query('DELETE FROM task_relationships WHERE id = $1', [link]);
   }
