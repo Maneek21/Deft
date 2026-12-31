@@ -1820,10 +1820,10 @@ taskRoutes.get('/:id/activity', async (c) => {
     }
 
     const viewer = await peopleViewer(user.org_id, user.id);
-    const newValue = toldTaskActivityValueSql(taskActivity.new_value, {}, viewer);
-    // The line about work handed to an agent names the agent twice: as the value and as its employee.
+    // Hand-over lines name the agent twice: as the value and as its employee.
+    const keptValue = toldTaskActivityValueSql(taskActivity.new_value, { hidden: sql`NULL` }, viewer);
     const actingAgent = <T extends typeof taskActivity.acting_agent_employee_id | typeof agentEmployees.name>(column: T) => (viewer.guest
-      ? sql<string | null>`CASE WHEN ${taskActivity.action} = 'agent_handoff_queued' AND ${newValue} IS DISTINCT FROM ${taskActivity.new_value} THEN NULL ELSE ${column} END`
+      ? sql<string | null>`CASE WHEN ${taskActivity.action} IN ('agent_handoff_queued', 'agent_progress') AND ${keptValue} IS DISTINCT FROM ${taskActivity.new_value} THEN NULL ELSE ${column} END`
       : column);
     const result = await db.select({
       id: taskActivity.id,
@@ -1832,7 +1832,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       action: taskActivity.action,
       field: taskActivity.field,
       old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
-      new_value: newValue,
+      new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
       created_at: taskActivity.created_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
