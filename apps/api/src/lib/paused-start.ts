@@ -41,7 +41,8 @@
  *   outgoing activity while a problem is looked into);
  * - anything else stops startup, like a malformed DEFT_PAUSED_START.
  * It changes nothing that is refused; it is only shown to signed-in people
- * (`pausedNotice`, in GET /api/auth/me), never on a public route.
+ * (`pausedNotice`, in GET /api/auth/me), never on a public route. A guest reads
+ * `read_only` there in place of `billing`; that is no value for this setting.
  */
 export const PAUSED_REASONS = ['restore_review', 'billing', 'emergency_stop'] as const;
 export type PausedReason = (typeof PAUSED_REASONS)[number];

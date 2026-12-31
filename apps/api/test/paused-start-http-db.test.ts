@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import { MODULE_LIMITS } from '@deft/shared/modules';
-import { PAUSED_REASONS, _setPausedStartForTest, isRefusedWhilePaused } from '../src/lib/paused-start.js';
+import { PAUSED_REASONS, _setPausedStartForTest, assertPausedStartSettingValid, isRefusedWhilePaused, parsePausedStartSetting } from '../src/lib/paused-start.js';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
 const RUN = crypto.randomUUID();
@@ -252,6 +252,43 @@ test('the paused reason reaches only signed-in people, through GET /api/auth/me'
     const refused = await app.request('/api/tasks', json({ title: 'x' }));
     assert.equal(refused.status, 503);
     assert.doesNotMatch(await refused.text(), /restore_review|billing|emergency_stop|reason/);
+  }
+});
+
+test('paused billing reason is read_only for a guest and billing for other roles; DEFT_PAUSED_REASON rejects read_only', async () => {
+  const { accessToken } = await login();
+  const me = () => app.request('/api/auth/me', { headers: { Authorization: `Bearer ${accessToken}` } });
+  const setRole = (role: string) => withClient((c) =>
+    c.query('UPDATE org_members SET role = $1 WHERE org_id = $2 AND user_id = $3', [role, ORG_ID, USER_ID]));
+
+  try {
+    _setPausedStartForTest(true, 'billing');
+    for (const role of ['owner', 'admin', 'member']) {
+      await setRole(role);
+      const res = await me();
+      assert.equal(res.status, 200, role);
+      assert.deepEqual((await res.json()).paused, { reason: 'billing' }, role);
+    }
+
+    await setRole('guest');
+    const guestBilling = await me();
+    assert.equal(guestBilling.status, 200);
+    const guestText = await guestBilling.text();
+    assert.deepEqual(JSON.parse(guestText).paused, { reason: 'read_only' });
+    assert.doesNotMatch(guestText, /billing/i);
+
+    for (const reason of ['restore_review', 'emergency_stop'] as const) {
+      _setPausedStartForTest(true, reason);
+      const res = await me();
+      assert.equal(res.status, 200, reason);
+      assert.deepEqual((await res.json()).paused, { reason }, reason);
+    }
+
+    for (const start of ['true', 'false', undefined]) {
+      assert.throws(() => assertPausedStartSettingValid(parsePausedStartSetting(start, 'read_only')), /DEFT_PAUSED_REASON must be one of/);
+    }
+  } finally {
+    await setRole('owner');
   }
 });
 
