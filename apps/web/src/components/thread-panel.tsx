@@ -21,7 +21,7 @@ import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
-import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice, savingToKnowledge } from '@/lib/save-to-knowledge';
 import { MenuKeys, MessageMenuItem, useTimesInView } from './message-tools';
 import { EditBox } from './message-edit-box';
 import ConfirmDialog from './confirm-dialog';
@@ -83,7 +83,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { isAgentEmployeeAction, isDrawnChatMessage, isGoneNotice, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
@@ -480,9 +480,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const [replies, setReplies] = useState<Message[]>([]);
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
-  // A line about a request that Deft took away again leaves nothing behind.
   const deftyUserId = org?.defty_user_id ?? null;
-  const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
+  // A line about a request that Deft took away again leaves nothing behind, and a work step is not a reply.
+  const shownReplies = useMemo(() => replies.filter((reply) => isDrawnChatMessage(reply as { metadata?: unknown; is_deleted?: boolean | null })), [replies]);
   const hasCustomReaction = useMemo(
     () =>
       [shownParent, ...shownReplies].some((m) =>
@@ -1302,13 +1302,16 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
 
   const saveToKnowledge = async (msg: Message, hasFiles: boolean) => {
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
-    if (res.ok) {
+    if (savingToKnowledge.has(msg.id)) return;
+    savingToKnowledge.add(msg.id);
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg)));
+    savingToKnowledge.delete(msg.id);
+    if (done) {
       refreshKnowledgeDots();
       withdrawToast(`message-knowledge:${msg.id}`);
       toast({ message: knowledgeSavedNotice(hasFiles) });
     }
-    else toast({ message: 'Failed to save knowledge', tone: 'error', once: `message-knowledge:${msg.id}` });
+    else toast({ message: paused && said ? said : 'Failed to save knowledge', tone: 'error', once: `message-knowledge:${msg.id}` });
   };
 
   const renderMessage = (msg: Message, isParent = false) => {
