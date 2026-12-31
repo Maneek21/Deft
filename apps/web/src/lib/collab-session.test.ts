@@ -505,3 +505,52 @@ test('signed out in another tab, a document that can only be read now closes wit
   assert.ok(server.sockets.at(-1)!.readyState >= 2, 'the connection is closed');
   assert.deepEqual(lost, []);
 });
+
+test('a paused document recovers on reopen for editors, stays read-only for viewers, ends on revoked access, and does not loop while still paused', async () => {
+  for (const [label, afterReopen, expected] of [
+    ['editor', { down: null, scope: 'read-write' as const }, { status: 'live', readOnlyScope: false }],
+    ['viewer', { down: null, scope: 'readonly' as const }, { status: 'live', readOnlyScope: true }],
+    ['revoked', { down: { code: 4403 }, scope: 'read-write' as const }, { status: 'no_access', readOnlyScope: false }],
+    ['still paused', { down: { code: 4503, reason: 'paused' }, scope: 'read-write' as const }, { status: 'read_only', readOnlyScope: false }],
+  ] as const) {
+    signIn('ana');
+    const server = collabServer();
+    server.state.down = { code: 4503, reason: 'paused' };
+    const { session, statuses } = open(server);
+    try {
+      await until(() => session.status === 'read_only', `${label}: paused`);
+      await delay(80);
+      assert.equal(server.sockets.length, 1, `${label}: no loop while paused`);
+
+      Object.assign(server.state, afterReopen);
+      assert.equal(session.reopen(), true, `${label}: clean paused session reopens in place`);
+      // The page hears of it, so that another refusal is news to it. A second call opens no other socket.
+      assert.equal(statuses.at(-1), 'connecting');
+      assert.equal(session.reopen(), true);
+      await until(() => session.status === expected.status && server.sockets.length === 2, `${label}: reaches ${expected.status}`);
+      assert.equal(session.readOnlyScope, expected.readOnlyScope, label);
+      await delay(80);
+      assert.equal(server.sockets.length, 2, `${label}: no loop after reopen`);
+      if (label === 'editor') {
+        type(session, ' Edited after reopen.');
+        await until(() => server.text().includes('Edited after reopen.'), 'editor changes save after reopen');
+      }
+    } finally {
+      session.release();
+      api.clearTokens();
+    }
+  }
+});
+
+test('a paused document with unsaved pre-pause edits asks for a fresh session on reopen instead of replaying lost text', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const { session } = open(server);
+  await until(() => session.status === 'live', 'it is live');
+  pause(server);
+  type(session, ' Lost edit.');
+  await until(() => session.status === 'read_only', 'it is paused');
+  server.state.down = null;
+  assert.equal(session.reopen(), false, 'dirty session is replaced instead of reconnected');
+  session.release();
+});

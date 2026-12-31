@@ -185,7 +185,7 @@ test('task_update rejects invalid status transitions', async () => {
     code: 'INVALID_TRANSITION',
     current_status: 'cancelled',
     requested_status: 'done',
-    allowed_next_statuses: ['backlog'],
+    allowed_next_statuses: ['backlog', 'todo', 'in_progress'],
   });
 
   const [row] = await db
@@ -203,6 +203,35 @@ test('task_update takes an open task straight to done', async () => {
     assert.notEqual(result.isError, true, `${from}: ${JSON.stringify(result)}`);
     const [row] = await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
     assert.equal(row?.status, 'done', from);
+  }
+});
+
+test('task_update allows returning to todo and resuming cancelled work', { timeout: 20_000 }, async () => {
+  const cases: Array<[string, string, string[]]> = [
+    ['in_progress', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],
+    ['in_review', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],
+    ['done', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],
+    ['cancelled', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],
+    ['cancelled', 'in_progress', ['in_review', 'done', 'backlog', 'cancelled', 'todo']],
+  ];
+  for (const [from, to, expectedNext] of cases) {
+    const taskId = await createTask(from);
+    const result = await taskUpdate(
+      { caller_employee_slug: employeeSlug, task_id: taskId, patch: { status: to } },
+      ctx(),
+    );
+    assert.notEqual(result.isError, true, `${from} -> ${to}: ${JSON.stringify(result)}`);
+    const parsed = parseResult(result);
+    assert.equal(parsed.status, to, `${from} -> ${to}`);
+    assert.deepEqual(parsed.allowed_next_statuses, expectedNext, `${from} -> ${to}`);
+    const [row] = await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
+    assert.equal(row?.status, to, `${from} -> ${to}`);
+    const [activity] = await db
+      .select({ old_value: taskActivity.old_value, new_value: taskActivity.new_value })
+      .from(taskActivity)
+      .where(and(eq(taskActivity.task_id, taskId), eq(taskActivity.action, 'status_changed')))
+      .limit(1);
+    assert.deepEqual(activity, { old_value: from, new_value: to }, `${from} -> ${to}`);
   }
 });
 
@@ -233,7 +262,7 @@ test('task_query returns allowed_next_statuses with every task read', async () =
   assert.equal(result.isError, false, JSON.stringify(result));
   const row = parseResult(result).find((item: { id: string }) => item.id === taskId);
   assert.ok(row, 'created task should be visible to its employee');
-  assert.deepEqual(row.allowed_next_statuses, ['in_review', 'done', 'backlog', 'cancelled']);
+  assert.deepEqual(row.allowed_next_statuses, ['in_review', 'done', 'backlog', 'cancelled', 'todo']);
 });
 
 test('task_detail returns the same allowed transition contract', async () => {
@@ -242,7 +271,7 @@ test('task_detail returns the same allowed transition contract', async () => {
   const result = await taskDetail({ task_identifier: taskId }, ctx());
 
   assert.equal(result.isError, false, JSON.stringify(result));
-  assert.deepEqual(parseResult(result).allowed_next_statuses, ['in_progress', 'done', 'cancelled']);
+  assert.deepEqual(parseResult(result).allowed_next_statuses, ['in_progress', 'done', 'cancelled', 'todo']);
 });
 
 test('task_update enqueues workflow and records activity on valid status change', async () => {
@@ -260,7 +289,7 @@ test('task_update enqueues workflow and records activity on valid status change'
   assert.ok(!result.isError, `valid transition should succeed: ${result.content?.[0]?.text}`);
   const parsed = parseResult(result);
   assert.equal(parsed.status, 'done');
-  assert.deepEqual(parsed.allowed_next_statuses, ['in_progress', 'backlog']);
+  assert.deepEqual(parsed.allowed_next_statuses, ['in_progress', 'backlog', 'todo']);
 
   const [activity] = await db
     .select()

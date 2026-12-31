@@ -364,6 +364,29 @@ describe('Loop 3 teams API', () => {
     assert.equal((await save(TARGET_ID, { name: 'Mine still' })).status, 403);
   });
 
+  test('the lead added again as a member stays in the team and no longer leads it', async () => {
+    const created = await authed('/api/teams', ADMIN_ID, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Added Again Team', handle: `again-${RUN_ID.slice(0, 8)}`, lead_user_id: LEAD_ID, member_ids: [MEMBER_ID] }),
+    });
+    const { id } = await created.json() as { id: string };
+    const add = async (userId: string, role: string) => (await authed(`/api/teams/${id}/members`, ADMIN_ID, { method: 'POST', body: JSON.stringify({ user_id: userId, role }) })).status;
+    const team = async () => {
+      const { rows } = await withClient((c) => c.query<{ lead: string | null; role: string }>(
+        'SELECT t.lead_user_id AS lead, m.role FROM teams t JOIN team_members m ON m.team_id = t.id AND m.user_id = $2 WHERE t.id = $1', [id, LEAD_ID]));
+      return rows[0];
+    };
+    const rename = async () => (await authed(`/api/teams/${id}`, LEAD_ID, { method: 'PATCH', body: JSON.stringify({ name: 'Added Again Team' }) })).status;
+
+    // Somebody else added as a member leaves the lead alone.
+    assert.equal(await add(MEMBER_ID, 'member'), 201);
+    assert.deepEqual([await team(), await rename()], [{ lead: LEAD_ID, role: 'lead' }, 200]);
+    assert.equal(await add(LEAD_ID, 'member'), 201);
+    assert.deepEqual([await team(), await rename()], [{ lead: null, role: 'member' }, 403]);
+    assert.equal(await add(LEAD_ID, 'lead'), 201);
+    assert.deepEqual([await team(), await rename()], [{ lead: LEAD_ID, role: 'lead' }, 200]);
+  });
+
   test('a change to one team setting leaves the other settings alone', async () => {
     const created = await authed('/api/teams', ADMIN_ID, {
       method: 'POST',

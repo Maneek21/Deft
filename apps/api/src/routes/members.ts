@@ -1063,7 +1063,7 @@ memberRoutes.get('/', async (c) => {
         )
       );
 
-    // Clear expired statuses
+    // Mask expired statuses on read without mutating the database
     const now = new Date();
     const channelConnectedWindowMs = 5 * 60_000;
     // Evaluate only visible members. Neither the policy nor its audience leaves this route.
@@ -1120,13 +1120,7 @@ memberRoutes.get('/', async (c) => {
         ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone && agent_creator ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
-      if (m.status_expires_at && new Date(m.status_expires_at) < now) {
-        // Auto-clear expired status (fire-and-forget DB update)
-        db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })
-          .where(eq(users.id, m.id)).catch(() => {});
-        return { ...m, status_emoji: null, status_text: null, status_expires_at: null };
-      }
-      return m;
+      return withoutEndedStatus(m, now.getTime());
     });
 
     return c.json(result);

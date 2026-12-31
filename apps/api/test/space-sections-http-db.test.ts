@@ -142,6 +142,7 @@ test('only a channel the person is in, that is live and not a direct message, go
   for (const space of refused) {
     const moved = await put(member, space, section.id);
     assert.deepEqual([moved.status, moved.body], [404, { error: 'Channel not found', code: 'NOT_FOUND' }]);
+    assert.deepEqual(await put(member, space, null), moved);
     assert.equal((await call(member, 'POST', '/space-sections', { name: 'New', space_id: space })).status, 404);
   }
   assert.deepEqual(await names(member), ['Work'], 'a refused channel makes no section either');
@@ -156,6 +157,7 @@ test('a channel leaves the section when the person leaves it or it is archived',
   const mine = await make(member, 'Work', space);
   const theirs = await make(member2, 'Work', space);
   assert.equal((await call(member, 'DELETE', `/spaces/${space}/members/me`)).status, 200);
+  assert.deepEqual(await put(member, space, null), await put(member, randomUUID(), null));
   assert.deepEqual(await list(member), [{ ...mine, space_ids: [] }]);
   assert.deepEqual(await list(member2), [theirs], "the other person's stays");
   await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), space, member]);

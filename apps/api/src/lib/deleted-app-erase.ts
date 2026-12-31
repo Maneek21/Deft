@@ -17,10 +17,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { auditLog, agentActions, agentPlans, messages } from '@deft/db/schema';
 import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { endedModuleProposalParams } from './agent-actions.js';
-import { holdPlan, planWithDocumentReferences } from './agent-plans.js';
+import { holdPlan, NEUTRAL_STEP_ERROR, neutralPlanTitle, neutralStepDescription, planWithDocumentReferences } from './agent-plans.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
-import { planStepsForHistory, sanitizeAgentBlocksForStorage, sanitizeAgentToolCallsForStorage } from './module-agent-history.js';
+import { moduleToolParamsForHistory, planStepsForHistory, sanitizeAgentBlocksForStorage, sanitizeAgentToolCallsForStorage } from './module-agent-history.js';
 import { KEPT_HOURS } from './module-deletion.js';
 import { sanitizeModuleActionParamsForHistory, storedModuleName } from './module-service.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
@@ -86,12 +86,43 @@ async function endProposals(tx: Tx, app: DeletedApp, moduleId: string): Promise<
 const PLAN_LOST_ITS_APP_ERROR = 'An app that this plan used was deleted.';
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const withoutError = (kept: Record<string, unknown>) => typeof kept.error === 'string' ? { ...kept, error: NEUTRAL_STEP_ERROR } : kept;
+
+/** An error can name what a step was about, so only that there was one is kept. A step that found nothing says so in its result, as an error or a message. */
+const withoutErrors = (steps: unknown): unknown => !Array.isArray(steps) ? steps : steps.map((step: unknown) => {
+  if (!isRecord(step) || !isRecord(step.result)) return isRecord(step) ? withoutError(step) : step;
+  const { message, ...result } = step.result;
+  // This one is the same for every call.
+  const says = result.status === 'module_result_redacted' && message !== undefined ? { message } : {};
+  return { ...withoutError(step), result: { ...withoutError(result), ...says } };
+});
+
+/** Whether a step calls a tool of apps, names an app, links to a record or has a condition, also inside a step that makes a plan. */
+const useApps = (steps: unknown): boolean => Array.isArray(steps) && steps.some((step: unknown) => isRecord(step) && ((typeof step.tool === 'string' && step.tool.startsWith('module_')) || isRecord(step.condition)
+  || (isRecord(step.params) && (Boolean(step.params.module_id || step.params.link_record) || useApps(step.params.steps)))));
+
+/** A plan that another plan made, and the plans in its steps, without the texts and params that its maker gave them: it can have put there what it read. */
+const inNeutralWords = (kept: unknown): { title: string; description: null; steps: unknown[] } => {
+  const steps: unknown[] = Array.isArray(kept) ? kept : [];
+  return {
+    title: neutralPlanTitle(steps),
+    description: null,
+    steps: steps.map((step, index) => !isRecord(step) ? null : {
+      ...step,
+      description: neutralStepDescription(index, step.tool),
+      params: step.tool === 'create_plan' ? inNeutralWords(isRecord(step.params) ? step.params.steps : null) : moduleToolParamsForHistory(step.tool, step.params) ?? {},
+    }),
+  };
+};
+
 /**
  * Takes the values of all app records out of the plans that used the app, and ends those that had not ended. A plan
  * used it when a step names the app or a version of it, or when its steps or results hold the id of the app or of a
  * record of it. On purpose the whole plan, not only its steps in this app: they refer to each other, and a read of one
  * app names records of others. A plan that such a plan made need not name the app, and what its maker read can stand in
  * a condition or in a step for another app. With such a place it is treated the same, and without one it stays as it is.
+ * Its title, descriptions and params can hold it too. It belongs to the same person as its maker.
  */
 async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ count: number; conversations: string[] }> {
   const using = async (which: SQL) => (await tx.execute<{ id: string }>(sql`
@@ -103,8 +134,9 @@ async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ 
     UNION SELECT plan.id FROM plan CROSS JOIN LATERAL regexp_matches(plan.words, ${UUID}, 'g') AS named(ids)
       JOIN module_records record ON record.id = named.ids[1] AND record.org_id = ${app.org_id} AND record.installation_id = ${app.id}`)).rows;
   const conversations = new Set<string>();
-  let count = 0;
+  const cleared = new Map<string, { user_id: string; steps: unknown }>();
   const made = new Set<string>();
+  const madeFor = (userId: string, planId: string) => `${userId} ${planId}`;
   const ids = new Set((await using(sql`true`)).map(({ id }) => id));
   // It grows while it is read: a plan that was made comes after its maker.
   for (const id of ids) {
@@ -114,26 +146,38 @@ async function clearPlans(tx: Tx, app: DeletedApp, moduleId: string): Promise<{ 
     const [plan] = await tx.select().from(agentPlans).where(itself).for('update');
     // It may have been edited until it was locked.
     const usesApp = plan !== undefined && (await using(itself)).length > 0;
-    if (!plan || !(usesApp || made.has(id))) continue;
+    if (!plan || !(usesApp || made.has(madeFor(plan.user_id, id)))) continue;
     // Also in the context: there the result stays when its step was edited away.
     for (const entry of [plan.steps, plan.context].flatMap((kept) => Object.values(kept ?? {}))) {
-      if (typeof entry?.result?.plan_id !== 'string') continue;
-      made.add(entry.result.plan_id);
-      ids.add(entry.result.plan_id);
+      const planId = entry?.result?.plan_id;
+      if (typeof planId !== 'string' || made.has(madeFor(plan.user_id, planId))) continue;
+      made.add(madeFor(plan.user_id, planId));
+      // Again, when it was passed over before.
+      if (!cleared.has(planId)) ids.delete(planId);
+      ids.add(planId);
     }
-    if (!usesApp && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
-    count += 1;
+    // One that an earlier erase ended has lost the step that told of an app.
+    if (!usesApp && plan.error !== PLAN_LOST_ITS_APP_ERROR && !useApps(plan.steps) && isDeepStrictEqual(planStepsForHistory(plan.steps, true), plan.steps)) continue;
     if (plan.conversation_id) conversations.add(plan.conversation_id);
     const ended = plan.status === 'completed' || plan.status === 'failed';
+    // A plan that ends keeps no literal text of a document either.
+    const steps = withoutErrors(planStepsForHistory(ended ? plan.steps : planWithDocumentReferences({ steps: plan.steps }, { freeText: true }).steps, true));
+    cleared.set(id, { user_id: plan.user_id, steps });
     await tx.update(agentPlans).set({
-      // A plan that ends keeps no literal text of a document either.
-      steps: planStepsForHistory(ended ? plan.steps : planWithDocumentReferences({ steps: plan.steps }, { freeText: true }).steps, true),
+      steps,
       // What is an object there is a second copy of a step's result.
       ...(plan.context === null ? {} : { context: Object.fromEntries(Object.entries(plan.context as object).filter(([, entry]) => entry === null || typeof entry !== 'object')) }),
-      ...(ended ? { updated_at: sql`${agentPlans.updated_at}` } : { status: 'failed' as const, error: PLAN_LOST_ITS_APP_ERROR, updated_at: new Date() }),
+      ...(ended ? { error: plan.error && plan.error !== PLAN_LOST_ITS_APP_ERROR ? NEUTRAL_STEP_ERROR : plan.error, updated_at: sql`${agentPlans.updated_at}` }
+        : { status: 'failed' as const, error: PLAN_LOST_ITS_APP_ERROR, updated_at: new Date() }),
     }).where(itself);
   }
-  return { count, conversations: [...conversations] };
+  // Only now, because a plan can have come before the one that made it.
+  for (const [id, { user_id, steps }] of cleared) {
+    if (!made.has(madeFor(user_id, id))) continue;
+    await tx.update(agentPlans).set({ ...inNeutralWords(steps), updated_at: sql`${agentPlans.updated_at}` })
+      .where(and(eq(agentPlans.id, id), eq(agentPlans.org_id, app.org_id)));
+  }
+  return { count: cleared.size, conversations: [...conversations] };
 }
 
 /**

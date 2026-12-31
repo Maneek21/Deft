@@ -6,7 +6,6 @@
 // DELETE /api/projects/:id/updates/:updateId
 // GET    /api/project-health -> { projects: [{ project_id, health, created_at }] }
 import { Hono, type Context } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import { NativeMentionLimitError } from '@deft/shared';
 import { withAvatars } from '../lib/avatar-address.js';
 import { boundedTextIdSchema } from '../lib/input-text.js';
@@ -14,7 +13,7 @@ import { nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import {
   correctProjectUpdate, deleteProjectUpdate, postProjectUpdate, projectHealthMarks, projectUpdateSchema, projectUpdatesPage, type ProjectUpdateView,
 } from '../lib/project-updates.js';
-import { jsonBody } from '../lib/request-body.js';
+import { bodyLimit, jsonBody } from '../lib/request-body.js';
 
 export const projectUpdateRoutes = new Hono();
 export const projectHealthRoutes = new Hono();

@@ -501,11 +501,15 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
     socket.on('workspace:updated', updateOrg);
 
-    // Idle detection: 5 minutes of no mouse/keyboard → idle
+    // Activity within the same second shares one five-minute timer.
     let idleTimer: ReturnType<typeof setTimeout>;
+    let lastReset = -Infinity;
     let isIdle = false;
 
     const resetIdleTimer = () => {
+      const now = performance.now();
+      if (!isIdle && now - lastReset < 1000) return;
+      lastReset = now;
       if (isIdle) {
         isIdle = false;
         socket.emit('presence:active');
@@ -517,7 +521,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       }, 5 * 60 * 1000);
     };
 
-    window.addEventListener('mousemove', resetIdleTimer);
+    window.addEventListener('mousemove', resetIdleTimer, { passive: true });
     window.addEventListener('keydown', resetIdleTimer);
     window.addEventListener('click', resetIdleTimer);
     resetIdleTimer();

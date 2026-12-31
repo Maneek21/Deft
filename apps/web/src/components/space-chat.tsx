@@ -33,6 +33,7 @@ import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-wh
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { clipboardImageFiles, hasClipboardImagePaste } from '@/lib/clipboard-images';
 import { useChatContext } from '@/lib/chat-context';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
@@ -64,6 +65,7 @@ import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
+import { displayEmoji } from '@/lib/emoji-data';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
@@ -264,26 +266,6 @@ function shouldGroup(prev: Message, curr: Message) {
   return new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60 * 1000;
 }
 
-const SHORTCODE_TO_EMOJI: Record<string, string> = {
-  thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
-  eyes: '👀', joy: '😂', open_mouth: '😮', pray: '🙏', white_check_mark: '✅',
-  x: '❌', '100': '💯', rocket: '🚀', muscle: '💪', clap: '👏',
-  thinking: '🤔', heart_eyes: '😍', cry: '😢', angry: '😡', handshake: '🤝',
-  bulb: '💡', star: '⭐', trophy: '🏆', dart: '🎯',
-  '+1': '👍', '-1': '👎', smile: '😄', laughing: '😂', wink: '😉',
-  ok_hand: '👌', wave: '👋', raised_hands: '🙌',
-};
-
-/** Returns unicode emoji. If the input is already a unicode character, returns as-is.
- *  Otherwise tries to map a shortcode string to its unicode equivalent. */
-function displayEmoji(emoji: string): string {
-  // If it looks like it already contains non-ASCII (i.e. a real emoji), return as-is
-  if (/[^\x00-\x7F]/.test(emoji)) return emoji;
-  // Strip optional colons (e.g. ":thumbsup:")
-  const key = emoji.replace(/^:|:$/g, '').toLowerCase();
-  return SHORTCODE_TO_EMOJI[key] || emoji;
-}
-
 function isImageType(type: string) {
   return type.startsWith('image/');
 }
@@ -468,7 +450,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
   if (!text) return null;
 
   // Detect if content is HTML (from TipTap editor)
-  const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+  const isHtml = text.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(text);
   const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(text) : null;
   if (forwarded) {
     return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, true)}>
@@ -805,24 +787,24 @@ export function SpaceChat({
   };
 
   const markUnread = async (messageId: string) => {
-    const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
     if (done) {
       if (activeSpaceIdRef.current === spaceId) setUnread({ from: messageId });
       say('Marked unread');
     }
-    ended(done, `mark-unread:${spaceId}`, 'Failed to mark unread');
+    ended(done, `mark-unread:${spaceId}`, paused && said ? said : 'Failed to mark unread');
   };
 
   const togglePinForMessage = async (msg: Message) => {
     const pin = !msg.is_pinned;
-    const { done } = pin
+    const { done, said, paused } = pin
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
     if (done) {
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
     }
-    ended(done, `message-pin:${msg.id}`, pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    ended(done, `message-pin:${msg.id}`, paused && said ? said : pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   // The times of "Remind me" are closed again when the menu opens the next time.
@@ -1686,8 +1668,8 @@ export function SpaceChat({
 
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
-    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't add your reaction. Try again.");
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1695,8 +1677,8 @@ export function SpaceChat({
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't remove your reaction. Try again.");
+      const { done, said, paused } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      ended(done, `message-reaction:${msgId}:${emoji}`, paused && said ? said : "Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }
@@ -1715,11 +1697,9 @@ export function SpaceChat({
 
   const handlePaste = async (e: React.ClipboardEvent) => {
     // Every pasted image in one batch, so a refusal for one is still shown when another succeeds.
-    const images = Array.from(e.clipboardData.items).filter((item) => item.type.startsWith('image/'));
-    const files = images.map((item) => item.getAsFile()).filter((file): file is File => file !== null);
-    if (images.length > 0) {
-      e.preventDefault();
-    }
+    if (!hasClipboardImagePaste(e.clipboardData)) return;
+    e.preventDefault();
+    const files = clipboardImageFiles(e.clipboardData);
     if (files.length === 0) return;
     const results = await uploadFiles(files);
     if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));

@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.176`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.176 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
+This page covers `v0.3.0-preview.180`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.180 browser build includes App packages. An operator must enable them on the API. Apps that you make or install from an app file work without that.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.176 and preview.175 have no database upgrade of their own, preview.174 has three, preview.173 has none, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. From preview.174 or 175 you need none. From an older one, make a backup, stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.174.2`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
+- Preview.180 has no database upgrade of its own. Preview.179 has one, which adds indexes. Preview.178, 177, 176 and 175 have none of their own, preview.174 has three, preview.173 has none, and preview.172 has eighteen. They only add to the database; nothing you saved is changed or deleted. Make a backup, stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.179`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
 - Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
@@ -53,7 +53,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Self-hosted storage does not imply local AI processing: configured providers and permitted external clients can receive workspace content. See [AI data flow](self-hosting.md#ai-data-flow).
 - Model output is probabilistic. Deft validates structured drafts and applies permission and approval rules, but cannot guarantee perfect interpretation.
 - Agent employees require a separately operated compatible runtime. Deft does not host every external runtime or tool.
-- A seeded demo identity is not proof of a live Hermes integration. Preview.176 is a core release and makes no Hermes compatibility claim.
+- A seeded demo identity is not proof of a live Hermes integration. Preview.180 is a core release and makes no Hermes compatibility claim.
 - A healthy token or connection does not guarantee that an external runtime is online, subscribed, or able to finish assigned work.
 - Autonomous behavior remains bounded by scopes, trust, approvals, action caps, provider availability, and customer configuration.
 - Defty asks before creating tasks or posting messages when you ask it in chat. It changes an existing document only for someone who can edit it. At Standard or Autonomous trust the edit can go straight in, which includes replacing or deleting text, when the request or that person's setting allows it and the drive accepts direct edits. You can undo the edit. Otherwise, and always in a document that guests can open, it is a suggestion for that person to review.
@@ -73,8 +73,6 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Guests see Deft's built-in skills, not the skills your team wrote.
 - Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
 - Somebody who is made a guest no longer leads their projects and teams. Someone who became a guest before preview.174 may still lead a project and see it. **Settings → People** names them to owners and admins, and **End lead** there ends all leads of that guest.
-- A mention in a project update does not show in Notifications yet.
-- While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
 - Guests see only the built-in task templates, not the workspace's own. A label a template needs is left out when a guest applies it and the workspace lacks it, or uses it only where the guest can't see it. Descriptions in a template are plain text.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - **Import Excel** in a spreadsheet reads the first visible tab of an `.xlsx` file of up to 10 MB and replaces the sheet, for anyone who can edit it. The window shows the first rows and what is left out before anything changes, and **History** keeps the sheet from before. Only values are imported: a formula gives its last saved result, a merged area its value in the first cell. Percentages become plain numbers, times become text, and a currency a sheet does not have becomes a plain number. A column of digits kept as text, and whole numbers of 13 digits or more without a currency or thousands separators, stay text. A tab with more than 5,000 rows, 50 columns or 40,000 filled cells is refused, as are `.xls`, `.xlsb` and password-protected files.
@@ -84,7 +82,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Export this list** in an app holds up to 10,000 records and says so when there are more. Every field is a column, and people who are no longer in the workspace are written as **Former member**. The app's **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. It can take several minutes in a large workspace. See [workspace export](workspace-export.md#download-your-data).
-- If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
+- If one person moves blocks of a task description while another changes its text, **Keep both** can show a moved block twice. The text is preserved.
 - Members can browse public channels, read them and find their messages in search before joining. They join to post. Guests see only the channels they were added to. Use a private channel for anything the whole team should not see.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
@@ -109,7 +107,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 [Modules and Apps](modules-and-apps.md) use different packaging and installation paths. Standalone Modules do not require the experimental Apps flags. Module v1 records are organization-wide for owners, admins, and members; guests are denied, and private rows, collections, and fields are not supported.
 
 - App packages are disabled by default. The API requires `DEFT_APPS_ENABLED=true`, and the web build requires `NEXT_PUBLIC_FEATURE_APPS=true`.
-- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.176.
+- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.180.
 - Internal Apps provide declarative records and native views. The Apps developer preview adds bounded trusted UI, external Runtime and governed source-sync contracts that need reviewed setup. Arbitrary custom UI, public portals and self-granted execution are not provided.
 - A package's requested permissions are review input. The host owns installation, grants, connector binding, activation, and execution authority.
 

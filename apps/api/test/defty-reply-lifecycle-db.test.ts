@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import test, { before, after } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
+import { _processDequeuedJobForTest } from '../src/workers/index.js';
 import { handleAgentReply } from '../src/workers/handlers/agent-reply.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -58,6 +60,38 @@ function job(spaceId: string, messageId: string, content: string, extra: Record<
 async function deftyReplies(spaceId: string) {
   return (await client!.query('SELECT id, content, metadata FROM messages WHERE space_id=$1 AND user_id NOT IN ($2,$3) ORDER BY created_at', [spaceId, ownerId, peerId])).rows;
 }
+
+test('a question queued for over six hours finishes once without running Defty, and a new question works', { skip: !url }, async (t) => {
+  if (!ready) return t.skip(unavailable);
+  const spaceId = await space();
+  const content = '@Defty what changed today?';
+  const triggerId = await message(spaceId, content);
+  const question = job(spaceId, triggerId, content);
+  await enqueue(QUEUE_NAMES.AGENT_JOBS, question.name, question.data, { orgId });
+  await client!.query("UPDATE job_queue SET created_at = now() - interval '6 hours 1 minute' WHERE org_id=$1 AND name='agent-reply'", [orgId]);
+  const claimed = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId, jobName: question.name, leaseMs: 60_000 });
+  assert.ok(claimed);
+  const working: string[] = [];
+  const io = { to: () => ({ emit(event: string, payload: any) {
+    if (event === 'agent:working') working.push(payload.state);
+  } }) };
+  let calls = 0;
+  const runQuery = (async () => { calls++; return result('All good.'); }) as any;
+  await _processDequeuedJobForTest(QUEUE_NAMES.AGENT_JOBS, claimed, {
+    resolveHandler: async () => (delivery) => handleAgentReply(delivery, { io, runQuery }),
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(working, ['started', 'finished']);
+  assert.equal((await client!.query('SELECT status FROM job_queue WHERE id=$1', [claimed.id])).rows[0].status, 'failed');
+  await handleAgentReply(question, { io: null, runQuery });
+  const replies = await deftyReplies(spaceId);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].metadata.kind, 'defty_reply_failed');
+  assert.equal(replies[0].metadata.reply_to_message_id, triggerId);
+  assert.equal(replies[0].content, 'This question waited while Deft was stopped. Ask again if you still need an answer.');
+  await handleAgentReply(job(spaceId, await message(spaceId, content), content), { io: null, runQuery });
+  assert.equal(calls, 1);
+});
 
 test('A05: a failure after the reply commits does not post a second reply on retry', { skip: !url }, async (t) => {
   if (!ready) { t.skip(unavailable); return; }

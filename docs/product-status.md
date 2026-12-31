@@ -7,6 +7,50 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.180
+
+This release has no database upgrade of its own. From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, of preview.179). From 173 or older, read "Before you upgrade" of preview.174 in the [changelog](../CHANGELOG.md) first.
+
+- Snoozed messages have their own tab on the Reminders page, and "Pause for…" switches Do Not Disturb on for the time you choose.
+- Code blocks in documents have colours, a choice of language and a Copy button.
+- An archived room takes nothing new, and it says so.
+- Several messages forwarded into one room at the same moment all arrive.
+- A plan step that waits for a yes closes when the person whose plan it is loses access.
+- Documents have a table of contents (type /toc), subpages, and a Present view that shows them as slides.
+- Templates can be applied and saved on a project's task page, and Cancelled is in the Status menu for several tasks at once.
+- Everybody assigned to a task is on its card, and Defty and connected assistants see them too.
+- A repeating event reminds you of the date that is on or comes next after Deft was stopped for a while.
+
+## What changed in preview.179
+
+This release has one database upgrade. It adds five indexes and changes nothing you have. Stop the old app, make a backup, then run it.
+
+- After Deft was stopped for a while, old alerts stay away, and Defty asks before it answers an old question.
+- Watching a restricted task no longer opens it. Add the person as an additional assignee, or name them on the task.
+- The content of an agent's request is shown to who asked and to people who can read the rooms it came from.
+- While Deft is started read-only, a refused change says so.
+- A half-typed task comment stays in the browser tab.
+- Home, My insights and the team overview answer sooner in a big workspace.
+
+## What changed in preview.178
+
+A small repair version. This release has no database upgrade of its own. Coming from 173 or older, make a backup and run the upgrades of preview.174.
+
+- Words stay under their headings when a table with uneven rows is edited.
+- "Open knowledge" is back on finished requests that named the page only by its id.
+- When a task can't take the status that was approved, a sentence says which one was asked for and that nothing was changed.
+
+## What changed in preview.177
+
+A repair version. This release has no database upgrade of its own. Coming from 173 or older, make a backup and run the upgrades of preview.174.
+
+- With a table inside a cell, the bar under a table works in the table it stands at.
+- Words typed without a connection stay on the page while live editing is full.
+- App lists can be read while Deft is started read-only, and open pages say when it runs normally again.
+- Requests have a size limit in more places.
+
+If your team approves requests of connected agents, or your Deft can be reached from the internet, install it soon.
+
 ## What changed in preview.176
 
 This release has no database upgrade of its own. Coming from 173 or older, make a backup and run the upgrades of preview.174.
@@ -77,7 +121,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.176** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.180** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -90,7 +134,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.176 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.180 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |

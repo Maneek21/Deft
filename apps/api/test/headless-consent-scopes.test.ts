@@ -33,7 +33,9 @@ test('rotation copies only the stored permissions, including older narrow grants
   const expiry = new Date(Date.now() + 60_000).toISOString();
   let scopes: string[] = [];
   let issued = 0;
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query: pg.Pool.prototype.query, release() {} }));
   t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }, params: unknown[]) => {
+    if (text.includes('from "org_members"')) return { rows: [['member']] };
     if (text.includes('from "oauth_refresh_tokens"')) {
       return { rows: [row(getTableColumns(oauthRefreshTokens), { id: 'old', grant_id: 'grant', expires_at: expiry })] };
     }

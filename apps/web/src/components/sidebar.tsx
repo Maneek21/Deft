@@ -36,7 +36,10 @@ import { createCoalescedRefetch } from '@/lib/task-event-refetch';
 import { getSocket } from '@/lib/socket';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
-import { formatDateTime, formatRelative } from '@/lib/time';
+import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, formatRelative, getUserTimezone, setUserTimezone } from '@/lib/time';
+import { startZone } from '@/lib/time-zones';
+import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
+import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -816,7 +819,7 @@ export function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
 }) {
-  const { user, org, logout } = useAuth();
+  const { user, org, logout, paused } = useAuth();
   const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
@@ -846,6 +849,7 @@ export function Sidebar({
   ];
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [pauseDndOpen, setPauseDndOpen] = useState(false);
   // Create-space modal lifted from ChatSidebarContent — the parent Sidebar
   // is always mounted across all routes (chat, tasks, settings…) so the
   // module-level `registerOpenCreateSpace` callback never goes stale when
@@ -863,6 +867,7 @@ export function Sidebar({
   // Do Not Disturb brings a moon of its own, and the menu already shows one, or is just taking it away. Any other emoji
   // is the person's.
   const statusEmoji = (dnd || dndSaved) && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
+  const statusEndLabel = user?.status_expires_at ? formatUntilTime(user.status_expires_at, user.timezone) : null;
   const userMenuBtnRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
 
@@ -944,6 +949,11 @@ export function Sidebar({
       label: dnd ? 'Disable Do Not Disturb' : 'Do Not Disturb',
       icon: dnd ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />,
       onSelect: toggleDnd,
+    },
+    {
+      label: 'Pause for\u2026',
+      icon: <Clock size={14} strokeWidth={1.5} />,
+      onSelect: () => setPauseDndOpen(true),
     },
     {
       label: theme === 'dark' ? 'Light mode' : 'Dark mode',
@@ -1033,7 +1043,7 @@ export function Sidebar({
       return <TasksSidebarContent onNav={handleNav} />;
     }
     if (pathname.startsWith('/drive') || isDriveNavActive(pathname, '/drive')) {
-      return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} />;
+      return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} paused={Boolean(paused)} />;
     }
     if (pathname.startsWith('/modules') || pathname.startsWith('/dashboard')) {
       return null;
@@ -1178,9 +1188,19 @@ export function Sidebar({
             width={230}
             header={user?.status_emoji || user?.status_text ? (
               <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                {user.status_emoji && <span>{user.status_emoji}</span>}
-                <span className="min-w-0 flex-1 truncate">{user.status_text || ''}</span>
+                {(user.status_emoji || (dndSaved ? DO_NOT_DISTURB.status_emoji : null)) && (
+                  <span className="flex-shrink-0">{user.status_emoji || DO_NOT_DISTURB.status_emoji}</span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate">{user.status_text || ''}</span>
+                  {statusEndLabel && (
+                    <span className="block truncate text-[11px]" style={{ color: 'var(--outline)' }}>
+                      {statusEndLabel}
+                    </span>
+                  )}
+                </div>
                 <button
+                  type="button"
                   onClick={async () => {
                     await clearStatus();
                     setUserMenuOpen(false);
@@ -1277,6 +1297,7 @@ export function Sidebar({
       {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
       {logOutQuestion}
       {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
+      {pauseDndOpen && <PauseDndModal onClose={() => setPauseDndOpen(false)} />}
       {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
       {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
       {!support?.report && support?.contact_email && <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} email={support.contact_email} />}
@@ -1383,6 +1404,164 @@ function StatusModal({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       {error && <p role="alert" className="mt-3 text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
+    </AppDialog>
+  );
+}
+
+const DND_DURATIONS: readonly ReminderChoice[] = [
+  { label: '30 minutes', minutes: 30 },
+  { label: '1 hour', minutes: 60 },
+  { label: '3 hours', minutes: 180 },
+  { label: 'Until tomorrow at 9 AM', minutes: null },
+];
+
+/** Runs `run` using a valid profile timezone (falling back safely via `startZone` / `UTC`), restoring the previous zone afterwards. */
+function inProfileZone<T>(timezone: string | null | undefined, run: () => T): T {
+  const previous = getUserTimezone();
+  const target = startZone(timezone);
+  if (target === previous) {
+    try {
+      return run();
+    } catch {
+      try {
+        setUserTimezone('UTC');
+        return run();
+      } finally {
+        setUserTimezone(previous);
+      }
+    }
+  }
+  try {
+    setUserTimezone(target);
+    return run();
+  } catch {
+    setUserTimezone('UTC');
+    return run();
+  } finally {
+    setUserTimezone(previous);
+  }
+}
+
+/** Human-readable end time in the profile's timezone (e.g. "Until 3 PM", "Until tomorrow at 9 AM"). */
+function formatUntilTime(iso: string, timezone: string | null | undefined, now: Date = new Date()): string | null {
+  const trimmed = iso.trim();
+  const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(trimmed) && !/(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)
+    ? `${trimmed}Z`
+    : trimmed;
+  const end = new Date(normalized);
+  if (!Number.isFinite(end.getTime()) || end.getTime() <= now.getTime()) return null;
+  try {
+    return inProfileZone(timezone, () => {
+      const endIso = end.toISOString();
+      const endKey = dateKeyInUserTimezone(end);
+      const todayKey = dateKeyInUserTimezone(now);
+      const tomorrow = new Date(todayKey);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      const tomorrowKey = tomorrow.toISOString().slice(0, 10);
+      const clean = (formatted: string) => formatted.replace(/:00(?=\s)/, '').replace(/\s+/g, ' ');
+      if (endKey === todayKey) return `Until ${clean(formatMessageTime(endIso))}`;
+      if (endKey === tomorrowKey) return `Until tomorrow at ${clean(formatMessageTime(endIso))}`;
+      return `Until ${clean(formatDateTime(endIso))}`;
+    });
+  } catch {
+    return null;
+  }
+}
+
+function PauseDndModal({ onClose }: { onClose: () => void }) {
+  const { user } = useAuth();
+  const { saveStatus } = useOwnStatus();
+  const [selected, setSelected] = useState<ReminderChoice | null>(null);
+  const [working, setWorking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const firstChoiceRef = useRef<HTMLButtonElement>(null);
+  const inFlightRef = useRef(false);
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
+
+  const choose = async (choice: ReminderChoice) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setSelected(choice);
+    setWorking(choice.label);
+    setError(null);
+    let refusal: string | null = null;
+    try {
+      const iso = inProfileZone(user?.timezone, () => reminderTime(choice).toISOString());
+      await saveStatus(() => accepted(
+        { ...DO_NOT_DISTURB, status_expires_at: iso },
+        api.patch('/api/users/status', {
+          emoji: DO_NOT_DISTURB.status_emoji,
+          text: DO_NOT_DISTURB.status_text,
+          expires_at: iso,
+        }).then(async (response) => {
+          if (!response.ok && response.status === 503) {
+            const body = await response.json().catch(() => null) as { code?: unknown } | null;
+            if (body?.code === 'PAUSED') refusal = PAUSED_WRITE_MESSAGE;
+          }
+          return response;
+        }),
+      ));
+      if (here.current) onClose();
+    } catch {
+      inFlightRef.current = false;
+      if (!here.current) return;
+      setError(refusal ?? 'Do Not Disturb could not be turned on. Try again.');
+      setWorking(null);
+    }
+  };
+
+  return (
+    <AppDialog
+      onClose={onClose}
+      title="Do Not Disturb"
+      description="Replaces your current status"
+      headerActions={
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0">
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      }
+      width={360}
+      initialFocusRef={firstChoiceRef}
+    >
+      <div className="-mx-1 flex flex-col gap-1">
+        {DND_DURATIONS.map((choice, index) => {
+          const chosen = selected?.label === choice.label;
+          const busy = working === choice.label;
+          return (
+            <button
+              key={choice.label}
+              ref={index === 0 ? firstChoiceRef : undefined}
+              type="button"
+              onClick={() => { void choose(choice); }}
+              aria-disabled={working !== null}
+              aria-busy={busy}
+              data-selected={chosen ? 'true' : undefined}
+              className={`deft-menu-item flex min-h-11! w-full items-center gap-2 px-3 py-2 text-left text-[13px] ${chosen ? 'deft-option-chosen' : ''}`}
+            >
+              <span className="min-w-0 flex-1">{choice.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      {error && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="min-w-0 flex-1 text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>
+          {selected && (
+            <button
+              type="button"
+              onClick={() => { void choose(selected); }}
+              aria-disabled={working !== null}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+            >
+              Try again
+            </button>
+          )}
+        </div>
+      )}
     </AppDialog>
   );
 }

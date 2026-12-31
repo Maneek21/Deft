@@ -13,7 +13,7 @@ import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { PASTE_LIMIT, pastedLines } from '@/lib/pasted-tasks';
 import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePasteBox } from '@/lib/paste-boxes';
 import { onProjectChange } from '@/lib/project-changes';
-import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
+import { readProjectList, readProjectListAgain, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
@@ -49,6 +49,7 @@ import {
   FileText,
   FileUp,
   FileStack,
+  LayoutTemplate,
   Settings,
   Archive,
 } from 'lucide-react';
@@ -64,6 +65,7 @@ const CreateProjectModal = dynamic(() => import('@/components/create-project-mod
 const TaskImportDialog = dynamic(() => import('@/components/task-import-dialog').then((m) => m.TaskImportDialog), { ssr: false });
 const ProjectSettingsModal = dynamic(() => import('@/components/project-settings-modal').then((m) => m.ProjectSettingsModal), { ssr: false });
 const SaveTemplateDialog = dynamic(() => import('@/components/save-template-dialog').then((m) => m.SaveTemplateDialog), { ssr: false });
+const TemplatePickerModal = dynamic(() => import('@/components/template-picker-modal').then((m) => m.TemplatePickerModal), { ssr: false });
 import { EmptyState } from '@/components/empty-state';
 import { FocusFirst } from '@/components/focus-first';
 import { useToast, withdrawToast } from '@/components/toast';
@@ -79,9 +81,8 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { deletedProjectText } from '@/lib/deleted-project';
 import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
-import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { mayBeSaved, sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
 import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
@@ -243,6 +244,9 @@ export default function TasksPage() {
   const [projects, setProjects] = useState<Project[]>(() => keptProjects<Project>(sessionCacheScope));
   /** The server has said which projects there are; until then they are the remembered ones. */
   const [projectsKnown, setProjectsKnown] = useState(false);
+  /** The session and role whose fresh /api/projects response produced `projects` (never a cached member list for a guest). */
+  const [projectsPermissionsScope, setProjectsPermissionsScope] = useState<string | null>(null);
+  const lastProjectsRoleRef = useRef<string | undefined>(undefined);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
@@ -350,7 +354,8 @@ export default function TasksPage() {
   const [importOpen, setImportOpen] = useState(false);
   /** An import made a project that neither this page nor the sidebar knows: both read it when the page loads again. */
   const importMadeProject = useRef(false);
-  const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
+  /** The opening project, session and role of the template picker: it never shows across a switch. */
+  const [templatePickerScope, setTemplatePickerScope] = useState<string | null>(null);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -383,16 +388,36 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
+  // Guests can't make projects, add tasks only where can_add_tasks is true, and apply templates only once a fresh server list for this session and role confirms it.
+  const projectPermissionScope = user ? `${sessionCacheScope ?? ''}:${user.id}:${user.role}` : null;
+  const guestPermissionsFresh = projectPermissionScope !== null && projectsPermissionsScope === projectPermissionScope;
+  const canCreateProject = user?.role !== 'guest';
+  const canAddTo = (project: Project | null | undefined) =>
+    user?.role === 'guest' ? project?.can_add_tasks === true : project?.can_add_tasks !== false;
+  const canAddTasks = canAddTo(selectedProject);
+  const canSaveTemplate = Boolean(user) && !isMyTasksView && Boolean(selectedProject) && user?.role !== 'guest';
+  const canApplyTemplate =
+    Boolean(user) &&
+    !isMyTasksView &&
+    Boolean(selectedProject) &&
+    canAddTasks &&
+    (user?.role !== 'guest' || guestPermissionsFresh);
+  const currentTemplatePickerScope = selectedProject
+    ? `${selectedProject.id}:${sessionCacheScope ?? ''}:${user?.role ?? ''}`
+    : null;
   const pasteOpen = pasteProjectId !== null && pasteProjectId === selectedProject?.id;
+  const templatePickerOpen =
+    canApplyTemplate && currentTemplatePickerScope !== null && templatePickerScope === currentTemplatePickerScope;
   // Another project was chosen: a window opened for the one before is closed for good, and does not open by itself when the person comes back.
-  useEffect(() => { setPasteProjectId(null); setSaveTemplateOpen(false); }, [selectedProject?.id]);
+  useEffect(() => { setPasteProjectId(null); }, [selectedProject?.id]);
+  useEffect(() => { setSaveTemplateOpen(false); }, [currentTemplatePickerScope, canSaveTemplate]);
+  useEffect(() => { setTemplatePickerScope(null); }, [currentTemplatePickerScope, canApplyTemplate]);
   const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
   const pasteBox = usePasteBox(pasteKey);
   const pastedTaskTitles = useMemo(() => pastedLines(pasteBox.text), [pasteBox.text]);
   const pasteTooMany = pastedTaskTitles.length > PASTE_LIMIT;
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const projectButtonRef = useRef<HTMLButtonElement | null>(null);
-  const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
@@ -460,28 +485,38 @@ export default function TasksPage() {
 
   // Load projects
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      lastProjectsRoleRef.current = undefined;
+      setProjectsPermissionsScope(null);
+      return;
+    }
     let active = true;
     const session = api.getAccessToken();
     const readIn = boardsGeneration();
+    const requestedScope = projectPermissionScope;
+    const roleChanged = lastProjectsRoleRef.current !== undefined && lastProjectsRoleRef.current !== user.role;
+    lastProjectsRoleRef.current = user.role;
     async function loadProjects() {
       let data: Project[] | null = null;
       try {
-        // The side menu may have read the list a moment ago.
-        data = await readProjectList(sessionCacheScope, projectsAttempt === 0);
+        // The side menu may have read the list a moment ago, except after a role change.
+        data = roleChanged
+          ? await readProjectListAgain(sessionCacheScope)
+          : await readProjectList(sessionCacheScope, projectsAttempt === 0);
       } catch { /* refused, or no connection: shown as the same error */ }
       if (!active || !isSignedInStill(session)) return;
       if (data) {
         keepProjects(sessionCacheScope, data, readIn);
         setProjects(data);
         setProjectsKnown(true);
+        if (readIn === boardsGeneration()) setProjectsPermissionsScope(requestedScope);
       }
       setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
       setLoading(false);
     }
     void loadProjects();
     return () => { active = false; };
-  }, [user, projectsAttempt, sessionCacheScope]);
+  }, [user, projectsAttempt, sessionCacheScope, projectPermissionScope]);
 
   // A project was changed in its settings, here or in the side menu. One that is archived or deleted leaves at once, and
   // the page goes on to the first project when it was the open one.
@@ -496,7 +531,10 @@ export default function TasksPage() {
   }), [router, setTasks, sessionCacheScope]);
 
   // What this person may see has changed (lib/task-board-memory.ts): the projects are read again, and the list below.
-  useEffect(() => onBoardsForgotten(() => setProjectsAttempt((n) => n + 1)), []);
+  useEffect(() => onBoardsForgotten(() => {
+    setProjectsPermissionsScope(null);
+    setProjectsAttempt((n) => n + 1);
+  }), []);
 
   // A task that was opened from another project's task stays open, one of the project before it does not.
   useEffect(() => {
@@ -1232,7 +1270,7 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(!res || res.status >= 500);
+    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(mayBeSaved({ status: res?.status ?? 0, code: answer?.body?.code }));
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };
@@ -1274,7 +1312,7 @@ export default function TasksPage() {
       if (tryAgain) setTimeout(say); else say();
     } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' || code === 'PAUSED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error',
         // The same change made again and saved takes it away.
         once: noticeOfRefusal(taskId, things[0] ?? '', code) });
@@ -1502,9 +1540,6 @@ export default function TasksPage() {
     );
   }
 
-  // Guests can't make projects, and add tasks only where the server says so.
-  const canCreateProject = user?.role !== 'guest';
-  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
   const importProjects = projects.filter(canAddTo);
   const canImport = canCreateProject || importProjects.length > 0;
   const importDialog = importOpen && canImport && (
@@ -1572,8 +1607,7 @@ export default function TasksPage() {
   const note = noProject || personRefused ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total, undefined, Boolean(filters.dateFrom || filters.dateTo))}${filtered ? ', filtered' : ''}`;
-  const canAddTasks = canAddTo(selectedProject);
-  const hasProjectMenu = Boolean(selectedProject) && user?.role !== 'guest';
+  const hasProjectMenu = canSaveTemplate || (isMobile && canApplyTemplate);
   // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
   const importInMenu = isMobile && hasProjectMenu;
   const importButton = (
@@ -1587,17 +1621,8 @@ export default function TasksPage() {
     setQuickCreateDueDate(undefined);
     setQuickCreateOpen(true);
   };
-  const applyTemplate = async (template: { id: string; name: string }) => {
-    if (!selectedProject) return;
-    const once = `template-apply:${selectedProject.id}:${template.id}`;
-    const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
-    if (res.ok) {
-      const data = await res.json();
-      await loadTasks();
-      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`, once });
-    } else {
-      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error', once });
-    }
+  const openTemplatePicker = () => {
+    if (canApplyTemplate && currentTemplatePickerScope) setTemplatePickerScope(currentTemplatePickerScope);
   };
 
   return (
@@ -1671,30 +1696,10 @@ export default function TasksPage() {
           {isMyTasksView && !personId && canImport && importButton}
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
-              {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
-                <>
-                  <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
-                    Templates
-                    <ChevronDown size={13} aria-hidden="true" />
-                  </button>
-                  <AppMenu
-                    open={templatesDropdownOpen}
-                    onClose={() => setTemplatesDropdownOpen(false)}
-                    anchorRef={templatesButtonRef}
-                    width={264}
-                    ariaLabel="Templates"
-                    items={[
-                      ...resolvedConfig!.task_templates.map((template) => ({
-                        label: template.name,
-                        description: `${template.tasks.length} task${template.tasks.length === 1 ? '' : 's'}`,
-                        onSelect: () => applyTemplate(template),
-                      })),
-                      { label: 'See task templates', separatorBefore: true, onSelect: () => router.push('/settings/library') },
-                      { label: 'Automations', onSelect: () => router.push('/settings/workflows') },
-                      { label: 'Project recovery', onSelect: () => router.push('/settings/projects') },
-                    ]}
-                  />
-                </>
+              {canApplyTemplate && (
+                <button type="button" onClick={openTemplatePicker} className="deft-btn deft-btn-secondary max-md:hidden">
+                  Templates
+                </button>
               )}
               {canImport && canAddTasks && !importInMenu && importButton}
               {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteProjectId(selectedProject?.id ?? null)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
@@ -1705,7 +1710,8 @@ export default function TasksPage() {
               {hasProjectMenu && (
                 <OverflowMenu label="Project actions" items={[
                   ...(importInMenu && canImport && canAddTasks ? [{ label: 'Import CSV', icon: <FileUp size={15} aria-hidden="true" />, onClick: () => setImportOpen(true) }] : []),
-                  { label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) },
+                  ...(isMobile && canApplyTemplate ? [{ label: 'Apply a template', icon: <LayoutTemplate size={15} aria-hidden="true" />, onClick: openTemplatePicker }] : []),
+                  ...(canSaveTemplate ? [{ label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) }] : []),
                 ]} />
               )}
             </div>
@@ -2028,7 +2034,26 @@ export default function TasksPage() {
         />
       )}
 
-      {saveTemplateOpen && selectedProject && <SaveTemplateDialog key={selectedProject.id} project={selectedProject} onClose={() => setSaveTemplateOpen(false)} />}
+      {saveTemplateOpen && canSaveTemplate && selectedProject && (
+        <SaveTemplateDialog
+          key={currentTemplatePickerScope ?? selectedProject.id}
+          project={selectedProject}
+          onClose={() => setSaveTemplateOpen(false)}
+        />
+      )}
+
+      {templatePickerOpen && selectedProject && templatePickerScope && (
+        <TemplatePickerModal
+          key={templatePickerScope}
+          projectId={selectedProject.id}
+          onClose={() => setTemplatePickerScope(null)}
+          onApplied={() => {
+            setTemplatePickerScope(null);
+            void loadTasks();
+            void readLabels();
+          }}
+        />
+      )}
 
       {selectionMode && (
         <TaskBulkBar

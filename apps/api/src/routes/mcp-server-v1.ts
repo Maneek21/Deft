@@ -82,7 +82,14 @@ import {
   moduleIdempotencyDigest,
 } from '../lib/module-service.js';
 import { getActiveAgentChannelRuntimeCorrelation } from '../lib/agent-channel.js';
-import { McpRequestBodyError, readMcpRequestJson } from '../lib/mcp-request-body.js';
+import {
+  MCP_OPEN_REQUEST_BYTES,
+  MCP_REQUEST_BYTES,
+  type McpRequestAdmission,
+  McpRequestBodyError,
+  McpRequestRefusedError,
+  readMcpRequestJson,
+} from '../lib/mcp-request-body.js';
 import { dispatchPrivateMcpTool, isPrivateMcpTool, privateMcpCatalog } from '../lib/app-private-mcp-dispatch.js';
 import { isRuntimeWorkflowTool, runtimeWorkflowHasScopes, RUNTIME_WORKFLOW_SCOPES } from '../lib/app-runtime-workflow-tools.js';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
@@ -106,10 +113,10 @@ function clientSafeToolResult(result: ToolResult, toolName: string): ToolResult 
 
 export const mcpServerV1Routes = new Hono();
 const requestBodies = new WeakMap<Request, Promise<unknown>>();
-function requestJson<T = unknown>(c: Context): Promise<T> {
+function requestJson<T = unknown>(c: Context, maxBytes = MCP_REQUEST_BYTES, admission?: McpRequestAdmission): Promise<T> {
   let body = requestBodies.get(c.req.raw);
   if (!body) {
-    body = readMcpRequestJson(c.req.raw);
+    body = readMcpRequestJson(c.req.raw, maxBytes, admission);
     requestBodies.set(c.req.raw, body);
   }
   return body as Promise<T>;
@@ -371,6 +378,30 @@ function jsonRpcErrorResponse(
 ) {
   const error = data ? { code, message, data } : { code, message };
   return c.json({ jsonrpc: '2.0', id, error }, status);
+}
+
+function jsonRpcFailure(c: Context, id: JsonRpcId, method: string, err: unknown) {
+  if (err instanceof McpJsonRpcError) {
+    return jsonRpcErrorResponse(c, id, err.code, err.message, err.status, err.data);
+  }
+  if (err instanceof McpAuthError) {
+    // JSON-RPC error codes: -32001 for auth, -32002 for forbidden.
+    const code = err.status === 401 ? -32001 : err.status === 403 ? -32002 : -32000;
+    if (err.status === 401) setOAuthChallenge(c);
+    if (err.status === 403 && err.code === 'insufficient_scope') {
+      setOAuthChallenge(c, err.scope ?? 'read:workspace', 'insufficient_scope');
+    }
+    return jsonRpcErrorResponse(
+      c,
+      id,
+      code,
+      err.message,
+      err.status,
+      { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
+    );
+  }
+  const msg = clientSafeErrorMessage(err, `mcp ${method}`);
+  return jsonRpcErrorResponse(c, id, -32603, msg, 500);
 }
 
 function legacyProtocolVersion(params: unknown): string {
@@ -922,8 +953,18 @@ mcpServerV1Routes.post('/', async (c) => {
 
   let body: JsonRpcRequestBody;
   try {
-    body = await requestJson<JsonRpcRequestBody>(c);
+    body = await requestJson<JsonRpcRequestBody>(c, MCP_REQUEST_BYTES, {
+      openBytes: MCP_OPEN_REQUEST_BYTES,
+      // A large request needs a valid key before it is kept. This gives nobody
+      // access: the method below checks the key again and works with that answer.
+      async admitLarger() {
+        const bearer = extractBearer(c.req.header('Authorization'));
+        if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
+        await resolveMcpPrincipal(bearer, () => clientKey(c));
+      },
+    });
   } catch (error) {
+    if (error instanceof McpRequestRefusedError) return jsonRpcFailure(c, null, 'request', error.reason);
     const limited = requestBodyLimitResponse(c, error);
     if (limited) return limited;
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
@@ -959,27 +1000,7 @@ mcpServerV1Routes.post('/', async (c) => {
         result: requestMetadata.era === 'modern' ? completeModernResult(result) : result,
       });
     } catch (err) {
-      if (err instanceof McpJsonRpcError) {
-        return jsonRpcErrorResponse(c, id, err.code, err.message, err.status, err.data);
-      }
-      if (err instanceof McpAuthError) {
-        // JSON-RPC error codes: -32001 for auth, -32002 for forbidden.
-        const code = err.status === 401 ? -32001 : err.status === 403 ? -32002 : -32000;
-        if (err.status === 401) setOAuthChallenge(c);
-        if (err.status === 403 && err.code === 'insufficient_scope') {
-          setOAuthChallenge(c, err.scope ?? 'read:workspace', 'insufficient_scope');
-        }
-        return jsonRpcErrorResponse(
-          c,
-          id,
-          code,
-          err.message,
-          err.status,
-          { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
-        );
-      }
-      const msg = clientSafeErrorMessage(err, `mcp ${method}`);
-      return jsonRpcErrorResponse(c, id, -32603, msg, 500);
+      return jsonRpcFailure(c, id, method, err);
     }
   };
 
@@ -1221,7 +1242,7 @@ mcpServerV1Routes.all('/', (c) => {
 mcpServerV1Routes.post('/initialize', async (c) => {
   let requestBody: unknown;
   try {
-    requestBody = await requestJson(c);
+    requestBody = await requestJson(c, MCP_OPEN_REQUEST_BYTES);
   } catch (error) {
     const limited = requestBodyLimitResponse(c, error);
     if (limited) return limited;
