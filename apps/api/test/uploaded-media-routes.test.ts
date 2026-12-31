@@ -86,6 +86,7 @@ fake('lib/org-ai-config.js', { getOrgAIConfig: async () => null });
 fake('lib/org-membership.js', { getActiveOrgMembership: async () => ({ id: 'membership', role: 'member' }) });
 fake('lib/people-visibility.js', { peopleViewer: async (orgId: string, userId: string) => ({ orgId, userId, guest: false }) });
 fake('lib/agent-message-run-details.js', { emitCurrentMessageToSpaceViewers: async () => undefined });
+fake('lib/announce-chat-message.js', { announceChatMessage: async () => undefined });
 fake('lib/message-alerts.js', { announcingMessage: () => () => undefined, enqueueMessageAlerts: async () => undefined });
 fake('lib/queues.js', { enqueue: async () => undefined, QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' } });
 fake('socket.js', { getIO: () => null });
