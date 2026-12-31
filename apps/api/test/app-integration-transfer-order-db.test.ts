@@ -569,7 +569,7 @@ test('preview, replay, knowledge and document transfers lock the rows they read 
   await assert.rejects(svc.review(callerA, { ...chatInput, destination: { kind: 'chat', space_id: foreignRoom } }), /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/, 'other-org room denied');
 });
 
-test('public chat preview counts all workspace readers plus joined guests, keeps waiting pre-update approvals working, and detects new readers', { skip }, async () => {
+test('public chat preview counts all workspace readers plus joined guests, refuses pre-update approvals, and detects new readers', { skip }, async () => {
   const callerB = makeCaller(bob);
   const svc = makeService(db1);
   const chatInput = {
@@ -592,7 +592,7 @@ test('public chat preview counts all workspace readers plus joined guests, keeps
   const knowledgeReview = await svc.review(callerB, knowledgeInput);
   assert.equal(knowledgeReview.audience.member_count, 1, 'space-scoped knowledge counts joined space members only');
 
-  // A waiting approval signed with the pre-update identity (joined space members only) still commits cleanly.
+  // A waiting approval signed with the pre-update identity (joined space members only) is refused and writes nothing.
   const { rows: [spaceRow] } = await admin.query('SELECT id, name, is_archived AS archived FROM spaces WHERE id = $1', [publicUnseatedRoom]);
   const { rows: activeRows } = await admin.query(
     `SELECT sm.id, sm.user_id, sm.joined_at, om.app_run_authorization_version AS version
@@ -608,8 +608,24 @@ test('public chat preview counts all workspace readers plus joined guests, keeps
     { publication: snap.publication, authority_identity: snap.authority.identity, resource: snap.resource },
     { space: spaceRow, members: activeRows.map((m) => ({ ...m, joined_at: new Date(m.joined_at).toISOString() })) },
   ]);
-  const legacySent = await svc.commit(callerB, { ...chatInput, request_id: randomUUID(), review_digest: legacyDigest });
-  assert.equal(legacySent.destination_kind, 'chat');
+  const { rows: [beforeLegacy] } = await admin.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM messages WHERE space_id = $1',
+    [publicUnseatedRoom],
+  );
+  await assert.rejects(
+    svc.commit(callerB, { ...chatInput, request_id: randomUUID(), review_digest: legacyDigest }),
+    /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+    'waiting pre-update approval for a public room must be refused as changed',
+  );
+  const { rows: [afterLegacy] } = await admin.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM messages WHERE space_id = $1',
+    [publicUnseatedRoom],
+  );
+  assert.equal(afterLegacy.count, beforeLegacy.count, 'refused pre-update public-room approval writes nothing');
+
+  // A fresh approval for the public room goes through cleanly.
+  const freshSent = await svc.commit(callerB, { ...chatInput, request_id: randomUUID(), review_digest: reviewBefore.review_digest });
+  assert.equal(freshSent.destination_kind, 'chat');
 
   // Adding a guest to the public room raises the preview count from 3 to 4.
   await admin.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [publicUnseatedRoom, guest]);
@@ -841,8 +857,8 @@ test('reader-based and pre-update approval identities never collide for tasks or
         await goesAgain();
       }
 
-      // Case 2 (public room): old waiting approval covers joined members [alice, bob, outsider]; unchanged commits cleanly;
-      // then outsider leaves the room while staying an active org member (joined = 2, readers still = 3) -> old approval must fail.
+      // Case 2 (public room): even when every reader has joined the room, a pre-update waiting approval
+      // signed with joined members is refused as changed and writes nothing.
       const { rows: [spaceRow] } = await admin.query('SELECT id, name, is_archived AS archived FROM spaces WHERE id = $1', [publicUnseatedRoom]);
       const { rows: joinedRows } = await admin.query(
         `SELECT sm.id, sm.user_id, sm.joined_at, om.app_run_authorization_version AS version
@@ -858,15 +874,20 @@ test('reader-based and pre-update approval identities never collide for tasks or
         { publication: snapB.publication, authority_identity: snapB.authority.identity, resource: snapB.resource },
         { space: spaceRow, members: joinedRows.map((m) => ({ ...m, joined_at: new Date(m.joined_at).toISOString() })) },
       ]);
-      const unchangedOldPub = await svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: legacyPubDigest });
-      assert.equal(unchangedOldPub.destination_kind, 'chat');
-
-      await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [publicUnseatedRoom, outsider]);
+      const { rows: [beforeAllJoined] } = await admin.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM messages WHERE space_id = $1',
+        [publicUnseatedRoom],
+      );
       await assert.rejects(
         svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: legacyPubDigest }),
         /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
-        'old public-room approval must not match readers digest when joined members shrink',
+        'pre-update public-room approval is refused even when every reader has joined',
       );
+      const { rows: [afterAllJoined] } = await admin.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM messages WHERE space_id = $1',
+        [publicUnseatedRoom],
+      );
+      assert.equal(afterAllJoined.count, beforeAllJoined.count, 'refused pre-update public-room approval writes nothing when all readers joined');
     } finally {
       await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = ANY($2::text[])', [publicUnseatedRoom, [alice, outsider]]);
     }

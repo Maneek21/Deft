@@ -88,22 +88,31 @@ test('destinations without a revision port keep their original public review sha
  assert.equal(f.stateReads,0);
 });
 
-test('a waiting approval signed with legacy_identity still commits while unchanged, and fails if legacy_identity changes',async()=>{
+test('a waiting task approval signed with legacy_identity commits while unchanged, while a destination without legacy_identity refuses old approvals',async()=>{
  let currentVersion=2,legacyVersion=1,writes=0;
  const receipts=new Map<string,any>();
  const caller={org_id:uuid(1),user_id:uuid(2),kind:'human' as const,principal_id:uuid(3)};
  const source={installation_id:uuid(4),account_ref:'account_one',store_key:'inbox',ref:{resource_key:'message',record_id:uuid(5),content_digest:'sha256:'+'a'.repeat(64)}};
  const snapshot=()=>({caller,purpose:'transfer',publication:{target:{...source,resource_binding_id:uuid(6),projection_id:uuid(7)},checkpoint_id:uuid(8),generation:1,cursor_sequence:1,projection_revision:'r1',applied_sequence:1,payload_digest:'sha256:'+'b'.repeat(64),observed_at:'2026-10-11T00:00:00Z',partial:true},authority:{identity:'grant1',expires_at:2000},resource:{record_id:source.ref.record_id,content_digest:source.ref.content_digest},presentation:{plain_text:'Observed source body'}});
- const service=createAppIntegrationDestination<any>({clock:()=>1000,transaction:async fn=>fn({}),source:{resolve:async()=>snapshot().publication.target,read:async()=>snapshot() as any,guard:async()=>{}},audience:async()=>({identity:{version:currentVersion},legacy_identity:{version:legacyVersion},visibility:'space',label:'Room members',member_count:4}),receipt:async(_tx,c,id)=>receipts.get(c.user_id+id)??null,reserve:async(_tx,c,input)=>{const k=c.user_id+input.request_id;if(receipts.has(k))return false;receipts.set(k,{...input});return true;},create:async()=>{writes++;return {destination_kind:'chat',destination_id:uuid(9),destination_url:'/chat',replayed:false};},visibleResult:async()=>{},complete:async(_tx,c,id,result)=>{receipts.set(c.user_id+id,{...receipts.get(c.user_id+id),result});}});
- const input={source,destination:{kind:'chat' as const,space_id:uuid(30)},title:'Reviewed chat',mode:'source_link' as const};
+ const service=createAppIntegrationDestination<any>({clock:()=>1000,transaction:async fn=>fn({}),source:{resolve:async()=>snapshot().publication.target,read:async()=>snapshot() as any,guard:async()=>{}},audience:async(_tx,_c,dest)=>dest.kind==='task'?{identity:{project:dest.project_id,readers:[currentVersion]},legacy_identity:{project:dest.project_id,members:[legacyVersion]},visibility:'space',label:'Project members',member_count:4}:{identity:{space:dest.space_id,readers:[currentVersion]},visibility:'space',label:'Everyone who can open this room',member_count:4},receipt:async(_tx,c,id)=>receipts.get(c.user_id+id)??null,reserve:async(_tx,c,input)=>{const k=c.user_id+input.request_id;if(receipts.has(k))return false;receipts.set(k,{...input});return true;},create:async(_tx,_c,value)=>{writes++;return {destination_kind:value.destination.kind,destination_id:uuid(9),destination_url:'/'+value.destination.kind,replayed:false};},visibleResult:async()=>{},complete:async(_tx,c,id,result)=>{receipts.set(c.user_id+id,{...receipts.get(c.user_id+id),result});}});
+ const taskInput={source,destination:{kind:'task' as const,project_id:uuid(40)},title:'Reviewed task',mode:'source_link' as const};
+ const chatInput={source,destination:{kind:'chat' as const,space_id:uuid(30)},title:'Reviewed chat',mode:'source_link' as const};
  const s=snapshot();
- const legacyDigest=appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,input,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{version:1}]);
- const freshReview=await service.review(caller,input);
- assert.notEqual(freshReview.review_digest,legacyDigest);
- assert.equal(Object.hasOwn(freshReview.audience,'legacy_identity'),false);
- await service.commit(caller,{...input,request_id:uuid(11),review_digest:legacyDigest});
+ const legacyTaskDigest=appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,taskInput,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{project:uuid(40),members:[1]}]);
+ const freshTaskReview=await service.review(caller,taskInput);
+ assert.notEqual(freshTaskReview.review_digest,legacyTaskDigest);
+ assert.equal(Object.hasOwn(freshTaskReview.audience,'legacy_identity'),false);
+ await service.commit(caller,{...taskInput,request_id:uuid(11),review_digest:legacyTaskDigest});
  assert.equal(writes,1);
  legacyVersion=99;
- await assert.rejects(service.commit(caller,{...input,request_id:uuid(12),review_digest:legacyDigest}),/CHANGED_OR_DENIED/);
+ await assert.rejects(service.commit(caller,{...taskInput,request_id:uuid(12),review_digest:legacyTaskDigest}),/CHANGED_OR_DENIED/);
  assert.equal(writes,1);
+
+ // Public chat room returns no legacy_identity: a waiting old approval is refused and writes nothing, while a fresh one commits.
+ const legacyChatDigest=appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,chatInput,{publication:s.publication,authority_identity:s.authority.identity,resource:s.resource},{space:uuid(30),members:[currentVersion]}]);
+ await assert.rejects(service.commit(caller,{...chatInput,request_id:uuid(13),review_digest:legacyChatDigest}),/CHANGED_OR_DENIED/);
+ assert.equal(writes,1);
+ const freshChatReview=await service.review(caller,chatInput);
+ await service.commit(caller,{...chatInput,request_id:uuid(14),review_digest:freshChatReview.review_digest});
+ assert.equal(writes,2);
 });

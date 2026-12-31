@@ -45,14 +45,13 @@ export function appIntegrationDestinationPostgres(input:{
   // Read with the room held: who joined it, or the workspace too, while this waited is counted.
   const active=await tx.select({id:spaceMembers.id,user_id:spaceMembers.user_id,joined_at:spaceMembers.joined_at,version:orgMembers.app_run_authorization_version}).from(spaceMembers).innerJoin(orgMembers,and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,spaceMembers.user_id),eq(orgMembers.is_active,true))).where(eq(spaceMembers.space_id,id));active.sort((a,b)=>a.id.localeCompare(b.id));if(!active.some(m=>m.user_id===caller.user_id))throw deny();
   if(destination.kind==='chat')await assertNativeChatForwardDestination(tx,{id:caller.user_id,org_id:caller.org_id},id);
-  const spaceIdentity={id:space.id,name:space.name,archived:space.archived},activeIdentity=active.map(m=>({...m,joined_at:m.joined_at.toISOString()}));
-  const legacyIdentity={space:spaceIdentity,members:activeIdentity};
+  const spaceIdentity={id:space.id,name:space.name,archived:space.archived};
   if(destination.kind==='chat'&&space.type==='public'){
    const readers=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true),readableSpaceSql(sql`${orgMembers.user_id}`,sql`${id}`,sql`${caller.org_id}`)));
    readers.sort((a,b)=>a.id.localeCompare(b.id));
-   return {visibility:'space',label:'Everyone who can open this room',member_count:readers.length,identity:{space:spaceIdentity,readers},legacy_identity:legacyIdentity};
+   return {visibility:'space',label:'Everyone who can open this room',member_count:readers.length,identity:{space:spaceIdentity,readers}};
   }
-  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:legacyIdentity};
+  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:{space:spaceIdentity,members:active.map(m=>({...m,joined_at:m.joined_at.toISOString()}))}};
  },
  async receipt(tx,caller,id){const [row]=await tx.select().from(receipts).where(where(caller,id)).limit(1);if(!row?.result)return null;return {request_digest:row.request_digest,source:AppIntegrationSourceIdentitySchema.parse(row.source),destination:row.destination as import('../../../../packages/app-kit/src/app-integration-destination.js').AppIntegrationDestination,result:row.result as DestinationResult};},
  async reserve(tx,caller,value){const rows=await tx.insert(receipts).values({org_id:caller.org_id,owner_user_id:caller.user_id,...value,source:value.source}).onConflictDoNothing().returning({id:receipts.request_id});return rows.length===1;},
