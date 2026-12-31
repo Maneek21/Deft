@@ -22,6 +22,7 @@ import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import { isPersonalAgent, personalAgentsOnFor, PERSONAL_PROGRAM_LABEL, PERSONAL_PROGRAMS } from './personal-agent-rule.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from './people-visibility.js';
+import { FAILED_TASK_HANDOVER_SUFFIX } from './task-visibility.js';
 
 export const askForAccess = (ownerName: string | null | undefined): string => `Ask ${ownerName?.trim() || 'an admin'} for access`;
 
@@ -240,5 +241,5 @@ export async function taskDispatchNotice(
   if (result.reason === 'paused') return notice(`${name} is paused.`);
   if (result.reason === 'project_not_allowed') return notice(`${name} won’t work on this task. It has no access to this project.`);
   if (result.reason === 'posting_only') return notice(`${name} won’t work on this task. It only posts messages.`);
-  return notice(`${name} could not be told about this task. Try again.`);
+  return notice(`${name}${FAILED_TASK_HANDOVER_SUFFIX}`);
 }

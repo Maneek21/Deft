@@ -317,7 +317,7 @@ type Options = {
   /** Milliseconds a share PATCH or DELETE takes to answer. */
   writeDelay?: number;
   /** GET /api/documents/doc1/comments's threads (6b final review I4); not answered when not given. */
-  comments?: unknown[];
+  comments?: unknown[] | (() => unknown[]);
   /** The page's path and query (`/d/doc1` when not given), for links such as `?comment=` (I4). */
   path?: string;
   /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
@@ -328,6 +328,14 @@ type Options = {
   sideMenu?: boolean;
   /** GET /api/documents/capabilities; not answered when not given. */
   capabilities?: unknown;
+  /** GET /api/auth/me paused notice. */
+  paused?: { reason: string } | null;
+  /** GET /api/drives response override. */
+  drivesReply?: () => Reply | Promise<Reply>;
+  /** GET /api/drives/:id/tree response. */
+  driveTree?: (driveId: string) => Reply | Promise<Reply>;
+  /** POST /api/documents response. */
+  createDocument?: (body: unknown) => Reply | Promise<Reply>;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -393,7 +401,11 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
+      return send(200, {
+        user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' },
+        org: { id: 'org', name: 'Acme', slug: 'acme' },
+        ...(options.paused ? { paused: options.paused } : {}),
+      });
     }
     if (url.pathname === '/api/documents/doc1' && method === 'GET') {
       if (url.searchParams.get('content') === '1') return options.content ? reply(options.content()) : send(200, { document });
@@ -403,7 +415,9 @@ async function open(browser: any, width: number, options: Options = {}) {
     }
     if (url.pathname === '/api/documents/capabilities' && method === 'GET' && options.capabilities) return send(200, options.capabilities);
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
-    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
+    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) {
+      return send(200, typeof options.comments === 'function' ? options.comments() : options.comments);
+    }
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/task-views/rows' && method === 'POST' && options.taskRows) return send(200, { rows: options.taskRows });
     if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
@@ -419,7 +433,28 @@ async function open(browser: any, width: number, options: Options = {}) {
       }
       return send(200, { success: true });
     }
-    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    if (url.pathname === '/api/drives' && method === 'GET') {
+      if (options.drivesReply) {
+        return reply(await options.drivesReply());
+      }
+      return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    }
+    const driveTreeMatch = /^\/api\/drives\/([^/]+)\/tree$/.exec(url.pathname);
+    if (driveTreeMatch && method === 'GET' && options.driveTree) {
+      return reply(await options.driveTree(decodeURIComponent(driveTreeMatch[1]!)));
+    }
+    if (url.pathname === '/api/drive-files/capabilities' && method === 'GET' && options.driveTree) {
+      return send(200, { files_enabled: false });
+    }
+    if (url.pathname === '/api/documents' && method === 'POST' && options.createDocument) {
+      let body: unknown = null;
+      try {
+        body = request.postDataJSON();
+      } catch {
+        body = null;
+      }
+      return reply(await options.createDocument(body));
+    }
     if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
     if (url.pathname.startsWith('/api/documents/doc1/versions') && method === 'GET') versionPaths.push(url.pathname);
     const versions = (options.versions ?? VERSIONS) as Array<{ id: string }>;
@@ -3704,6 +3739,1506 @@ test('where the text of a document can’t be shown the page stays, and an earli
       await again;
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+function treeDocRow(over: Record<string, unknown>) {
+  return {
+    id: 'doc1',
+    title: 'Launch spec',
+    icon: null,
+    folder_id: null,
+    parent_document_id: null,
+    position: 0,
+    updated_at: '2026-12-01T10:00:00.000Z',
+    ...over,
+  };
+}
+
+test('mounted: subpages stays collapsed until opened and is omitted for hidden drives and spreadsheets', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const visible = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+    });
+    const toggle = visible.tab.getByRole('button', { name: 'Subpages' });
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await visible.tab.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(
+      visible.requests.some((req) => req.path === '/api/drives/d1/tree' || req.path === '/api/drives'),
+      false,
+      'neither tree nor drives is fetched while collapsed',
+    );
+    assert.deepEqual(visible.errors, []);
+    await visible.tab.close();
+
+    const hidden = await open(browser, 1280, {
+      document: {
+        drive: { id: 'd-hidden', name: null, kind: null },
+        breadcrumb: [{ type: 'document', id: 'doc1', title: 'Launch spec' }],
+      },
+    });
+    assert.equal(await hidden.tab.getByRole('button', { name: 'Subpages' }).count(), 0);
+    assert.equal(
+      hidden.requests.some((req) => req.path.includes('/tree') || req.path === '/api/drives'),
+      false,
+    );
+    assert.deepEqual(hidden.errors, []);
+    await hidden.tab.close();
+
+    const snapshot = createEmptySnapshot();
+    const sheet = await open(browser, 1280, {
+      document: {
+        kind: 'spreadsheet',
+        live: false,
+        content_json: undefined,
+        sheet: {
+          snapshot,
+          computed: evaluateSheet(snapshot),
+          row_count: 1,
+          col_count: 1,
+          populated_cell_count: 0,
+        },
+      },
+      ready: null,
+    });
+    await sheet.tab.getByRole('gridcell').first().waitFor();
+    assert.equal(await sheet.tab.getByRole('button', { name: 'Subpages' }).count(), 0);
+    assert.deepEqual(sheet.errors, []);
+    await sheet.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: expanding subpages lists direct children in tree order as 44px links and shows empty text when none exist', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const populated = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [{ id: 'f1', parent_folder_id: null, name: 'Specs', position: 0 }],
+          documents: [
+            treeDocRow({ id: 'doc1', folder_id: 'f1', title: 'Launch spec', position: 0 }),
+            treeDocRow({ id: 'sib1', folder_id: 'f1', title: 'Sibling page', position: 1 }),
+            treeDocRow({ id: 'sub-b', parent_document_id: 'doc1', title: 'Costs', position: 2 }),
+            treeDocRow({ id: 'sub-a', parent_document_id: 'doc1', title: 'Architecture', position: 1 }),
+            treeDocRow({ id: 'sub-empty', parent_document_id: 'doc1', title: '   ', position: 3 }),
+            treeDocRow({ id: 'grand-1', parent_document_id: 'sub-a', title: 'Grandchild note', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const toggle = populated.tab.getByRole('button', { name: 'Subpages' });
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    const section = populated.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('link', { name: 'Architecture' }).waitFor();
+    const links = section.getByRole('link');
+    assert.equal(await links.count(), 3);
+    const titles = await links.evaluateAll((els: Element[]) => els.map((el) => el.textContent?.trim()));
+    assert.deepEqual(titles, ['Architecture', 'Costs', 'Untitled']);
+    const hrefs = await links.evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('href')));
+    assert.deepEqual(hrefs, ['/d/sub-a', '/d/sub-b', '/d/sub-empty']);
+    for (const link of await links.all()) {
+      const box = await link.boundingBox();
+      assert.ok(box !== null && box.height >= 43.5, `subpage link is at least 44px tall (got ${box?.height})`);
+    }
+    assert.equal(await section.getByText('Sibling page').count(), 0);
+    assert.equal(await section.getByText('Grandchild note').count(), 0);
+    assert.deepEqual(populated.errors, []);
+    await populated.tab.close();
+
+    const empty = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+    });
+    await empty.tab.getByRole('button', { name: 'Subpages' }).click();
+    const emptySection = empty.tab.getByRole('region', { name: 'Subpages' });
+    await emptySection.getByText('No subpages yet.').waitFor();
+    assert.equal(await emptySection.getByRole('link').count(), 0);
+    assert.deepEqual(empty.errors, []);
+    await empty.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: "+ Add subpage" appears only for editable pages on unfrozen editable drives and wraps cleanly at 390px', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const editablePhone = await open(browser, 390, {
+      touch: true,
+      mobile: true,
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const phoneSection = editablePhone.tab.getByRole('region', { name: 'Subpages' });
+    const phoneToggle = phoneSection.getByRole('button', { name: 'Subpages' });
+    await phoneToggle.click();
+    const addButton = phoneSection.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+    assert.equal(await addButton.isDisabled(), false);
+    assert.equal(await inside(editablePhone.tab, phoneToggle), true);
+    assert.equal(await inside(editablePhone.tab, addButton), true);
+    assert.ok((await tapSize(addButton)).height >= 44, 'touch target is at least 44px');
+    const overflow = await editablePhone.tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `no horizontal overflow at 390px (overflow ${overflow}px)`);
+    assert.deepEqual(editablePhone.errors, []);
+    await editablePhone.tab.close();
+
+    const viewer = await open(browser, 1280, {
+      document: { role: 'view' },
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      }),
+    });
+    const viewerSection = viewer.tab.getByRole('region', { name: 'Subpages' });
+    await viewerSection.getByRole('button', { name: 'Subpages' }).click();
+    await viewerSection.getByRole('link', { name: 'Costs' }).waitFor();
+    assert.equal(await viewerSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(
+      viewer.requests.some((req) => req.path === '/api/drives'),
+      false,
+      'read-only viewer never requests /api/drives',
+    );
+    assert.deepEqual(viewer.errors, []);
+    await viewer.tab.close();
+
+    for (const driveOverrides of [
+      { role: 'edit', frozen: true },
+      { role: 'view', frozen: false },
+    ]) {
+      let releaseTree!: () => void;
+      const treeGate = new Promise<void>((resolve) => {
+        releaseTree = resolve;
+      });
+      const restricted = await open(browser, 1280, {
+        drivesReply: () => ({
+          status: 200,
+          body: { notes_move_pending: false, drives: [driveRow(driveOverrides)] },
+        }),
+        driveTree: async () => {
+          await treeGate;
+          return {
+            status: 200,
+            body: { folders: [], documents: [treeDocRow({})] },
+          };
+        },
+      });
+      const section = restricted.tab.getByRole('region', { name: 'Subpages' });
+      const drivesResponse = restricted.tab.waitForResponse(
+        (response: { url: () => string; status: () => number }) =>
+          new URL(response.url()).pathname === '/api/drives' && response.status() === 200,
+      );
+      await section.getByRole('button', { name: 'Subpages' }).click();
+      const fulfilledDrives = await drivesResponse;
+      await fulfilledDrives.finished();
+      await restricted.tab.evaluate(
+        () => new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+        }),
+      );
+      releaseTree();
+      await section.getByText('No subpages yet.').waitFor();
+      assert.equal(
+        restricted.requests.some((req) => req.path === '/api/drives'),
+        true,
+        'editable page checks /api/drives before deciding editability',
+      );
+      assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+      assert.deepEqual(restricted.errors, []);
+      await restricted.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: "+ Add subpage" prevents double-tap, refreshes both tree keys, navigates cleanly and validates document.id', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    const bodyBefore = JSON.stringify(yDocToJson(doc));
+    const createdPayloads: unknown[] = [];
+    let createdInTree = false;
+    let markCreateStarted!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      markCreateStarted = resolve;
+    });
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    const opened = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      sideMenu: true,
+      drives: [
+        driveRow({ id: 'd-mine', name: 'My drive', kind: 'personal', is_mine: true, is_member: true }),
+        driveRow({ is_member: true }),
+      ],
+      driveTree: () => ({
+        status: 200,
+        body: {
+          folders: [],
+          documents: createdInTree
+            ? [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub/new 1', parent_document_id: 'doc1', title: 'Fresh subpage', position: 0 }),
+              ]
+            : [treeDocRow({})],
+        },
+      }),
+      createDocument: async (body) => {
+        createdPayloads.push(body);
+        markCreateStarted();
+        await createGate;
+        createdInTree = true;
+        return {
+          status: 201,
+          body: { document: { id: 'sub/new 1' } },
+        };
+      },
+    });
+
+    await opened.tab.addStyleTag({ content: '#root { display: flex; height: 100vh }' });
+    const sidebar = opened.tab.locator('aside');
+    await sidebar.getByRole('button', { name: 'Expand Engineering' }).click();
+    await sidebar.getByRole('link', { name: 'Launch spec' }).waitFor();
+
+    const section = opened.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('button', { name: 'Subpages' }).click();
+    const addButton = section.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+
+    const treeFetchesBefore = opened.requests.filter(
+      (req) => req.method === 'GET' && req.path === '/api/drives/d1/tree',
+    ).length;
+
+    await addButton.evaluate((el: HTMLButtonElement) => {
+      el.click();
+      el.click();
+    });
+    await createStarted;
+    const addingButton = section.getByRole('button', { name: 'Adding…' });
+    await addingButton.waitFor();
+    assert.equal(await addingButton.isDisabled(), true);
+    assert.equal(await addingButton.getAttribute('aria-busy'), 'true');
+    releaseCreate();
+
+    await eventually(
+      () => opened.tab.evaluate(() => window.location.pathname === '/d/sub%2Fnew%201'),
+      'navigates to encoded created subpage id',
+    );
+    await eventually(
+      () => opened.requests.filter((req) => req.method === 'GET' && req.path === '/api/drives/d1/tree').length >= treeFetchesBefore + 2,
+      'refreshes both scoped and sidebar drive tree keys',
+    );
+    await sidebar.getByRole('link', { name: 'Fresh subpage' }).waitFor();
+    await section.getByRole('link', { name: 'Fresh subpage' }).waitFor();
+
+    assert.deepEqual(createdPayloads, [{ drive_id: 'd1', parent_document_id: 'doc1' }]);
+    assert.equal(JSON.stringify(yDocToJson(doc)), bodyBefore, 'parent document body is untouched');
+    assert.deepEqual(opened.errors, []);
+    await opened.tab.close();
+
+    const invalid = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 201,
+        body: { document: { id: '   ' } },
+      }),
+    });
+    const invalidSection = invalid.tab.getByRole('region', { name: 'Subpages' });
+    await invalidSection.getByRole('button', { name: 'Subpages' }).click();
+    await invalidSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await invalidSection.getByRole('alert').filter({ hasText: 'Could not open the new subpage.' }).waitFor();
+    assert.equal(await invalid.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(invalid.errors, []);
+    await invalid.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: subpages handles tree 403/404, transient retry, workspace pause and POST 403/503 PAUSED refusals', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // (a) Initial 404 access refusal: inline refusal, no links, no "+ Add subpage", no "Try again".
+    const missing = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 404,
+        body: { error: 'Drive not found', code: 'NOT_FOUND' },
+      }),
+    });
+    const missingSection = missing.tab.getByRole('region', { name: 'Subpages' });
+    await missingSection.getByRole('button', { name: 'Subpages' }).click();
+    await missingSection.getByRole('alert').filter({ hasText: "You don't have access to view subpages." }).waitFor();
+    assert.equal(await missingSection.getByRole('link').count(), 0);
+    assert.equal(await missingSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await missingSection.getByRole('button', { name: 'Try again' }).count(), 0);
+    assert.deepEqual(missing.errors, []);
+    await missing.tab.close();
+
+    // (b) Transient 500 followed by "Try again" reload.
+    let treeAttempts = 0;
+    const transient = await open(browser, 1280, {
+      driveTree: () => {
+        treeAttempts += 1;
+        if (treeAttempts === 1) {
+          return { status: 500, body: { error: 'Temporary failure' } };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({}),
+              treeDocRow({ id: 'sub-ok', parent_document_id: 'doc1', title: 'Recovered child', position: 0 }),
+            ],
+          },
+        };
+      },
+    });
+    const transientSection = transient.tab.getByRole('region', { name: 'Subpages' });
+    await transientSection.getByRole('button', { name: 'Subpages' }).click();
+    await transientSection.getByText("Couldn't load subpages.").waitFor();
+    assert.equal(await transientSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    await transientSection.getByRole('button', { name: 'Try again' }).click();
+    await transientSection.getByRole('link', { name: 'Recovered child' }).waitFor();
+    await transientSection.getByRole('button', { name: '+ Add subpage' }).waitFor();
+    assert.equal(treeAttempts, 2);
+    assert.deepEqual(transient.errors, []);
+    await transient.tab.close();
+
+    // (c) Paused workspace disables "+ Add subpage" and prevents writes.
+    const pausedPage = await open(browser, 1280, {
+      paused: { reason: 'restore_review' },
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 201,
+        body: { document: { id: 'should-not-create' } },
+      }),
+    });
+    const pausedSection = pausedPage.tab.getByRole('region', { name: 'Subpages' });
+    await pausedSection.getByRole('button', { name: 'Subpages' }).click();
+    const pausedAdd = pausedSection.getByRole('button', { name: '+ Add subpage' });
+    await pausedAdd.waitFor();
+    assert.equal(await pausedAdd.isDisabled(), true);
+    await pausedAdd.click({ force: true });
+    assert.equal(
+      pausedPage.requests.filter((req) => req.method === 'POST' && req.path === '/api/documents').length,
+      0,
+    );
+    assert.equal(await pausedPage.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(pausedPage.errors, []);
+    await pausedPage.tab.close();
+
+    // (d) POST 403 refusal renders inline without navigating, and tree revalidation 403 hides cached children + "+ Add subpage".
+    let treeRevoked = false;
+    const forbidden = await open(browser, 1280, {
+      driveTree: () => {
+        if (treeRevoked) {
+          return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({}),
+              treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: () => {
+        treeRevoked = true;
+        return {
+          status: 403,
+          body: { error: 'You cannot add subpages here.', code: 'FORBIDDEN' },
+        };
+      },
+    });
+    const forbiddenSection = forbidden.tab.getByRole('region', { name: 'Subpages' });
+    await forbiddenSection.getByRole('button', { name: 'Subpages' }).click();
+    await forbiddenSection.getByRole('link', { name: 'Costs' }).waitFor();
+    await forbiddenSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await forbiddenSection.getByRole('alert').filter({ hasText: 'You cannot add subpages here.' }).waitFor();
+    await forbiddenSection.getByRole('alert').filter({ hasText: "You don't have access to view subpages." }).waitFor();
+    assert.equal(await forbiddenSection.getByRole('link', { name: 'Costs' }).count(), 0);
+    assert.equal(await forbiddenSection.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await forbidden.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(forbidden.errors, []);
+    await forbidden.tab.close();
+
+    // (e) POST 503 PAUSED refusal renders calmed paused message inline without navigating.
+    const pausedRefusal = await open(browser, 1280, {
+      driveTree: () => ({
+        status: 200,
+        body: { folders: [], documents: [treeDocRow({})] },
+      }),
+      createDocument: () => ({
+        status: 503,
+        body: { error: 'Operator maintenance pause', code: 'PAUSED' },
+      }),
+    });
+    const pausedRefusalSection = pausedRefusal.tab.getByRole('region', { name: 'Subpages' });
+    await pausedRefusalSection.getByRole('button', { name: 'Subpages' }).click();
+    await pausedRefusalSection.getByRole('button', { name: '+ Add subpage' }).click();
+    await pausedRefusalSection.getByRole('alert').filter({
+      hasText: 'Nothing was changed: this workspace is paused. See the notice at the top of the page.',
+    }).waitFor();
+    assert.equal(await pausedRefusal.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(pausedRefusal.errors, []);
+    await pausedRefusal.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: POST 404 whose refreshed tree omits the parent hides "+ Add subpage" and blocks writes during recovery', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    let parentDeleted = false;
+    let postCount = 0;
+    let markRefreshStarted!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve;
+    });
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    const missingParent = await open(browser, 1280, {
+      driveTree: async () => {
+        if (!parentDeleted) {
+          return {
+            status: 200,
+            body: {
+              folders: [],
+              documents: [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+              ],
+            },
+          };
+        }
+        markRefreshStarted();
+        await refreshGate;
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({ id: 'other-doc', title: 'Other page', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: () => {
+        postCount += 1;
+        parentDeleted = true;
+        return {
+          status: 404,
+          body: { error: 'Parent document not found.', code: 'NOT_FOUND' },
+        };
+      },
+    });
+
+    const section = missingParent.tab.getByRole('region', { name: 'Subpages' });
+    await section.getByRole('button', { name: 'Subpages' }).click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor();
+    await section.getByRole('button', { name: '+ Add subpage' }).click();
+
+    await section.getByRole('alert').filter({ hasText: 'Parent document not found.' }).waitFor();
+    await refreshStarted;
+
+    const recoveringButton = section.getByRole('button', { name: 'Adding…' });
+    await recoveringButton.waitFor();
+    assert.equal(await recoveringButton.isDisabled(), true);
+    assert.equal(await recoveringButton.getAttribute('aria-busy'), 'true');
+    await recoveringButton.click({ force: true });
+    assert.equal(postCount, 1, 'second write is prevented while refusal revalidation is pending');
+
+    releaseRefresh();
+
+    await section.getByText('No subpages yet.').waitFor();
+    assert.equal(await section.getByRole('link').count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(postCount, 1);
+    assert.equal(await missingParent.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(missingParent.errors, []);
+    await missingParent.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: collapsing subpages during an in-flight POST 404 still revalidates tree and drives before reopening', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    let parentDeleted = false;
+    let postCount = 0;
+    let treeFetches = 0;
+    let drivesFetches = 0;
+    let markPostStarted!: () => void;
+    const postStarted = new Promise<void>((resolve) => {
+      markPostStarted = resolve;
+    });
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((resolve) => {
+      releasePost = resolve;
+    });
+
+    const collapsedRecovery = await open(browser, 1280, {
+      drivesReply: () => {
+        drivesFetches += 1;
+        return {
+          status: 200,
+          body: { notes_move_pending: false, drives: [driveRow({})] },
+        };
+      },
+      driveTree: () => {
+        treeFetches += 1;
+        if (!parentDeleted) {
+          return {
+            status: 200,
+            body: {
+              folders: [],
+              documents: [
+                treeDocRow({}),
+                treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+              ],
+            },
+          };
+        }
+        return {
+          status: 200,
+          body: {
+            folders: [],
+            documents: [
+              treeDocRow({ id: 'other-doc', title: 'Other page', position: 0 }),
+            ],
+          },
+        };
+      },
+      createDocument: async () => {
+        postCount += 1;
+        markPostStarted();
+        await postGate;
+        parentDeleted = true;
+        return {
+          status: 404,
+          body: { error: 'Parent document not found.', code: 'NOT_FOUND' },
+        };
+      },
+    });
+
+    const section = collapsedRecovery.tab.getByRole('region', { name: 'Subpages' });
+    const toggle = section.getByRole('button', { name: 'Subpages' });
+    await toggle.click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor();
+    const addButton = section.getByRole('button', { name: '+ Add subpage' });
+    await addButton.waitFor();
+
+    await addButton.click();
+    await postStarted;
+    await section.getByRole('button', { name: 'Adding…' }).waitFor();
+
+    const treeBefore = treeFetches;
+    const drivesBefore = drivesFetches;
+
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+
+    const refreshedTreeResponse = collapsedRecovery.tab.waitForResponse(
+      (response: { url: () => string; status: () => number }) =>
+        new URL(response.url()).pathname === '/api/drives/d1/tree' && response.status() === 200,
+    );
+    const refreshedDrivesResponse = collapsedRecovery.tab.waitForResponse(
+      (response: { url: () => string; status: () => number }) =>
+        new URL(response.url()).pathname === '/api/drives' && response.status() === 200,
+    );
+
+    releasePost();
+
+    const treeRes = await refreshedTreeResponse;
+    const drivesRes = await refreshedDrivesResponse;
+    await treeRes.finished();
+    await drivesRes.finished();
+    assert.ok(treeFetches > treeBefore, 'tree revalidates while collapsed');
+    assert.ok(drivesFetches > drivesBefore, 'drives revalidates while collapsed');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+
+    await collapsedRecovery.tab.evaluate(
+      () => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+    );
+
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await section.getByText('No subpages yet.').waitFor();
+    await section.getByRole('alert').filter({ hasText: 'Parent document not found.' }).waitFor();
+    assert.equal(await section.getByRole('link').count(), 0);
+    assert.equal(await section.getByRole('button', { name: '+ Add subpage' }).count(), 0);
+    assert.equal(await section.getByRole('button', { name: 'Adding…' }).count(), 0);
+    assert.equal(postCount, 1);
+    assert.equal(await collapsedRecovery.tab.evaluate(() => window.location.pathname), '/d/doc1');
+    assert.deepEqual(collapsedRecovery.errors, []);
+    await collapsedRecovery.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+const PRESENT_THREE_SLIDES = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { id: 'p-h1', level: 1 }, content: [{ type: 'text', text: 'What shipped' }] },
+    {
+      type: 'bulletList', attrs: { id: 'p-ul' }, content: [
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Instant receipts' }] }] },
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Faster search' }] }] },
+      ],
+    },
+    { type: 'heading', attrs: { id: 'p-h2', level: 2 }, content: [{ type: 'text', text: 'Rollout' }] },
+    { type: 'paragraph', attrs: { id: 'p-p1' }, content: [{ type: 'text', text: 'Friday, 10 am' }] },
+    {
+      type: 'taskView',
+      attrs: { id: 'p-tv', config: { v: 1, project_id: 'proj-secret-42', filters: { assignee: 'user-secret-7' }, sort: { by: 'priority', dir: 'asc' }, columns: ['status'], limit: 20 } },
+    },
+    { type: 'horizontalRule', attrs: { id: 'p-hr' } },
+    {
+      type: 'table', attrs: { id: 'p-tbl' }, content: [
+        {
+          type: 'tableRow', content: [
+            { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table header' }] }] },
+            { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table cell' }] }] },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const ABORTED_MOUNT_GETS = new Set([
+  '/api/documents/doc1/mentioned-in',
+  '/api/documents/doc1/knowledge',
+  '/api/documents/doc1/suggestions',
+  '/api/documents/doc1/comments',
+  '/api/documents/doc1/authors',
+  '/api/native-mentions/capabilities',
+]);
+
+async function ensureNameGuard(tab: any) {
+  await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
+}
+
+async function installIntervalTracker(tab: any) {
+  await ensureNameGuard(tab);
+  await tab.evaluate(() => {
+    const realSet = window.setInterval.bind(window);
+    const realClear = window.clearInterval.bind(window);
+    const active = new Set<number>();
+    (window as any).__presentTimers = active;
+    window.setInterval = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) => {
+      const id = realSet(fn, ms, ...rest);
+      if (ms === 1_000) active.add(id);
+      return id;
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => {
+      if (typeof id === 'number') active.delete(id);
+      realClear(id);
+    }) as typeof window.clearInterval;
+  });
+}
+
+const activePresentTimers = (tab: any): Promise<number> =>
+  tab.evaluate(() => ((window as any).__presentTimers as Set<number> | undefined)?.size ?? 0);
+
+async function pauseFakeClock(tab: any) {
+  for (let lead = 250; ; lead *= 2) {
+    const now = await tab.evaluate(() => Date.now());
+    try {
+      await tab.clock.pauseAt(now + lead);
+      break;
+    } catch (error) {
+      if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
+    }
+  }
+}
+
+test('mounted: Present opens live text on desktop and phone with exports off, handles fullscreen denial, latest keystroke, keyboard limits, single Space, Escape, owned fullscreen exit, and focus return', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Desktop (1280x800): live editor, exports off, fullscreen denied.
+    const doc = jsonToYDoc(PRESENT_THREE_SLIDES as never);
+    const { tab, errors, requests } = await open(browser, 1280, {
+      document: { live: true, title: 'Launch review', content_json: undefined },
+      collab: { mode: 'sync', doc },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await tab.getByText('No tasks to show.').waitFor({ timeout: 5_000 });
+    await installIntervalTracker(tab);
+    await tab.evaluate(() => {
+      (window as any).__fsTargetTag = null;
+      (window as any).__fsInsideDialog = false;
+      HTMLElement.prototype.requestFullscreen = function () {
+        (window as any).__fsTargetTag = this.tagName;
+        (window as any).__fsInsideDialog = this.tagName !== 'DIALOG' && Boolean(this.closest('dialog'));
+        return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+      };
+    });
+
+    // Type latest keystroke and immediately open Present (must not rely on delayed History snapshot).
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' sharp');
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    const menuItems = await tab.getByRole('menuitem').allTextContents();
+    assert.deepEqual(menuItems.slice(0, 2), ['Copy link', 'Present'], 'Present sits second after Copy link');
+    assert.equal(menuItems.some((label: string) => /Export|Print/.test(label)), false, 'exports are off');
+
+    const reqCountBefore = requests.length;
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal(await tab.evaluate(() => (window as any).__fsInsideDialog), true, 'fullscreen requested on inner shell');
+    assert.equal(await activePresentTimers(tab), 1, 'elapsed timer started');
+
+    // Geometry, colours, and typography at 1280x800.
+    const stage = dialog.getByRole('region', { name: 'Slide 1 of 3' });
+    await stage.waitFor({ timeout: 5_000 });
+    const stageBox = (await stage.boundingBox())!;
+    assert.ok(Math.abs(stageBox.width - 1200) <= 1.5 && Math.abs(stageBox.height - 675) <= 1.5, `desktop 16:9 stage: ${JSON.stringify(stageBox)}`);
+    const looks = await tab.evaluate(() => {
+      const rgbOf = (css: string) => {
+        const srgb = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(css);
+        if (srgb) return [srgb[1], srgb[2], srgb[3]].map((v) => Math.round(Number(v) * 255));
+        const rgb = /^rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(css);
+        return rgb ? [rgb[1], rgb[2], rgb[3]].map((v) => Math.round(Number(v))) : [];
+      };
+      const dlg = document.querySelector('dialog')!;
+      const sec = dlg.querySelector('section')!;
+      const inset = sec.firstElementChild as HTMLElement;
+      const h1 = sec.querySelector('h1')!;
+      const li = sec.querySelector('li')!;
+      const exitBtn = [...dlg.querySelectorAll('button')].at(-1)!;
+      const dark = {
+        backdrop: rgbOf(getComputedStyle(dlg).backgroundColor),
+        stage: rgbOf(getComputedStyle(sec).backgroundColor),
+        inset: getComputedStyle(inset).paddingTop,
+        h1Size: getComputedStyle(h1).fontSize,
+        h1Font: getComputedStyle(h1).fontFamily,
+        bodySize: getComputedStyle(li).fontSize,
+        bodyFont: getComputedStyle(li).fontFamily,
+        ctrlInk: rgbOf(getComputedStyle(exitBtn).color),
+      };
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
+      const light = {
+        backdrop: rgbOf(getComputedStyle(dlg).backgroundColor),
+        shell: rgbOf(getComputedStyle(dlg.firstElementChild as HTMLElement).backgroundColor),
+        stage: rgbOf(getComputedStyle(sec).backgroundColor),
+        stageInk: rgbOf(getComputedStyle(sec).color),
+        ctrlInk: rgbOf(getComputedStyle(exitBtn).color),
+      };
+      document.documentElement.classList.remove('light');
+      document.documentElement.classList.add('dark');
+      return { dark, light };
+    });
+    assert.deepEqual(looks.dark.backdrop, [15, 14, 13]);
+    assert.deepEqual(looks.dark.stage, [251, 250, 247]);
+    assert.equal(looks.dark.inset, '72px', '6% of 1200px stage width');
+    assert.equal(looks.dark.h1Size, '48px');
+    assert.match(looks.dark.h1Font, /Literata/i);
+    assert.equal(looks.dark.bodySize, '28px');
+    assert.match(looks.dark.bodyFont, /Instrument Sans/i);
+    assert.deepEqual(looks.light.backdrop, [15, 14, 13], 'light theme keeps #0F0E0D backdrop');
+    assert.deepEqual(looks.light.shell, [15, 14, 13], 'light theme keeps #0F0E0D shell');
+    assert.deepEqual(looks.light.stage, [251, 250, 247], 'light theme keeps #FBFAF7 stage');
+    assert.deepEqual(looks.light.stageInk, [36, 34, 31], 'light theme keeps #24221F stage ink');
+    assert.deepEqual(looks.light.ctrlInk, looks.dark.ctrlInk, 'light theme keeps control ink parity');
+
+    const prev = dialog.getByRole('button', { name: 'Previous slide' });
+    const next = dialog.getByRole('button', { name: 'Next slide' });
+    assert.equal(await prev.isDisabled(), true, 'clamped at start');
+    assert.equal(await next.isDisabled(), false);
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 3: What shipped');
+
+    // Boundary clamp, modifiers, and IME composition do not move slides.
+    await tab.keyboard.press('ArrowLeft');
+    await tab.keyboard.press('PageUp');
+    await tab.keyboard.press('Control+ArrowRight');
+    await tab.keyboard.press('Shift+Space');
+    await dialog.evaluate((el: HTMLElement) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true, isComposing: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true, keyCode: 229 }));
+    });
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+
+    // Single Space on focused Next button advances once (1 -> 2, never 1 -> 3).
+    await next.focus();
+    await tab.keyboard.press('Space');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('heading', { level: 1, name: 'Rollout' }).waitFor({ timeout: 2_000 });
+    await dialog.getByText('Friday, 10 am sharp').waitFor({ timeout: 2_000 });
+    await dialog.getByText('Task view').waitFor({ timeout: 2_000 });
+    await dialog.getByText('Exit to view in the document.').waitFor({ timeout: 2_000 });
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 2 of 3: Rollout');
+
+    // End jumps to slide 3 (Table placeholder, zero leaked table cells), Next disables, Home returns to slide 1.
+    await tab.keyboard.press('End');
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('heading', { level: 1, name: 'Launch review' }).waitFor({ timeout: 2_000 });
+    await dialog.getByText('Table').waitFor({ timeout: 2_000 });
+    assert.equal(await next.isDisabled(), true, 'clamped at end');
+    await tab.keyboard.press('ArrowRight');
+    await tab.keyboard.press('PageDown');
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    const dialogText = (await dialog.textContent()) ?? '';
+    for (const secret of ['proj-secret-42', 'user-secret-7', 'Secret table header', 'Secret table cell']) {
+      assert.equal(dialogText.includes(secret), false, `no leaked ${secret}`);
+    }
+    await tab.keyboard.press('Home');
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+
+    // Clicking Next to the last slide or Previous to the first disables that button without losing dialog keyboard focus.
+    await next.click();
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await next.click();
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    assert.equal(await next.isDisabled(), true, 'Next disabled on last slide');
+    await tab.keyboard.press('ArrowLeft');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await prev.click();
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+    assert.equal(await prev.isDisabled(), true, 'Previous disabled on first slide');
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+
+    // Escape closes and returns focus to More actions; underlying editor still holds the edit.
+    await tab.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(tab), 0, 'timer cleared on Escape');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am sharp').waitFor({ timeout: 3_000 });
+    assert.deepEqual(
+      requests.slice(reqCountBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
+      [],
+      'zero extra fetches or writes while presenting',
+    );
+
+    // Verify zero Yjs writes during Present open/navigate/exit and leaving owned fullscreen closes cleanly.
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Friday, 10 am sharp'), 'edit synced', 5_000);
+    const yBefore = JSON.stringify(yDocToJson(doc));
+    await tab.evaluate(() => {
+      let current: Element | null = null;
+      const enterFullscreen = (el: Element) => { current = el; };
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current });
+      HTMLElement.prototype.requestFullscreen = function () {
+        enterFullscreen(this);
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+      document.exitFullscreen = () => {
+        current = null;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+      (window as any).__leaveOwnedFullscreen = () => {
+        current = null;
+        document.dispatchEvent(new Event('fullscreenchange'));
+      };
+    });
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    await dialog.waitFor({ timeout: 5_000 });
+    await tab.keyboard.press('Space');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await tab.evaluate(() => (window as any).__leaveOwnedFullscreen());
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+    assert.equal(JSON.stringify(yDocToJson(doc)), yBefore, 'zero Yjs writes from presenting');
+    assert.deepEqual(errors, []);
+    await tab.close();
+
+    // Phone (390x844): sheet order, 374x210 stage, 8px gutters, 16px inset, 22/26 heading, 16/22 body, 48px controls, 44px targets.
+    const phone = await open(browser, 390, {
+      height: 844, touch: true, mobile: true,
+      document: { live: false, title: 'Launch review', content_json: PRESENT_THREE_SLIDES },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await ensureNameGuard(phone.tab);
+    await phone.tab.getByRole('button', { name: 'More actions' }).click();
+    const sheet = phone.tab.getByRole('dialog', { name: 'Document actions' });
+    await sheet.waitFor({ timeout: 5_000 });
+    assert.deepEqual((await sheet.getByRole('menuitem').allTextContents()).slice(0, 2), ['Copy link', 'Present']);
+    await sheet.getByRole('menuitem', { name: 'Present' }).click();
+    const phoneDialog = phone.tab.getByRole('dialog', { name: 'Presentation' });
+    await phoneDialog.waitFor({ timeout: 5_000 });
+    const phoneStage = phoneDialog.getByRole('region', { name: 'Slide 1 of 3' });
+    const pBox = (await phoneStage.boundingBox())!;
+    assert.ok(Math.abs(pBox.width - 374) <= 1.5 && Math.abs(pBox.height - 210.4) <= 1.5, `phone 16:9 stage: ${JSON.stringify(pBox)}`);
+    assert.ok(Math.abs(pBox.x - 8) <= 1.5, `phone 8px gutter: x=${pBox.x}`);
+    const pMetrics = await phone.tab.evaluate(() => {
+      const dlg = document.querySelector('dialog')!;
+      const sec = dlg.querySelector('section')!;
+      const inset = sec.firstElementChild as HTMLElement;
+      const h1 = sec.querySelector('h1')!;
+      const li = sec.querySelector('li')!;
+      const bar = dlg.querySelector('time')!.parentElement!.getBoundingClientRect();
+      return {
+        padding: getComputedStyle(inset).paddingTop,
+        h1Size: getComputedStyle(h1).fontSize,
+        h1Line: getComputedStyle(h1).lineHeight,
+        bodySize: getComputedStyle(li).fontSize,
+        bodyLine: getComputedStyle(li).lineHeight,
+        barHeight: bar.height,
+        barTop: bar.top,
+        stageBottom: sec.getBoundingClientRect().bottom,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.equal(pMetrics.padding, '16px');
+    assert.deepEqual([pMetrics.h1Size, pMetrics.h1Line], ['22px', '26px']);
+    assert.deepEqual([pMetrics.bodySize, pMetrics.bodyLine], ['16px', '22px']);
+    assert.ok(Math.abs(pMetrics.barHeight - 48) <= 1.5, `48px control row: ${pMetrics.barHeight}`);
+    assert.ok(pMetrics.barTop >= pMetrics.stageBottom - 0.5, 'separate control row below stage');
+    assert.ok(pMetrics.overflow <= 0, `no sideways overflow: ${pMetrics.overflow}`);
+    for (const name of ['Previous slide', 'Next slide', 'Exit']) {
+      const size = await tapSize(phoneDialog.getByRole('button', { name }));
+      assert.ok(size && size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${name}: ${JSON.stringify(size)}`);
+    }
+    await phoneDialog.getByRole('button', { name: 'Exit' }).click();
+    await phoneDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await phone.tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+
+    // 728-767px keeps the sheet.
+    await phone.tab.setViewportSize({ width: 740, height: 800 });
+    await phone.tab.getByRole('button', { name: 'More actions' }).click();
+    const midSheet = phone.tab.getByRole('dialog', { name: 'Document actions' });
+    await midSheet.waitFor({ timeout: 5_000 });
+    assert.deepEqual((await midSheet.getByRole('menuitem').allTextContents()).slice(0, 2), ['Copy link', 'Present']);
+    assert.deepEqual(phone.errors, []);
+    await phone.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: phone 390x844 live editor captures latest keystroke with fullscreen denial and resumes editing after Exit', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    const doc = jsonToYDoc(PRESENT_THREE_SLIDES as never);
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true, mobile: true,
+      document: { live: true, title: 'Launch review', content_json: undefined },
+      collab: { mode: 'sync', doc },
+      capabilities: { import_export_enabled: false },
+      taskRows: [],
+      ready: 'Friday, 10 am',
+    });
+    await ensureNameGuard(tab);
+    await tab.evaluate(() => {
+      (window as any).__fsInsideDialog = false;
+      HTMLElement.prototype.requestFullscreen = function () {
+        (window as any).__fsInsideDialog = this.tagName !== 'DIALOG' && Boolean(this.closest('dialog'));
+        return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+      };
+    });
+
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' mobile');
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    const sheet = tab.getByRole('dialog', { name: 'Document actions' });
+    await sheet.waitFor({ timeout: 5_000 });
+    await sheet.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal(await tab.evaluate(() => (window as any).__fsInsideDialog), true, 'fullscreen requested on inner shell');
+
+    const stageBox = (await dialog.getByRole('region', { name: 'Slide 1 of 3' }).boundingBox())!;
+    assert.ok(Math.abs(stageBox.width - 374) <= 1.5 && Math.abs(stageBox.height - 210.4) <= 1.5, `live phone stage: ${JSON.stringify(stageBox)}`);
+    const barHeight = await tab.evaluate(() => document.querySelector('dialog time')!.parentElement!.getBoundingClientRect().height);
+    assert.ok(Math.abs(barHeight - 48) <= 1.5, `live phone 48px control row: ${barHeight}`);
+    for (const name of ['Previous slide', 'Next slide', 'Exit']) {
+      const size = await tapSize(dialog.getByRole('button', { name }));
+      assert.ok(size && size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${name}: ${JSON.stringify(size)}`);
+    }
+
+    await dialog.getByRole('button', { name: 'Next slide' }).click();
+    await dialog.getByText('Friday, 10 am mobile').waitFor({ timeout: 3_000 });
+    await dialog.getByRole('button', { name: 'Exit' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
+
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am mobile').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' edited');
+    await tab.locator('.ProseMirror').getByText('Friday, 10 am mobile edited').waitFor({ timeout: 3_000 });
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Friday, 10 am mobile edited'), 'live edit persisted after Exit', 5_000);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present timer ticks with fake clock, resets on reopen, skips timer announcements, and resets overflow scroll on slide change', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  const longLines = (prefix: string) => Array.from({ length: 35 }, (_, i) => ({
+    type: 'paragraph', content: [{ type: 'text', text: `${prefix} line ${i + 1} with enough words to overflow the stage.` }],
+  }));
+  const overflowDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Overflow one' }] },
+      ...longLines('First'),
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Overflow two' }] },
+      ...longLines('Second'),
+    ],
+  };
+  try {
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await context.clock.install({ time: CLOCK_START });
+    const { tab, errors } = await open({ newPage: () => context.newPage() }, 1280, {
+      document: { live: false, title: 'Long deck', content_json: overflowDoc },
+      capabilities: { import_export_enabled: false },
+      ready: 'First line 1 with enough words to overflow the stage.',
+    });
+    await installIntervalTracker(tab);
+    await pauseFakeClock(tab);
+
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal((await dialog.locator('time').textContent())?.trim(), '00:00');
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 2: Overflow one');
+
+    await tab.clock.runFor(134_000);
+    await dialog.locator('time', { hasText: '02:14' }).waitFor({ timeout: 3_000 });
+    assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 2: Overflow one', 'live region ignores timer ticks');
+
+    // Overflow scrolls inside stage and resets to top when moving slides.
+    const scrolled = await dialog.locator('section').evaluate((el: HTMLElement) => {
+      el.scrollTop = 240;
+      return { overflow: el.scrollHeight > el.clientHeight, top: el.scrollTop };
+    });
+    assert.equal(scrolled.overflow, true, 'slide overflows internally');
+    assert.ok(scrolled.top > 0, 'slide scrolled down');
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('2 / 2').waitFor({ timeout: 2_000 });
+    await tab.waitForFunction(() => document.querySelector('dialog section')?.scrollTop === 0, undefined, { timeout: 2_000 });
+
+    // Exit clears interval; reopening resets timer to 00:00.
+    await dialog.getByRole('button', { name: 'Exit' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(tab), 0, 'interval cleared on exit');
+    await tab.clock.runFor(20_000);
+
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    await dialog.waitFor({ timeout: 5_000 });
+    assert.equal((await dialog.locator('time').textContent())?.trim(), '00:00', 'timer reset on reopen');
+    await tab.clock.runFor(5_000);
+    await dialog.locator('time', { hasText: '00:05' }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: guest reader and paused workspace can Present only their current authorized body with zero extra fetches', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Guest viewer on stored copy (exports off).
+    const guest = await open(browser, 1280, {
+      viewerRole: 'guest',
+      document: { live: false, role: 'view', title: 'Guest brief', content_json: CONTENT },
+      capabilities: { import_export_enabled: false },
+    });
+    const guestBefore = guest.requests.length;
+    await guest.tab.getByRole('button', { name: 'More actions' }).click();
+    assert.deepEqual(await guest.tab.getByRole('menuitem').allTextContents(), ['Copy link', 'Present']);
+    await guest.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const guestDialog = guest.tab.getByRole('dialog', { name: 'Presentation' });
+    await guestDialog.waitFor({ timeout: 5_000 });
+    await guestDialog.getByRole('heading', { level: 1, name: 'Goals' }).waitFor({ timeout: 2_000 });
+    await guestDialog.getByText('Ship the checkout redesign.').waitFor({ timeout: 2_000 });
+    await guest.tab.keyboard.press('Escape');
+    await guestDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.deepEqual(
+      guest.requests.slice(guestBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
+      [],
+      'guest Present triggers zero extra fetches',
+    );
+    assert.deepEqual(guest.versionPaths, [], 'guest never reads history');
+    assert.deepEqual(guest.errors, []);
+    await guest.tab.close();
+
+    // Paused workspace fallback (live: true, collab closes 4503 paused, body from ?content=1).
+    const paused = await open(browser, 1280, {
+      document: { live: true, content_json: undefined, title: 'Paused spec' },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true, title: 'Paused spec' } } }),
+      capabilities: { import_export_enabled: false },
+    });
+    await paused.tab.getByText('This workspace is paused.').waitFor({ timeout: 5_000 });
+    const pausedBefore = paused.requests.length;
+    await paused.tab.getByRole('button', { name: 'More actions' }).click();
+    await paused.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const pausedDialog = paused.tab.getByRole('dialog', { name: 'Presentation' });
+    await pausedDialog.waitFor({ timeout: 5_000 });
+    await pausedDialog.getByText('Ship the checkout redesign.').waitFor({ timeout: 2_000 });
+    await pausedDialog.getByRole('button', { name: 'Exit' }).click();
+    await pausedDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.deepEqual(
+      paused.requests.slice(pausedBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
+      [],
+      'paused Present triggers zero extra fetches',
+    );
+    assert.deepEqual(paused.errors, []);
+    await paused.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: mid-slide 403/404, live 4403 revocation, and session loss discard presentation immediately with zero residual content, timers, or writes', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // 403 and 404 mid-slide on stored fallback.
+    for (const status of [403, 404] as const) {
+      let lost = false;
+      let contentReads = 0;
+      const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+      await context.clock.install({ time: CLOCK_START });
+      const secretBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Confidential ${status} slide` }] }] };
+      const { tab, errors, requests } = await open({ newPage: () => context.newPage() }, 1280, {
+        document: { live: true, content_json: undefined },
+        collab: { mode: 'close', code: 4503, reason: 'paused' },
+        content: () => {
+          contentReads += 1;
+          return lost
+            ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } }
+            : { status: 200, body: { document: { ...DOCUMENT, live: true, content_json: secretBody } } };
+        },
+        ready: `Confidential ${status} slide`,
+      });
+      await installIntervalTracker(tab);
+      await pauseFakeClock(tab);
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      await tab.getByRole('menuitem', { name: 'Present' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+      await dialog.getByText(`Confidential ${status} slide`).waitFor({ timeout: 3_000 });
+
+      const beforeReads = contentReads;
+      lost = true;
+      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await tab.clock.runFor(16_000);
+      await eventually(() => contentReads > beforeReads, `${status}: fallback revalidation requested`, 5_000);
+      assert.ok(contentReads > beforeReads, `${status}: revalidation counter incremented`);
+      await tab.getByText("You don't have access to this document").waitFor({ timeout: 5_000 });
+      assert.equal(await tab.locator('dialog').count(), 0, `${status}: presentation removed`);
+      assert.equal((await tab.content()).includes(`Confidential ${status} slide`), false, `${status}: zero residual content`);
+      assert.equal(await activePresentTimers(tab), 0, `${status}: timer cleared`);
+      assert.equal(requests.filter((r) => r.method !== 'GET').length, 0, `${status}: zero writes`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // Live WebSocket 4403 revocation mid-slide.
+    const { doc } = serverDoc('Live confidential slide');
+    let down: boolean | { code: number; reason: string } = false;
+    const live = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc, down: () => down },
+      ready: 'Live confidential slide',
+    });
+    await installIntervalTracker(live.tab);
+    const yBefore = JSON.stringify(yDocToJson(doc));
+    await live.tab.getByRole('button', { name: 'More actions' }).click();
+    await live.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const liveDialog = live.tab.getByRole('dialog', { name: 'Presentation' });
+    await liveDialog.getByText('Live confidential slide').waitFor({ timeout: 3_000 });
+
+    down = { code: 4403, reason: 'no_access' };
+    await live.sockets.at(-1).close({ code: 4403, reason: 'no_access' });
+    await live.tab.getByText("You don't have access to this document").waitFor({ timeout: 5_000 });
+    assert.equal(await live.tab.locator('dialog').count(), 0, 'live 4403: presentation removed');
+    assert.equal((await live.tab.content()).includes('Live confidential slide'), false, 'live 4403: zero residual content');
+    assert.equal(await activePresentTimers(live.tab), 0, 'live 4403: timer cleared');
+    assert.equal(JSON.stringify(yDocToJson(doc)), yBefore, 'live 4403: zero Yjs writes');
+    assert.equal(live.requests.filter((r) => r.method !== 'GET').length, 0, 'live 4403: zero API writes');
+    assert.deepEqual(live.errors, []);
+    await live.tab.close();
+
+    // Session loss, role change, and route unmount discard presentation immediately.
+    const signed = await open(browser, 1280, {
+      document: { live: false, content_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Session secret slide' }] }] } },
+      ready: 'Session secret slide',
+    });
+    await installIntervalTracker(signed.tab);
+    await signed.tab.getByRole('button', { name: 'More actions' }).click();
+    await signed.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await signed.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Session secret slide').waitFor({ timeout: 3_000 });
+    await signed.tab.evaluate(() => {
+      const other = document.body.appendChild(document.createElement('iframe'));
+      other.contentWindow!.localStorage.clear();
+    });
+    await signed.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal((await signed.tab.content()).includes('Session secret slide'), false, 'session loss: zero residual content');
+    assert.equal(await activePresentTimers(signed.tab), 0, 'session loss: timer cleared');
+    assert.deepEqual(signed.errors, []);
+    await signed.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: role change and leaving the document discard the presentation snapshot and clear its timer', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Metadata role change (edit -> view) discards snapshot and never reopens if role changes back.
+    let role: 'edit' | 'view' = 'edit';
+    let docReads = 0;
+    const roleBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Role gated slide' }] }] };
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await context.clock.install({ time: CLOCK_START });
+    const gated = await open({ newPage: () => context.newPage() }, 1280, {
+      documentReply: () => {
+        docReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: false, role, content_json: roleBody } } };
+      },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(gated.tab);
+    await pauseFakeClock(gated.tab);
+    await gated.tab.getByRole('button', { name: 'More actions' }).click();
+    await gated.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await gated.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    const beforeView = docReads;
+    role = 'view';
+    await gated.tab.clock.runFor(5_500);
+    await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.clock.runFor(100);
+    await eventually(() => docReads > beforeView, 'metadata role downgrade revalidation requested', 5_000);
+    assert.ok(docReads > beforeView);
+    await gated.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(gated.tab), 0, 'role change: timer cleared');
+    const beforeEdit = docReads;
+    role = 'edit';
+    await gated.tab.clock.runFor(5_500);
+    await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await gated.tab.clock.runFor(100);
+    await eventually(() => docReads > beforeEdit, 'metadata role restore revalidation requested', 5_000);
+    await gated.tab.getByRole('button', { name: 'Share' }).waitFor({ timeout: 3_000 });
+    assert.equal(await gated.tab.locator('dialog').count(), 0, 'discarded snapshot stays closed');
+    assert.deepEqual(gated.errors, []);
+    await context.close();
+
+    // Background 15 s polling without focus closes presentation on role downgrade even while comments re-render every 10 s.
+    let pollRole: 'edit' | 'view' = 'edit';
+    let pollDocReads = 0;
+    let pollCommentReads = 0;
+    const pollContext = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await pollContext.clock.install({ time: CLOCK_START });
+    const polled = await open({ newPage: () => pollContext.newPage() }, 1280, {
+      documentReply: () => {
+        pollDocReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: false, role: pollRole, content_json: roleBody } } };
+      },
+      comments: () => {
+        pollCommentReads += 1;
+        const ts = new Date(CLOCK_START.getTime() + pollCommentReads * 1_000).toISOString();
+        return [{
+          id: `c-${pollCommentReads}`,
+          document_id: 'doc1',
+          block_id: 'b1',
+          anchor: null,
+          status: 'open',
+          author_id: 'u-ana',
+          author: { id: 'u-ana', name: 'Ana Rao', kind: 'human' },
+          agent: { id: null, name: null, kind: null },
+          body_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Comment ${pollCommentReads}` }] }] },
+          created_at: ts,
+          updated_at: ts,
+          replies: [],
+        }];
+      },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(polled.tab);
+    await pauseFakeClock(polled.tab);
+    await polled.tab.getByRole('button', { name: 'More actions' }).click();
+    await polled.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await polled.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    const beforePollDoc = pollDocReads;
+    const beforePollComments = pollCommentReads;
+    pollRole = 'view';
+    await polled.tab.clock.runFor(10_500);
+    await eventually(() => pollCommentReads > beforePollComments, 'comments poll re-rendered DocumentPage', 5_000);
+    await polled.tab.clock.runFor(6_000);
+    await eventually(() => pollDocReads > beforePollDoc, 'background 15 s role downgrade poll requested without focus', 5_000);
+    assert.ok(pollDocReads > beforePollDoc);
+    await polled.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(polled.tab), 0, 'polling role change: timer cleared');
+    assert.deepEqual(polled.errors, []);
+    await pollContext.close();
+
+    // Fallback 200 refresh role change (content?1 role edit -> view while metadata stays edit) closes presentation.
+    let fallbackRole: 'edit' | 'view' = 'edit';
+    let fallbackReads = 0;
+    const fbContext = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await fbContext.clock.install({ time: CLOCK_START });
+    const fb = await open({ newPage: () => fbContext.newPage() }, 1280, {
+      document: { live: true, role: 'edit', content_json: undefined },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => {
+        fallbackReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: true, role: fallbackRole, content_json: roleBody } } };
+      },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(fb.tab);
+    await pauseFakeClock(fb.tab);
+    await fb.tab.getByRole('button', { name: 'More actions' }).click();
+    await fb.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await fb.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    const beforeFallback = fallbackReads;
+    fallbackRole = 'view';
+    await fb.tab.clock.runFor(5_500);
+    await fb.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await fb.tab.clock.runFor(100);
+    await eventually(() => fallbackReads > beforeFallback, 'fallback role change revalidation requested', 5_000);
+    assert.ok(fallbackReads > beforeFallback);
+    await fb.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(fb.tab), 0, 'fallback role change: timer cleared');
+    assert.deepEqual(fb.errors, []);
+    await fbContext.close();
+
+    // Unmount (navigating to another page) closes presentation and clears timer.
+    const nav = await open(browser, 1280, {
+      document: { live: false, content_json: roleBody },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(nav.tab);
+    await nav.tab.getByRole('button', { name: 'More actions' }).click();
+    await nav.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await nav.tab.getByRole('dialog', { name: 'Presentation' }).waitFor({ timeout: 3_000 });
+    await LEAVE.link!(nav.tab);
+    await nav.tab.getByText('Another page').waitFor({ timeout: 5_000 });
+    assert.equal(await nav.tab.locator('dialog').count(), 0, 'unmount removes dialog');
+    assert.equal(await activePresentTimers(nav.tab), 0, 'unmount clears timer');
+    assert.deepEqual(nav.errors, []);
+    await nav.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present is excluded for spreadsheets, History, and suggestion review previews', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  try {
+    // Spreadsheet exclusion.
+    const snapshot = createEmptySnapshot();
+    const sheet = await open(browser, 1280, {
+      document: {
+        live: false, kind: 'spreadsheet', content_json: undefined,
+        sheet: { snapshot, computed: evaluateSheet(snapshot), row_count: 1, col_count: 1, populated_cell_count: 0 },
+      },
+      ready: null,
+    });
+    await sheet.tab.getByRole('gridcell').first().waitFor({ timeout: 5_000 });
+    await sheet.tab.getByRole('button', { name: 'More actions' }).click();
+    await sheet.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await sheet.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present on spreadsheets');
+    assert.deepEqual(sheet.errors, []);
+    await sheet.tab.close();
+
+    // History open exclusion (restores once History closes).
+    const history = await open(browser, 1280, { capabilities: { import_export_enabled: false } });
+    await history.tab.getByRole('button', { name: 'History' }).click();
+    const panel = history.tab.getByRole('complementary', { name: 'Document panel' });
+    await panel.getByText('Sent to client, v2').waitFor({ timeout: 5_000 });
+    assert.equal(await panel.getByRole('button', { name: 'Present' }).count(), 0, 'no Present inside History panel');
+    await history.tab.getByRole('button', { name: 'More actions' }).click();
+    await history.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await history.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present while History is open');
+    await history.tab.keyboard.press('Escape');
+    await panel.getByRole('button', { name: 'Close panel' }).click();
+    await history.tab.getByRole('button', { name: 'More actions' }).click();
+    await history.tab.getByRole('menuitem', { name: 'Present' }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(history.errors, []);
+    await history.tab.close();
+
+    // Review preview exclusion (?review=s1).
+    const review = await open(browser, 1280, { path: '/d/doc1?review=s1', capabilities: { import_export_enabled: false } });
+    const aside = review.tab.getByRole('complementary', { name: 'Suggested changes' });
+    await aside.waitFor({ timeout: 5_000 });
+    assert.equal(await aside.getByRole('button', { name: 'Present' }).count(), 0, 'no Present inside review panel');
+    await review.tab.getByRole('button', { name: 'More actions' }).click();
+    await review.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor({ timeout: 3_000 });
+    assert.equal(await review.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present while reviewing');
+    assert.deepEqual(review.errors, []);
+    await review.tab.close();
   } finally {
     await browser.close();
   }

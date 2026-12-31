@@ -6,7 +6,8 @@
  * cannot say who an old comment is from. The kind therefore comes with the
  * name itself: `assignee_kind`, `creator_kind`, `author_kind`, `user_kind`, and
  * `kind` inside the assignee and creator objects. An agent stays an agent when
- * it is paused and when it is removed. A guest gets the same rows as before,
+ * it is paused and when it is removed, while active co-assignee lists return
+ * only live org members and active agents. A guest gets the same rows as before,
  * and no kind where the name is withheld.
  *
  * Run:
@@ -135,11 +136,14 @@ test('an open task says it for its assignee, its creator and the message it came
   assert.equal(nobody.assignee_kind, null);
 });
 
-test('so do its subtasks, comments, activity, assignees, watchers and references', { skip }, async () => {
+test('so do its subtasks, comments, activity, active assignees, watchers and references', { skip }, async () => {
   const at = (path: string) => get(fx.people.member, `/api/tasks/${shared}${path}`);
   assert.deepEqual(kinds((await at('')).subtasks, 'assignee_id', 'assignee_kind'), KIND, 'subtasks');
   assert.deepEqual(kinds(await at('/comments'), 'user_id', 'user_kind'), KIND, 'comments');
-  assert.deepEqual(kinds((await at('/assignees')).assignees, 'user_id', 'user_kind'), KIND, 'assignees');
+  const { assignees } = await at('/assignees');
+  assert.equal(assignees.length, 2, 'assignees exclude paused and removed agents');
+  assert.deepEqual(kinds(assignees, 'user_id', 'user_kind'), { person: 'human', active: 'agent', paused: undefined, removed: undefined }, 'assignees');
+  assert.equal(assignees.some((row: any) => row.user_id === ids.paused || row.user_id === ids.removed), false, 'no paused or removed agent ids in assignees');
   assert.deepEqual(kinds((await at('/watchers')).watchers, 'user_id', 'user_kind'), KIND, 'watchers');
   const activity = await at('/activity');
   assert.deepEqual(kinds(Array.isArray(activity) ? activity : activity.activity, 'user_id', 'user_kind'), KIND, 'activity');

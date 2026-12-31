@@ -72,3 +72,23 @@ export function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T
 /** The same where people are listed or a team is read. How the agent is doing stands in the agent list, for whoever may use it. */
 export const agentBesidePeople = <T extends object>(agent: T, viewer: PeopleViewer | null): T =>
   (viewer?.guest ? agentForGuest(agentForViewer({ ...agent, canUse: false }) as unknown as T, viewer) : agent);
+
+/**
+ * What anybody but its owner gets of a personal agent: whose it is, which
+ * program and whether it runs. `counts` is for owners and admins. It names
+ * what is sent, so a new column stays private until someone adds it here.
+ */
+const PERSONAL_AGENT_FIELDS = [
+  'id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'runtime_kind', 'role', 'job_title', 'is_active', 'created_by', 'created_at',
+  'personal_agent', 'can_have_schedules', 'management', 'owner_left', 'access_profile', 'program_status', 'program_access', 'viewer_can_use',
+  'heartbeat_enabled', 'wake_mode', 'is_byoa',
+];
+const PERSONAL_AGENT_COUNTS = [
+  'trust_level', 'unhealthy', 'daily_action_count', 'max_daily_actions', 'channel_status', 'channel_last_seen_at', 'last_mcp_call_at',
+];
+export function personalAgentForOthers<T extends object>(row: T, viewer: { id: string; role?: string | null }): T {
+  const full = row as Record<string, unknown>;
+  if (!full.personal_agent || (full.access_profile as { owner_user_id?: string | null } | undefined)?.owner_user_id === viewer.id) return row;
+  const counts = viewer.role === 'owner' || viewer.role === 'admin' ? PERSONAL_AGENT_COUNTS : [];
+  return Object.fromEntries([...PERSONAL_AGENT_FIELDS, ...counts].filter((key) => key in full).map((key) => [key, full[key]])) as T;
+}

@@ -20,7 +20,7 @@
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
 import { or, sql, eq, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, tasks, users } from '@deft/db/schema';
+import { agentEmployees, projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, tasks, users } from '@deft/db/schema';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql, type PeopleViewer } from './people-visibility-sql.js';
 
 /** The task columns the rules read, for a query that names `tasks` by an alias. */
@@ -225,16 +225,27 @@ export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrappe
 }
 
 /**
+ * How the line of a hand-over that failed ends, after the agent's name; and the line for a reader who may not see that
+ * agent. Stored lines are recognised by this end: when the words change, keep the old ones here too.
+ */
+export const FAILED_TASK_HANDOVER_SUFFIX = ' could not be told about this task. Try again.';
+export const FAILED_TASK_HANDOVER_WITHOUT_NAME = `An agent${FAILED_TASK_HANDOVER_SUFFIX}`;
+
+/**
  * One stored value (`old_value` or `new_value`) of a task's history as its
  * reader may see it: lines that hold a person (`assignee_id`, `assignee`, or
  * an additional assignee change) keep the value only when every reader may see
- * that person, and otherwise read `'someone else'`. Non-person lines, NULL,
- * and full-view readers get the stored value unchanged. So does the line of a
- * sign-off: the task itself shows whom it was asked of.
+ * that person, and otherwise read `'someone else'`. The failed hand-over line
+ * (`agent_progress`, `old_value = 'failed'`, ending in `FAILED_TASK_HANDOVER_SUFFIX`)
+ * keeps the agent's name only when every reader may see that agent's account,
+ * and otherwise reads `FAILED_TASK_HANDOVER_WITHOUT_NAME`. Non-person lines,
+ * NULL, self-written agent progress and full-view readers get the stored value
+ * unchanged. So does the line of a sign-off: the task itself shows whom it was
+ * asked of. `hidden` stands in place of the two texts, to ask whether a value is kept.
  */
 export function toldTaskActivityValueSql(
   value: SQLWrapper,
-  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper }>,
+  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper; oldValue?: SQLWrapper; actingAgentEmployeeId?: SQLWrapper; hidden?: SQLWrapper }>,
   reader: PeopleViewer | Readonly<{
     orgId: string;
     fullViews: readonly SQL[];
@@ -245,8 +256,13 @@ export function toldTaskActivityValueSql(
   if ('guest' in reader && !reader.guest) return sql<string | null>`${value}`;
   const action = entry.action ?? taskActivity.action;
   const field = entry.field ?? taskActivity.field;
+  const oldValue = entry.oldValue ?? taskActivity.old_value;
+  const actingAgentId = entry.actingAgentEmployeeId ?? taskActivity.acting_agent_employee_id;
   const holdsPerson = sql`(COALESCE(${field} IN ('assignee_id', 'assignee'), false)
     OR COALESCE(${action} IN ('added_an_assignee', 'removed_an_assignee'), false))`;
+  const failedHandover = sql`(COALESCE(${action} = 'agent_progress', false)
+    AND COALESCE(${oldValue} = 'failed', false)
+    AND COALESCE(right(${value}, ${FAILED_TASK_HANDOVER_SUFFIX.length}) = ${FAILED_TASK_HANDOVER_SUFFIX}, false))`;
   const anchor = 'guest' in reader
     ? sql`${reader.userId}::text`
     : sql`(SELECT activity_anchor.user_id
@@ -255,20 +271,32 @@ export function toldTaskActivityValueSql(
         LIMIT 1)`;
   const fullView = 'guest' in reader ? sql`` : sql` OR (${sql.join([...reader.fullViews], sql` AND `)})`;
   const alsoSeen = 'guest' in reader ? sql`` : sql` AND ${reader.seen(sql.raw('activity_person.id'))}`;
-  return sql<string | null>`CASE
-    WHEN NOT ${holdsPerson} OR ${value} IS NULL${fullView} THEN ${value}
-    WHEN EXISTS (
-      SELECT 1 FROM (
+  const visibleRoomPeople = sql`(
         SELECT visible_anchor.user_id FROM (SELECT ${anchor} AS user_id) visible_anchor
         WHERE visible_anchor.user_id IS NOT NULL
         UNION
         ${sharedSpacePeopleSql({ orgId: reader.orgId, userId: anchor })}
       ) activity_room_person
-      JOIN ${users} activity_person ON activity_person.id = activity_room_person.user_id
+      JOIN ${users} activity_person ON activity_person.id = activity_room_person.user_id`;
+  return sql<string | null>`CASE
+    WHEN (NOT ${holdsPerson} AND NOT ${failedHandover}) OR ${value} IS NULL${fullView} THEN ${value}
+    WHEN ${failedHandover} THEN CASE
+      WHEN EXISTS (
+        SELECT 1 FROM ${visibleRoomPeople}
+        JOIN ${agentEmployees} activity_agent
+          ON activity_agent.id = ${actingAgentId}
+         AND activity_agent.org_id = ${reader.orgId}
+         AND activity_agent.user_id = activity_person.id
+        WHERE true${alsoSeen}
+      ) THEN ${value}
+      ELSE ${entry.hidden ?? FAILED_TASK_HANDOVER_WITHOUT_NAME}
+    END
+    WHEN EXISTS (
+      SELECT 1 FROM ${visibleRoomPeople}
       WHERE (activity_person.id = ${value}
           OR (COALESCE(${field} = 'assignee', false) AND activity_person.name = ${value}))${alsoSeen}
     ) THEN ${value}
-    ELSE 'someone else'
+    ELSE ${entry.hidden ?? sql`'someone else'`}
   END`;
 }
 
@@ -287,9 +315,9 @@ export function topLevelTaskForSql(userId: string, orgId: string): SQL {
  * `visible_user_ids`), to carry onto a task made from it (a duplicate, the
  * next occurrence of a recurring task) so the copy is hidden from the same
  * people. `alsoNamed` are the people the original names in other ways that
- * the copy does not keep (its creator and co-assignees): they become
- * named viewers of the copy, so it reaches the same people. Undefined for a
- * task that is not restricted.
+ * the copy does not keep (its creator, its co-assignees, or an assignee left
+ * out of the copy): they become named viewers of the copy, so it reaches the
+ * same people. Undefined for a task that is not restricted.
  */
 export function taskRestrictionMetadata(
   metadata: unknown,

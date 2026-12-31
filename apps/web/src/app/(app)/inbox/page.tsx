@@ -21,7 +21,8 @@ import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
-import { isNoAccess, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
+import { isNoAccess, isPausedLoadError, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
+import { PAUSED_READ_MESSAGE } from '@/lib/paused-notice';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { approvalRowId, inCards, inListOrder, type NotificationEntry } from '@/lib/notification-order';
 import { useAuth } from '@/lib/auth-context';
@@ -207,6 +208,9 @@ export default function InboxPage() {
   const loading = !loadError && (isLoading || (tab === 'activity' && activityLoading));
   // Each read on its own: one that only failed does not hide that the other was refused.
   const noAccess = isNoAccess(error) || (tab === 'activity' && isNoAccess(activityError));
+  // Said only when nothing else failed: another failure keeps its own words and its Try again.
+  const failures = [error, tab === 'activity' ? activityError : null].filter(Boolean);
+  const paused = failures.length > 0 && failures.every(isPausedLoadError);
   const linkedApprovalState = deepLinkedApprovalState({
     actionId: linkedActionId,
     approvalIds: [
@@ -241,7 +245,7 @@ export default function InboxPage() {
   const waiting = counts.needs_you.count;
   const useful = counts.updates.count;
   // While the list says "Loading…" the line only keeps its height, so the list does not jump.
-  const note = loading || noAccess ? '\u00a0'
+  const note = loading || noAccess || paused ? '\u00a0'
     : loadError ? (closed ? 'Could not load your activity.' : 'Could not load the count.')
       : tab === 'needs_you' ? `${waiting} item${waiting === 1 ? '' : 's'} waiting on you`
         : tab === 'updates' ? `${useful} useful update${useful === 1 ? '' : 's'}`
@@ -337,7 +341,7 @@ export default function InboxPage() {
 
         <div id={LIST_ID} role="tabpanel" aria-labelledby={segmentedTabId(LIST_ID, tab)} className="min-w-0 px-4">
           {helpOpen && rowActions.length > 0 && <div className="mb-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
-          {lane && notSeen[lane] && !noAccess && (
+          {lane && notSeen[lane] && !noAccess && !paused && (
             <div className="mb-3">
               <Callout tone="error" urgent onClose={() => sayNotSeen(lane, false)}>These were not marked as seen. Try again.</Callout>
             </div>
@@ -356,16 +360,20 @@ export default function InboxPage() {
             <>
               {loadError && (
                 <div className="mb-3">
-                  <Callout tone="error" action={(
-                    <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => {
-                      if (error) void refresh();
-                      if (closed && activityError) void refreshActivity();
-                    }}>
-                      Try again
-                    </button>
-                  )}>
-                    {closed ? 'Could not load your activity.' : 'Could not load your notifications.'}
-                  </Callout>
+                  {paused ? (
+                    <Callout tone="info">{PAUSED_READ_MESSAGE}</Callout>
+                  ) : (
+                    <Callout tone="error" action={(
+                      <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => {
+                        if (error) void refresh();
+                        if (closed && activityError) void refreshActivity();
+                      }}>
+                        Try again
+                      </button>
+                    )}>
+                      {closed ? 'Could not load your activity.' : 'Could not load your notifications.'}
+                    </Callout>
+                  )}
                 </div>
               )}
               {items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && !loadError && (!closed || historicIntents.length === 0) && (

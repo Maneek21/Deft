@@ -10,6 +10,69 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.180] — 2026-12-31 (prerelease)
+
+Small things that people meet every day, and more care about who sees what.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade from 179.** From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, `0.3.0-preview.179`). From 173 or older, read **Before you upgrade** of 174 below too.
+- **To go back to 179,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Snoozed messages have their own tab on the Reminders page,** and a reminder about a message has the link **Open message**.
+- **"Pause for…" in your menu** switches Do Not Disturb on for the time you choose. It ends by itself.
+- **Templates on a project's task page:** apply a template or save one without leaving the page. On a phone it is in **Project actions**.
+- **Code blocks in documents have colours, a choice of language and a Copy button.**
+- **Cancelled** is in the Status menu for several tasks at once.
+- **Threads do more:** a link to one reply opens the thread at that reply, you can record a voice clip, and a picture can be pasted into the reply box.
+- **Table of contents in a document:** type `/toc`. It follows the headings as you write, and a click jumps to one.
+- **Present a document:** **Present** in the document's menu shows it as slides. A new slide starts at each level 1 or 2 heading and at each divider. The document itself does not change. Tables and task views stay in the document.
+- **Emoji are easier to find:** the search knows many more English words.
+- **Subpages under a document:** open **Subpages** at the end of a document to see the pages under it, and add one with **+ Add subpage**.
+- **Typing in a long code block stays fast:** its colours follow when you pause. A block with more than 2,000 lines or 100,000 characters has no colours.
+
+### Changed
+
+- **An archived room takes nothing new:** no forwarded or scheduled message, no pin and no clip. It says "This space is archived". Unpinning and forwarding out of it work as before.
+- **A plan step that waits for a yes closes when the person whose plan it is loses access:** they left the workspace, became a guest or lost the plan's room. They are told once. Giving the access back does not bring the step back.
+- **A copy of a restricted task stays open to the same people,** also the next occurrence of a repeating one. An assignee who left is not taken over.
+- **A request that waits in a room shows each reviewer the same as their Inbox does,** and an approval that could not be carried out answers by the same rule.
+- A thread's `/` menu shows only what works in chat, and the thread's toolbar has the button **Code block**.
+- While Deft is started read-only, people's names are there, and what is not available says so.
+- **Tasks move back more easily:** from In Progress, In Review and Done to To Do, and from Cancelled to Backlog, To Do or In Progress. Cancelled still does not go straight to Done.
+- A request that doesn't show you its content names only the kind of change, for example "Defty wants to change when a task is due".
+- **Everybody assigned to a task is on its card,** and Defty and connected assistants see them too, not only the first person. The API gives the others as `additional_assignees`.
+- **A request about a message in a room is read in full by people who can open that room.** Owners and admins still see that there is a request, its kind, state and time. Who may decide a waiting request does not change.
+- **Importing a CSV into an app through Defty goes by the workspace role of the person who asks.** In a room that guests or agents read too, Defty asks for the app and its collection without listing them, and gives details in a direct message.
+- **When you set up projects and tasks from a file through Defty in such a room, the answer gives the number of tasks and projects.** What is prepared, and its approval, are the same as before.
+- **Putting a tag on a document, or taking it off, needs edit access to the document.** Tags on tasks, messages and clips work as before.
+- The notice of a request has its words for people who may read what it holds. Other reviewers read which kind of request it is.
+
+### Fixed
+
+- **A task can no longer end up under itself or one of its own subtasks.** Deft says "Choose a different parent task."
+- **Several messages forwarded into one room at the same moment all arrive.**
+- **A repeating event reminds you of the date that is on or comes next** after Deft was stopped for a while. This was a known limit of 179.
+- Line breaks in a code block stay when you edit a message.
+- After `/tasks` in a document the cursor is on the line below the tasks, so typing no longer replaces them.
+- The line about a hand-over in a task's history names an agent only to people who may see it.
+- Saving a big live document takes about half the work on the server.
+- Adding a team's lead again as a member ends that they lead it, as changing their role does.
+
+### For people who run or connect to Deft
+
+- Forwarding, pinning, scheduling and clips answer `409` with `SPACE_ARCHIVED` for an archived room. A scheduled message that was accepted before is still returned for the same `Idempotency-Key`.
+- `GET /api/members` only reads.
+- `task_get` returns the task's current comments only. Retry and cancel of a delivery to an agent answer with its id, state and time.
+
+### Known limits
+
+- The known limits of 177 below still apply. The one of 179, about reminders after a long stop, is repaired.
+
 ## [0.3.0-preview.179] — 2026-12-31 (prerelease)
 
 A quieter and quicker version: no old alerts after a stop, refusals that say why, and pages that ask the database less.

@@ -22,8 +22,10 @@
 //   read-only.
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
+import { CodeBlock as PlainCodeBlock } from '@tiptap/extension-code-block';
+import { ReactNodeViewRenderer } from '@tiptap/react';
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
-import type { Fragment, Node as PmNode } from '@tiptap/pm/model';
+import { Fragment, type Node as PmNode } from '@tiptap/pm/model';
 import { fixTables, TableMap } from '@tiptap/pm/tables';
 import { Mapping } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
@@ -35,13 +37,17 @@ import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { checkTextSizes } from '@deft/doc-schema/live-text';
+import { withPlainLanguage } from '@deft/doc-schema/own-classes';
+import { loadPart } from '@/lib/load-part';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
 import { WordPaste } from './word-paste';
 import { WikiLink } from './wiki-link-extension';
 import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortcuts } from './document-shortcuts';
 import { DocumentImageWithView } from './blocks/document-image';
+import { DocumentCodeBlockView } from '@/components/documents/code-block-node';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
+import { TableOfContentsWithView } from '@/components/documents/table-of-contents-node';
 import { AgentHighlights } from './agent-highlights';
 import { SuggestionPreview } from './suggestion-preview';
 import { DocumentEmbeds, type EmbedOffer } from './document-embeds';
@@ -223,6 +229,106 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
   });
 }
 
+/** StarterKit without its trailing-line plugin, for read-only views drawn from stored JSON. */
+function withoutTrailingLine(starterKit: AnyExtension): AnyExtension {
+  return (starterKit as Extension).extend({
+    addExtensions() { return (this.parent?.() ?? []).filter((child) => child.name !== 'trailingNode'); },
+  });
+}
+
+function holdsCodeBlock(doc: PmNode, name: string): boolean {
+  let found = false;
+  doc.descendants((node) => { if (node.type.name === name) found = true; return !found && !node.isTextblock; });
+  return found;
+}
+
+const isBadCodeLanguage = (node: PmNode, name: string) =>
+  node.type.name === name && node.attrs.language != null && typeof node.attrs.language !== 'string';
+
+/** Transient copy replacing non-string `codeBlock.attrs.language` values with `null` so Lowlight never throws; fast-paths untouched docs. */
+export function sanitizeCodeLanguages(doc: PmNode, name: string): PmNode {
+  let bad = false;
+  doc.descendants((node) => { if (isBadCodeLanguage(node, name)) bad = true; return !bad && !node.isTextblock; });
+  if (!bad) return doc;
+  const rewrite = (node: PmNode): PmNode => {
+    if (isBadCodeLanguage(node, name)) return node.type.create({ ...node.attrs, language: null }, node.content, node.marks);
+    if (node.isLeaf || node.isTextblock) return node;
+    let changed = false;
+    const children: PmNode[] = [];
+    node.forEach((child) => { const next = rewrite(child); if (next !== child) changed = true; children.push(next); });
+    return changed ? node.copy(Fragment.fromArray(children)) : node;
+  };
+  return rewrite(doc);
+}
+
+const safeOf = <T extends { doc: PmNode }>(obj: T, name: string): T => {
+  const doc = sanitizeCodeLanguages(obj.doc, name);
+  return doc === obj.doc ? obj : Object.create(obj, { doc: { value: doc, enumerable: true, configurable: true } }) as T;
+};
+
+/** Wraps a Lowlight colouring plugin so non-string stored languages never crash highlighting or mutate the real doc. */
+export function safeCodeColouring(plugin: Plugin, name: string): Plugin {
+  const inner = plugin.spec.state;
+  if (!inner) return plugin;
+  return new Plugin({
+    ...plugin.spec,
+    state: {
+      ...inner,
+      init: (config, state) => inner.init(config, safeOf(state, name)),
+      apply: (tr, value, oldState, newState) => inner.apply(safeOf(tr, name), value, safeOf(oldState, name), safeOf(newState, name)),
+    },
+    props: { ...plugin.spec.props, decorations(this: Plugin, state: EditorState) { return this.getState(state); } },
+  });
+}
+
+const DocumentCodeBlock = withPlainLanguage(PlainCodeBlock.extend({
+  addProseMirrorPlugins() {
+    const { editor, name, options } = this;
+    let asked = false;
+    const colourWhenNeeded = (doc: PmNode) => {
+      if (asked || !holdsCodeBlock(doc, name)) return;
+      asked = true;
+      loadPart(() => import('./blocks/code-colouring')).then(
+        ({ codeColouring }) => { if (!editor.isDestroyed) editor.registerPlugin(safeCodeColouring(codeColouring(name, options.defaultLanguage), name)); },
+        () => {},
+      );
+    };
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        key: new PluginKey('codeColouringWhenNeeded'),
+        view: (view) => {
+          colourWhenNeeded(view.state.doc);
+          return { update: ({ state }, before) => { if (state.doc !== before.doc) colourWhenNeeded(state.doc); } };
+        },
+      }),
+    ];
+  },
+})).extend({
+  addProseMirrorPlugins() { return this.parent?.() ?? []; },
+  addNodeView() {
+    const render = ReactNodeViewRenderer(DocumentCodeBlockView, {
+      stopEvent: ({ event }) => event.target instanceof Element
+        && Boolean(event.target.closest('[data-code-block-controls]'))
+        && !event.type.startsWith('drag') && event.type !== 'drop',
+    });
+    return (props) => ((props.editor as { contentComponent?: unknown }).contentComponent ? render(props) : undefined as never);
+  },
+});
+
+/** StarterKit with Docs' lazy-coloured code block view in place of its plain codeBlock child. */
+function withDocumentCodeBlock(starterKit: AnyExtension): AnyExtension {
+  return (starterKit as Extension).extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((child) => (child.name === 'codeBlock' ? DocumentCodeBlock.configure({
+        HTMLAttributes: child.options.HTMLAttributes,
+        defaultLanguage: child.options.defaultLanguage,
+        languageClassPrefix: child.options.languageClassPrefix,
+      }) : child));
+    },
+  });
+}
+
 /**
  * The document schema with the editor's own views: images through the
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
@@ -230,11 +336,15 @@ function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
  */
 function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void, embedsAsLinks = false): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
-    if (mode === 'live' && extension.name === 'starterKit') return quietTrailingLine(stripInheritedHeadingShortcuts(extension));
+    if (extension.name === 'starterKit') {
+      const kit = withDocumentCodeBlock(extension);
+      return mode === 'live' ? quietTrailingLine(stripInheritedHeadingShortcuts(kit)) : withoutTrailingLine(kit);
+    }
     if (mode === 'live' && extension.name === 'table') return onlyAfterOwnChange(extension);
     if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
+    if (extension.name === 'tableOfContents') return TableOfContentsWithView;
     if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document', onPersonTagged });
     if (extension.name === 'uniqueID') {
       return mode === 'live'

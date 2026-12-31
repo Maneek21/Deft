@@ -6,6 +6,7 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { invalidTaskParentAncestryColumnSql, normalizeTaskParentId } from './task-parent.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -52,7 +53,8 @@ export type SpawnNextRecurringTaskResult = {
  *
  * It keeps its assignee, except someone who has left the workspace, and
  * someone's personal agent when nobody on its owner's side finished this one:
- * then nobody has given it the next.
+ * then nobody has given it the next. On a restricted task that agent is still
+ * named as a viewer, so the next occurrence stays open to the same people.
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
@@ -78,6 +80,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       .select({
         ...getTableColumns(tasks),
         assignee_left: sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers} seat WHERE seat.org_id = tasks.org_id AND seat.user_id = tasks.assignee_id AND NOT seat.is_active)`,
+        parent_ancestry_invalid: invalidTaskParentAncestryColumnSql,
       })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
@@ -120,9 +123,15 @@ export async function spawnNextRecurringTaskIfNeeded(
 
     const assigneeId = recurringTask.assignee_id;
     const stays = assigneeId && !recurringTask.assignee_left && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
+    // A personal agent left out as assignee is still named as a viewer on a restricted copy.
+    const metadata = restriction && assigneeId && !recurringTask.assignee_left && !stays
+      ? taskRestrictionMetadata(restriction, [assigneeId])
+      : restriction;
     // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
     const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
+    const inheritedParentId = normalizeTaskParentId(recurringTask.parent_task_id);
+    const parentTaskId = inheritedParentId && !recurringTask.parent_ancestry_invalid ? inheritedParentId : null;
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
@@ -135,11 +144,11 @@ export async function spawnNextRecurringTaskIfNeeded(
       assignee_id: stays ? assigneeId : null,
       due_date: nextDue,
       estimation: recurringTask.estimation,
-      parent_task_id: recurringTask.parent_task_id,
+      parent_task_id: parentTaskId,
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
       created_by: opens ? params.actorUserId : recurringTask.created_by,
-      metadata: restriction,
+      metadata,
     }).returning({ id: tasks.id, assignee_id: tasks.assignee_id });
 
     if (clone) {

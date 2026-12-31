@@ -10,6 +10,8 @@ import { visibleWikiPageCondition } from '../src/lib/wiki-visibility.js';
 import { visibleTaskCondition } from '../src/lib/task-visibility.js';
 import { ONE_SNAPSHOT } from '../src/lib/agent-action-rule-scope.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { REDACTED_ACTION_ERROR } from '../src/lib/module-action-visibility.js';
+import { WIKI_PAGE_CHANGED_ERROR, wikiProposalRefusal } from '../src/lib/wiki-proposal-target.js';
 import { humanApprovalApprove, humanApprovalGet } from '../src/lib/mcp-tools/human.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
@@ -242,4 +244,55 @@ test('a task created just before its project closes returns the task without the
   } finally {
     _setReviewerRecheckHookForTest(null);
   }
+});
+
+for (const action of ['wiki_update', 'wiki_write'] as const) {
+  test(`a second approval of a failed ${action} answers as its card does`, { skip }, async () => {
+    const refusal = wikiProposalRefusal('WIKI_PAGE_CHANGED');
+    const own = await propose(fx.people.member, { status: 'in_progress' });
+    await q(`UPDATE agent_actions SET action = $2, approval_status = 'approved', executed_at = now(),
+      error = $3, result = $4 WHERE id = $1`, [own.id, action, WIKI_PAGE_CHANGED_ERROR, refusal]);
+    const ownAnswer = await web(fx.people.member, own.id, true);
+    assert.equal(ownAnswer.status, 'failed');
+    assert.equal(ownAnswer.error, WIKI_PAGE_CHANGED_ERROR);
+    assert.equal(ownAnswer.code, 'WIKI_PAGE_CHANGED');
+
+    const hidden = await propose(fx.people.agentUser, { status: 'in_progress' });
+    await q(`UPDATE agent_actions SET action = $2, approval_status = 'approved', executed_at = now(),
+      error = $3, result = $4 WHERE id = $1`, [hidden.id, action, WIKI_PAGE_CHANGED_ERROR, refusal]);
+    const ownerAnswer = await web(fx.people.owner, hidden.id, true);
+    assert.equal(ownerAnswer.status, 'failed');
+    assert.equal(ownerAnswer.message, 'approved, but it did not complete');
+    assert.equal(ownerAnswer.error, REDACTED_ACTION_ERROR);
+    assert.equal('code' in ownerAnswer, false);
+
+    const mcpResult = await humanApprovalApprove({ action_id: hidden.id }, {
+      org_id: fx.orgId, user_id: fx.people.owner, role: 'owner',
+      token_id: fx.people.owner, scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:wiki'],
+    });
+    assert.equal(mcpResult.isError, true);
+    const mcpAnswer = JSON.parse(mcpResult.content[0]!.text);
+    assert.equal(mcpAnswer.status, 'failed');
+    assert.equal(mcpAnswer.error, REDACTED_ACTION_ERROR);
+    assert.equal('code' in mcpAnswer, false);
+  });
+}
+
+test('an approval that can be tried again answers as its card does', { skip }, async () => {
+  const own = await propose(fx.people.member, { status: 'in_progress' }, true);
+  await q(`UPDATE agent_actions SET action = 'assign_task', params = $2 WHERE id = $1`,
+    [own.id, { task_id: own.task, resolved_task_id: own.task, assignee_name: 'Nobody Listed' }]);
+  const ownAnswer = await web(fx.people.member, own.id, true);
+  assert.equal(ownAnswer.status, 'pending');
+  assert.equal(ownAnswer.retryable, true);
+  assert.match(String(ownAnswer.error), /Nobody Listed/);
+
+  const hidden = await propose(fx.people.agentUser, { status: 'in_progress' });
+  await q(`UPDATE agent_actions SET action = 'assign_task', params = $2 WHERE id = $1`,
+    [hidden.id, { task_id: hidden.task, resolved_task_id: hidden.task, assignee_name: 'Nobody Listed' }]);
+  const ownerAnswer = await web(fx.people.owner, hidden.id, true);
+  assert.equal(ownerAnswer.status, 'pending');
+  assert.equal(ownerAnswer.retryable, true);
+  assert.equal(ownerAnswer.error, REDACTED_ACTION_ERROR);
+  assert.equal('code' in ownerAnswer, false);
 });

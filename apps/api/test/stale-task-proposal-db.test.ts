@@ -266,7 +266,7 @@ test('an approval of a status the task cannot go to says so, and leaves its stat
   const move = (words: string) => `This task can’t go to “${words}” from the status it has now. Nothing was changed. Open the task to see its status.`;
   for (const [proposed, text, tool] of [
     ['in_review', move('in review')], ['finished', never], [null, never],
-    ['in_progress', move('in progress'), 'update_task_status'], ['done', move('done'), 'close_task'],
+    ['in_review', move('in review'), 'update_task_status'], ['done', move('done'), 'close_task'],
   ] as const) {
     const id = await newTask();
     await edit(id, { status: 'cancelled' });
@@ -282,6 +282,24 @@ test('an approval of a status the task cannot go to says so, and leaves its stat
     assert.doesNotMatch(JSON.stringify([refused.body, card.error, card.result, receipts]), /cancelled|allowed/i);
     assert.deepEqual(await task(id), before);
     assert.equal(await comments(id), 0);
+  }
+});
+
+test('an approved proposal can resume a cancelled task directly to in progress', options, async () => {
+  for (const how of ['mcp', 'native'] as const) {
+    const id = await newTask();
+    await edit(id, { status: 'cancelled' });
+    const proposal = how === 'native'
+      ? await f.insertAction({ userId: f.adminId, action: 'update_task_status', params: { task_identifier: id, new_status: 'in_progress' }, status: 'pending', executed: false })
+      : await propose(id, { status: 'in_progress' });
+    const approved = await approve(proposal);
+    assert.equal(approved.status, 200, `${how}: ${JSON.stringify(approved.body)}`);
+    if (how === 'mcp') assert.equal(approved.body.status, 'approved', JSON.stringify(approved.body));
+    else assert.equal((approved.body as { success?: boolean }).success, true, JSON.stringify(approved.body));
+    assert.equal((await task(id)).status, 'in_progress', how);
+    const settled = await action(proposal);
+    assert.equal(settled.approval_status, 'approved', how);
+    assert.equal(settled.error, null, how);
   }
 });
 

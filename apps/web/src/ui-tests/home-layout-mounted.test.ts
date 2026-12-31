@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
+import { PAUSED_READ_MESSAGE } from '../lib/paused-notice';
 
 // Home (170) in a browser: the real app layout with the real Home page in it, the network, socket and sign-in replaced
 // (test/mounted). The whole month is in its card on a laptop, the page has its air, and in one column every card is as
@@ -724,3 +725,65 @@ test('Filter by agent has 16 px text on a phone, upright and sideways, and 12 px
     assert.deepEqual(errors, []);
   }
 });
+
+for (const [width, height] of [[1280, 800], [390, 844]] as const) {
+  test(`${width} px: Home shows the paused message without Retry when Notifications is paused, recovers when open, and keeps Retry on another 503`, async (t) => {
+    const openHomeWith = async (attentionReply: unknown) => {
+      const session = await browser.newContext({ viewport: { width, height }, hasTouch: width < 768, isMobile: width < 768 });
+      t.after(() => session.close());
+      await session.addInitScript('globalThis.__name = (value) => value;');
+      const page = await session.newPage();
+      page.setDefaultTimeout(8000);
+      const errors: string[] = [];
+      page.on('pageerror', (error: Error) => errors.push(error.message));
+      await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
+        ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
+      await page.goto(`${ORIGIN}/dashboard`);
+      await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
+      await page.evaluate((home: Record<string, unknown>) => { (window as any).__deftHome = home; }, { ...HOME, '/api/dashboard': { ...HOME['/api/dashboard'], overdue: [] } });
+      await page.evaluate((reply: unknown) => { (window as any).__deftAttentionReply = reply; }, attentionReply);
+      await page.evaluate(`window.__deftApiOverride = (() => { const home = window.__deftHome; const rest = ${SERVER};
+        return (method, bare, full) => { if (bare === '/api/attention') window.__deftAttentionReads = (window.__deftAttentionReads || 0) + 1;
+          return bare === '/api/attention' && window.__deftAttentionReply ? window.__deftAttentionReply
+          : method === 'GET' && bare in home ? { body: home[bare] } : rest(method, bare, full); }; })()`);
+      await page.addScriptTag({ content: js });
+      return { page, errors };
+    };
+
+    // Paused start on Home: no Retry, shows paused message, then recovers without a click.
+    const { page: ro, errors: roErrors } = await openHomeWith({ status: 503, body: { error: PAUSED_READ_MESSAGE, code: 'PAUSED' } });
+    const roNeeds = card(ro, 'Needs you');
+    await roNeeds.getByText(PAUSED_READ_MESSAGE).waitFor();
+    assert.equal(await roNeeds.getByRole('button', { name: 'Retry' }).count(), 0);
+    assert.equal(await roNeeds.getByRole('link', { name: 'Open' }).count(), 0);
+    assert.equal(await roNeeds.getByText('Couldn’t check what waits in Notifications.').count(), 0);
+
+    // When the workspace opens again, the next reading brings the lane count without a click.
+    await ro.evaluate(() => { (window as any).__deftAttentionReply = null; window.dispatchEvent(new Event('online')); });
+    await roNeeds.getByText('3 items are waiting in Notifications.').waitFor();
+    assert.equal(await roNeeds.getByText(PAUSED_READ_MESSAGE).count(), 0);
+
+    // Pausing after counts loaded keeps the earlier row on Home.
+    const readsBefore = await ro.evaluate((msg: string) => {
+      const w = window as any;
+      w.__deftAttentionReply = { status: 503, body: { error: msg, code: 'PAUSED' } };
+      const before = w.__deftAttentionReads;
+      window.dispatchEvent(new Event('online'));
+      return before;
+    }, PAUSED_READ_MESSAGE);
+    await ro.waitForFunction((before: number) => (window as any).__deftAttentionReads > before, readsBefore);
+    await ro.waitForTimeout(150);
+    assert.equal(await roNeeds.getByText('3 items are waiting in Notifications.').count(), 1);
+    assert.equal(await roNeeds.getByText(PAUSED_READ_MESSAGE).count(), 0);
+    assert.deepEqual(roErrors, []);
+
+    // A 503 without code PAUSED keeps today's error wording and Retry.
+    const { page: errPage, errors: errErrors } = await openHomeWith({ status: 503, body: { error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' } });
+    const errNeeds = card(errPage, 'Needs you');
+    await errNeeds.getByText('Couldn’t check what waits in Notifications.').waitFor();
+    assert.equal(await errNeeds.getByRole('button', { name: 'Retry' }).count(), 1);
+    assert.equal(await errNeeds.getByRole('link', { name: 'Open', exact: true }).count(), 1);
+    assert.equal(await errNeeds.getByText(PAUSED_READ_MESSAGE).count(), 0);
+    assert.deepEqual(errErrors, []);
+  });
+}
