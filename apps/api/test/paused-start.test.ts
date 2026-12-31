@@ -91,13 +91,14 @@ test('paused app reads accept only the list and summary POST paths', () => {
   }
 });
 
-test('read side effects shared with other people are refused; private onboarding remains available', () => {
+test('read side effects shared with other people are refused; private onboarding and member list remain available', () => {
   _setPausedStartForTest(true);
-  for (const path of ['/api/attention', '/api/agent/conversations', '/api/members', '/api/spaces/example/canvas',
+  for (const path of ['/api/attention', '/api/agent/conversations', '/api/spaces/example/canvas',
     '/api/ics/my-feed-url', '/api/agent-channel/v1/events', '/api/agent-channel/v1/connect', '/api/ics/feed/token']) {
     for (const verb of ['GET', 'HEAD']) assert.equal(isRefusedWhilePaused(verb, path), true, `${verb} ${path}`);
     assert.equal(isRefusedWhilePaused('OPTIONS', path), false);
   }
+  for (const verb of ['GET', 'HEAD']) assert.equal(isRefusedWhilePaused(verb, '/api/members'), false, `${verb} /api/members`);
   assert.equal(isRefusedWhilePaused('GET', '/api/auth/onboarding'), false);
   assert.equal(isRefusedWhilePaused('POST', '/api/auth/reset-password'), true);
   assert.equal(isRefusedWhilePaused('POST', '/health/future-write'), true);

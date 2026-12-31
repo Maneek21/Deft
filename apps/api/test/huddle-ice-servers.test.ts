@@ -4,7 +4,7 @@
 // nothing else, so a self-hosted Deft behaves exactly as before. With a key,
 // the server asks Cloudflare Realtime for short-lived credentials, shares them
 // for 10 minutes, and never hands out or logs the key's API token.
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_STUN_SERVERS,
@@ -18,6 +18,9 @@ import {
   turnSettings,
   type TurnFailure,
 } from '../src/lib/huddle-ice-servers.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
+
+afterEach(() => _setPausedStartForTest(false));
 
 const TOKEN = 'turn-token-ci-only-0123456789abcdef';
 const KEY = 'key_ci_0123';
@@ -272,4 +275,17 @@ test('a changed key is not served from the old key\'s cache', async () => {
   assert.match(calls[1]!.url, /key_ci_other/);
   delete env.CLOUDFLARE_TURN_KEY_ID;
   assert.deepEqual(await ice(), DEFAULT_STUN_SERVERS);
+});
+
+test('while paused with a relay key set, it returns STUN without calling out, logging or backing off', async () => {
+  const { ice, calls, logs } = source(CONFIGURED);
+  _setPausedStartForTest(true);
+  assert.deepEqual(await ice(), DEFAULT_STUN_SERVERS);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(logs, []);
+
+  _setPausedStartForTest(false);
+  assert.deepEqual(await ice(), CLOUDFLARE_ANSWER.iceServers);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(logs, []);
 });

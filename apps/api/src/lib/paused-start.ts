@@ -157,16 +157,16 @@ const PAUSED_ALLOWED_READS = [
  * - the public calendar feed serves data to anyone holding a restored link.
  *
  * Shared-state writes are refused too: attention backfill assigns other
- * reviewers, conversations creates Defty's membership, canvas creates shared
- * content, and members clears other people's statuses. Only the caller's
- * private onboarding bookkeeping (`GET /api/auth/onboarding`) stays open.
+ * reviewers, conversations creates Defty's membership, and canvas creates
+ * shared content. Only the caller's private onboarding bookkeeping
+ * (`GET /api/auth/onboarding`) stays open.
  */
 function refusedForEveryMethod(path: string): boolean {
   if (path.startsWith('/api/agent-channel/v1/') || path === '/api/agent-channel/v1') {
     return path !== '/api/agent-channel/v1/contract';
   }
   if (path === '/api/ics/my-feed-url') return true;
-  if (['/api/attention', '/api/agent/conversations', '/api/members'].includes(path)) return true;
+  if (['/api/attention', '/api/agent/conversations'].includes(path)) return true;
   if (/^\/api\/spaces\/[^/]+\/canvas$/.test(path)) return true;
   // These reads journal live source checks or execute adapter factories.
   // Context and wiki page reads instead skip identity/source I/O while paused.

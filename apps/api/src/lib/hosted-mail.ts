@@ -54,6 +54,7 @@
  * Self-hosted Deft never asks.
  */
 import { createHash } from 'node:crypto';
+import { isPausedStart, PausedStartError } from './paused-start.js';
 import { controlPlaneTarget, type ControlPlaneTarget } from './telemetry/settings.js';
 
 export type MailKind = 'invite' | 'confirm' | 'password_reset' | 'unread';
@@ -61,8 +62,9 @@ export type MailKind = 'invite' | 'confirm' | 'password_reset' | 'unread';
 /**
  * What the hosting service made of a request: 'queued' (202), 'refused' (it
  * will not send it), 'unknown' (it does not offer this email), 'skipped'
- * (not asked, because of the pause), 'no_answer' (no proper answer to a
- * try, so it may have been written down), or null: there is no such service.
+ * (not asked, because of the pause or a start for reading only), 'no_answer'
+ * (no proper answer to a try, so it may have been written down), or null:
+ * there is no such service.
  */
 export type MailAnswer = 'queued' | 'refused' | 'unknown' | 'skipped' | 'no_answer' | null;
 
@@ -110,6 +112,7 @@ export function forgetMailPauseForTest(): void {
 }
 
 export function postToMailService(target: ControlPlaneTarget, path: string, body: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+  if (isPausedStart()) return Promise.reject(new PausedStartError('hosted mail'));
   return hostedMailDeps.fetch(`${target.baseUrl}${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
@@ -143,7 +146,8 @@ export async function askForMail(
         // A second try means that the first got no answer, and that one may still arrive.
         return tried > 0 ? 'no_answer' : 'refused';
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof PausedStartError) return 'skipped';
       // No answer: it may have been written down, so the second try is the same email.
     }
     if (signal?.aborted) break;

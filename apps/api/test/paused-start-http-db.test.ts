@@ -90,14 +90,14 @@ test('the refusal rule: writes refused everywhere except login, refresh, logout 
     ['POST', '/api/auth/reset-password'], ['PATCH', '/api/auth/password'], ['POST', '/api/invites/accept/x'],
     ['GET', '/api/agent-channel/v1/events'], ['GET', '/api/agent-channel/v1/connect'], ['HEAD', '/api/agent-channel/v1/events'],
     ['GET', '/api/ics/my-feed-url'], ['GET', '/api/ics/feed/token'], ['HEAD', '/api/ics/feed/token'],
-    ['GET', '/api/attention'], ['GET', '/api/members'], ['GET', '/api/agent/conversations'],
+    ['GET', '/api/attention'], ['GET', '/api/agent/conversations'],
     ['GET', '/api/spaces/x/canvas'], ['HEAD', '/api/spaces/x/canvas/'],
   ] as const) assert.equal(isRefusedWhilePaused(method, path), true, `${method} ${path}`);
   for (const [method, path] of [
     ['GET', '/api/tasks'], ['HEAD', '/api/tasks'], ['OPTIONS', '/api/tasks'], ['POST', '/api/auth/login'],
     ['POST', '/api/auth/refresh'], ['POST', '/api/auth/logout'], ['POST', '/api/auth/login/'], ['GET', '/health'],
     ['GET', '/api/agent-channel/v1/contract'], ['OPTIONS', '/api/agent-channel/v1/events'], ['GET', '/api/ics/subscriptions'],
-    ['GET', '/api/auth/onboarding'], ['GET', '/api/members/directory'],
+    ['GET', '/api/auth/onboarding'], ['GET', '/api/members'], ['GET', '/api/members/directory'],
   ] as const) assert.equal(isRefusedWhilePaused(method, path), false, `${method} ${path}`);
   _setPausedStartForTest(false);
   assert.equal(isRefusedWhilePaused('POST', '/api/tasks'), false);
@@ -420,7 +420,7 @@ test('paused: a GET that writes is refused (feed address, public feed); one left
 
 test('paused: shared-state GET writes are refused, personal onboarding bookkeeping stays open', async () => {
   _setPausedStartForTest(true);
-  for (const path of ['/api/attention', '/api/agent/conversations', '/api/members', `/api/spaces/${crypto.randomUUID()}/canvas`]) {
+  for (const path of ['/api/attention', '/api/agent/conversations', `/api/spaces/${crypto.randomUUID()}/canvas`]) {
     for (const method of ['GET', 'HEAD']) {
       const res = await app.request(path, { method });
       assert.equal(res.status, 503, `${method} ${path} must be refused before auth or handler writes`);
@@ -430,6 +430,117 @@ test('paused: shared-state GET writes are refused, personal onboarding bookkeepi
   const onboarding = await app.request('/api/auth/onboarding', { headers: { Authorization: `Bearer ${accessToken}` } });
   assert.equal(onboarding.status, 200);
   assert.equal((await onboarding.json()).user_id, USER_ID);
+});
+
+test('paused: GET /api/members matches open answers byte for byte and leaves the database unchanged', async () => {
+  const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+  const hash = await bcrypt.hash(PASSWORD, 4);
+  const memberId = `paused-member-${RUN}`;
+  const guestId = `paused-guest-${RUN}`;
+  const sharedSpaceId = crypto.randomUUID();
+  const memberEmail = `${memberId}@test.local`;
+  const guestEmail = `${guestId}@test.local`;
+  const signInAs = async (email: string) => {
+    const res = await app.request('/api/auth/login', json({ email, password: PASSWORD }));
+    assert.equal(res.status, 200, `login for ${email}`);
+    return (await res.json() as { accessToken: string }).accessToken;
+  };
+  const readMembers = async (token: string, method = 'GET') => {
+    const res = await app.request('/api/members', { method, headers: { Authorization: `Bearer ${token}` } });
+    return { status: res.status, text: await res.text() };
+  };
+
+  try {
+    await withClient(async (c) => {
+      await c.query(
+        `INSERT INTO users (id, email, name, password_hash, email_verified, status_emoji, status_text, status_expires_at)
+         VALUES ($1, $2, 'Paused Member', $3, true, '🔕', 'Do Not Disturb', now() - interval '10 minutes')`,
+        [memberId, memberEmail, hash],
+      );
+      await c.query(
+        `INSERT INTO users (id, email, name, password_hash, email_verified) VALUES ($1, $2, 'Paused Guest', $3, true)`,
+        [guestId, guestEmail, hash],
+      );
+      await c.query(
+        `INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'member'), ($4, $2, $5, 'guest'), ($6, $2, $7, 'member')`,
+        [crypto.randomUUID(), ORG_ID, memberId, crypto.randomUUID(), guestId, crypto.randomUUID(), AGENT_USER_ID],
+      );
+      await c.query(
+        `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-members-shared', 'private', $3)`,
+        [sharedSpaceId, ORG_ID, USER_ID],
+      );
+      await c.query(
+        `INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+        [crypto.randomUUID(), sharedSpaceId, USER_ID, crypto.randomUUID(), guestId],
+      );
+    });
+
+    const [ownerToken, memberToken, guestToken] = await Promise.all([
+      login().then((s) => s.accessToken),
+      signInAs(memberEmail),
+      signInAs(guestEmail),
+    ]);
+    const agent = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, bcryptRounds: 4 });
+
+    await withClient(async (c) => {
+      const orgTables = await c.query(`SELECT format(
+        'SELECT %L AS name, array_agg((xmin::text, ctid)::text ORDER BY ctid) AS versions FROM public.%I WHERE %I::text = $1',
+        t.tablename, t.tablename, CASE WHEN t.tablename = 'orgs' THEN 'id' ELSE 'org_id' END) AS statement
+        FROM pg_tables t WHERE t.schemaname='public' AND (t.tablename='orgs' OR EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=t.tablename AND column_name='org_id'))`);
+      const snapshot = async () => (await c.query(
+        orgTables.rows.map((row) => row.statement).join(' UNION ALL ') +
+        " UNION ALL SELECT 'users', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM users WHERE id IN ($2,$3,$4,$5)" +
+        " UNION ALL SELECT 'space_members', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM space_members WHERE space_id = $6 ORDER BY name",
+        [ORG_ID, USER_ID, AGENT_USER_ID, memberId, guestId, sharedSpaceId],
+      )).rows;
+
+      // Taken before the first read, so that a read which writes shows also when Deft is open.
+      const before = await snapshot();
+      _setPausedStartForTest(false);
+      const openOwner = await readMembers(ownerToken);
+      const openMember = await readMembers(memberToken);
+      const openGuest = await readMembers(guestToken);
+      const openAgent = await readMembers(agent.raw);
+
+      assert.equal(openOwner.status, 200);
+      assert.equal(openMember.status, 200);
+      assert.equal(openGuest.status, 200);
+      assert.equal(openAgent.status, 401);
+
+      const ownerList = JSON.parse(openOwner.text) as Array<{ id: string; status_emoji: string | null; status_text: string | null; status_expires_at: string | null }>;
+      const memberRow = ownerList.find((row) => row.id === memberId);
+      assert.ok(memberRow, 'member must appear in owner list');
+      assert.equal(memberRow.status_emoji, null);
+      assert.equal(memberRow.status_text, null);
+      assert.equal(memberRow.status_expires_at, null);
+
+      const guestList = JSON.parse(openGuest.text) as Array<{ id: string }>;
+      assert.ok(guestList.some((row) => row.id === USER_ID), 'guest sees shared-space peer');
+      assert.ok(!guestList.some((row) => row.id === memberId), 'guest does not see unshared member');
+
+      _setPausedStartForTest(true);
+      assert.deepEqual(await readMembers(ownerToken), openOwner);
+      assert.deepEqual(await readMembers(memberToken), openMember);
+      assert.deepEqual(await readMembers(guestToken), openGuest);
+      assert.deepEqual(await readMembers(agent.raw), openAgent);
+      assert.deepEqual(await readMembers(memberToken, 'HEAD'), { status: 200, text: '' });
+      assert.deepEqual(await readMembers(agent.raw, 'HEAD'), { status: 401, text: '' });
+      assert.deepEqual(await snapshot(), before);
+      const { rows: [stored] } = await c.query('SELECT status_text FROM users WHERE id = $1', [memberId]);
+      assert.equal(stored.status_text, 'Do Not Disturb', 'the ended status is left out of the answer and stays stored');
+    });
+  } finally {
+    _setPausedStartForTest(false);
+    await withClient(async (c) => {
+      await c.query('DELETE FROM mcp_tokens WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM space_members WHERE space_id = $1', [sharedSpaceId]);
+      await c.query('DELETE FROM spaces WHERE id = $1', [sharedSpaceId]);
+      await c.query('DELETE FROM web_sessions WHERE user_id IN ($1, $2)', [memberId, guestId]);
+      await c.query('DELETE FROM org_members WHERE user_id IN ($1, $2, $3)', [memberId, guestId, AGENT_USER_ID]);
+      await c.query('DELETE FROM users WHERE id IN ($1, $2)', [memberId, guestId]);
+    });
+  }
 });
 
 test('paused: live source resolution and adapter initialization are refused before journals or factories', async () => {

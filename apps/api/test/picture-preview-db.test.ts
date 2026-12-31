@@ -24,6 +24,7 @@ const { fileServingRoutes, uploadRoutes } = await import('../src/routes/upload.j
 const { getMessageAttachments } = await import('../src/lib/message-attachments.js');
 const { localFileStore } = await import('../src/lib/file-store.js');
 const { makePicturePreview } = await import('../src/lib/picture-preview.js');
+const { _setPausedStartForTest } = await import('../src/lib/paused-start.js');
 const { handlePicturePreview } = await import('../src/workers/handlers/picture-preview.js');
 
 const org = `pp-${randomUUID()}`, owner = randomUUID(), member = randomUUID(), stranger = randomUUID();
@@ -137,6 +138,13 @@ test('a preview has the file\'s access checks on every read', { skip }, async ()
 test('an older picture is shown from its file and queued on its first view', { skip }, async () => {
   const file = await upload(await photo(1000, 1000).jpeg().toBuffer(), 'older.jpg', 'image/jpeg');
   await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${org}`);
+  _setPausedStartForTest(true);
+  try {
+    const whileReading = await get(file.id);
+    assert.equal(whileReading.status, 200);
+    assert.equal((await bodyOf(whileReading)).length, file.size_bytes);
+    assert.equal((await jobs(file.id)).length, 0, 'a start for reading only queues nothing');
+  } finally { _setPausedStartForTest(false); }
   const first = await get(file.id);
   assert.equal(first.status, 200);
   assert.equal((await bodyOf(first)).length, file.size_bytes);
