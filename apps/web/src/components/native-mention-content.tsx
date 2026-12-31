@@ -7,6 +7,7 @@ import { sanitizeHtml, type SanitizeMode } from '@/lib/sanitize';
 import type { CustomEmojiItem } from '@/hooks/use-custom-emoji';
 import { CustomEmojiImage } from './custom-emoji';
 import {
+  CUSTOM_SHORTCODE_RE,
   hasCustomShortcodeCandidate,
   INLINE_CUSTOM_EMOJI_CLASS,
   isUsableCustomEmojiContext,
@@ -23,8 +24,42 @@ type EmojiSlot = {
   element: HTMLElement;
   item: CustomEmojiItem;
   safe: string;
-  context: ChatCustomEmojiContext;
 };
+
+type MountedEmojiState = {
+  safe: string;
+  restores: Array<() => void>;
+  candidateNames: ReadonlySet<string>;
+  matchedByName: ReadonlyMap<string, { id: string; image_url: string }>;
+};
+
+function restoreMountedEmoji(ref: { current: MountedEmojiState | null }): void {
+  const applied = ref.current;
+  if (!applied) {
+    return;
+  }
+  ref.current = null;
+  for (let i = applied.restores.length - 1; i >= 0; i -= 1) {
+    applied.restores[i]!();
+  }
+}
+
+function matchesAppliedCatalog(
+  applied: MountedEmojiState,
+  byName: ReadonlyMap<string, CustomEmojiItem>,
+): boolean {
+  for (const name of applied.candidateNames) {
+    const prev = applied.matchedByName.get(name);
+    const next = byName.get(name);
+    if (!prev && !next) {
+      continue;
+    }
+    if (!prev || !next || prev.id !== next.id || prev.image_url !== next.image_url) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function NativeMentionContent({
   html,
@@ -36,6 +71,7 @@ export function NativeMentionContent({
   customEmoji?: ChatCustomEmojiContext | null;
 }) {
   const root = useRef<HTMLSpanElement>(null);
+  const mountedEmojiRef = useRef<MountedEmojiState | null>(null);
   const [atoms, setAtoms] = useState<Array<{ element: HTMLElement; kind: NativeMentionKind; id: string; quoted: boolean }>>([]);
   const [emojiSlots, setEmojiSlots] = useState<EmojiSlot[]>([]);
   const safe = useMemo(() => sanitizeHtml(nativeMentionTokensToHtml(html), undefined, mode), [html, mode]);
@@ -51,11 +87,22 @@ export function NativeMentionContent({
     setAtoms(next);
   }, [safe]);
   useEffect(() => {
+    return () => {
+      restoreMountedEmoji(mountedEmojiRef);
+    };
+  }, []);
+  useEffect(() => {
     const container = root.current;
     if (!container || !emojiContext) {
+      restoreMountedEmoji(mountedEmojiRef);
       setEmojiSlots((prev) => (prev.length ? [] : prev));
       return;
     }
+    const applied = mountedEmojiRef.current;
+    if (applied && applied.safe === safe && matchesAppliedCatalog(applied, emojiContext.byName)) {
+      return;
+    }
+    restoreMountedEmoji(mountedEmojiRef);
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
     const textNodes: Text[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -68,14 +115,27 @@ export function NativeMentionContent({
         textNodes.push(text);
       }
     }
+    const candidateNames = new Set<string>();
+    const matchedByName = new Map<string, { id: string; image_url: string }>();
     const next: EmojiSlot[] = [];
     const restores: Array<() => void> = [];
     let remaining = MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE;
     for (const textNode of textNodes) {
-      if (remaining <= 0) {
-        break;
+      const rawText = textNode.nodeValue ?? '';
+      for (const match of rawText.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
+        const name = match[1]!;
+        candidateNames.add(name);
+        if (!matchedByName.has(name)) {
+          const item = emojiContext.byName.get(name);
+          if (item) {
+            matchedByName.set(name, { id: item.id, image_url: item.image_url });
+          }
+        }
       }
-      const parts = splitCustomEmojiText(textNode.nodeValue ?? '', emojiContext.byName, remaining);
+      if (remaining <= 0) {
+        continue;
+      }
+      const parts = splitCustomEmojiText(rawText, emojiContext.byName, remaining);
       let used = 0;
       for (const part of parts) {
         if (part.type === 'emoji') {
@@ -104,7 +164,6 @@ export function NativeMentionContent({
             element: mount,
             item: part.item,
             safe,
-            context: emojiContext,
           });
         }
       }
@@ -127,30 +186,40 @@ export function NativeMentionContent({
         }
       });
     }
-    setEmojiSlots(next);
-    return () => {
-      for (let i = restores.length - 1; i >= 0; i -= 1) {
-        restores[i]!();
-      }
+    mountedEmojiRef.current = {
+      safe,
+      restores,
+      candidateNames,
+      matchedByName,
     };
+    setEmojiSlots((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, [safe, emojiContext]);
   return <><span ref={root} dangerouslySetInnerHTML={{ __html: safe }} />
     {atoms.map((atom, index) => createPortal(atom.quoted ? <NativeReferenceName kind={atom.kind} id={atom.id} quoted />
       : <NativeReferenceChip kind={atom.kind} id={atom.id} />, atom.element, index))}
     {emojiContext &&
-      emojiSlots.map((slot, index) =>
-        slot.safe === safe && slot.context === emojiContext
-          ? createPortal(
-              <CustomEmojiImage
-                emoji={slot.item}
-                size={18}
-                sessionScope={emojiContext.sessionScope}
-                role={emojiContext.role}
-              />,
-              slot.element,
-              `ce-${index}-${slot.item.id}`,
-            )
-          : null,
-      )}
+      emojiSlots.map((slot, index) => {
+        if (slot.safe !== safe) {
+          return null;
+        }
+        const current = emojiContext.byName.get(slot.item.name);
+        if (
+          !current ||
+          current.id !== slot.item.id ||
+          current.image_url !== slot.item.image_url
+        ) {
+          return null;
+        }
+        return createPortal(
+          <CustomEmojiImage
+            emoji={current}
+            size={18}
+            sessionScope={emojiContext.sessionScope}
+            role={emojiContext.role}
+          />,
+          slot.element,
+          `ce-${index}-${slot.item.id}`,
+        );
+      })}
   </>;
 }

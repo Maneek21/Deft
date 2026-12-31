@@ -45,6 +45,7 @@ test('board reads creators with visible tasks and keeps labels and subtask count
     assert.equal(rows[0]!.assignee_name, 'member');
     assert.equal(rows[0]!.creator_name, 'member2');
     assert.deepEqual(rows[0]!.labels, [{ id: label, name: 'Red', color: '#ff0000' }]);
+    assert.deepEqual(rows[0]!.additional_assignees, []);
     assert.deepEqual([rows[0]!.subtask_count, rows[0]!.subtask_done_count], [1, 1]);
     const statements = query.mock.calls.filter((call) => call.this !== fx.client).map((call) => {
       const sql = call.arguments[0] as string | { text: string };
@@ -54,6 +55,6 @@ test('board reads creators with visible tasks and keeps labels and subtask count
     t.diagnostic('Board statements ' + statements.length);
     joins.push(statements.join(' ').match(/left join "users"/g)?.length ?? 0);
   }
-  assert.deepEqual(counts, [4, 4, 4], 'project, tasks with both names, labels, subtask counts');
+  assert.deepEqual(counts, [5, 5, 5], 'project, tasks with both names, labels, additional assignees, subtask counts');
   assert.deepEqual(joins, [2, 2, 2], 'both names are optional');
 });
