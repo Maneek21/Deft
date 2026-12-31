@@ -657,6 +657,8 @@ test('re-checking 5,000 exported tasks costs at most a quarter of reading them',
        SELECT gen_random_uuid()::text, $1, $2, n, 'Row ' || n, 'todo', $3 FROM generate_series(1, 5000) n`,
       [org, benchProject, owner],
     );
+    // As in a workspace that has been running for a while: the plan is made from real numbers.
+    await c.query('ANALYZE tasks, projects, org_members');
     const readQueries: Array<{ text: string; values: unknown[] }> = [];
     let recheckQuery: { text: string; values: unknown[] } | null = null;
     const orig = pg.Client.prototype.query as any;

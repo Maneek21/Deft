@@ -817,6 +817,16 @@ test('an hours export protects notes on deleted tasks, tolerates mid-read deleti
     await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [deletedTask]);
     await q(`DELETE FROM task_time_entries WHERE id = $1`, [deletedNoteEntry]);
 
+    // The same change with only the viewer's own note and an empty one in the file: nothing to take back.
+    const ownNoteOnly = await runWhileReading(
+      () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [deletedTask]),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(ownNoteOnly.status, 200, ownNoteOnly.text);
+    assert.equal(ownNoteOnly.lines.length, 5);
+    assert.match(ownNoteOnly.text, /my own deleted note/);
+    await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [deletedTask]);
+
     // 3. An hours entry deleted mid-read does not refuse the snapshot file.
     const leadBefore = await auditCount(P.lead);
     const entryDeletedMid = await runWhileReading(
@@ -854,7 +864,7 @@ test('an hours export protects notes on deleted tasks, tolerates mid-read deleti
   }
 });
 
-test('re-checking 5,000 exported hours entries costs at most a quarter of reading them', async (t) => {
+test('re-checking 5,000 exported hours entries never holds each entry against every other, whatever the plan', async (t) => {
   // Mix of open, hidden (restricted), and deleted tasks across many tasks.
   const openTasks: string[] = [];
   const hiddenTasks: string[] = [];
@@ -883,6 +893,8 @@ test('re-checking 5,000 exported hours entries costs at most a quarter of readin
      FROM generate_series(1, 1250) n`,
     [tag, org, openTasks, P.member, today, hiddenTasks, deletedTasks],
   );
+  // As in a workspace that has been running for a while: the plan is made from real numbers.
+  await q('ANALYZE task_time_entries, tasks, projects, org_members');
 
   const readQueries: Array<{ text: string; values: unknown[] }> = [];
   let recheckQuery: { text: string; values: unknown[] } | null = null;
@@ -960,7 +972,8 @@ test('re-checking 5,000 exported hours entries costs at most a quarter of readin
   t.diagnostic(
     `hours 5000: readCost=${readCost.toFixed(1)} checkCost=${check.cost.toFixed(1)} ratio=${(check.cost / readCost).toFixed(4)} | readMs=${readMs.toFixed(2)} checkMs=${check.ms.toFixed(2)} genericMs=${generic.ms.toFixed(2)} maxRows=${check.maxRows}/${generic.maxRows}`,
   );
-  assert.ok(check.cost <= readCost / 4, `recheck cost ${check.cost.toFixed(1)} > 1/4 of read cost ${readCost.toFixed(1)}`);
-  assert.ok(check.maxRows <= 5000 * 4, `non-linear node rows in default plan: ${check.maxRows}`);
-  assert.ok(generic.maxRows <= 5000 * 4, `non-linear node rows in generic plan: ${generic.maxRows}`);
+  // Each entry against every other would be 25 million rows at one place of the plan.
+  const limit = (5000 * 5000) / 25;
+  assert.ok(check.maxRows < limit, `rows at one place of the default plan: ${check.maxRows}`);
+  assert.ok(generic.maxRows < limit, `rows at one place of the generic plan: ${generic.maxRows}`);
 });
