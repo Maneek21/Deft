@@ -10,6 +10,29 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.17] — 2026-12-31 (prerelease)
+
+A small update for installations that stay on 171.16 for now. **If you already run preview.172 or later, do not install this version:** it is older. Take 179 instead.
+**If your Deft can be reached from the internet, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.16 runs on the same database.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **The library for live connections, `ws`, is 8.23.4, for chat and for live documents.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234).
+- **The content of an agent's request is shown to who asked and to people who can read the rooms it came from, among them those assigned to approve or reject it.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
+- **After an approval, the card shows the outcome and the fields that were asked for,** not the other fields of the task or page. If the task was edited after the request, the card names the fields only to somebody who can open the task.
+
+### Fixed
+
+- When a task can't go to the status that was approved, the card says so in one plain sentence, and nothing is changed.
+- The next occurrence of a restricted repeating task keeps its maker, also when an account finished it that can't open it.
+
 ## [0.3.0-preview.171.16] — 2026-12-30 (prerelease)
 
 A small update for installations that stay on 171.15 for now. **If you already run preview.172 or later, do not install this version:** it is older.
