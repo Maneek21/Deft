@@ -465,3 +465,59 @@ test('a bookmark list omits a message after the caller leaves its space; the cal
     await q(`DELETE FROM message_bookmarks WHERE user_id = $1`, [MEMBER]);
   }
 });
+
+test('a hidden work-step message row cannot be edited, deleted, reacted to, forwarded, bookmarked, or linked to a task', async () => {
+  const hiddenId = p('hidden-step');
+  await q(
+    `INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, is_pinned, is_deleted, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, '', '{"kind":"tool_result","hidden":true}'::jsonb, false, false, NOW(), NOW())`,
+    [hiddenId, ORG_A, PRIVATE_SPACE, MEMBER],
+  );
+  try {
+    const edited = await call(MEMBER, ORG_A, 'PATCH', `/api/messages/${hiddenId}`, { content: 'Injected words' });
+    assert.equal(edited.status, 404, edited.text);
+    assert.equal((edited.json as { code?: string }).code, 'NOT_FOUND');
+
+    const deleted = await call(MEMBER, ORG_A, 'DELETE', `/api/messages/${hiddenId}`);
+    assert.equal(deleted.status, 404, deleted.text);
+    assert.equal((deleted.json as { code?: string }).code, 'NOT_FOUND');
+
+    const reacted = await call(MEMBER, ORG_A, 'POST', `/api/messages/${hiddenId}/reactions`, { emoji: 'thumbsup' });
+    assert.equal(reacted.status, 404, reacted.text);
+    assert.equal((reacted.json as { code?: string }).code, 'NOT_FOUND');
+
+    const forwarded = await call(MEMBER, ORG_A, 'POST', '/api/messages/forward', { message_id: hiddenId, target_space_id: PRIVATE_SPACE });
+    assert.equal(forwarded.status, 404, forwarded.text);
+    assert.equal((forwarded.json as { code?: string }).code, 'NOT_FOUND');
+
+    const bookmarked = await call(MEMBER, ORG_A, 'POST', '/api/bookmarks', { message_id: hiddenId, space_id: PRIVATE_SPACE });
+    assert.equal(bookmarked.status, 404, bookmarked.text);
+    assert.equal((bookmarked.json as { code?: string }).code, 'NOT_FOUND');
+
+    const taskFromRoot = await call(MEMBER, ORG_A, 'POST', '/api/tasks', {
+      project_id: UUID_PROJECT_A,
+      title: 'From hidden row',
+      source_message_id: hiddenId,
+    });
+    assert.equal(taskFromRoot.status, 400, taskFromRoot.text);
+    assert.equal((taskFromRoot.json as { code?: string }).code, 'VALIDATION_ERROR');
+
+    const taskFromProject = await call(MEMBER, ORG_A, 'POST', `/api/projects/${UUID_PROJECT_A}/tasks`, {
+      title: 'From hidden row',
+      source_message_id: hiddenId,
+    });
+    assert.equal(taskFromProject.status, 400, taskFromProject.text);
+    assert.equal((taskFromProject.json as { code?: string }).code, 'VALIDATION_ERROR');
+
+    const { rows: [row] } = await q(`SELECT content, is_deleted FROM messages WHERE id = $1`, [hiddenId]);
+    assert.equal(row.content, '', 'hidden row content stayed untouched');
+    assert.equal(row.is_deleted, false, 'hidden row stayed undeleted');
+    assert.equal(await count(`SELECT count(*)::int AS n FROM message_versions WHERE message_id = $1`, [hiddenId]), 0);
+  } finally {
+    await q(`DELETE FROM message_versions WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM reactions WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM message_bookmarks WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM tasks WHERE source_message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM messages WHERE id = $1`, [hiddenId]);
+  }
+});

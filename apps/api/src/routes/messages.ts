@@ -19,7 +19,7 @@ import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, ME
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canReadSpace, holdRoomForMember, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { canReadSpace, holdRoomForMember, isShownMessageSql, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { agentsNotInRoom, mentionNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
@@ -156,6 +156,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
       eq(messages.id, messageId),
       eq(messages.org_id, orgId),
       eq(messages.is_deleted, false),
+      isShownMessageSql(messages.metadata),
       access === 'read'
         ? or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(userId))
         : isNotNull(spaceMembers.id),
@@ -212,7 +213,12 @@ messageRoutes.post('/forward', async (c) => {
       by_defty: eq(users.email, DEFTY_EMAIL),
     }).from(messages)
       .innerJoin(users, eq(users.id, messages.user_id))
-      .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.org_id, user.org_id),
+        eq(messages.is_deleted, false),
+        isShownMessageSql(messages.metadata),
+      ))
       .limit(1);
 
     // A source the caller cannot read answers exactly like a missing one, so
@@ -744,7 +750,7 @@ messageRoutes.patch('/:id', async (c) => {
   const updated = await againAfterDeadlock(() => db.transaction(async tx => {
     // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
     const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isShownMessageSql(messages.metadata))).for('no key update');
     if (!before) return undefined;
     await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
@@ -786,7 +792,7 @@ messageRoutes.delete('/:id', async (c) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
       // Of two deletes at once, only one takes the message from the Inbox entries that count it.
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isShownMessageSql(messages.metadata)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
