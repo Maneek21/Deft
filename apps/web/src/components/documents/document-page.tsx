@@ -1198,7 +1198,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         </AppDialog>
       )}
       {activePresentation && (
-        <DocumentPresentation slides={activePresentation.slides} startedAt={activePresentation.startedAt} returnFocusRef={moreActionsRef} onClose={() => setPresentation(null)} />
+        <DocumentPresentation slides={activePresentation.slides} startedAt={activePresentation.startedAt} sessionScope={scope} returnFocusRef={moreActionsRef} onClose={() => setPresentation(null)} />
       )}
     </div>
   );
