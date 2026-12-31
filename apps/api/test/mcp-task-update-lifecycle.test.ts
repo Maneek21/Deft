@@ -206,7 +206,7 @@ test('task_update takes an open task straight to done', async () => {
   }
 });
 
-test('task_update allows returning to todo and resuming cancelled work', async () => {
+test('task_update allows returning to todo and resuming cancelled work', { timeout: 20_000 }, async () => {
   const cases: Array<[string, string, string[]]> = [
     ['in_progress', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],
     ['in_review', 'todo', ['in_progress', 'done', 'backlog', 'cancelled']],

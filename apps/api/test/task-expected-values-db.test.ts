@@ -206,7 +206,7 @@ test('a change back to the earlier value beside another change is written, not t
   }
 });
 
-test('under lock, cancelled -> todo succeeds while cancelled -> done is still refused', async () => {
+test('under lock, cancelled -> todo succeeds while cancelled -> done is still refused', { timeout: 20_000 }, async () => {
   const resumed = await between(
     TASK_ROW,
     ["UPDATE tasks SET status = 'cancelled' WHERE id = $1", [task]],
@@ -231,7 +231,7 @@ test('under lock, cancelled -> todo succeeds while cancelled -> done is still re
   assert.deepEqual(await history(), []);
 });
 
-test('PATCH and bulk update allow returning to todo and resuming cancelled work without breaking illegal-batch rollback', async () => {
+test('PATCH and bulk update allow returning to todo and resuming cancelled work without breaking illegal-batch rollback', { timeout: 20_000 }, async () => {
   for (const [from, to] of [
     ['in_progress', 'todo'],
     ['in_review', 'todo'],

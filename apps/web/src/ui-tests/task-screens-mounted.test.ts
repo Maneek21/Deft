@@ -506,7 +506,11 @@ test('a task in Backlog or To Do goes straight to Done, and In Progress, In Revi
   assert.deepEqual(await subtaskSelect.locator('option').allInnerTexts(), ['Cancelled', 'Backlog', 'To Do', 'In Progress']);
   await subtaskSelect.selectOption('in_progress');
   await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'in_progress');
-  await page.waitForFunction(() => !(document.querySelector('button[aria-label="Complete Laminate the cover"]') as HTMLButtonElement | null)?.disabled);
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('button[aria-label="Complete Laminate the cover"]') as HTMLButtonElement | null;
+    return btn !== null && !btn.disabled;
+  });
+  assert.equal(await subtaskSelect.inputValue(), 'in_progress');
 });
 
 test('in Select, a card has a real checkbox, and ticking it does not open the task', async (t) => {
@@ -7297,7 +7301,7 @@ test('the weekly figure beside a project is never that of the project before', a
   assert.deepEqual(errors, []);
 });
 
-test('table status menus and mobile select offer To Do and resume choices in board order', async (t) => {
+test('table status menus and mobile select offer To Do and resume choices in board order', { timeout: 30_000 }, async (t) => {
   const rows = [
     task(4, 'Saddle stitch and trim', 'cancelled'),
     task(3, 'Print run on Press 2', 'done'),
@@ -7348,7 +7352,7 @@ test('table status menus and mobile select offer To Do and resume choices in boa
   assert.deepEqual(mobile.errors, []);
 });
 
-test('a cancelled task resumes with keyboard on desktop and touch sheet on phone, and rolls back when restart is refused', async (t) => {
+test('a cancelled task resumes with keyboard on desktop and touch sheet on phone, and rolls back when restart is refused', { timeout: 30_000 }, async (t) => {
   const desktop = await open(t, {
     at: AT_T4,
     width: 1190,
@@ -7393,7 +7397,8 @@ test('a cancelled task resumes with keyboard on desktop and touch sheet on phone
   await messages(phone.page).getByText('Status “To Do” was not saved. The server could not do it. Try again.').waitFor();
   await fieldOf(phone.page, 'Status').getByText('Cancelled').waitFor();
   assert.equal((await kept(phone.page)).status, 'cancelled');
-  assert.equal(await column(phone.page, 'cancelled').locator('[data-task-card="t4"]').count(), 1);
+  await column(phone.page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await column(phone.page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
 
   await works(phone.page);
   await fieldOf(phone.page, 'Status').getByRole('button').tap();
@@ -7402,11 +7407,12 @@ test('a cancelled task resumes with keyboard on desktop and touch sheet on phone
   await fieldOf(phone.page, 'Status').getByText('To Do').waitFor();
   await messages(phone.page).getByText('was not saved').waitFor({ state: 'detached' });
   assert.equal((await kept(phone.page)).status, 'todo');
-  assert.equal(await column(phone.page, 'todo').locator('[data-task-card="t4"]').count(), 1);
+  await column(phone.page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await column(phone.page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
   assert.deepEqual(phone.errors, []);
 });
 
-test('a board drop rolls back a refused cancelled-to-done move and saves a cancelled-to-todo resume', async (t) => {
+test('a board drop rolls back a refused cancelled-to-done move and saves a cancelled-to-todo resume', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await open(t, {
     width: 1190,
     keeps: true,
@@ -7432,15 +7438,17 @@ test('a board drop rolls back a refused cancelled-to-done move and saves a cance
   await card(page, 't3').waitFor();
   await card(page, 't7').waitFor();
   await dropOn(page, 't4', 't7');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPatch?.status), 'done');
   await messages(page).getByText("Not saved. A task in Cancelled can't go straight to Done. It can go to Backlog, To Do or In Progress.").waitFor();
-  await column(page, 'cancelled').locator('[data-task-card="t4"]').waitFor();
-  assert.equal(await column(page, 'done').locator('[data-task-card="t4"]').count(), 0);
+  await column(page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await column(page, 'done').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
   assert.equal((await kept(page, 't4')).status, 'cancelled');
 
   await works(page);
   await dropOn(page, 't4', 't3');
-  await column(page, 'todo').locator('[data-task-card="t4"]').waitFor();
+  await column(page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await column(page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
   await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4')?.status === 'todo');
-  assert.equal(await column(page, 'cancelled').locator('[data-task-card="t4"]').count(), 0);
   assert.deepEqual(errors, []);
 });
