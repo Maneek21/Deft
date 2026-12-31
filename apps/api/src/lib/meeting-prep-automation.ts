@@ -198,10 +198,12 @@ async function gatherMeetingEvidence(meeting: {
         .orderBy(desc(messages.created_at))
         .limit(12);
       if (recentMessages.length > 0) {
+        // A brief is stored: a mention stays its kind ("@Task"), since a name is only looked up for whoever reads it, when they read it.
         const previews = await messagePreviewTexts(
           { orgId: meeting.org_id, userId: meeting.user_id },
           recentMessages.map((message) => message.content),
           240,
+          async () => [],
         );
         for (const [at, message] of recentMessages.entries()) {
           evidence.push({

@@ -701,10 +701,10 @@ test('a guest organizer in no room gets their own tasks into the brief when they
   assert.ok((row.output.evidence as Array<{ source_id: string }>).some((item) => item.source_id === `task:${own}`));
 });
 
-test('a meeting brief turns chat HTML into plain text, names mentions for its reader, and cuts on whole characters', { skip }, async () => {
+test('a meeting brief keeps the plain words of a chat message, says what a mention is and not its name, and cuts on whole characters', { skip }, async () => {
   const stranger = randomUUID();
   await person(stranger, 'HiddenColleague', 'member');
-  const htmlMsg = `<p>Review <strong>Q&amp;A</strong> with [[deft:person:${ana}]] and [[deft:person:${stranger}]]</p>`;
+  const htmlMsg = `<p>Review <strong>Q&amp;A</strong> with [[deft:person:${ana}]] and [[deft:person:${stranger}]] about [[deft:task:${randomUUID()}]]</p>`;
   // 238 ASCII chars plus a 2-unit emoji (🚀) and trailing words inside HTML tags: a raw slice(0, 240) keeps <p> and splits inside markup/surrogates.
   const longHtmlMsg = `<p>${'a'.repeat(238)}🚀 trailing words <em>never shown</em></p>`;
 
@@ -722,13 +722,8 @@ test('a meeting brief turns chat HTML into plain text, names mentions for its re
     const longText = evidence.find((item) => item.source_id === `message:${secondMsg}`)?.text ?? '';
 
     assert.doesNotMatch(firstText, /<\/?(?:p|strong|em)\b|&amp;|\[\[deft:/, `${role}: no raw HTML or mention tokens`);
-    assert.ok(firstText.includes('Review Q&A with @Ana and '), `${role}: plain text and visible mention (${firstText})`);
-    if (role === 'guest') {
-      assert.ok(firstText.includes('@Person'), `guest sees generic person label (${firstText})`);
-      assert.ok(!firstText.includes('HiddenColleague'), `guest never sees hidden person name (${firstText})`);
-    } else {
-      assert.ok(firstText.includes('@HiddenColleague'), `member sees colleague name (${firstText})`);
-    }
+    // A brief is stored, and a name may be told only when it is looked up at the moment of reading.
+    assert.ok(firstText.endsWith(': Review Q&A with @Person and @Person about @Task'), `${role}: plain words, each mention as its kind (${firstText})`);
 
     assert.doesNotMatch(longText, /<\/?(?:p|em)\b/, `${role}: long message strips HTML before cutting`);
     const body = longText.slice(longText.indexOf(': ') + 2);
