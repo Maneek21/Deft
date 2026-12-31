@@ -5,7 +5,10 @@ import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { DecorationSet } from '@tiptap/pm/view';
 import { prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
 import { getDocumentSchema } from '@deft/doc-schema/extensions';
-import { extractDocumentHeadings } from '@/components/documents/table-of-contents-node';
+import {
+  extractDocumentHeadings,
+  transactionCouldAffectHeadings,
+} from '@/components/documents/table-of-contents-node';
 import { registerBuiltInCommands } from './built-in-commands';
 import { filterCommands, slashRegistry, type EditorSurface } from './commands';
 import { createDocumentExtensions, createDocumentReadOnlyExtensions } from './document-extensions';
@@ -404,4 +407,97 @@ test('opening a handbook document with a tableOfContents marker produces zero mu
   } finally {
     ro.destroy();
   }
+});
+
+test('transactionCouldAffectHeadings fast-skips inline non-heading edits and flags heading or structural changes', () => {
+  const schema = getDocumentSchema();
+  const doc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-1' } },
+      { type: 'paragraph', attrs: { id: 'p-1' }, content: [{ type: 'text', text: 'Body paragraph text' }] },
+      { type: 'heading', attrs: { id: 'h-1', level: 2 }, content: [{ type: 'text', text: 'Section title' }] },
+      {
+        type: 'details',
+        attrs: { id: 't-1', open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Toggle summary' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'paragraph', attrs: { id: 'p-in-toggle' }, content: [{ type: 'text', text: 'Nested paragraph' }] },
+              { type: 'heading', attrs: { id: 'h-in-toggle', level: 3 }, content: [{ type: 'text', text: 'Nested heading' }] },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const positions: Record<string, number> = {};
+  doc.descendants((node, pos) => {
+    const id = typeof node.attrs.id === 'string' ? node.attrs.id : null;
+    if (id) {
+      positions[id] = pos;
+    }
+    if (node.type.name === 'detailsSummary') {
+      positions.summary = pos;
+    }
+    return true;
+  });
+
+  const state = EditorState.create({ doc });
+
+  // Selection-only transaction does not change the document.
+  const selectionOnly = state.tr.setSelection(TextSelection.create(doc, positions['p-1']! + 2));
+  assert.equal(transactionCouldAffectHeadings(selectionOnly), false);
+
+  // Inline insert and delete inside an ordinary paragraph fast-skip.
+  const paraInsert = state.tr.insertText(' added', positions['p-1']! + 5);
+  assert.equal(transactionCouldAffectHeadings(paraInsert), false);
+  const paraDelete = state.tr.delete(positions['p-1']! + 2, positions['p-1']! + 6);
+  assert.equal(transactionCouldAffectHeadings(paraDelete), false);
+
+  // Inline edit inside detailsSummary or a paragraph inside detailsContent fast-skips.
+  const summaryInsert = state.tr.insertText(' more', positions.summary! + 4);
+  assert.equal(transactionCouldAffectHeadings(summaryInsert), false);
+  const nestedParaInsert = state.tr.insertText(' words', positions['p-in-toggle']! + 4);
+  assert.equal(transactionCouldAffectHeadings(nestedParaInsert), false);
+
+  // Inline insert or delete inside a heading flags the transaction.
+  const headingInsert = state.tr.insertText(' updated', positions['h-1']! + 5);
+  assert.equal(transactionCouldAffectHeadings(headingInsert), true);
+  const headingDelete = state.tr.delete(positions['h-1']! + 1, positions['h-1']! + 4);
+  assert.equal(transactionCouldAffectHeadings(headingDelete), true);
+
+  // Structural paragraph split, cross-block delete, and block insert flag the transaction.
+  const paraSplit = state.tr.split(positions['p-1']! + 5);
+  assert.equal(transactionCouldAffectHeadings(paraSplit), true);
+  const crossBlockDelete = state.tr.delete(positions['p-1']! + 5, positions['h-1']! + 3);
+  assert.equal(transactionCouldAffectHeadings(crossBlockDelete), true);
+  const blockInsert = state.tr.insert(
+    positions['p-1']!,
+    schema.nodes.paragraph!.create({ id: 'p-new' }, schema.text('Inserted block')),
+  );
+  assert.equal(transactionCouldAffectHeadings(blockInsert), true);
+
+  // Attribute updates on heading level or toggle open state flag the transaction.
+  const headingNode = doc.nodeAt(positions['h-1']!)!;
+  const levelChange = state.tr.setNodeMarkup(positions['h-1']!, undefined, {
+    ...headingNode.attrs,
+    level: 3,
+  });
+  assert.equal(transactionCouldAffectHeadings(levelChange), true);
+  const toggleNode = doc.nodeAt(positions['t-1']!)!;
+  const toggleClose = state.tr.setNodeMarkup(positions['t-1']!, undefined, {
+    ...toggleNode.attrs,
+    open: false,
+  });
+  assert.equal(transactionCouldAffectHeadings(toggleClose), true);
+
+  // Multi-step transaction with an inline paragraph edit followed by a heading edit flags the transaction.
+  const mixed = state.tr.insertText('x', positions['p-1']! + 2);
+  const mappedHeadingPos = mixed.mapping.map(positions['h-1']!) + 2;
+  mixed.insertText('y', mappedHeadingPos);
+  assert.equal(transactionCouldAffectHeadings(mixed), true);
 });

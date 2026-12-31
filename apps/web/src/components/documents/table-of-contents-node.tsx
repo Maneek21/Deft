@@ -3,18 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
+import { ReplaceStep } from '@tiptap/pm/transform';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { TableOfContents } from '@deft/doc-schema/nodes/table-of-contents';
 
 export type TocHeading = { level: 1 | 2 | 3; label: string; pos: number; node: PmNode };
 type IndexedHeading = TocHeading & { persistedOpen: boolean };
+type TocRow = IndexedHeading & { key: string; uniqueId: string | null };
+type PendingEnter = { key: string; uniqueId: string | null; pos: number; node: PmNode };
 type TocFocusState = { pos: number; node: PmNode } | null;
 
 const TOGGLE_CONTENT = '.deft-toggle-content, [data-type="detailsContent"]';
 const TOGGLE_WRAP = '.deft-toggle, [data-type="details"]';
 const TOGGLE_ANY = `${TOGGLE_WRAP}, ${TOGGLE_CONTENT}`;
+const TOC_SYNC_DEBOUNCE_MS = 150;
 
 const allHeadingsCache = new WeakMap<PmNode, readonly IndexedHeading[]>();
 const visibleHeadingsCache = new WeakMap<PmNode, readonly TocHeading[]>();
@@ -92,82 +96,284 @@ function setFocusMeta(editor: Editor, view: EditorView, value: TocFocusState) {
   }
 }
 
+function headingBlockId(node: PmNode): string | null {
+  const raw = node.attrs.id;
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Returns false when every step is an inline-only edit inside a non-heading textblock. */
+export function transactionCouldAffectHeadings(transaction: Transaction): boolean {
+  if (!transaction.docChanged || transaction.steps.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < transaction.steps.length; i += 1) {
+    const step = transaction.steps[i];
+    const docBefore = transaction.docs[i];
+    if (!(step instanceof ReplaceStep) || !docBefore) {
+      return true;
+    }
+    if (step.slice.openStart !== 0 || step.slice.openEnd !== 0) {
+      return true;
+    }
+    let allInline = true;
+    step.slice.content.forEach((child: PmNode) => {
+      if (!child.isInline) {
+        allInline = false;
+      }
+    });
+    if (!allInline) {
+      return true;
+    }
+    if (step.from < 0 || step.to > docBefore.content.size) {
+      return true;
+    }
+    const $from = docBefore.resolve(step.from);
+    const $to = docBefore.resolve(step.to);
+    if (!$from.sameParent($to)) {
+      return true;
+    }
+    if (!$from.parent.isTextblock) {
+      return true;
+    }
+    if ($from.parent.type.name === 'heading') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function computeVisibleRows(editor: Editor): readonly TocRow[] {
+  if (editor.isDestroyed) {
+    return [];
+  }
+  const doc = editor.state.doc;
+  const view = activeView(editor);
+  const visible = scanAllHeadings(doc).filter((row) => {
+    const dom = view && view.state.doc === doc ? safeNodeDom(view, row.pos) : null;
+    return dom ? !isHeadingHiddenInDom(dom, view!.dom) : row.persistedOpen;
+  });
+  const idCounts = new Map<string, number>();
+  for (const row of visible) {
+    const blockId = headingBlockId(row.node);
+    if (blockId !== null) {
+      idCounts.set(blockId, (idCounts.get(blockId) ?? 0) + 1);
+    }
+  }
+  return visible.map((row) => {
+    const blockId = headingBlockId(row.node);
+    const uniqueId = blockId !== null && idCounts.get(blockId) === 1 ? blockId : null;
+    const key = uniqueId !== null ? `id:${uniqueId}` : `pos:${row.pos}`;
+    return { ...row, key, uniqueId };
+  });
+}
+
+function rowsEqual(prev: readonly TocRow[], next: readonly TocRow[]): boolean {
+  if (prev.length !== next.length) {
+    return false;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (a.key !== b.key || a.uniqueId !== b.uniqueId || a.level !== b.level || a.label !== b.label) {
+      return false;
+    }
+    if (a.uniqueId === null && a.node !== b.node) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveLiveHeading(currentDoc: PmNode, row: TocRow): IndexedHeading | null {
+  const all = scanAllHeadings(currentDoc);
+  if (row.uniqueId !== null) {
+    let match: IndexedHeading | null = null;
+    for (const candidate of all) {
+      if (headingBlockId(candidate.node) === row.uniqueId) {
+        if (match !== null) {
+          return null;
+        }
+        match = candidate;
+      }
+    }
+    return match;
+  }
+  if (currentDoc.nodeAt(row.pos) === row.node) {
+    const exact = all.find((candidate) => candidate.pos === row.pos && candidate.node === row.node);
+    return exact ?? null;
+  }
+  let match: IndexedHeading | null = null;
+  for (const candidate of all) {
+    if (candidate.node === row.node) {
+      if (match !== null) {
+        return null;
+      }
+      match = candidate;
+    }
+  }
+  return match;
+}
+
 /** Live table-of-contents node view: reads headings from its own editor with zero document writes. */
 export function TableOfContentsView({ node, editor }: NodeViewProps) {
-  const [docSnapshot, setDocSnapshot] = useState<PmNode>(() => editor.state.doc);
+  const [rows, setRows] = useState<readonly TocRow[]>(() => computeVisibleRows(editor));
   const [editable, setEditable] = useState(() => editor.isEditable);
-  const [, setToggleRev] = useState(0);
-  const docSnapshotRef = useRef<PmNode>(docSnapshot);
   const ownCleanupRef = useRef<(() => void) | null>(null);
-  const pendingEnterRef = useRef<{ pos: number; node: PmNode } | null>(null);
+  const pendingEnterRef = useRef<PendingEnter | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const scheduleOwnCleanup = useCallback(() => { if (ownCleanupRef.current) queueMicrotask(ownCleanupRef.current); }, []);
+  const clearSyncTimer = useCallback(() => {
+    if (syncTimerRef.current !== null) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshRowsNow = useCallback((force = false) => {
+    clearSyncTimer();
+    if (editor.isDestroyed) {
+      return;
+    }
+    const next = computeVisibleRows(editor);
+    setRows((prev) => (!force && rowsEqual(prev, next) ? prev : next));
+  }, [clearSyncTimer, editor]);
+
+  const scheduleOwnCleanup = useCallback(() => {
+    if (ownCleanupRef.current) {
+      queueMicrotask(ownCleanupRef.current);
+    }
+  }, []);
   useEffect(() => scheduleOwnCleanup, [scheduleOwnCleanup]);
 
   useEffect(() => {
     let active = true;
-    const sync = () => {
-      if (!active || editor.isDestroyed) return;
-      const nextDoc = editor.state.doc;
-      if (nextDoc !== docSnapshotRef.current) { docSnapshotRef.current = nextDoc; setDocSnapshot(nextDoc); }
+    const syncNow = () => {
+      if (!active || editor.isDestroyed) {
+        return;
+      }
       setEditable(editor.isEditable);
+      refreshRowsNow();
     };
-    editor.on('transaction', sync);
-    editor.on('update', sync);
-    queueMicrotask(sync);
-    return () => { active = false; editor.off('transaction', sync); editor.off('update', sync); };
-  }, [editor]);
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!active || editor.isDestroyed) {
+        return;
+      }
+      setEditable(editor.isEditable);
+      if (!transaction.docChanged) {
+        return;
+      }
+      if (!transactionCouldAffectHeadings(transaction)) {
+        return;
+      }
+      clearSyncTimer();
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null;
+        if (!active || editor.isDestroyed) {
+          return;
+        }
+        refreshRowsNow();
+      }, TOC_SYNC_DEBOUNCE_MS);
+    };
+    editor.on('transaction', onTransaction);
+    editor.on('destroy', clearSyncTimer);
+    queueMicrotask(syncNow);
+    return () => {
+      active = false;
+      clearSyncTimer();
+      editor.off('transaction', onTransaction);
+      editor.off('destroy', clearSyncTimer);
+    };
+  }, [clearSyncTimer, editor, refreshRowsNow]);
 
   useEffect(() => {
     const view = activeView(editor);
-    if (!view || typeof MutationObserver === 'undefined') return;
+    if (!view || typeof MutationObserver === 'undefined') {
+      return;
+    }
     const observer = new MutationObserver((mutations) => {
-      if (mutations.some((m) => m.target instanceof Element && m.target.matches(TOGGLE_ANY))) setToggleRev((rev) => rev + 1);
+      const toggled = mutations.some(
+        (mutation) => mutation.target instanceof Element && mutation.target.matches(TOGGLE_ANY),
+      );
+      if (toggled) {
+        refreshRowsNow();
+      }
     });
     observer.observe(view.dom, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
-    return () => observer.disconnect();
-  }, [editor]);
+    return () => {
+      observer.disconnect();
+    };
+  }, [editor, refreshRowsNow]);
 
-  const onJump = useCallback((row: TocHeading, keyboard: boolean) => {
-    if (editor.isDestroyed) return;
+  const onJump = useCallback((row: TocRow, keyboard: boolean) => {
+    if (editor.isDestroyed) {
+      return;
+    }
     const currentDoc = editor.state.doc;
-    if (currentDoc !== docSnapshot || currentDoc.nodeAt(row.pos) !== row.node) {
-      docSnapshotRef.current = currentDoc; setDocSnapshot(currentDoc); return;
+    const liveRow = resolveLiveHeading(currentDoc, row);
+    if (!liveRow) {
+      refreshRowsNow(true);
+      return;
     }
     const view = activeView(editor);
-    const dom = view ? safeNodeDom(view, row.pos) : null;
-    if (!view || !dom) return;
-    if (isHeadingHiddenInDom(dom, view.dom)) { setToggleRev((rev) => rev + 1); return; }
+    const dom = view ? safeNodeDom(view, liveRow.pos) : null;
+    if (!view || !dom) {
+      return;
+    }
+    if (isHeadingHiddenInDom(dom, view.dom)) {
+      refreshRowsNow(true);
+      return;
+    }
     dom.scrollIntoView?.({ behavior: 'auto', block: 'center' });
-    if (!keyboard) return;
+    if (!keyboard) {
+      return;
+    }
     activeFocusCleanup.get(view)?.();
-    const beforeDom = safeNodeDom(view, row.pos);
-    if (!beforeDom || isHeadingHiddenInDom(beforeDom, view.dom)) { setToggleRev((r) => r + 1); return; }
-    if (beforeDom.hasAttribute('tabindex')) { beforeDom.focus({ preventScroll: true }); return; }
-    setFocusMeta(editor, view, { pos: row.pos, node: row.node });
-    const target = safeNodeDom(view, row.pos);
-    if (!target || isHeadingHiddenInDom(target, view.dom)) { setFocusMeta(editor, view, null); if (target) setToggleRev((r) => r + 1); return; }
+    const beforeDom = safeNodeDom(view, liveRow.pos);
+    if (!beforeDom || isHeadingHiddenInDom(beforeDom, view.dom)) {
+      refreshRowsNow(true);
+      return;
+    }
+    if (beforeDom.hasAttribute('tabindex')) {
+      beforeDom.focus({ preventScroll: true });
+      return;
+    }
+    setFocusMeta(editor, view, { pos: liveRow.pos, node: liveRow.node });
+    const target = safeNodeDom(view, liveRow.pos);
+    if (!target || isHeadingHiddenInDom(target, view.dom)) {
+      setFocusMeta(editor, view, null);
+      if (target) {
+        refreshRowsNow(true);
+      }
+      return;
+    }
     let cleaned = false;
     const cleanup = () => {
-      if (cleaned) return;
+      if (cleaned) {
+        return;
+      }
       cleaned = true;
       target.removeEventListener('blur', cleanup);
-      if (activeFocusCleanup.get(view) === cleanup) activeFocusCleanup.delete(view);
-      if (ownCleanupRef.current === cleanup) ownCleanupRef.current = null;
+      if (activeFocusCleanup.get(view) === cleanup) {
+        activeFocusCleanup.delete(view);
+      }
+      if (ownCleanupRef.current === cleanup) {
+        ownCleanupRef.current = null;
+      }
       setFocusMeta(editor, view, null);
     };
     activeFocusCleanup.set(view, cleanup);
     ownCleanupRef.current = cleanup;
     target.addEventListener('blur', cleanup, { once: true });
     target.focus({ preventScroll: true });
-    if (view.dom.ownerDocument.activeElement !== target) cleanup();
-  }, [docSnapshot, editor]);
+    if (view.dom.ownerDocument.activeElement !== target) {
+      cleanup();
+    }
+  }, [editor, refreshRowsNow]);
 
-  const view = activeView(editor);
-  const rows = scanAllHeadings(docSnapshot).filter((row) => {
-    const dom = view && editor.state.doc === docSnapshot ? safeNodeDom(view, row.pos) : null;
-    return dom ? !isHeadingHiddenInDom(dom, view!.dom) : row.persistedOpen;
-  });
   const blockId = typeof node.attrs.id === 'string' && node.attrs.id ? node.attrs.id : undefined;
 
   return (
@@ -179,7 +385,7 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
         ) : (
           <ol className="list-none! [&&]:m-0! [&&]:p-0!">
             {rows.map((row) => (
-              <li key={row.pos} className="[&&]:my-0! [&&]:p-0!">
+              <li key={row.key} className="[&&]:my-0! [&&]:p-0!">
                 <button
                   type="button"
                   onClick={(event) => {
@@ -187,24 +393,36 @@ export function TableOfContentsView({ node, editor }: NodeViewProps) {
                     onJump(row, event.detail === 0);
                   }}
                   onKeyDown={(event) => {
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) {
+                      return;
+                    }
                     event.preventDefault();
                     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
                       pendingEnterRef.current = null;
                       return;
                     }
                     if (!event.repeat) {
-                      pendingEnterRef.current = { pos: row.pos, node: row.node };
+                      pendingEnterRef.current = {
+                        key: row.key,
+                        uniqueId: row.uniqueId,
+                        pos: row.pos,
+                        node: row.node,
+                      };
                     }
                   }}
                   onKeyUp={(event) => {
-                    if (event.key !== 'Enter') return;
+                    if (event.key !== 'Enter') {
+                      return;
+                    }
                     const pending = pendingEnterRef.current;
                     pendingEnterRef.current = null;
+                    const matchesPending = pending !== null
+                      && pending.key === row.key
+                      && (pending.uniqueId !== null
+                        ? pending.uniqueId === row.uniqueId
+                        : pending.pos === row.pos && pending.node === row.node);
                     if (
-                      pending &&
-                      pending.pos === row.pos &&
-                      pending.node === row.node &&
+                      matchesPending &&
                       !event.altKey &&
                       !event.ctrlKey &&
                       !event.metaKey &&

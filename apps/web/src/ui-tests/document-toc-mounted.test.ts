@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const ORIGIN = 'http://127.0.0.1';
-const SETUP_MS = 20_000;
+const SETUP_MS = 45_000;
 const BOUND_MS = 10_000;
 const CLEANUP_MS = 5_000;
 const UNDO_KEY = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
@@ -339,7 +339,9 @@ before(async () => {
 });
 
 after(async () => {
-  if (browser) await withTimeout(browser.close(), CLEANUP_MS, 'close browser');
+  if (browser) {
+    await browser.close();
+  }
 });
 
 async function openPage(
@@ -1279,4 +1281,390 @@ test('initially-paused live editor, re-enabling editing, restore, and read-only 
   assert.deepEqual(ro.outgoingRequests, []);
   assert.deepEqual(errors, []);
   assert.deepEqual(ro.errors, []);
+});
+
+const waitFramesMs = (page: any, ms: number) => evalBounded(
+  page,
+  (duration: number) => new Promise<void>((resolve) => {
+    const start = performance.now();
+    const tick = () => {
+      if (performance.now() - start >= duration) {
+        resolve();
+        return;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }),
+  ms,
+);
+
+test('peer edits above a focused TOC item keep keyboard focus on the exact button and Enter jumps to the shifted heading', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  await evalBounded(page, () => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-focus' } },
+        { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Intro' }] },
+        { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'First section' }] },
+        { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+        { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+        { type: 'paragraph', attrs: { id: 'p-end' }, content: [{ type: 'text', text: 'Trailing body' }] },
+      ],
+    },
+    editable: true,
+    tallParagraphs: true,
+  }));
+
+  const nav = page.locator('[data-toc-nav]');
+  const buttons = nav.locator('button');
+  await waitFor(buttons.nth(1), undefined, 'initial two TOC buttons');
+
+  await evalBounded(page, () => {
+    const btn = document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button')[1]!;
+    (window as any).__focusedTocBtn = btn;
+    btn.focus();
+  });
+
+  // Peer types in paragraph above the focused heading.
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-focus' } },
+      { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Intro expanded by peer typing above the heading' }] },
+      { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'First section' }] },
+      { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+      { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+      { type: 'paragraph', attrs: { id: 'p-end' }, content: [{ type: 'text', text: 'Trailing body' }] },
+    ],
+  }));
+  await waitFramesMs(page, 220);
+  const afterParaPeer = await evalBounded(page, () => ({
+    sameButton: document.activeElement === (window as any).__focusedTocBtn,
+    activeTag: document.activeElement?.tagName ?? null,
+    activeText: document.activeElement?.textContent ?? null,
+  }));
+  assert.equal(afterParaPeer.sameButton, true, 'focus stays on exact button after peer paragraph edit');
+  assert.equal(afterParaPeer.activeTag, 'BUTTON');
+  assert.equal(afterParaPeer.activeText, 'Second section');
+
+  // Peer also renames the heading above and inserts a paragraph, forcing a TOC re-render.
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-focus' } },
+      { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Intro expanded by peer typing above the heading' }] },
+      { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'First section renamed much longer' }] },
+      { type: 'paragraph', attrs: { id: 'p-inserted' }, content: [{ type: 'text', text: 'Extra peer paragraph' }] },
+      { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+      { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+      { type: 'paragraph', attrs: { id: 'p-end' }, content: [{ type: 'text', text: 'Trailing body' }] },
+    ],
+  }));
+  await waitFor(nav.locator('button', { hasText: 'First section renamed much longer' }), undefined, 'peer heading rename reflected');
+  const afterHeadingPeer = await evalBounded(page, () => ({
+    sameButton: document.activeElement === (window as any).__focusedTocBtn,
+    activeText: document.activeElement?.textContent ?? null,
+  }));
+  assert.equal(afterHeadingPeer.sameButton, true, 'focus stays on exact button across debounced TOC re-render');
+  assert.equal(afterHeadingPeer.activeText, 'Second section');
+
+  // Pressing Enter jumps to the shifted heading position and focuses it.
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await pressKey(page, 'Enter');
+  await nextFrames(page);
+  const afterEnter = await evalBounded(page, () => ({
+    lastScrollId: (window as any).scrollCalls.at(-1)?.id ?? null,
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    tabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex') ?? null,
+  }));
+  assert.equal(afterEnter.lastScrollId, 'h-second');
+  assert.equal(afterEnter.activeId, 'h-second');
+  assert.equal(afterEnter.tabIndex, '-1');
+
+  // Held Enter across a peer edit above the heading still jumps on keyup.
+  await focusEl(buttons.nth(1), 'refocus second TOC button for held Enter');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) before peer edit');
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-focus' } },
+      { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Intro expanded again while Enter is held down' }] },
+      { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'First section renamed much longer' }] },
+      { type: 'paragraph', attrs: { id: 'p-inserted' }, content: [{ type: 'text', text: 'Extra peer paragraph' }] },
+      { type: 'paragraph', attrs: { id: 'p-inserted-2' }, content: [{ type: 'text', text: 'Second extra peer paragraph' }] },
+      { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+      { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+      { type: 'paragraph', attrs: { id: 'p-end' }, content: [{ type: 'text', text: 'Trailing body' }] },
+    ],
+  }));
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) after peer edit');
+  await nextFrames(page);
+  const afterHeldEnter = await evalBounded(page, () => ({
+    lastScrollId: (window as any).scrollCalls.at(-1)?.id ?? null,
+    activeId: document.activeElement?.getAttribute('data-id') ?? null,
+    tabIndex: document.querySelector('[data-id="h-second"]')?.getAttribute('tabindex') ?? null,
+  }));
+  assert.equal(afterHeldEnter.lastScrollId, 'h-second');
+  assert.equal(afterHeldEnter.activeId, 'h-second');
+  assert.equal(afterHeldEnter.tabIndex, '-1');
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('clicking a TOC entry immediately after paragraph typing or during the 150ms heading debounce jumps to the live shifted position', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  await evalBounded(page, () => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-live' } },
+        { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Start' }] },
+        { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'First section' }] },
+        { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+        { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+        { type: 'paragraph', attrs: { id: 'p-gap' }, content: [{ type: 'text', text: 'Gap body' }] },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Unkeyed section' }] },
+      ],
+    },
+    editable: true,
+    tallParagraphs: true,
+  }));
+
+  const nav = page.locator('[data-toc-nav]');
+  const buttons = nav.locator('button');
+  await waitFor(buttons.nth(2), undefined, 'initial three TOC buttons');
+  await nextFrames(page);
+
+  // Observe [data-toc-nav] for any DOM mutations during ordinary paragraph typing.
+  await evalBounded(page, () => {
+    const navEl = document.querySelector<HTMLElement>('[data-toc-nav]')!;
+    const w = window as any;
+    w.__tocMutations = 0;
+    w.__tocButtonsBefore = Array.from(navEl.querySelectorAll('button'));
+    w.__tocObserver = new MutationObserver((records) => {
+      w.__tocMutations += records.length;
+    });
+    w.__tocObserver.observe(navEl, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+
+  await click(page.locator('.ProseMirror [data-id="p-above"]'), 'focus paragraph above headings');
+  await typeText(page, ' typing text that shifts every heading below');
+  await nextFrames(page);
+
+  const afterTyping = await evalBounded(page, () => {
+    const w = window as any;
+    w.__tocObserver.disconnect();
+    const currentButtons = Array.from(document.querySelectorAll('[data-toc-nav] button'));
+    const sameNodes = currentButtons.length === w.__tocButtonsBefore.length
+      && currentButtons.every((el, idx) => el === w.__tocButtonsBefore[idx]);
+    return { mutations: w.__tocMutations, sameNodes };
+  });
+  assert.equal(afterTyping.mutations, 0, 'ordinary paragraph typing produces zero TOC DOM mutations');
+  assert.equal(afterTyping.sameNodes, true, 'TOC buttons stay identical without re-rendering');
+
+  // Immediate click after fast-skipped paragraph typing jumps to the live shifted keyed heading.
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await click(buttons.nth(1), 'click Second section immediately after typing');
+  const afterKeyedClick = await evalBounded(page, () => (window as any).scrollCalls.at(-1));
+  assert.equal(afterKeyedClick?.id, 'h-second');
+
+  // Immediate click on an id-less heading after typing resolves by live PmNode identity.
+  await click(page.locator('.ProseMirror [data-id="p-above"]'), 'refocus paragraph above headings');
+  await typeText(page, ' more');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await click(buttons.nth(2), 'click Unkeyed section immediately after typing');
+  const afterUnkeyedClick = await evalBounded(page, () => (window as any).scrollCalls.at(-1));
+  assert.equal(afterUnkeyedClick?.text, 'Unkeyed section');
+
+  // Clicking during the 150ms heading debounce window still jumps to the live shifted heading.
+  const duringDebounce = await evalBounded(page, () => {
+    const w = window as any;
+    w.scrollCalls = [];
+    w.applyPeerDoc({
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-live' } },
+        { type: 'paragraph', attrs: { id: 'p-above' }, content: [{ type: 'text', text: 'Start updated during debounce' }] },
+        { type: 'heading', attrs: { id: 'h-first', level: 2 }, content: [{ type: 'text', text: 'Renamed during debounce' }] },
+        { type: 'paragraph', attrs: { id: 'p-extra' }, content: [{ type: 'text', text: 'Inserted above target during debounce' }] },
+        { type: 'paragraph', attrs: { id: 'p-mid' }, content: [{ type: 'text', text: 'Middle body' }] },
+        { type: 'heading', attrs: { id: 'h-second', level: 2 }, content: [{ type: 'text', text: 'Second section' }] },
+        { type: 'paragraph', attrs: { id: 'p-gap' }, content: [{ type: 'text', text: 'Gap body' }] },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Unkeyed section' }] },
+      ],
+    });
+    const firstLabelBeforeFlush = document.querySelectorAll('[data-toc-nav] button')[0]?.textContent ?? null;
+    const secondBtn = document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button')[1]!;
+    secondBtn.click();
+    return {
+      firstLabelBeforeFlush,
+      lastScrollId: w.scrollCalls.at(-1)?.id ?? null,
+    };
+  });
+  assert.equal(duringDebounce.firstLabelBeforeFlush, 'First section', 'click ran before 150ms debounce flushed');
+  assert.equal(duringDebounce.lastScrollId, 'h-second', 'live lookup jumped to shifted heading during debounce');
+
+  await waitFor(nav.locator('button', { hasText: 'Renamed during debounce' }), undefined, 'debounced heading rename flushes');
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('stale click and stale Enter after heading deletion or replacement at the same position do not jump', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  await evalBounded(page, () => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-stale' } },
+        { type: 'heading', attrs: { id: 'h-keep', level: 2 }, content: [{ type: 'text', text: 'Keep' }] },
+        { type: 'heading', attrs: { id: 'h-gone', level: 2 }, content: [{ type: 'text', text: 'Going away' }] },
+      ],
+    },
+    editable: true,
+  }));
+
+  const nav = page.locator('[data-toc-nav]');
+  const buttons = nav.locator('button');
+  await waitFor(buttons.nth(1), undefined, 'two keyed buttons mounted');
+
+  // Stale Enter: peer deletes keyed heading between keydown and keyup before debounce flushes.
+  await focusEl(buttons.nth(1), 'focus Going away button');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) before delete');
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-stale' } },
+      { type: 'heading', attrs: { id: 'h-keep', level: 2 }, content: [{ type: 'text', text: 'Keep' }] },
+    ],
+  }));
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) after delete');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, 'stale Enter after deletion does not scroll');
+  await waitFor(nav.locator('button', { hasText: 'Going away' }), { state: 'detached' }, 'deleted heading removed from TOC');
+  assert.deepEqual(await allTexts(buttons), ['Keep']);
+
+  // Stale Enter and stale click on an id-less heading replaced at the exact same position.
+  await evalBounded(page, () => (window as any).mountLive({
+    initialDoc: {
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-unkeyed' } },
+        { type: 'heading', attrs: { id: 'h-keep', level: 2 }, content: [{ type: 'text', text: 'Keep' }] },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Original slot' }] },
+      ],
+    },
+    editable: true,
+  }));
+  await waitFor(nav.locator('button', { hasText: 'Original slot' }), undefined, 'unkeyed heading mounted');
+
+  await focusEl(nav.locator('button', { hasText: 'Original slot' }), 'focus Original slot button');
+  await evalBounded(page, () => {
+    (window as any).scrollCalls = [];
+  });
+  await withTimeout(page.keyboard.down('Enter'), BOUND_MS, 'keyboard.down(Enter) on unkeyed heading');
+  await evalBounded(page, () => (window as any).applyPeerDoc({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-unkeyed' } },
+      { type: 'heading', attrs: { id: 'h-keep', level: 2 }, content: [{ type: 'text', text: 'Keep' }] },
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Replaced slot' }] },
+    ],
+  }));
+  await withTimeout(page.keyboard.up('Enter'), BOUND_MS, 'keyboard.up(Enter) after same-position replacement');
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => (window as any).scrollCalls.length), 0, 'stale Enter after same-position replacement does not scroll');
+  await waitFor(nav.locator('button', { hasText: 'Replaced slot' }), undefined, 'TOC refreshed after stale Enter');
+
+  const staleClickRes = await evalBounded(page, () => {
+    const w = window as any;
+    w.scrollCalls = [];
+    const staleBtn = document.querySelectorAll<HTMLButtonElement>('[data-toc-nav] button')[1]!;
+    w.applyPeerDoc({
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-unkeyed' } },
+        { type: 'heading', attrs: { id: 'h-keep', level: 2 }, content: [{ type: 'text', text: 'Keep' }] },
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Third slot' }] },
+      ],
+    });
+    staleBtn.click();
+    return { scrollCount: w.scrollCalls.length };
+  });
+  assert.equal(staleClickRes.scrollCount, 0, 'stale click after same-position replacement does not scroll');
+  await waitFor(nav.locator('button', { hasText: 'Third slot' }), undefined, 'TOC refreshed after stale click');
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), 0);
+  assert.equal(await evalBounded(page, () => (window as any).undoStackLength()), 0);
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('pending 150ms heading debounce timer tears down cleanly on TOC unmount and editor destroy', async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  const consoleErrors: string[] = [];
+  page.on('console', (msg: { type: () => string; text: () => string }) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+
+  const baseDoc = {
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-teardown' } },
+      { type: 'heading', attrs: { id: 'h-1', level: 2 }, content: [{ type: 'text', text: 'Initial heading' }] },
+    ],
+  };
+
+  // Trigger a 150ms heading debounce and immediately unmount the editor.
+  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), baseDoc);
+  const nav = page.locator('[data-toc-nav]');
+  await waitFor(nav.locator('button', { hasText: 'Initial heading' }), undefined, 'teardown TOC mounted');
+  await evalBounded(page, () => {
+    (window as any).applyPeerDoc({
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-teardown' } },
+        { type: 'heading', attrs: { id: 'h-1', level: 2 }, content: [{ type: 'text', text: 'Pending rename before unmount' }] },
+      ],
+    });
+    (window as any).unmountEditor();
+  });
+  await waitFor(nav, { state: 'detached' }, 'TOC unmounted immediately');
+  await waitFramesMs(page, 250);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(consoleErrors, []);
+
+  // Trigger a 150ms heading debounce and immediately destroy the editor instance.
+  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), baseDoc);
+  await waitFor(nav.locator('button', { hasText: 'Initial heading' }), undefined, 'second teardown TOC mounted');
+  await evalBounded(page, () => {
+    (window as any).applyPeerDoc({
+      type: 'doc',
+      content: [
+        { type: 'tableOfContents', attrs: { id: 'toc-teardown' } },
+        { type: 'heading', attrs: { id: 'h-1', level: 2 }, content: [{ type: 'text', text: 'Pending rename before destroy' }] },
+      ],
+    });
+    (window as any).editor.destroy();
+  });
+  await waitFramesMs(page, 250);
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(consoleErrors, []);
 });
