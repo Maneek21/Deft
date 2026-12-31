@@ -876,6 +876,26 @@ test('closed fold-outs redact external https images to inert placeholders while 
                 ],
               },
               {
+                type: 'blockquote',
+                content: [
+                  { type: 'image', attrs: { src: 'https://closed-quote.example/pixel.png', alt: 'Closed quote alt' } },
+                ],
+              },
+              {
+                type: 'bulletList',
+                content: [{
+                  type: 'listItem',
+                  content: [{ type: 'image', attrs: { src: 'https://closed-bullet.example/pixel.png', alt: 'Closed bullet alt' } }],
+                }],
+              },
+              {
+                type: 'orderedList',
+                content: [{
+                  type: 'listItem',
+                  content: [{ type: 'image', attrs: { src: 'https://closed-ordered.example/pixel.png', alt: 'Closed ordered alt' } }],
+                }],
+              },
+              {
                 type: 'table',
                 content: [{
                   type: 'tableRow',
@@ -899,7 +919,15 @@ test('closed fold-outs redact external https images to inert placeholders while 
           { type: 'detailsSummary', content: [text('Default closed without open attr')] },
           {
             type: 'detailsContent',
-            content: [{ type: 'image', attrs: { src: 'https://default-closed.example/a.png', alt: 'Default closed alt' } }],
+            content: [
+              { type: 'image', attrs: { src: 'https://default-closed.example/a.png', alt: 'Default closed alt' } },
+              {
+                type: 'blockquote',
+                content: [
+                  { type: 'image', attrs: { src: 'https://default-closed-quote.example/b.png', alt: 'Default closed quote alt' } },
+                ],
+              },
+            ],
           },
         ],
       },
@@ -956,6 +984,21 @@ test('closed fold-outs redact external https images to inert placeholders while 
           blocks: [{ kind: 'placeholder', label: 'Image' }],
         },
         {
+          kind: 'quote',
+          blocks: [{ kind: 'placeholder', label: 'Image' }],
+        },
+        {
+          kind: 'list',
+          style: 'bullet',
+          items: [{ blocks: [{ kind: 'placeholder', label: 'Image' }] }],
+        },
+        {
+          kind: 'list',
+          style: 'ordered',
+          start: 1,
+          items: [{ blocks: [{ kind: 'placeholder', label: 'Image' }] }],
+        },
+        {
           kind: 'table',
           rows: [{
             cells: [{
@@ -972,7 +1015,10 @@ test('closed fold-outs redact external https images to inert placeholders while 
     {
       kind: 'toggle',
       runs: [{ kind: 'text', text: 'Default closed without open attr' }],
-      blocks: [{ kind: 'placeholder', label: 'Image' }],
+      blocks: [
+        { kind: 'placeholder', label: 'Image' },
+        { kind: 'quote', blocks: [{ kind: 'placeholder', label: 'Image' }] },
+      ],
     },
     {
       kind: 'toggle',
@@ -995,8 +1041,12 @@ test('closed fold-outs redact external https images to inert placeholders while 
   for (const forbidden of [
     'closed.example', 'Closed tracker alt',
     'nested-closed.example', 'Nested tracker alt',
+    'closed-quote.example', 'Closed quote alt',
+    'closed-bullet.example', 'Closed bullet alt',
+    'closed-ordered.example', 'Closed ordered alt',
     'closed-cell.example', 'Closed cell alt',
     'default-closed.example', 'Default closed alt',
+    'default-closed-quote.example', 'Default closed quote alt',
     'standalone.example', 'Standalone hidden alt',
     'cell-toggle.example', 'Cell toggle alt',
   ]) {
@@ -1094,7 +1144,83 @@ test('tables preserve exact part order (text -> image -> text) and taskList chec
   ]);
 });
 
-test('placeTableRows computes header scope from orientation independently of thead/tbody split', () => {
+test('tables preserve multiline codeBlock formatting and indentation inside cells while keeping inline code marks', () => {
+  const multilineCode = '  if (ready) {\n    deploy();\n  }';
+  const hardBreakCode = 'line 1\n  line 2';
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Cell code blocks'),
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [paragraph(text('Step'))] },
+              { type: 'tableHeader', content: [paragraph(text('Snippet'))] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              {
+                type: 'tableCell',
+                content: [
+                  paragraph(text('Run '), text('pnpm test', [{ type: 'code' }])),
+                  { type: 'codeBlock', content: [text(multilineCode)] },
+                  paragraph(text('Done')),
+                ],
+              },
+              {
+                type: 'tableCell',
+                content: [
+                  { type: 'codeBlock', content: [text('   \n  ')] },
+                  { type: 'codeBlock', content: [text('line 1'), { type: 'hardBreak' }, text('  line 2')] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    {
+      kind: 'table',
+      rows: [
+        {
+          cells: [
+            { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Step' }] }] },
+            { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Snippet' }] }] },
+          ],
+        },
+        {
+          cells: [
+            {
+              header: false,
+              parts: [
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Run ' }, { kind: 'code', text: 'pnpm test' }] },
+                { kind: 'code', text: multilineCode },
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Done' }] },
+              ],
+            },
+            {
+              header: false,
+              parts: [
+                { kind: 'code', text: hardBreakCode },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
+test('placeTableRows keeps simple col/row scopes on simple tables and computes explicit id/headers without colgroup/rowgroup on merged or mid-table-header tables', () => {
   const th = (label: string, extra: { colSpan?: number; rowSpan?: number } = {}) => ({
     header: true,
     parts: label ? [{ kind: 'runs' as const, runs: [{ kind: 'text' as const, text: label }] }] : [],
@@ -1105,46 +1231,211 @@ test('placeTableRows computes header scope from orientation independently of the
     parts: label ? [{ kind: 'runs' as const, runs: [{ kind: 'text' as const, text: label }] }] : [],
     ...extra,
   });
+  const assertNoGroupScopesOrSelfRefs = (placed: ReturnType<typeof placeTableRows>['placed']) => {
+    const headersById = new Map<string, (typeof placed)[number][number]>();
+    for (const row of placed) {
+      for (const item of row) {
+        assert.notEqual(item.scope as string | undefined, 'colgroup', 'must never emit scope="colgroup"');
+        assert.notEqual(item.scope as string | undefined, 'rowgroup', 'must never emit scope="rowgroup"');
+        if (item.id) {
+          assert.equal(item.cell.header, true, `only header cells emit id (${item.id})`);
+          assert.equal(headersById.has(item.id), false, `duplicate header id ${item.id}`);
+          headersById.set(item.id, item);
+        }
+      }
+    }
+    for (const row of placed) {
+      for (const item of row) {
+        if (item.headers) {
+          for (const id of item.headers) {
+            assert.notEqual(id, item.id, `cell ${item.id} must not self-reference`);
+            assert.equal(headersById.has(id), true, `headers id ${id} must resolve to a th in the table`);
+          }
+        }
+      }
+    }
+  };
 
-  // 1. Spanning column header in tbody (mid-table section header) + row headers in column 0.
+  // 1. Mid-table spanning headers only associate with cells beneath them in their own section, never above or across later sections.
   const midSectionRows: SlideTableRow[] = [
     { cells: [th('Metric'), th('Q1'), th('Q2')] },
     { cells: [th('Latency'), td('12ms'), td('10ms')] },
-    { cells: [th('Phase 2', { colSpan: 3 })] },
+    { cells: [th('Phase 2 verification', { colSpan: 3 })] },
     { cells: [th('Errors'), td('0.1%'), td('0.0%')] },
+    { cells: [th('Phase 3 verification', { colSpan: 3 })] },
+    { cells: [th('Uptime'), td('99.9%'), td('100%')] },
   ];
-  const midPlaced = placeTableRows(midSectionRows).placed;
+  const midResult = placeTableRows(midSectionRows, 'sec');
+  assertNoGroupScopesOrSelfRefs(midResult.placed);
+  assert.equal(midResult.headRowCount, 1);
   assert.deepEqual(
-    midPlaced.map((row) => row.map((item) => item.scope)),
+    midResult.placed.map((row) => row.map((item) => item.scope)),
     [
-      ['col', 'col', 'col'],
-      ['row', undefined, undefined],
-      ['colgroup'],
-      ['row', undefined, undefined],
+      [undefined, undefined, undefined],
+      [undefined, undefined, undefined],
+      [undefined],
+      [undefined, undefined, undefined],
+      [undefined],
+      [undefined, undefined, undefined],
+    ],
+  );
+  assert.deepEqual(
+    midResult.placed.map((row) => row.map((item) => item.id)),
+    [
+      ['slide-table-sec-h-0-0', 'slide-table-sec-h-0-1', 'slide-table-sec-h-0-2'],
+      ['slide-table-sec-h-1-0', undefined, undefined],
+      ['slide-table-sec-h-2-0'],
+      ['slide-table-sec-h-3-0', undefined, undefined],
+      ['slide-table-sec-h-4-0'],
+      ['slide-table-sec-h-5-0', undefined, undefined],
+    ],
+  );
+  assert.deepEqual(
+    midResult.placed.map((row) => row.map((item) => item.headers)),
+    [
+      [undefined, undefined, undefined],
+      [
+        ['slide-table-sec-h-0-0'],
+        ['slide-table-sec-h-0-1', 'slide-table-sec-h-1-0'],
+        ['slide-table-sec-h-0-2', 'slide-table-sec-h-1-0'],
+      ],
+      [undefined],
+      [
+        ['slide-table-sec-h-0-0', 'slide-table-sec-h-2-0'],
+        ['slide-table-sec-h-0-1', 'slide-table-sec-h-2-0', 'slide-table-sec-h-3-0'],
+        ['slide-table-sec-h-0-2', 'slide-table-sec-h-2-0', 'slide-table-sec-h-3-0'],
+      ],
+      [undefined],
+      [
+        ['slide-table-sec-h-0-0', 'slide-table-sec-h-4-0'],
+        ['slide-table-sec-h-0-1', 'slide-table-sec-h-4-0', 'slide-table-sec-h-5-0'],
+        ['slide-table-sec-h-0-2', 'slide-table-sec-h-4-0', 'slide-table-sec-h-5-0'],
+      ],
     ],
   );
 
-  // 2. Row 0 rowspan reaching into a td row (so all rows sit in tbody): spanning column header still gets colgroup.
+  // 2. Merged top header + sub-headers + rowspan=2 header + mid-table spanning header + row header.
+  const mergedRows: SlideTableRow[] = [
+    { cells: [th('Release metrics', { colSpan: 2 }), th('Owner', { rowSpan: 2 })] },
+    { cells: [th('Target'), th('Preview')] },
+    { cells: [td('Step one'), td('Visual'), td('Ana')] },
+    { cells: [th('Phase 2 rollout', { colSpan: 3 })] },
+    { cells: [th('Canary'), td('10%'), td('On track')] },
+  ];
+  const mergedResult = placeTableRows(mergedRows, 'm1');
+  assertNoGroupScopesOrSelfRefs(mergedResult.placed);
+  assert.equal(mergedResult.headRowCount, 2);
+  assert.deepEqual(
+    mergedResult.placed.map((row) => row.map((item) => item.headers)),
+    [
+      [undefined, undefined],
+      [['slide-table-m1-h-0-0'], ['slide-table-m1-h-0-0']],
+      [
+        ['slide-table-m1-h-0-0', 'slide-table-m1-h-1-0'],
+        ['slide-table-m1-h-0-0', 'slide-table-m1-h-1-1'],
+        ['slide-table-m1-h-0-2'],
+      ],
+      [undefined],
+      [
+        ['slide-table-m1-h-0-0', 'slide-table-m1-h-1-0', 'slide-table-m1-h-3-0'],
+        ['slide-table-m1-h-0-0', 'slide-table-m1-h-1-1', 'slide-table-m1-h-3-0', 'slide-table-m1-h-4-0'],
+        ['slide-table-m1-h-0-2', 'slide-table-m1-h-3-0', 'slide-table-m1-h-4-0'],
+      ],
+    ],
+  );
+
+  // 3. Row 0 rowspan reaching into a td row uses explicit id/headers (never rowgroup/colgroup).
   const bodySpanRows: SlideTableRow[] = [
     { cells: [th('Group', { rowSpan: 2 }), th('Latency', { colSpan: 2 })] },
     { cells: [td('p50'), td('p99')] },
   ];
-  const bodySpanPlaced = placeTableRows(bodySpanRows).placed;
+  const bodySpanResult = placeTableRows(bodySpanRows, 'b1');
+  assertNoGroupScopesOrSelfRefs(bodySpanResult.placed);
+  assert.equal(bodySpanResult.headRowCount, 0);
   assert.deepEqual(
-    bodySpanPlaced.map((row) => row.map((item) => item.scope)),
+    bodySpanResult.placed.map((row) => row.map((item) => item.scope)),
     [
-      ['rowgroup', 'colgroup'],
+      [undefined, undefined],
       [undefined, undefined],
     ],
   );
+  assert.deepEqual(
+    bodySpanResult.placed.map((row) => row.map((item) => item.headers)),
+    [
+      [undefined, undefined],
+      [
+        ['slide-table-b1-h-0-0', 'slide-table-b1-h-0-1'],
+        ['slide-table-b1-h-0-0', 'slide-table-b1-h-0-1'],
+      ],
+    ],
+  );
 
-  // 3. Ambiguous corner header (data both right and below) omits scope; bottom total row header gets row.
+  // 4. Multiple row-spanning group headers associate only with their own rows (never rowgroup).
+  const rowGroupRows: SlideTableRow[] = [
+    { cells: [th('Team'), th('Metric'), th('Value')] },
+    { cells: [th('Web', { rowSpan: 2 }), th('p50'), td('12ms')] },
+    { cells: [th('p99'), td('45ms')] },
+    { cells: [th('API', { rowSpan: 2 }), th('p50'), td('8ms')] },
+    { cells: [th('p99'), td('30ms')] },
+  ];
+  const rowGroupResult = placeTableRows(rowGroupRows, 'rg');
+  assertNoGroupScopesOrSelfRefs(rowGroupResult.placed);
+  assert.deepEqual(
+    rowGroupResult.placed.map((row) => row.map((item) => item.headers)),
+    [
+      [undefined, undefined, undefined],
+      [
+        ['slide-table-rg-h-0-0'],
+        ['slide-table-rg-h-0-1', 'slide-table-rg-h-1-0'],
+        ['slide-table-rg-h-0-2', 'slide-table-rg-h-1-0', 'slide-table-rg-h-1-1'],
+      ],
+      [
+        ['slide-table-rg-h-0-1', 'slide-table-rg-h-1-0'],
+        ['slide-table-rg-h-0-2', 'slide-table-rg-h-1-0', 'slide-table-rg-h-2-1'],
+      ],
+      [
+        ['slide-table-rg-h-0-0'],
+        ['slide-table-rg-h-0-1', 'slide-table-rg-h-3-0'],
+        ['slide-table-rg-h-0-2', 'slide-table-rg-h-3-0', 'slide-table-rg-h-3-1'],
+      ],
+      [
+        ['slide-table-rg-h-0-1', 'slide-table-rg-h-3-0'],
+        ['slide-table-rg-h-0-2', 'slide-table-rg-h-3-0', 'slide-table-rg-h-4-1'],
+      ],
+    ],
+  );
+
+  // 5. Simple unspanned tables keep scope="col" and scope="row" without id/headers.
+  const simpleRows: SlideTableRow[] = [
+    { cells: [th('Metric'), th('Q1'), th('Q2')] },
+    { cells: [th('Latency'), td('12ms'), td('10ms')] },
+  ];
+  const simplePlaced = placeTableRows(simpleRows).placed;
+  assertNoGroupScopesOrSelfRefs(simplePlaced);
+  assert.deepEqual(
+    simplePlaced.map((row) => row.map((item) => ({ scope: item.scope, id: item.id, headers: item.headers }))),
+    [
+      [
+        { scope: 'col', id: undefined, headers: undefined },
+        { scope: 'col', id: undefined, headers: undefined },
+        { scope: 'col', id: undefined, headers: undefined },
+      ],
+      [
+        { scope: 'row', id: undefined, headers: undefined },
+        { scope: undefined, id: undefined, headers: undefined },
+        { scope: undefined, id: undefined, headers: undefined },
+      ],
+    ],
+  );
+
+  // 6. Ambiguous corner header (data both right and below) omits scope; bottom total row header gets row.
   const ambiguousRows: SlideTableRow[] = [
     { cells: [th('Corner'), td('Right')] },
     { cells: [td('Below'), td('Value')] },
     { cells: [th('Total'), td('100')] },
   ];
   const ambiguousPlaced = placeTableRows(ambiguousRows).placed;
+  assertNoGroupScopesOrSelfRefs(ambiguousPlaced);
   assert.deepEqual(
     ambiguousPlaced.map((row) => row.map((item) => item.scope)),
     [
@@ -1154,12 +1445,13 @@ test('placeTableRows computes header scope from orientation independently of the
     ],
   );
 
-  // 4. Empty corner td in row 0 still leaves Q1/Q2 as col headers.
+  // 7. Empty corner td in row 0 still leaves Q1/Q2 as col headers.
   const emptyCornerRows: SlideTableRow[] = [
     { cells: [td(''), th('Q1'), th('Q2')] },
     { cells: [th('Latency'), td('12ms'), td('10ms')] },
   ];
   const emptyCornerPlaced = placeTableRows(emptyCornerRows).placed;
+  assertNoGroupScopesOrSelfRefs(emptyCornerPlaced);
   assert.deepEqual(
     emptyCornerPlaced.map((row) => row.map((item) => item.scope)),
     [
@@ -1168,17 +1460,24 @@ test('placeTableRows computes header scope from orientation independently of the
     ],
   );
 
-  // 5. Header-only table with no data cells omits scope everywhere.
+  // 8. Header-only table with no data cells omits scope, id, and headers everywhere.
   const headerOnlyRows: SlideTableRow[] = [
     { cells: [th('A'), th('B')] },
     { cells: [th('C'), th('D')] },
   ];
   const headerOnlyPlaced = placeTableRows(headerOnlyRows).placed;
+  assertNoGroupScopesOrSelfRefs(headerOnlyPlaced);
   assert.deepEqual(
-    headerOnlyPlaced.map((row) => row.map((item) => item.scope)),
+    headerOnlyPlaced.map((row) => row.map((item) => ({ scope: item.scope, id: item.id, headers: item.headers }))),
     [
-      [undefined, undefined],
-      [undefined, undefined],
+      [
+        { scope: undefined, id: undefined, headers: undefined },
+        { scope: undefined, id: undefined, headers: undefined },
+      ],
+      [
+        { scope: undefined, id: undefined, headers: undefined },
+        { scope: undefined, id: undefined, headers: undefined },
+      ],
     ],
   );
 });

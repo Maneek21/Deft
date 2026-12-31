@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { api, hasStoredSessionChanged, readStoredAccessToken, readStoredRefreshToken } from '@/lib/api';
 import { isComposingKey } from '@/lib/composing-key';
@@ -234,6 +234,17 @@ function SlideTableCellParts({ parts, sessionScope }: {
         if (part.kind === 'runs') {
           return <div key={idx}><Runs runs={part.runs} /></div>;
         }
+        if (part.kind === 'code') {
+          return (
+            <pre
+              key={idx}
+              className="m-0 overflow-x-auto whitespace-pre-wrap break-words rounded bg-[var(--surface-container-high)] px-2 py-1.5 text-[12px] leading-[17px] text-[var(--on-surface)] min-[728px]:rounded-md min-[728px]:px-2.5 min-[728px]:py-2 min-[728px]:text-[16px] min-[728px]:leading-[22px]"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              <code>{part.text}</code>
+            </pre>
+          );
+        }
         if (part.kind === 'image') {
           return <SlideImage key={`${idx}:${part.fileId ?? part.src ?? ''}`} block={part} sessionScope={sessionScope} compact />;
         }
@@ -256,31 +267,16 @@ function SlideTableCellParts({ parts, sessionScope }: {
 function SlideTable({ rows, truncated, sessionScope }: {
   rows: readonly SlideTableRow[]; truncated?: boolean; sessionScope?: string | null;
 }) {
-  const { placed, totalCols } = placeTableRows(rows);
-  let headRowCount = 0;
-  let maxHeaderReach = -1;
-  for (let r = 0; r < placed.length; r += 1) {
-    const row = placed[r]!;
-    if (row.length === 0) {
-      if (r > maxHeaderReach) break;
-      if (maxHeaderReach === r) headRowCount = r + 1;
-      continue;
-    }
-    if (!row.every((item) => item.cell.header)) break;
-    for (const item of row) {
-      maxHeaderReach = Math.max(maxHeaderReach, item.rowEnd - 1);
-    }
-    if (maxHeaderReach === r) {
-      headRowCount = r + 1;
-    }
-  }
+  const tableId = useId().replace(/[^a-zA-Z0-9_-]/g, '') || '0';
+  const { placed, totalCols, headRowCount } = placeTableRows(rows, tableId);
   const headRows = placed.slice(0, headRowCount);
   const bodyRows = placed.slice(headRowCount);
 
   const renderRowCells = (row: readonly PlacedTableCell[]) => row.map((item, c) => {
-    const { cell, colSpan, rowSpan, colEnd, rowEnd, scope } = item;
+    const { cell, colSpan, rowSpan, colEnd, rowEnd, scope, id, headers } = item;
     const borderBottom = rowEnd >= rows.length ? ' border-b-0' : '';
     const borderRight = colEnd >= totalCols ? ' border-r-0' : '';
+    const headersAttr = headers && headers.length > 0 ? headers.join(' ') : undefined;
     const spanProps = {
       colSpan: colSpan > 1 ? colSpan : undefined,
       rowSpan: rowSpan > 1 ? rowSpan : undefined,
@@ -288,7 +284,9 @@ function SlideTable({ rows, truncated, sessionScope }: {
     return cell.header ? (
       <th
         key={c}
+        id={id}
         scope={scope}
+        headers={headersAttr}
         {...spanProps}
         className={`${TABLE_CELL_BASE}${borderBottom}${borderRight} bg-[var(--surface-container-low)] font-semibold text-[var(--on-surface)]`}
       >
@@ -297,6 +295,7 @@ function SlideTable({ rows, truncated, sessionScope }: {
     ) : (
       <td
         key={c}
+        headers={headersAttr}
         {...spanProps}
         className={`${TABLE_CELL_BASE}${borderBottom}${borderRight} text-[var(--on-surface)]`}
       >

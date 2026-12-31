@@ -6023,7 +6023,7 @@ test('mounted: Present exposes accessible loading semantics, prevents stale blob
   }
 });
 
-test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, accurate header scopes, cell images, keyboard scroll, and closed fold-out image parity cleanly on desktop and phone', { timeout: 45_000 }, async () => {
+test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, explicit header associations, multiline cell code, cell images, keyboard scroll, and closed fold-out image parity cleanly on desktop and phone', { timeout: 45_000 }, async () => {
   const browser = await launch();
   const oversizedRows = Array.from({ length: 22 }, (_, r) => ({
     type: 'tableRow',
@@ -6094,7 +6094,23 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
             content: [
               { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Canary' }] }] },
               { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '10%' }] }] },
-              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'On track' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'On track (' },
+                      { type: 'text', text: 'pnpm test', marks: [{ type: 'code' }] },
+                      { type: 'text', text: ')' },
+                    ],
+                  },
+                  {
+                    type: 'codeBlock',
+                    content: [{ type: 'text', text: '  if (canary) {\n    promote();\n  }' }],
+                  },
+                ],
+              },
             ],
           },
         ],
@@ -6197,16 +6213,51 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
         return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
       }, undefined, { timeout: 5_000 });
 
-      // Verify colspan/rowspan attributes, accurate header scopes (including spanning colgroup header inside tbody), cell part order, and checklist checked state.
+      // Verify colspan/rowspan attributes, explicit id/headers associations with zero orphan colgroup/rowgroup scopes, multiline cell code, cell part order, and checklist checked state.
       const spanTableInfo = await dialog.locator('table').evaluate((table: HTMLTableElement) => {
         const headRows = Array.from(table.querySelectorAll('thead tr'));
         const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+        const allCells = Array.from(table.querySelectorAll('th, td'));
+        const thCells = Array.from(table.querySelectorAll('th'));
+        const orphanGroupScopes = table.querySelectorAll('[scope="colgroup"], [scope="rowgroup"]').length;
+        const thScopes = thCells.map((el) => el.getAttribute('scope'));
+        const thIds = thCells.map((el) => el.getAttribute('id') ?? '');
+        const uniqueThIdCount = new Set(thIds).size;
+        const everyThIdValid = thIds.every((id) => /^slide-table-[a-zA-Z0-9_-]+-h-\d+-\d+$/.test(id));
+        const resolveHeaders = (cell: Element | undefined) => {
+          const raw = cell?.getAttribute('headers')?.trim();
+          if (!raw) return { missing: [] as string[], selfRef: false, labels: [] as string[] };
+          const ids = raw.split(/\s+/);
+          const missing: string[] = [];
+          const labels: string[] = [];
+          let selfRef = false;
+          for (const id of ids) {
+            if (cell?.id && id === cell.id) selfRef = true;
+            const target = document.getElementById(id);
+            if (!target || target.tagName !== 'TH' || !table.contains(target)) {
+              missing.push(id);
+            } else {
+              labels.push(target.textContent?.trim() ?? '');
+            }
+          }
+          return { missing, selfRef, labels };
+        };
+        const invalidHeaderRefs = allCells.flatMap((cell) => {
+          const res = resolveHeaders(cell);
+          return [...res.missing, ...(res.selfRef ? ['self-ref'] : [])];
+        });
         const metricsTh = headRows[0]?.children[0] as HTMLTableCellElement | undefined;
         const ownerTh = headRows[0]?.children[1] as HTMLTableCellElement | undefined;
-        const phase2Th = bodyRows[1]?.children[0] as HTMLTableCellElement | undefined;
-        const canaryTh = bodyRows[2]?.children[0] as HTMLTableCellElement | undefined;
+        const targetTh = headRows[1]?.children[0] as HTMLTableCellElement | undefined;
+        const previewTh = headRows[1]?.children[1] as HTMLTableCellElement | undefined;
         const checklistCell = bodyRows[0]?.children[0] as HTMLTableCellElement | undefined;
         const orderedCell = bodyRows[0]?.children[1] as HTMLTableCellElement | undefined;
+        const ownerCell = bodyRows[0]?.children[2] as HTMLTableCellElement | undefined;
+        const phase2Th = bodyRows[1]?.children[0] as HTMLTableCellElement | undefined;
+        const canaryTh = bodyRows[2]?.children[0] as HTMLTableCellElement | undefined;
+        const pctCell = bodyRows[2]?.children[1] as HTMLTableCellElement | undefined;
+        const codeCell = bodyRows[2]?.children[2] as HTMLTableCellElement | undefined;
+        const preEl = codeCell?.querySelector('pre');
         const checklistItems = Array.from(checklistCell?.querySelectorAll('li') ?? []).map((li) => li.textContent?.trim() ?? '');
         const orderedChildren = Array.from(orderedCell?.firstElementChild?.children ?? []).map((el) => (
           el.tagName === 'IMG' ? 'IMG' : (el.textContent?.trim() ?? '')
@@ -6218,11 +6269,29 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
           bodyRowCount: bodyRows.length,
           bodyRow0CellCount: bodyRows[0]?.children.length ?? 0,
           metricsColSpan: metricsTh?.colSpan ?? 0,
-          metricsScope: metricsTh?.getAttribute('scope') ?? null,
           ownerRowSpan: ownerTh?.rowSpan ?? 0,
-          ownerScope: ownerTh?.getAttribute('scope') ?? null,
-          phase2Scope: phase2Th?.getAttribute('scope') ?? null,
-          canaryScope: canaryTh?.getAttribute('scope') ?? null,
+          orphanGroupScopes,
+          thScopes,
+          uniqueThIdCount,
+          thCount: thCells.length,
+          everyThIdValid,
+          invalidHeaderRefs,
+          resolvedHeaders: {
+            metrics: resolveHeaders(metricsTh).labels,
+            owner: resolveHeaders(ownerTh).labels,
+            target: resolveHeaders(targetTh).labels,
+            preview: resolveHeaders(previewTh).labels,
+            checklist: resolveHeaders(checklistCell).labels,
+            ordered: resolveHeaders(orderedCell).labels,
+            ownerCell: resolveHeaders(ownerCell).labels,
+            phase2: resolveHeaders(phase2Th).labels,
+            canary: resolveHeaders(canaryTh).labels,
+            pct: resolveHeaders(pctCell).labels,
+            codeCell: resolveHeaders(codeCell).labels,
+          },
+          preCodeText: preEl?.querySelector('code')?.textContent ?? null,
+          preWhiteSpace: preEl ? getComputedStyle(preEl).whiteSpace : null,
+          inlineCodeText: codeCell?.querySelector('div > code')?.textContent ?? null,
           checklistItems,
           orderedChildren,
         };
@@ -6234,14 +6303,32 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
         bodyRowCount: 3,
         bodyRow0CellCount: 3,
         metricsColSpan: 2,
-        metricsScope: 'colgroup',
         ownerRowSpan: 2,
-        ownerScope: 'col',
-        phase2Scope: 'colgroup',
-        canaryScope: 'row',
+        orphanGroupScopes: 0,
+        thScopes: [null, null, null, null, null, null],
+        uniqueThIdCount: 6,
+        thCount: 6,
+        everyThIdValid: true,
+        invalidHeaderRefs: [],
+        resolvedHeaders: {
+          metrics: [],
+          owner: [],
+          target: ['Release metrics'],
+          preview: ['Release metrics'],
+          checklist: ['Release metrics', 'Target'],
+          ordered: ['Release metrics', 'Preview'],
+          ownerCell: ['Owner'],
+          phase2: [],
+          canary: ['Release metrics', 'Target', 'Phase 2 rollout'],
+          pct: ['Release metrics', 'Preview', 'Phase 2 rollout', 'Canary'],
+          codeCell: ['Owner', 'Phase 2 rollout', 'Canary'],
+        },
+        preCodeText: '  if (canary) {\n    promote();\n  }',
+        preWhiteSpace: 'pre-wrap',
+        inlineCodeText: 'pnpm test',
         checklistItems: ['\u2611Checked: Tests green', '\u2610Unchecked: Final signoff'],
         orderedChildren: ['Before visual', 'IMG', 'After visual'],
-      }, `${width}: table preserves spans, accurate scopes, checklist checked states, and text -> image -> text order`);
+      }, `${width}: table preserves spans, explicit header associations, multiline cell code, checklist checked states, and text -> image -> text order`);
 
       // Closed fold-out keeps fileId image and redacts external https image to placeholder without contacting outside server; open fold-out loads external https image.
       await dialog.locator('img[alt="Closed auth visual"]').waitFor({ timeout: 5_000 });
@@ -6258,11 +6345,16 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
       await tab.keyboard.press('Space');
       await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
       await dialog.getByText('Part of this table is hidden to fit the slide. Exit to view the full table.').waitFor({ timeout: 2_000 });
-      const tableShape = await dialog.locator('table').evaluate((table: HTMLTableElement) => ({
-        rows: table.querySelectorAll('tr').length,
-        cols: table.querySelector('tr')?.children.length ?? 0,
-      }));
-      assert.deepEqual(tableShape, { rows: 20, cols: 10 }, `${width}: oversized table bounded to 20x10`);
+      const tableShape = await dialog.locator('table').evaluate((table: HTMLTableElement) => {
+        const ths = Array.from(table.querySelectorAll('th'));
+        return {
+          rows: table.querySelectorAll('tr').length,
+          cols: table.querySelector('tr')?.children.length ?? 0,
+          orphanGroupScopes: table.querySelectorAll('[scope="colgroup"], [scope="rowgroup"]').length,
+          allSimpleColScopes: ths.length === 10 && ths.every((th) => th.getAttribute('scope') === 'col' && !th.hasAttribute('id') && !th.hasAttribute('headers')),
+        };
+      });
+      assert.deepEqual(tableShape, { rows: 20, cols: 10, orphanGroupScopes: 0, allSimpleColScopes: true }, `${width}: oversized simple table bounded to 20x10 with simple col scopes`);
       const scroller = dialog.locator('[data-slide-table-scroll]');
       assert.equal(await scroller.getAttribute('role'), 'region');
       assert.equal(await scroller.getAttribute('aria-label'), 'Table');

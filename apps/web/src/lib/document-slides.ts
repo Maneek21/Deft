@@ -10,6 +10,7 @@ export type SlideListItem = { checked?: boolean; value?: number; blocks: SlideBl
 export type SlideTableTaskItem = { checked: boolean; parts: SlideTableCellPart[] };
 export type SlideTableCellPart =
   | { kind: 'runs'; runs: InlineRun[] }
+  | { kind: 'code'; text: string }
   | SlideImageBlock
   | { kind: 'taskList'; items: SlideTableTaskItem[] };
 export type SlideTableCell = {
@@ -19,7 +20,7 @@ export type SlideTableCell = {
   rowSpan?: number;
 };
 export type SlideTableRow = { cells: SlideTableCell[] };
-export type TableHeaderScope = 'col' | 'colgroup' | 'row' | 'rowgroup';
+export type TableHeaderScope = 'col' | 'row';
 export type PlacedTableCell = {
   cell: SlideTableCell;
   row: number;
@@ -29,6 +30,8 @@ export type PlacedTableCell = {
   colEnd: number;
   rowEnd: number;
   scope?: TableHeaderScope;
+  id?: string;
+  headers?: string[];
 };
 export type SlideBlock =
   | { kind: 'paragraph'; runs: InlineRun[] }
@@ -129,6 +132,10 @@ function appendCellPart(parts: SlideTableCellPart[], part: SlideTableCellPart): 
     }
     return;
   }
+  if (part.kind === 'code') {
+    if (part.text.trim().length > 0) parts.push(part);
+    return;
+  }
   if (part.kind === 'taskList') {
     if (part.items.length > 0) parts.push(part);
     return;
@@ -152,8 +159,8 @@ function extractCellParts(
     } else if (type === 'text' || type === 'nativeMention' || type === 'mention' || type === 'hardBreak') {
       appendCellPart(parts, { kind: 'runs', runs: extractRuns([node], depth + 1) });
     } else if (type === 'codeBlock') {
-      const code = extractCode(node.content).trim();
-      if (code) appendCellPart(parts, { kind: 'runs', runs: [{ kind: 'code', text: code }] });
+      const code = extractCode(node.content);
+      if (code.trim().length > 0) appendCellPart(parts, { kind: 'code', text: code });
     } else if (type === 'taskList') {
       if (Array.isArray(node.content)) {
         const items: SlideTableTaskItem[] = [];
@@ -224,12 +231,16 @@ function extractCellParts(
   return parts;
 }
 
-/** Places table cells onto a 2D grid and computes header scopes from actual orientation. */
-export function placeTableRows(rows: readonly SlideTableRow[]): { placed: PlacedTableCell[][]; totalCols: number } {
+/** Places table cells onto a 2D grid and computes HTML header associations. */
+export function placeTableRows(
+  rows: readonly SlideTableRow[],
+  tableId = '0',
+): { placed: PlacedTableCell[][]; totalCols: number; headRowCount: number } {
   const rowCount = rows.length;
   const occupied: boolean[][] = Array.from({ length: rowCount }, () => []);
   const grid: Array<Array<PlacedTableCell | undefined>> = Array.from({ length: rowCount }, () => []);
   const placed: PlacedTableCell[][] = [];
+  const allItems: PlacedTableCell[] = [];
   let totalCols = 0;
 
   for (let r = 0; r < rowCount; r += 1) {
@@ -251,6 +262,7 @@ export function placeTableRows(rows: readonly SlideTableRow[]): { placed: Placed
         }
       }
       placedRow.push(item);
+      allItems.push(item);
       col = colEnd;
     }
     placed.push(placedRow);
@@ -321,30 +333,249 @@ export function placeTableRows(rows: readonly SlideTableRow[]): { placed: Placed
     return false;
   };
 
-  for (const row of placed) {
-    for (const item of row) {
-      if (!item.cell.header) continue;
-      const colDataBelow = hasColDataBelow(item);
-      const rowDataRight = hasRowDataRight(item);
-      const nonEmptyDataLeft = hasNonEmptyRowDataLeft(item);
+  const headerKind = new Map<PlacedTableCell, TableHeaderScope>();
+  for (const item of allItems) {
+    if (!item.cell.header || !cellHasContent(item.cell)) continue;
+    const colDataBelow = hasColDataBelow(item);
+    const rowDataRight = hasRowDataRight(item);
+    const nonEmptyDataLeft = hasNonEmptyRowDataLeft(item);
 
-      if (colDataBelow && !rowDataRight && !nonEmptyDataLeft) {
-        item.scope = item.colSpan > 1 ? 'colgroup' : 'col';
-      } else if (rowDataRight && !colDataBelow && !nonEmptyDataLeft) {
-        item.scope = item.rowSpan > 1 ? 'rowgroup' : 'row';
-      } else if (
-        !colDataBelow
-        && !rowDataRight
-        && isRowBandAllHeaders(item.row, item.rowEnd)
-        && hasAnyCellBelow(item)
-        && rowBandHasSiblingColHeader(item)
-      ) {
-        item.scope = item.colSpan > 1 ? 'colgroup' : 'col';
+    if (colDataBelow && !rowDataRight && !nonEmptyDataLeft) {
+      headerKind.set(item, 'col');
+    } else if (rowDataRight && !colDataBelow && !nonEmptyDataLeft) {
+      headerKind.set(item, 'row');
+    } else if (
+      !colDataBelow
+      && !rowDataRight
+      && isRowBandAllHeaders(item.row, item.rowEnd)
+      && hasAnyCellBelow(item)
+      && rowBandHasSiblingColHeader(item)
+    ) {
+      headerKind.set(item, 'col');
+    }
+  }
+
+  const hasDataRowBefore = (rowIndex: number): boolean => {
+    for (let r = 0; r < rowIndex; r += 1) {
+      for (let c = 0; c < totalCols; c += 1) {
+        const other = grid[r]?.[c];
+        if (other && !other.cell.header) return true;
+      }
+    }
+    return false;
+  };
+
+  const hasNarrowerColHeaderAbove = (item: PlacedTableCell): boolean => {
+    const seen = new Set<PlacedTableCell>();
+    for (let r = 0; r < item.row; r += 1) {
+      for (let c = item.col; c < item.colEnd; c += 1) {
+        const above = grid[r]?.[c];
+        if (!above || seen.has(above)) continue;
+        seen.add(above);
+        if (headerKind.get(above) !== 'col' || above.rowEnd > item.row) continue;
+        if (above.col > item.col || above.colEnd < item.colEnd) return true;
+      }
+    }
+    return false;
+  };
+
+  const topColHeaders = new Set<PlacedTableCell>();
+  for (const [item, kind] of headerKind) {
+    if (kind === 'col' && !hasDataRowBefore(item.row) && !hasNarrowerColHeaderAbove(item)) {
+      topColHeaders.add(item);
+    }
+  }
+
+  let headRowCount = 0;
+  let maxHeaderReach = -1;
+  for (let r = 0; r < placed.length; r += 1) {
+    const row = placed[r]!;
+    if (row.length === 0) {
+      if (r > maxHeaderReach) break;
+      if (maxHeaderReach === r) headRowCount = r + 1;
+      continue;
+    }
+    if (!row.every((item) => item.cell.header && (headerKind.get(item) !== 'col' || topColHeaders.has(item)))) break;
+    for (const item of row) {
+      maxHeaderReach = Math.max(maxHeaderReach, item.rowEnd - 1);
+    }
+    if (maxHeaderReach === r) {
+      headRowCount = r + 1;
+    }
+  }
+
+  const hasAnyHeader = headerKind.size > 0;
+  let useExplicitHeaders = false;
+  if (hasAnyHeader) {
+    for (const item of allItems) {
+      if (item.colSpan > 1 || item.rowSpan > 1) {
+        useExplicitHeaders = true;
+        break;
+      }
+      const kind = headerKind.get(item);
+      if (kind === 'col' && !topColHeaders.has(item)) {
+        useExplicitHeaders = true;
+        break;
       }
     }
   }
 
-  return { placed, totalCols };
+  if (hasAnyHeader && !useExplicitHeaders) {
+    for (const [item, kind] of headerKind) {
+      if (kind === 'col') {
+        for (let r = 0; r < item.row; r += 1) {
+          const above = grid[r]?.[item.col];
+          if (above && above !== item && headerKind.get(above) === 'col') {
+            useExplicitHeaders = true;
+            break;
+          }
+        }
+      } else {
+        for (let c = 0; c < item.col; c += 1) {
+          const left = grid[item.row]?.[c];
+          if (left && left !== item && headerKind.get(left) === 'row') {
+            useExplicitHeaders = true;
+            break;
+          }
+        }
+      }
+      if (useExplicitHeaders) break;
+    }
+  }
+
+  if (!hasAnyHeader) {
+    return { placed, totalCols, headRowCount };
+  }
+
+  if (!useExplicitHeaders) {
+    for (const [item, kind] of headerKind) {
+      item.scope = kind;
+    }
+    return { placed, totalCols, headRowCount };
+  }
+
+  for (const item of allItems) {
+    if (item.cell.header) {
+      item.id = `slide-table-${tableId}-h-${item.row}-${item.col}`;
+    }
+  }
+
+  const topHeaderHasSubHeader = new Set<PlacedTableCell>();
+  for (const sub of topColHeaders) {
+    for (const anc of topColHeaders) {
+      if (
+        anc !== sub
+        && anc.rowEnd <= sub.row
+        && anc.col <= sub.col
+        && anc.colEnd >= sub.colEnd
+        && (anc.colEnd - anc.col) > (sub.colEnd - sub.col)
+      ) {
+        topHeaderHasSubHeader.add(anc);
+      }
+    }
+  }
+
+  const collectColHeadersAbove = (beforeRow: number, col: number, out: Set<PlacedTableCell>): void => {
+    const activeMidSpans: Array<{ col: number; colEnd: number }> = [];
+    const visited = new Set<PlacedTableCell>();
+    for (let r = beforeRow - 1; r >= 0; r -= 1) {
+      const h = grid[r]?.[col];
+      if (!h || visited.has(h)) continue;
+      visited.add(h);
+      if (headerKind.get(h) !== 'col' || h.rowEnd > beforeRow) continue;
+
+      if (topColHeaders.has(h)) {
+        const replaced = !topHeaderHasSubHeader.has(h)
+          && activeMidSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd);
+        if (!replaced) out.add(h);
+      } else {
+        const shadowed = activeMidSpans.some((m) => m.col <= h.col && m.colEnd >= h.colEnd);
+        if (!shadowed) {
+          out.add(h);
+          activeMidSpans.push({ col: h.col, colEnd: h.colEnd });
+        }
+      }
+    }
+  };
+
+  for (const target of allItems) {
+    const covered = new Set<PlacedTableCell>();
+    const targetKind = headerKind.get(target);
+
+    if (targetKind === 'col') {
+      if (topColHeaders.has(target)) {
+        for (const h of topColHeaders) {
+          if (h !== target && h.rowEnd <= target.row && h.col <= target.col && h.colEnd >= target.colEnd) {
+            covered.add(h);
+          }
+        }
+      } else {
+        const activeSpans: Array<{ col: number; colEnd: number }> = [];
+        const visited = new Set<PlacedTableCell>();
+        for (let r = target.row - 1; r >= 0; r -= 1) {
+          const h = grid[r]?.[target.col];
+          if (!h || visited.has(h)) continue;
+          visited.add(h);
+          if (headerKind.get(h) !== 'col' || h.rowEnd > target.row) continue;
+          if (
+            h.col <= target.col
+            && h.colEnd >= target.colEnd
+            && (h.colEnd - h.col) > (target.colEnd - target.col)
+          ) {
+            const shadowed = topColHeaders.has(h)
+              ? !topHeaderHasSubHeader.has(h) && activeSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd)
+              : activeSpans.some((m) => m.col <= h.col && m.colEnd >= h.colEnd);
+            if (!shadowed) {
+              covered.add(h);
+              if (!topColHeaders.has(h)) activeSpans.push({ col: h.col, colEnd: h.colEnd });
+            }
+          }
+        }
+      }
+    } else if (targetKind === 'row') {
+      for (let c = target.col; c < target.colEnd; c += 1) {
+        collectColHeadersAbove(target.row, c, covered);
+      }
+      for (let c = target.col - 1; c >= 0; c -= 1) {
+        const h = grid[target.row]?.[c];
+        if (
+          h
+          && h !== target
+          && headerKind.get(h) === 'row'
+          && h.colEnd <= target.col
+          && h.row <= target.row
+          && h.rowEnd >= target.rowEnd
+        ) {
+          covered.add(h);
+        }
+      }
+    } else if (!target.cell.header) {
+      for (let c = target.col; c < target.colEnd; c += 1) {
+        collectColHeadersAbove(target.row, c, covered);
+      }
+      for (let r = target.row; r < target.rowEnd; r += 1) {
+        for (let c = target.col - 1; c >= 0; c -= 1) {
+          const h = grid[r]?.[c];
+          if (h && headerKind.get(h) === 'row' && h.colEnd <= target.col) {
+            covered.add(h);
+          }
+        }
+      }
+    }
+
+    covered.delete(target);
+    if (covered.size > 0) {
+      const ids = Array.from(covered)
+        .sort((a, b) => (a.row - b.row) || (a.col - b.col))
+        .map((h) => h.id)
+        .filter((id): id is string => typeof id === 'string');
+      if (ids.length > 0) {
+        target.headers = ids;
+      }
+    }
+  }
+
+  return { placed, totalCols, headRowCount };
 }
 
 function projectTable(node: JSONContent, depth: number, insideClosedToggle: boolean): SlideBlock[] {
