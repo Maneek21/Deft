@@ -2,7 +2,14 @@
 
 import { useEffect, useRef, useState, useLayoutEffect, useMemo, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { emojiCategories, firstFilledCategory, searchEmoji } from '@/lib/emoji-data';
+import {
+  emojiCategories,
+  firstFilledCategory,
+  getLoadedEmojiSearchIndex,
+  loadEmojiSearchIndex,
+  searchEmoji,
+  type EmojiSearchIndex,
+} from '@/lib/emoji-data';
 import { PICKER_WIDTH, pickerHeight, placePicker, type PickerPlace } from '@/lib/emoji-picker-place';
 import { useOverlayDismiss } from './overlay-primitives';
 
@@ -50,9 +57,27 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   const categoryNames = Object.keys(categories);
   // Open on the first category that has emoji: Frequent is empty until something has been picked.
   const [activeCategory, setActiveCategory] = useState(() => firstFilledCategory(categories));
+  const [searchIndex, setSearchIndex] = useState<EmojiSearchIndex | null>(() => getLoadedEmojiSearchIndex());
+
+  // Load the public English CLDR search index lazily when the picker opens.
+  useEffect(() => {
+    if (searchIndex) return;
+    const controller = new AbortController();
+    void loadEmojiSearchIndex({ signal: controller.signal }).then((loaded) => {
+      if (!controller.signal.aborted && loaded) {
+        setSearchIndex(loaded);
+      }
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [searchIndex]);
 
   // Search results: each symbol once, even if it sits in two categories.
-  const searchResults = useMemo(() => (search.trim() ? searchEmoji(search, categories) : null), [search, categories]);
+  const searchResults = useMemo(
+    () => (search.trim() ? searchEmoji(search, categories, 50, searchIndex) : null),
+    [search, categories, searchIndex],
+  );
 
   // Position: against its button, from a height that never changes, again when the window or a scroller moves it.
   useLayoutEffect(() => {

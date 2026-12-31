@@ -470,20 +470,25 @@ test('a field opens its choices and saves the one picked, with the keyboard', as
   await choices.waitFor({ state: 'detached' });
 });
 
-test('a task in Backlog or To Do goes straight to Done, from its status and as a subtask from its box', async (t) => {
-  for (const [from, choices] of [
-    ['backlog', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled']],
-    ['todo', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled']],
-    ['cancelled', ['Backlog', 'Cancelled']],
+test('a task in Backlog or To Do goes straight to Done, and In Progress, In Review, Done or Cancelled can return to To Do', async (t) => {
+  const statusLabelById: Record<string, string> = {
+    backlog: 'Backlog', todo: 'To Do', in_progress: 'In Progress', in_review: 'In Review', done: 'Done', cancelled: 'Cancelled',
+  };
+  for (const [from, choices, nextLabel, nextStatus] of [
+    ['backlog', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled'], 'Done', 'done'],
+    ['todo', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled'], 'Done', 'done'],
+    ['in_progress', ['Backlog', 'To Do', 'In Progress', 'In Review', 'Done', 'Cancelled'], 'To Do', 'todo'],
+    ['in_review', ['To Do', 'In Progress', 'In Review', 'Done', 'Cancelled'], 'To Do', 'todo'],
+    ['done', ['Backlog', 'To Do', 'In Progress', 'Done'], 'To Do', 'todo'],
+    ['cancelled', ['Backlog', 'To Do', 'In Progress', 'Cancelled'], 'To Do', 'todo'],
   ] as const) {
     const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [task(4, 'Saddle stitch and trim', from)] });
     await panelOf(page).getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
     const menu = page.getByRole('dialog', { name: 'Status' });
-    await menu.getByRole('button', { name: 'Backlog' }).waitFor();
-    assert.deepEqual(await menu.getByRole('button').allInnerTexts().then((names: string[]) => names.map((name) => name.trim())), choices, from);
-    if (from === 'cancelled') continue;
-    await menu.getByRole('button', { name: 'Done' }).click();
-    await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+    await menu.getByRole('button', { name: statusLabelById[from], pressed: true }).waitFor();
+    assert.deepEqual(await menu.getByRole('button').allInnerTexts().then((names: string[]) => names.map((name: string) => name.trim())), choices, from);
+    await menu.getByRole('button', { name: nextLabel, exact: true }).click();
+    await page.waitForFunction((wanted: string) => (window as any).__deftLastPatch?.status === wanted, nextStatus);
   }
 
   const subtask = (id: string, title: string, status: string) => ({ ...task(9, title, status), id, parent_task_id: 't4' });
@@ -496,7 +501,16 @@ test('a task in Backlog or To Do goes straight to Done, from its status and as a
   }
   const cancelled = panelOf(page).getByRole('button', { name: 'Complete Laminate the cover' });
   assert.equal(await cancelled.isDisabled(), true);
-  assert.equal(await cancelled.getAttribute('title'), 'A cancelled subtask goes back to Backlog first');
+  assert.equal(await cancelled.getAttribute('title'), 'Choose Backlog, To Do or In Progress before completing this subtask.');
+  const subtaskSelect = panelOf(page).getByLabel('Status of Laminate the cover');
+  assert.deepEqual(await subtaskSelect.locator('option').allInnerTexts(), ['Cancelled', 'Backlog', 'To Do', 'In Progress']);
+  await subtaskSelect.selectOption('in_progress');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'in_progress');
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('button[aria-label="Complete Laminate the cover"]') as HTMLButtonElement | null;
+    return btn !== null && !btn.disabled;
+  });
+  assert.equal(await subtaskSelect.inputValue(), 'in_progress');
 });
 
 test('in Select, a card has a real checkbox, and ticking it does not open the task', async (t) => {
@@ -4308,14 +4322,14 @@ test('a refused subtask status, dependency or label says why', async (t) => {
   const CYCLE = { status: 400, body: { error: 'Would create a circular dependency', code: 'DEPENDENCY_CYCLE' } };
   const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
   const { page } = await open(t, { at: AT_T4, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)], refused: {
-    'PATCH /api/tasks/t9': { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: 'cancelled', requested_status: 'done', allowed_next_statuses: ['backlog'] } },
+    'PATCH /api/tasks/t9': { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: 'cancelled', requested_status: 'done', allowed_next_statuses: ['backlog', 'todo', 'in_progress'] } },
     'POST /api/tasks/t4/dependencies': CYCLE,
     'POST /api/projects/p1/tasks': 'network-error',
   }, unlisted: [child], answers: { 'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }] } });
   const panel = panelOf(page);
   await panel.getByRole('tab', { name: /^Subtasks/ }).click();
   await panel.getByRole('button', { name: 'Complete Fold the cover' }).click();
-  await panel.getByText("Subtask status was not saved. A task in Cancelled can't go straight to Done. It can go to Backlog.").waitFor();
+  await panel.getByText("Subtask status was not saved. A task in Cancelled can't go straight to Done. It can go to Backlog, To Do or In Progress.").waitFor();
   await panel.getByRole('button', { name: 'Add', exact: true }).click();
   await panel.getByRole('textbox', { name: 'Subtask title' }).fill('Trim it');
   await page.keyboard.press('Enter');
@@ -6478,9 +6492,9 @@ test('a change of several tasks that is not sent after all does not hold the nex
 
 test('three quick steps of a status are all taken, also when the last is not allowed from the first', async (t) => {
   const { page, errors } = await orderedServer(t);
-  // As the server has it: from Cancelled a task goes to Backlog only.
+  // As the server has it: from Cancelled a task can go to Backlog, To Do or In Progress, never straight to Done.
   await page.evaluate(() => {
-    const plain = (window as any).__deftApiOverride, next: Record<string, string[]> = { todo: ['in_progress', 'done', 'backlog', 'cancelled'], cancelled: ['backlog'], backlog: ['todo', 'in_progress', 'done', 'cancelled'] };
+    const plain = (window as any).__deftApiOverride, next: Record<string, string[]> = { todo: ['in_progress', 'done', 'backlog', 'cancelled'], cancelled: ['backlog', 'todo', 'in_progress'], backlog: ['todo', 'in_progress', 'done', 'cancelled'] };
     (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
       const change = (window as any).__deftLastPatch, expected = (window as any).__deftLastExpected;
       if (method !== 'PATCH' || !change.status) return plain(method, bare, full);
@@ -6492,13 +6506,13 @@ test('three quick steps of a status are all taken, also when the last is not all
       });
     };
   });
-  for (const status of ['Cancelled', 'Backlog', 'In Progress']) await pick(page, 'Status', status);
+  for (const status of ['Cancelled', 'Backlog', 'Done']) await pick(page, 'Status', status);
   for (let step = 1; step <= 3; step += 1) {
     await page.waitForFunction((count: number) => (window as any).__steps?.length === count, step);
     await page.evaluate(() => (window as any).__steps.at(-1)());
   }
-  await until(page, (shown) => shown.status.includes('In Progress') && shown.column === 'in_progress');
-  assert.equal((await kept(page)).status, 'in_progress');
+  await until(page, (shown) => shown.status.includes('Done') && shown.column === 'done');
+  assert.equal((await kept(page)).status, 'done');
   assert.equal(await page.locator('[data-toast]').count(), 0);
   assert.deepEqual(errors, []);
 });
@@ -7284,5 +7298,157 @@ test('the weekly figure beside a project is never that of the project before', a
   await goTo(page, '/tasks?project=gone&view=board');
   await project('Select project');
   await weekly.waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
+});
+
+test('table status menus and mobile select offer To Do and resume choices in board order', { timeout: 30_000 }, async (t) => {
+  const rows = [
+    task(4, 'Saddle stitch and trim', 'cancelled'),
+    task(3, 'Print run on Press 2', 'done'),
+    task(7, 'Spot-check colour against the proof', 'in_review'),
+    task(8, 'Trim the bleed', 'in_progress'),
+  ];
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', width: 1190, keeps: true, tasks: rows });
+  for (const [id, title, current, choices, target, wanted] of [
+    ['t4', 'Saddle stitch and trim', 'Cancelled', ['Backlog', 'To Do', 'In Progress', 'Cancelled'], 'In Progress', 'in_progress'],
+    ['t3', 'Print run on Press 2', 'Done', ['Backlog', 'To Do', 'In Progress', 'Done'], 'To Do', 'todo'],
+    ['t7', 'Spot-check colour against the proof', 'In Review', ['To Do', 'In Progress', 'In Review', 'Done', 'Cancelled'], 'To Do', 'todo'],
+    ['t8', 'Trim the bleed', 'In Progress', ['Backlog', 'To Do', 'In Progress', 'In Review', 'Done', 'Cancelled'], 'To Do', 'todo'],
+  ] as const) {
+    const cell = page.locator('tr', { hasText: title }).locator('[data-column-id="status"] button');
+    await cell.click();
+    const menu = page.getByRole('menu', { name: 'Status' });
+    await menu.getByRole('menuitem', { name: current, exact: true }).waitFor();
+    assert.deepEqual(
+      await menu.getByRole('menuitem').allInnerTexts().then((names: string[]) => names.map((name: string) => name.trim())),
+      choices,
+      title,
+    );
+    assert.equal(await menu.getByRole('menuitem', { name: current, exact: true }).isDisabled(), true, title);
+    await menu.getByRole('menuitem', { name: target, exact: true }).click();
+    await menu.waitFor({ state: 'detached' });
+    await page.waitForFunction(
+      ([rowId, status]: [string, string]) => (window as any).__deftTestData.tasks.find((row: any) => row.id === rowId)?.status === status,
+      [id, wanted] as [string, string],
+    );
+  }
+  assert.deepEqual(errors, []);
+
+  const mobile = await open(t, {
+    at: '/tasks?project=p1&view=table',
+    width: 390,
+    height: 844,
+    touch: true,
+    keeps: true,
+    tasks: [task(4, 'Saddle stitch and trim', 'cancelled')],
+  });
+  const select = mobile.page.getByLabel('Status for Saddle stitch and trim');
+  await select.waitFor();
+  assert.equal(await select.inputValue(), 'cancelled');
+  assert.deepEqual(await select.locator('option').allInnerTexts(), ['Backlog', 'To Do', 'In Progress', 'Cancelled']);
+  await select.selectOption('todo');
+  await mobile.page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4')?.status === 'todo');
+  assert.equal(await select.inputValue(), 'todo');
+  assert.deepEqual(mobile.errors, []);
+});
+
+test('a cancelled task resumes with keyboard on desktop and touch sheet on phone, and rolls back when restart is refused', { timeout: 30_000 }, async (t) => {
+  const desktop = await open(t, {
+    at: AT_T4,
+    width: 1190,
+    keeps: true,
+    tasks: [task(4, 'Saddle stitch and trim', 'cancelled')],
+  });
+  await heading(desktop.page, 'Saddle stitch and trim').waitFor();
+  const statusButton = fieldOf(desktop.page, 'Status').getByRole('button');
+  await statusButton.focus();
+  await statusButton.press('Enter');
+  const menu = desktop.page.getByRole('dialog', { name: 'Status' });
+  await menu.getByRole('button', { name: 'Cancelled', pressed: true }).waitFor();
+  await desktop.page.waitForFunction(() => document.activeElement?.getAttribute('aria-pressed') === 'true');
+  await desktop.page.keyboard.press('ArrowUp');
+  await desktop.page.keyboard.press('ArrowUp');
+  await desktop.page.keyboard.press('Enter');
+  await menu.waitFor({ state: 'detached' });
+  await fieldOf(desktop.page, 'Status').getByText('To Do').waitFor();
+  await column(desktop.page, 'todo').locator('[data-task-card="t4"]').waitFor();
+  assert.equal((await kept(desktop.page)).status, 'todo');
+  assert.deepEqual(desktop.errors, []);
+
+  const phone = await open(t, {
+    at: AT_T4,
+    width: 390,
+    height: 844,
+    touch: true,
+    keeps: true,
+    tasks: [task(4, 'Saddle stitch and trim', 'cancelled')],
+    refused: { 'PATCH /api/tasks/t4': { status: 500, body: { error: 'Failed to update task', code: 'INTERNAL_ERROR' } } },
+  });
+  await heading(phone.page, 'Saddle stitch and trim').waitFor();
+  await fieldOf(phone.page, 'Status').getByRole('button').tap();
+  const sheet = phone.page.getByRole('dialog', { name: 'Status' });
+  await sheet.getByRole('button', { name: 'Cancelled', pressed: true }).waitFor();
+  assert.deepEqual(
+    await sheet.getByRole('button').allInnerTexts().then((names: string[]) => names.map((name: string) => name.trim())),
+    ['Backlog', 'To Do', 'In Progress', 'Cancelled'],
+  );
+  await sheet.getByRole('button', { name: 'To Do', exact: true }).tap();
+  await sheet.waitFor({ state: 'detached' });
+  await messages(phone.page).getByText('Status “To Do” was not saved. The server could not do it. Try again.').waitFor();
+  await fieldOf(phone.page, 'Status').getByText('Cancelled').waitFor();
+  assert.equal((await kept(phone.page)).status, 'cancelled');
+  await column(phone.page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await column(phone.page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
+
+  await works(phone.page);
+  await fieldOf(phone.page, 'Status').getByRole('button').tap();
+  await sheet.getByRole('button', { name: 'To Do', exact: true }).tap();
+  await sheet.waitFor({ state: 'detached' });
+  await fieldOf(phone.page, 'Status').getByText('To Do').waitFor();
+  await messages(phone.page).getByText('was not saved').waitFor({ state: 'detached' });
+  assert.equal((await kept(phone.page)).status, 'todo');
+  await column(phone.page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'attached', timeout: 5_000 });
+  await column(phone.page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
+  assert.deepEqual(phone.errors, []);
+});
+
+test('a board drop rolls back a refused cancelled-to-done move and saves a cancelled-to-todo resume', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await open(t, {
+    width: 1190,
+    keeps: true,
+    tasks: [
+      task(4, 'Saddle stitch and trim', 'cancelled'),
+      task(3, 'Print run on Press 2', 'todo'),
+      task(7, 'Spot-check colour against the proof', 'done'),
+    ],
+    refused: {
+      'PATCH /api/tasks/t4': {
+        status: 400,
+        body: {
+          error: 'Invalid status transition',
+          code: 'INVALID_TRANSITION',
+          current_status: 'cancelled',
+          requested_status: 'done',
+          allowed_next_statuses: ['backlog', 'todo', 'in_progress'],
+        },
+      },
+    },
+  });
+  await card(page, 't4').waitFor();
+  await card(page, 't3').waitFor();
+  await card(page, 't7').waitFor();
+  await dropOn(page, 't4', 't7');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPatch?.status), 'done');
+  await messages(page).getByText("Not saved. A task in Cancelled can't go straight to Done. It can go to Backlog, To Do or In Progress.").waitFor();
+  await column(page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await column(page, 'done').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal((await kept(page, 't4')).status, 'cancelled');
+
+  await works(page);
+  await dropOn(page, 't4', 't3');
+  await column(page, 'todo').locator('[data-task-card="t4"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await column(page, 'cancelled').locator('[data-task-card="t4"]').waitFor({ state: 'detached', timeout: 5_000 });
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4')?.status === 'todo');
   assert.deepEqual(errors, []);
 });

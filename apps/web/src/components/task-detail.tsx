@@ -2882,7 +2882,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       type="button"
                       onClick={() => handleToggleSubtaskStatus(subtask)}
                       aria-label={subtask.status === 'done' ? `Reopen ${subtask.title}` : `Complete ${subtask.title}`}
-                      title={subtask.status === 'cancelled' ? 'A cancelled subtask goes back to Backlog first' : undefined}
+                      title={subtask.status === 'cancelled' ? 'Choose Backlog, To Do or In Progress before completing this subtask.' : undefined}
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
                       className="deft-control -mx-1 flex h-7 w-7 flex-shrink-0 items-center justify-center"
                     >

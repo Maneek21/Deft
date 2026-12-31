@@ -896,9 +896,9 @@ work. The setting is read once, when the API process starts. While paused:
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
-  servers, the App Runtime, web push or any web address. If you set up a call relay, Deft
-  can still ask Cloudflare for relay credentials;
-- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`.
+  servers, the App Runtime, call relays, web push or any web address;
+- signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`. With `billing`,
+  guests read only that the workspace is paused.
 
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
 API; with Compose, recreate the app with `up -d deft`, because a plain `restart` does
@@ -1501,9 +1501,8 @@ shows `"paused": true`.
 
 People can then sign in, read chats, tasks, documents, sheets, Knowledge and the
 lists in apps, and open and download files. Until you start normally again,
-these don't work: Notifications, the list of people (direct chats show
-"Unknown"), links for people without an account, calendar feeds, live updates,
-and everything agents and Defty do.
+these don't work: Notifications, links for people without an account, calendar
+feeds, live updates, and everything agents and Defty do.
 
 To start normally again, take the two lines out and recreate the app the same
 way. Check that `/health` shows `"paused": false`. Pages that are still open say

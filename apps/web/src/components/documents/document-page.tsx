@@ -57,6 +57,7 @@
 // edit and up and never for a guest (S5 refuses both).
 
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FileText } from 'lucide-react';
@@ -100,6 +101,8 @@ import { DocumentKnowledgeDot } from '../knowledge-dot';
 import type { DocumentKnowledgePage } from '@/lib/knowledge-dot';
 import type { MentionedIn } from './mentions-panel';
 import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
+import { documentSlides, type Slide } from '@/lib/document-slides';
+import { DocumentPresentation } from './document-presentation';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
 import type { BlockAuthor } from '@/lib/document-authorship';
@@ -475,14 +478,17 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 }) {
   const router = useRouter();
   const { user, org, paused, sessionCacheScope: scope } = useAuth();
-  const { mutate: mutateCache } = useSWRConfig();
+  const { mutate: mutateCache, cache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
   const sheetKey = documentSheetKey(scope, documentId);
   // Access lost, by the live connection (4403/4404) or a 403/404 on either read. Once set, it stays.
   const [lost, setLost] = useState(false);
+  const moreActionsRef = useRef<HTMLButtonElement>(null);
+  const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
   const loseAccess = useCallback(() => {
     setLost(true);
+    setPresentation(null);
     dropCopyByHand();
     // Nothing of the document stays cached in this tab, either.
     if (docKey) void mutateCache(docKey, undefined, { revalidate: false });
@@ -495,9 +501,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     dropDocumentSession(scope, documentId);
     loseAccess();
   }, [loseAccess, scope, documentId]);
+  const cachedDocument = !lost && docKey
+    ? (cache.get(docKey)?.data as { document?: DocumentView } | undefined)?.document
+    : undefined;
+  const docRefreshInterval = cachedDocument?.live === false ? READ_ONLY_RETRY_MS : 0;
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
-    refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),
+    refreshInterval: docRefreshInterval,
     onError: onReadError,
   });
   const document = doc.data?.document ?? null;
@@ -773,6 +783,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       if (treeKey) void mutateCache(treeKey);
     }
   }, [driveId, scope, mutateCache]);
+  const accessDenied = !scope || lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access';
+  const presentKey = !accessDenied && document && !isSpreadsheet && panel !== 'changes' && !reviewing
+    ? `${scope}\u0000${document.role}\u0000${content.data?.document.role ?? document.role}\u0000${documentId}`
+    : null;
+  const activePresentation = presentation && presentKey && presentation.key === presentKey ? presentation : null;
+  useEffect(() => {
+    setPresentation((current) => (current && (!presentKey || current.key !== presentKey) ? null : current));
+  }, [presentKey]);
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
@@ -867,6 +885,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
   // History compares with the live editor only while it is the one on screen (not the read-only copy).
   const showsLiveEditor = editorShown;
+  const canPresent = Boolean(presentKey)
+    && (showsLiveEditor ? Boolean(liveEditor && !liveEditor.isDestroyed) : fallback && Boolean(readOnlyJson));
+  const startPresent = () => {
+    if (!presentKey || !canPresent) return;
+    const bodyJson = showsLiveEditor ? (liveEditor && !liveEditor.isDestroyed ? liveEditor.getJSON() : null) : (readOnlyJson ?? null);
+    if (!bodyJson) return;
+    flushSync(() => setPresentation({ key: presentKey, slides: documentSlides(document.title, bodyJson), startedAt: Date.now() }));
+  };
   const canComment = canCommentRole(document.role);
   let body;
   if (isSpreadsheet) {
@@ -993,12 +1019,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
+        onPresent={canPresent ? startPresent : undefined}
         onMove={() => setDialog('move')}
         onToggleTemplate={() => { void toggleTemplate(); }}
         onDelete={() => setDialog('delete')}
         onExportMarkdown={() => { void exportAs('markdown'); }}
         onExportDocx={() => { void exportAs('docx'); }}
         onPrintPdf={printPdf}
+        moreButtonRef={moreActionsRef}
       />
       <div data-print-doc-body="" className="flex min-h-0 min-w-0 flex-1">
         {isSpreadsheet ? (
@@ -1113,6 +1141,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         >
           <span />
         </AppDialog>
+      )}
+      {activePresentation && (
+        <DocumentPresentation slides={activePresentation.slides} startedAt={activePresentation.startedAt} returnFocusRef={moreActionsRef} onClose={() => setPresentation(null)} />
       )}
     </div>
   );

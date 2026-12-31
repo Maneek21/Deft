@@ -16,7 +16,7 @@ import {
 import { useNotificationPlace, useRowFocus } from '@/hooks/use-notification-place';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { isNoAccess, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
+import { isNoAccess, keepingRefusal, listWorked, LoadError, PausedLoadError } from '@/lib/load-error';
 import { isPausedRefusal, PAUSED_READ_MESSAGE, PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { onSessionEnd } from '@/lib/session-local-data';
@@ -100,13 +100,6 @@ const EMPTY: Record<RemindersTab, { title: string; description: string }> = {
 };
 
 const tabId = (id: RemindersTab) => `${LIST_ID}-tab-${id}`;
-
-class PausedLoadError extends LoadError {
-  constructor() {
-    super(503, PAUSED_READ_MESSAGE);
-    this.name = 'PausedLoadError';
-  }
-}
 
 async function readReminders(feed: string): Promise<Reminder[]> {
   return keepingRefusal(feed, REMINDERS_PATH, async () => {
