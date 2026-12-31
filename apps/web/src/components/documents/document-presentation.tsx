@@ -6,15 +6,30 @@ import { api, hasStoredSessionChanged, readStoredAccessToken, readStoredRefreshT
 import { isComposingKey } from '@/lib/composing-key';
 import { isEditableEventTarget } from '@/lib/global-shortcuts';
 import { NativeReferenceName } from '@/components/native-reference-chip';
-import { outsideImageSrc, type InlineRun, type Slide, type SlideBlock, type SlideImageBlock, type SlideTableCell, type SlideTableRow } from '@/lib/document-slides';
+import {
+  outsideImageSrc,
+  placeTableRows,
+  type InlineRun,
+  type PlacedTableCell,
+  type Slide,
+  type SlideBlock,
+  type SlideImageBlock,
+  type SlideTableCellPart,
+  type SlideTableRow,
+} from '@/lib/document-slides';
 import { protectedFilePath } from '@/lib/protected-file';
+import {
+  getActiveSessionCacheScope,
+  getActiveSessionRole,
+  onActiveSessionCacheScopeChange,
+  onActiveSessionRoleChange,
+} from '@/lib/session-cache';
 
 const BACKDROP = 'bg-[var(--surface)] [.light_&]:bg-[color-mix(in_srgb,var(--on-surface)_42%,black)]';
 const CTRL_BTN = 'inline-flex h-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-[var(--on-surface)] [.light_&]:text-[var(--surface-container-high)] hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35';
 const LIST_SPACE = 'm-0 space-y-1.5 min-[728px]:space-y-2.5';
 const SLIDE_IMAGE_CLASS = 'block max-h-[52cqh] max-w-full rounded-lg object-contain';
 const SLIDE_TABLE_IMAGE_CLASS = 'block max-h-14 max-w-[120px] rounded object-contain min-[728px]:max-h-24 min-[728px]:max-w-[200px]';
-const SLIDE_CAPTION_CLASS = 'text-[13px] leading-[18px] text-[var(--on-surface-variant)] min-[728px]:text-[18px] min-[728px]:leading-[24px]';
 const TABLE_CELL_BASE = 'border-b border-r border-[var(--outline-variant)] px-2.5 py-1.5 align-top [overflow-wrap:break-word] min-[728px]:px-3.5 min-[728px]:py-2';
 
 function formatElapsed(ms: number): string {
@@ -38,14 +53,13 @@ type SlideFileImageState =
   | { forKey: string; kind: 'shown'; url: string }
   | { forKey: string; kind: 'unavailable' };
 
-function SlideFileImage({ fileId, alt, caption, sessionScope, compact = false }: {
-  fileId: string; alt: string; caption?: string; sessionScope?: string | null; compact?: boolean;
+function SlideFileImage({ fileId, alt, sessionScope, compact = false }: {
+  fileId: string; alt: string; sessionScope?: string | null; compact?: boolean;
 }) {
   const validFileId = fileId.trim().length > 0;
   const scopeActive = sessionScope !== null;
   const requestKey = `${sessionScope ?? ''}\u0000${fileId}`;
   const [loaded, setLoaded] = useState<SlideFileImageState | null>(null);
-  const [decodedUrl, setDecodedUrl] = useState<string | null>(null);
   const state = loaded?.forKey === requestKey ? loaded : null;
   const activeUrlRef = useRef<string | null>(null);
   const revokeActiveUrl = useCallback(() => {
@@ -60,17 +74,39 @@ function SlideFileImage({ fileId, alt, caption, sessionScope, compact = false }:
     let cancelled = false;
     const controller = new AbortController();
     const sessionAnchor = readStoredAccessToken() ?? readStoredRefreshToken();
+    const expectedScope = sessionScope ?? getActiveSessionCacheScope();
+    const initialRole = getActiveSessionRole();
 
-    const onStorage = () => {
+    const invalidateSession = () => {
+      if (cancelled) return;
+      cancelled = true;
+      controller.abort();
+      revokeActiveUrl();
+      setLoaded({ forKey: requestKey, kind: 'unavailable' });
+    };
+
+    const checkStoredSession = () => {
       if (cancelled) return;
       if (!sessionAnchor || hasStoredSessionChanged(sessionAnchor)) {
-        cancelled = true;
-        controller.abort();
-        revokeActiveUrl();
-        setLoaded({ forKey: requestKey, kind: 'unavailable' });
+        invalidateSession();
       }
     };
-    window.addEventListener('storage', onStorage);
+
+    const unsubscribeScope = onActiveSessionCacheScopeChange((nextScope) => {
+      if (nextScope !== expectedScope) {
+        invalidateSession();
+      }
+    });
+
+    const unsubscribeRole = onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+      if (nextRole !== initialRole || (scope !== null && scope !== expectedScope)) {
+        invalidateSession();
+      }
+    });
+
+    window.addEventListener('storage', checkStoredSession);
+    window.addEventListener('focus', checkStoredSession);
+    document.addEventListener('visibilitychange', checkStoredSession);
 
     void (async () => {
       try {
@@ -106,20 +142,23 @@ function SlideFileImage({ fileId, alt, caption, sessionScope, compact = false }:
 
     return () => {
       cancelled = true;
-      window.removeEventListener('storage', onStorage);
+      unsubscribeScope();
+      unsubscribeRole();
+      window.removeEventListener('storage', checkStoredSession);
+      window.removeEventListener('focus', checkStoredSession);
+      document.removeEventListener('visibilitychange', checkStoredSession);
       controller.abort();
       revokeActiveUrl();
     };
-  }, [fileId, requestKey, scopeActive, validFileId, revokeActiveUrl]);
+  }, [fileId, requestKey, scopeActive, sessionScope, validFileId, revokeActiveUrl]);
 
   if (!validFileId || !scopeActive || state?.kind === 'unavailable') return <SlideImageUnavailable compact={compact} />;
   if (state?.kind === 'shown') {
-    const img = (
+    return (
       // eslint-disable-next-line @next/next/no-img-element -- blob URL fetched with viewer authorization
       <img
         src={state.url}
         alt={alt}
-        onLoad={() => setDecodedUrl(state.url)}
         onError={() => {
           revokeActiveUrl();
           setLoaded({ forKey: requestKey, kind: 'unavailable' });
@@ -127,16 +166,10 @@ function SlideFileImage({ fileId, alt, caption, sessionScope, compact = false }:
         className={compact ? SLIDE_TABLE_IMAGE_CLASS : SLIDE_IMAGE_CLASS}
       />
     );
-    if (compact || !caption) return img;
-    return (
-      <figure className="m-0 space-y-1.5 min-[728px]:space-y-2">
-        {img}
-        {decodedUrl === state.url && <figcaption className={SLIDE_CAPTION_CLASS}>{caption}</figcaption>}
-      </figure>
-    );
   }
   return (
     <span
+      role="img"
       aria-busy="true"
       aria-label="Loading image"
       className={compact
@@ -146,39 +179,30 @@ function SlideFileImage({ fileId, alt, caption, sessionScope, compact = false }:
   );
 }
 
-function SlideExternalImage({ src, alt, caption, compact = false }: {
-  src: string; alt: string; caption?: string; compact?: boolean;
+function SlideExternalImage({ src, alt, compact = false }: {
+  src: string; alt: string; compact?: boolean;
 }) {
   const safeSrc = outsideImageSrc(src);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   if (!safeSrc || failedSrc === safeSrc) return <SlideImageUnavailable compact={compact} />;
-  const img = (
+  return (
     // eslint-disable-next-line @next/next/no-img-element -- external https image matching the document image view
     <img
       src={safeSrc}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onLoad={() => setLoadedSrc(safeSrc)}
       onError={() => setFailedSrc(safeSrc)}
       className={compact ? SLIDE_TABLE_IMAGE_CLASS : SLIDE_IMAGE_CLASS}
     />
-  );
-  if (compact || !caption) return img;
-  return (
-    <figure className="m-0 space-y-1.5 min-[728px]:space-y-2">
-      {img}
-      {loadedSrc === safeSrc && <figcaption className={SLIDE_CAPTION_CLASS}>{caption}</figcaption>}
-    </figure>
   );
 }
 
 function SlideImage({ block, sessionScope, compact = false }: {
   block: SlideImageBlock; sessionScope?: string | null; compact?: boolean;
 }) {
-  if (block.fileId) return <SlideFileImage fileId={block.fileId} alt={block.alt} caption={block.caption} sessionScope={sessionScope} compact={compact} />;
-  if (block.src) return <SlideExternalImage src={block.src} alt={block.alt} caption={block.caption} compact={compact} />;
+  if (block.fileId) return <SlideFileImage fileId={block.fileId} alt={block.alt} sessionScope={sessionScope} compact={compact} />;
+  if (block.src) return <SlideExternalImage src={block.src} alt={block.alt} compact={compact} />;
   return <SlideImageUnavailable compact={compact} />;
 }
 
@@ -197,41 +221,36 @@ function Runs({ runs }: { runs: readonly InlineRun[] }) {
   );
 }
 
-type PlacedTableCell = {
-  cell: SlideTableCell;
-  colSpan: number;
-  rowSpan: number;
-  colEnd: number;
-  rowEnd: number;
-};
-
-function placeTableRows(rows: readonly SlideTableRow[]): { placed: PlacedTableCell[][]; totalCols: number } {
-  const occupied: boolean[][] = Array.from({ length: rows.length }, () => []);
-  const placed: PlacedTableCell[][] = [];
-  let totalCols = 0;
-
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r]!;
-    const placedRow: PlacedTableCell[] = [];
-    let col = 0;
-    for (const cell of row.cells) {
-      while (occupied[r]![col]) col += 1;
-      const colSpan = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, Math.min(cell.rowSpan ?? 1, rows.length - r));
-      for (let dr = 0; dr < rowSpan; dr += 1) {
-        for (let dc = 0; dc < colSpan; dc += 1) {
-          occupied[r + dr]![col + dc] = true;
-        }
-      }
-      const colEnd = col + colSpan;
-      const rowEnd = r + rowSpan;
-      totalCols = Math.max(totalCols, colEnd);
-      placedRow.push({ cell, colSpan, rowSpan, colEnd, rowEnd });
-      col = colEnd;
-    }
-    placed.push(placedRow);
+function SlideTableCellParts({ parts, sessionScope }: {
+  parts: readonly SlideTableCellPart[]; sessionScope?: string | null;
+}) {
+  if (parts.length === 0) return null;
+  if (parts.length === 1 && parts[0]!.kind === 'runs') {
+    return <Runs runs={parts[0]!.runs} />;
   }
-  return { placed, totalCols };
+  return (
+    <div className="space-y-1.5 min-[728px]:space-y-2">
+      {parts.map((part, idx) => {
+        if (part.kind === 'runs') {
+          return <div key={idx}><Runs runs={part.runs} /></div>;
+        }
+        if (part.kind === 'image') {
+          return <SlideImage key={`${idx}:${part.fileId ?? part.src ?? ''}`} block={part} sessionScope={sessionScope} compact />;
+        }
+        return (
+          <ul key={idx} className="m-0 list-none space-y-1 pl-0 min-[728px]:space-y-1.5">
+            {part.items.map((item, j) => (
+              <li key={j} className="flex items-start gap-1.5 min-[728px]:gap-2">
+                <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{item.checked ? '\u2611' : '\u2610'}</span>
+                <span className="sr-only">{item.checked ? 'Checked: ' : 'Unchecked: '}</span>
+                <div className="min-w-0 flex-1"><SlideTableCellParts parts={item.parts} sessionScope={sessionScope} /></div>
+              </li>
+            ))}
+          </ul>
+        );
+      })}
+    </div>
+  );
 }
 
 function SlideTable({ rows, truncated, sessionScope }: {
@@ -258,21 +277,8 @@ function SlideTable({ rows, truncated, sessionScope }: {
   const headRows = placed.slice(0, headRowCount);
   const bodyRows = placed.slice(headRowCount);
 
-  const renderCellContent = (cell: SlideTableCell) => (
-    <>
-      {cell.runs.length > 0 && <Runs runs={cell.runs} />}
-      {cell.images && cell.images.length > 0 && (
-        <div className={cell.runs.length > 0 ? 'mt-1.5 flex flex-wrap items-start gap-1.5 min-[728px]:mt-2 min-[728px]:gap-2' : 'flex flex-wrap items-start gap-1.5 min-[728px]:gap-2'}>
-          {cell.images.map((image, idx) => (
-            <SlideImage key={`${idx}:${image.fileId ?? image.src ?? ''}`} block={image} sessionScope={sessionScope} compact />
-          ))}
-        </div>
-      )}
-    </>
-  );
-
-  const renderRowCells = (row: readonly PlacedTableCell[], inHead: boolean) => row.map((item, c) => {
-    const { cell, colSpan, rowSpan, colEnd, rowEnd } = item;
+  const renderRowCells = (row: readonly PlacedTableCell[]) => row.map((item, c) => {
+    const { cell, colSpan, rowSpan, colEnd, rowEnd, scope } = item;
     const borderBottom = rowEnd >= rows.length ? ' border-b-0' : '';
     const borderRight = colEnd >= totalCols ? ' border-r-0' : '';
     const spanProps = {
@@ -282,11 +288,11 @@ function SlideTable({ rows, truncated, sessionScope }: {
     return cell.header ? (
       <th
         key={c}
-        scope={inHead ? (colSpan > 1 ? 'colgroup' : 'col') : (rowSpan > 1 ? 'rowgroup' : 'row')}
+        scope={scope}
         {...spanProps}
         className={`${TABLE_CELL_BASE}${borderBottom}${borderRight} bg-[var(--surface-container-low)] font-semibold text-[var(--on-surface)]`}
       >
-        {renderCellContent(cell)}
+        <SlideTableCellParts parts={cell.parts} sessionScope={sessionScope} />
       </th>
     ) : (
       <td
@@ -294,7 +300,7 @@ function SlideTable({ rows, truncated, sessionScope }: {
         {...spanProps}
         className={`${TABLE_CELL_BASE}${borderBottom}${borderRight} text-[var(--on-surface)]`}
       >
-        {renderCellContent(cell)}
+        <SlideTableCellParts parts={cell.parts} sessionScope={sessionScope} />
       </td>
     );
   });
@@ -312,14 +318,14 @@ function SlideTable({ rows, truncated, sessionScope }: {
           {headRows.length > 0 && (
             <thead>
               {headRows.map((row, r) => (
-                <tr key={r}>{renderRowCells(row, true)}</tr>
+                <tr key={r}>{renderRowCells(row)}</tr>
               ))}
             </thead>
           )}
           {bodyRows.length > 0 && (
             <tbody>
               {bodyRows.map((row, r) => (
-                <tr key={r}>{renderRowCells(row, false)}</tr>
+                <tr key={r}>{renderRowCells(row)}</tr>
               ))}
             </tbody>
           )}

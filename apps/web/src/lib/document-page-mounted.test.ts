@@ -80,7 +80,10 @@ import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-
 import { Sidebar } from ${JSON.stringify(path.join(web, 'src/components/sidebar.tsx'))};
 import { useAuth } from ${JSON.stringify(auth)};
 import { getSocket } from ${JSON.stringify(path.join(web, 'src/lib/socket.ts'))};
+import { setActiveSessionCacheScope, setActiveSessionRole } from ${JSON.stringify(path.join(web, 'src/lib/session-cache.ts'))};
 window.__deftGetSocket = getSocket;
+window.__deftSetSessionScope = setActiveSessionCacheScope;
+window.__deftSetSessionRole = setActiveSessionRole;
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Menu = () => { const [mobileOpen, setMobileOpen] = useState(false); window.__deftOpenMenu = () => setMobileOpen(true); return useAuth().user && window.__deftSideMenu ? createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen, setMobileOpen }) : null; };
@@ -5491,14 +5494,28 @@ test('mounted: Present is excluded for spreadsheets, History, and suggestion rev
   }
 });
 
-test('mounted: Present loads authorized fileId pictures with captions and blob cleanup, handles errors safely, fits large images across viewports, and blocks unsafe schemes', { timeout: 30_000 }, async () => {
+interface PresentBlobTracker {
+  created: string[];
+  revoked: string[];
+  caches?: Array<{ url: string; cache: string | undefined }>;
+}
+
+interface PresentTestWindow extends Window {
+  __presentBlobs?: PresentBlobTracker;
+  __rapidBlobs?: PresentBlobTracker;
+  __sessionBlobs?: PresentBlobTracker;
+  __deftSetSessionScope?: (scope: string | null) => void;
+  __deftSetSessionRole?: (role: string | null) => void;
+}
+
+test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps alt strictly on img without visible captions, handles errors safely, fits large images across viewports, and blocks unsafe schemes', { timeout: 30_000 }, async () => {
   const browser = await launch();
-  const safeTextCaption = '<b>Launch chart</b> <img src=x onerror=alert(1)>';
+  const uploadedFilenameAlt = 'quarterly-metrics-2026.png';
   const pictureDoc = {
     type: 'doc',
     content: [
       { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide one pictures' }] },
-      { type: 'image', attrs: { fileId: 'f-ok', alt: safeTextCaption } },
+      { type: 'image', attrs: { fileId: 'f-ok', alt: uploadedFilenameAlt, caption: 'Ignored caption text' } },
       { type: 'image', attrs: { fileId: 'f-403', alt: 'Hidden 403 alt' } },
       { type: 'image', attrs: { fileId: 'f-404', alt: 'Hidden 404 alt' } },
       { type: 'image', attrs: { fileId: 'f-network', alt: 'Hidden network alt' } },
@@ -5555,7 +5572,8 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
       const origCreate = URL.createObjectURL.bind(URL);
       const origRevoke = URL.revokeObjectURL.bind(URL);
       const origFetch = window.fetch.bind(window);
-      (window as any).__presentBlobs = { created, revoked, caches };
+      const win = window as PresentTestWindow;
+      win.__presentBlobs = { created, revoked, caches };
       URL.createObjectURL = (obj: Blob | MediaSource) => {
         const url = origCreate(obj);
         created.push(url);
@@ -5578,22 +5596,20 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
     const dialog = tab.getByRole('dialog', { name: 'Presentation' });
     await dialog.waitFor({ timeout: 5_000 });
 
-    // Slide 1: f-ok renders as 800x600 blob image with no-store auth fetch and literal-text figcaption; failures show "Image not available" without leaking alt.
-    const slide1Img = dialog.locator('figure img');
+    // Slide 1: f-ok renders as 800x600 blob image with no-store auth fetch; alt stays strictly on <img> with no visible <figcaption>.
+    const slide1Img = dialog.locator(`img[alt="${uploadedFilenameAlt}"]`);
     await slide1Img.waitFor({ timeout: 5_000 });
-    await tab.waitForFunction(() => {
-      const img = document.querySelector<HTMLImageElement>('dialog figure img');
+    await tab.waitForFunction((expectedAlt: string) => {
+      const img = document.querySelector<HTMLImageElement>(`dialog img[alt="${expectedAlt}"]`);
       return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
-    }, undefined, { timeout: 5_000 });
-    const figcaption = dialog.locator('figcaption');
-    await figcaption.waitFor({ timeout: 5_000 });
-    assert.equal(await figcaption.textContent(), safeTextCaption, 'caption renders raw HTML characters strictly as plain text');
-    assert.equal(await figcaption.locator('*').count(), 0, 'caption injects zero child HTML elements');
+    }, uploadedFilenameAlt, { timeout: 5_000 });
+    assert.equal(await dialog.locator('figcaption').count(), 0, 'alt is never rendered as visible figcaption');
+    assert.equal(await dialog.locator('figure').count(), 0, 'image does not wrap in a captioned figure');
     await eventually(async () => (await dialog.getByText('Image not available').count()) === 4, '403, 404, network failure, and decode error unavailable shown', 5_000);
     const slide1Alts = await tab.evaluate(() => Array.from(document.querySelectorAll('dialog img')).map((img) => img.getAttribute('alt') ?? ''));
-    assert.deepEqual(slide1Alts, [safeTextCaption], 'only authorized decoded image keeps an img element and alt attribute');
+    assert.deepEqual(slide1Alts, [uploadedFilenameAlt], 'only authorized decoded image keeps an img element and alt attribute');
     const slide1Text = (await dialog.textContent()) ?? '';
-    for (const forbidden of ['Hidden 403 alt', 'Hidden 404 alt', 'Hidden network alt', 'Hidden corrupt alt']) {
+    for (const forbidden of [uploadedFilenameAlt, 'Ignored caption text', 'Hidden 403 alt', 'Hidden 404 alt', 'Hidden network alt', 'Hidden corrupt alt']) {
       assert.equal(slide1Text.includes(forbidden), false, `slide 1 text must not leak ${forbidden}`);
     }
     const slide1Calls = fileCalls.slice(fileStart);
@@ -5601,8 +5617,8 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
     assert.ok(slide1Calls.some((c) => c.id === 'f-network'), 'f-network attempted');
     assert.ok(slide1Calls.some((c) => c.id === 'f-corrupt'), 'f-corrupt attempted');
     assert.equal(slide1Calls.some((c) => c.id === 'f-slide2'), false, 'unshown slide 2 image not fetched on slide 1');
-    const trackedFetch: { created: string[]; revoked: string[]; caches: Array<{ url: string; cache: string | undefined }> } = await tab.evaluate(() => (window as any).__presentBlobs);
-    assert.ok(trackedFetch.caches.some((c) => c.url.endsWith('/api/files/f-ok') && c.cache === 'no-store'), 'fileId fetch uses cache: no-store');
+    const trackedFetch: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
+    assert.ok(trackedFetch.caches?.some((c) => c.url.endsWith('/api/files/f-ok') && c.cache === 'no-store'), 'fileId fetch uses cache: no-store');
     const slide1BlobUrl = await slide1Img.getAttribute('src');
     assert.ok(slide1BlobUrl?.startsWith('blob:'));
     const desktopOverflowWhileOpen = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -5617,19 +5633,20 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
       const img = document.querySelector<HTMLImageElement>('dialog img[alt="Second slide chart"]');
       return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
     }, undefined, { timeout: 5_000 });
-    const afterSlide2Blobs = await tab.evaluate(() => (window as any).__presentBlobs as { created: string[]; revoked: string[] });
+    const afterSlide2Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
     assert.equal(afterSlide2Blobs.revoked.includes(slide1BlobUrl!), true, 'slide 1 blob URL revoked on slide change');
     const slide2Calls = fileCalls.slice(fileStart);
     assert.ok(slide2Calls.some((c) => c.id === 'f-slide2' && typeof c.auth === 'string' && c.auth.startsWith('Bearer ')), 'f-slide2 fetched with viewer auth');
     const slide2BlobUrl = await slide2Img.getAttribute('src');
     assert.ok(slide2BlobUrl?.startsWith('blob:'));
 
-    // Navigate to Slide 3: slide 2 blob URL revoked; https renders with no-referrer; broken https and blocked schemes show unavailable without leaking alt attributes.
+    // Navigate to Slide 3: slide 2 blob URL revoked; https renders with no-referrer and no visible figcaption; broken https and blocked schemes show unavailable without leaking alt attributes.
     await tab.keyboard.press('ArrowRight');
     await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
     const extImg = dialog.locator('img[alt="External photo"]');
     await extImg.waitFor({ timeout: 5_000 });
     assert.equal(await extImg.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.equal(await dialog.locator('figcaption').count(), 0, 'external image renders no figcaption');
     await tab.waitForFunction(() => {
       const img = document.querySelector<HTMLImageElement>('dialog img[alt="External photo"]');
       return Boolean(img && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
@@ -5640,7 +5657,7 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
     assert.deepEqual(slide3Alts, ['External photo'], 'broken and blocked external images do not leave img alt attributes in DOM');
     const slide3Text = (await dialog.textContent()) ?? '';
     for (const forbidden of [
-      'Broken external alt', 'Blocked http alt', 'Blocked js alt', 'Blocked data alt',
+      'External photo', 'Broken external alt', 'Blocked http alt', 'Blocked js alt', 'Blocked data alt',
       'Blocked relative alt', 'Blocked nbsp alt', 'Blocked ws fallback alt',
       'SecretFigmaKey123456789012', 'Secret board name',
     ]) {
@@ -5653,9 +5670,9 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
     assert.equal(externalRequests.some((r) => r.url.includes('nbsp.png')), false, 'nbsp-prefixed https image never requested');
     assert.equal(externalRequests.some((r) => r.url.includes('ws-fallback.png')), false, 'whitespace-only fileId never falls back to external src');
     assert.equal(fileCalls.some((c) => c.id === 'f-relative'), false, 'relative /api/files src never requested');
-    const afterSlide3Blobs = (await tab.evaluate(() => (window as any).__presentBlobs)) as { created: string[]; revoked: string[] };
+    const afterSlide3Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
     assert.equal(afterSlide3Blobs.revoked.includes(slide2BlobUrl!), true, 'slide 2 blob URL revoked on slide change');
-    assert.equal(afterSlide3Blobs.created.every((u: string) => afterSlide3Blobs.revoked.includes(u)), true, 'every slide blob URL revoked');
+    assert.equal(afterSlide3Blobs.created.every((u) => afterSlide3Blobs.revoked.includes(u)), true, 'every slide blob URL revoked');
 
     await tab.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached', timeout: 5_000 });
@@ -5727,7 +5744,7 @@ test('mounted: Present loads authorized fileId pictures with captions and blob c
   }
 });
 
-test('mounted: Present prevents stale blob leaks during rapid slide stepping and blocks image display on session change while loading', { timeout: 30_000 }, async () => {
+test('mounted: Present exposes accessible loading semantics, prevents stale blob leaks, and revokes already-displayed blobs on cross-tab StorageEvent and same-window session replacement', { timeout: 45_000 }, async () => {
   const browser = await launch();
   try {
     let resolveSlide1!: (reply: Reply | null) => void;
@@ -5776,7 +5793,8 @@ test('mounted: Present prevents stale blob leaks during rapid slide stepping and
       const revoked: string[] = [];
       const origCreate = URL.createObjectURL.bind(URL);
       const origRevoke = URL.revokeObjectURL.bind(URL);
-      (window as any).__rapidBlobs = { created, revoked };
+      const win = window as PresentTestWindow;
+      win.__rapidBlobs = { created, revoked };
       URL.createObjectURL = (obj: Blob | MediaSource) => {
         const url = origCreate(obj);
         created.push(url);
@@ -5795,6 +5813,12 @@ test('mounted: Present prevents stale blob leaks during rapid slide stepping and
     await rapidDialog.waitFor({ timeout: 5_000 });
     await eventually(() => slide1Requested, 'slide 1 fetch started', 3_000);
 
+    // Loading placeholder exposes role="img" aria-label="Loading image" while preserving the single status live region.
+    const loadingPlaceholder = rapidDialog.getByRole('img', { name: 'Loading image' });
+    await loadingPlaceholder.waitFor({ timeout: 3_000 });
+    assert.equal(await loadingPlaceholder.getAttribute('aria-busy'), 'true');
+    assert.equal(await rapidDialog.getByRole('status').count(), 1, 'single presentation status live region preserved');
+
     await rapid.tab.keyboard.press('ArrowRight');
     await rapidDialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
     await eventually(() => slide2Requested, 'slide 2 fetch started', 3_000);
@@ -5812,12 +5836,12 @@ test('mounted: Present prevents stale blob leaks during rapid slide stepping and
 
     const rapidAlts = await rapid.tab.evaluate(() => Array.from(document.querySelectorAll('dialog img')).map((img) => img.getAttribute('alt') ?? ''));
     assert.deepEqual(rapidAlts, ['Rapid img 3'], 'only the active slide image is shown');
-    const blobsBeforeClose = await rapid.tab.evaluate(() => (window as any).__rapidBlobs as { created: string[]; revoked: string[] });
+    const blobsBeforeClose: PresentBlobTracker = await rapid.tab.evaluate(() => (window as PresentTestWindow).__rapidBlobs!);
     assert.equal(blobsBeforeClose.created.length, 1, 'aborted earlier slides never created stale blob URLs');
 
     await rapid.tab.keyboard.press('Escape');
     await rapidDialog.waitFor({ state: 'detached', timeout: 5_000 });
-    const blobsAfterClose: { created: string[]; revoked: string[] } = await rapid.tab.evaluate(() => (window as any).__rapidBlobs);
+    const blobsAfterClose: PresentBlobTracker = await rapid.tab.evaluate(() => (window as PresentTestWindow).__rapidBlobs!);
     assert.equal(blobsAfterClose.created.every((u) => blobsAfterClose.revoked.includes(u)), true, 'all created blobs revoked on close');
     assert.deepEqual(rapid.errors, []);
     await rapid.tab.close();
@@ -5853,12 +5877,19 @@ test('mounted: Present prevents stale blob leaks during rapid slide stepping and
     );
     await sess.tab.evaluate(() => {
       const created: string[] = [];
+      const revoked: string[] = [];
       const origCreate = URL.createObjectURL.bind(URL);
-      (window as any).__sessionBlobs = { created };
+      const origRevoke = URL.revokeObjectURL.bind(URL);
+      const win = window as PresentTestWindow;
+      win.__sessionBlobs = { created, revoked };
       URL.createObjectURL = (obj: Blob | MediaSource) => {
         const url = origCreate(obj);
         created.push(url);
         return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        origRevoke(url);
       };
     });
 
@@ -5876,17 +5907,123 @@ test('mounted: Present prevents stale blob leaks during rapid slide stepping and
     resolveSessionImg({ status: 200, bytes: PNG_800X600 });
     await sessDialog.getByText('Image not available').waitFor({ timeout: 5_000 });
     assert.equal(await sessDialog.locator('img').count(), 0, 'image never renders after session changed while loading');
-    const sessBlobs = await sess.tab.evaluate(() => (window as any).__sessionBlobs as { created: string[] });
+    const sessBlobs: PresentBlobTracker = await sess.tab.evaluate(() => (window as PresentTestWindow).__sessionBlobs!);
     assert.equal(sessBlobs.created.length, 0, 'no blob URL created when session changed while loading');
     assert.equal(((await sessDialog.textContent()) ?? '').includes('Private chart alt'), false, 'no alt leakage on session change');
     assert.deepEqual(sess.errors, []);
     await sess.tab.close();
+
+    // Already-displayed blob URLs revoke immediately across cross-tab StorageEvent, same-window session scope/role change, and same-window storage replacement on focus.
+    const revocationScenarios = [
+      {
+        label: 'cross-tab StorageEvent',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'cross-tab-session', jti: 'v3' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            window.dispatchEvent(new StorageEvent('storage', {
+              key: 'deft-access-token',
+              newValue: nextToken,
+              storageArea: localStorage,
+            }));
+          }, next);
+        },
+      },
+      {
+        label: 'same-window session scope replacement',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          await tab.evaluate(() => {
+            (window as PresentTestWindow).__deftSetSessionScope?.('org:other-user:same-window-scope:2');
+          });
+        },
+      },
+      {
+        label: 'same-window session role replacement',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          await tab.evaluate(() => {
+            (window as PresentTestWindow).__deftSetSessionRole?.('guest');
+          });
+        },
+      },
+      {
+        label: 'same-window storage replacement on focus',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'focus-session', jti: 'v4' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            window.dispatchEvent(new Event('focus'));
+          }, next);
+        },
+      },
+      {
+        label: 'same-window storage replacement on visibilitychange',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'visibility-session', jti: 'v5' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            document.dispatchEvent(new Event('visibilitychange'));
+          }, next);
+        },
+      },
+    ] as const;
+
+    for (const scenario of revocationScenarios) {
+      const live = await open(browser, 1280, {
+        document: { live: false, title: 'Displayed blob deck', content_json: sessionDoc },
+        capabilities: { import_export_enabled: false },
+        file: () => ({ status: 200, bytes: PNG_800X600 }),
+        ready: 'Session check',
+      });
+      await live.tab.waitForFunction(
+        () => document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length === 1,
+        undefined,
+        { timeout: 5_000 },
+      );
+      await live.tab.evaluate(() => {
+        const created: string[] = [];
+        const revoked: string[] = [];
+        const origCreate = URL.createObjectURL.bind(URL);
+        const origRevoke = URL.revokeObjectURL.bind(URL);
+        const win = window as PresentTestWindow;
+        win.__sessionBlobs = { created, revoked };
+        URL.createObjectURL = (obj: Blob | MediaSource) => {
+          const url = origCreate(obj);
+          created.push(url);
+          return url;
+        };
+        URL.revokeObjectURL = (url: string) => {
+          revoked.push(url);
+          origRevoke(url);
+        };
+      });
+
+      await live.tab.getByRole('button', { name: 'More actions' }).click();
+      await live.tab.getByRole('menuitem', { name: 'Present' }).click();
+      const liveDialog = live.tab.getByRole('dialog', { name: 'Presentation' });
+      const liveImg = liveDialog.locator('img[alt="Private chart alt"]');
+      await liveImg.waitFor({ timeout: 5_000 });
+      await live.tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog img[alt="Private chart alt"]');
+        return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+      const displayedBlobUrl = await liveImg.getAttribute('src');
+      assert.ok(displayedBlobUrl?.startsWith('blob:'), `${scenario.label}: displayed blob URL captured`);
+
+      await scenario.trigger(live.tab);
+
+      await liveDialog.getByText('Image not available').waitFor({ timeout: 5_000 });
+      assert.equal(await liveDialog.locator('img').count(), 0, `${scenario.label}: displayed img removed immediately`);
+      const after: PresentBlobTracker = await live.tab.evaluate(() => (window as PresentTestWindow).__sessionBlobs!);
+      assert.equal(after.revoked.includes(displayedBlobUrl!), true, `${scenario.label}: already-displayed blob URL revoked immediately`);
+      assert.deepEqual(live.errors, [], `${scenario.label}: zero page errors`);
+      await live.tab.close();
+    }
   } finally {
     await browser.close();
   }
 });
 
-test('mounted: Present renders bounded tables with merged spans, cell images, keyboard scroll, and fold-out detailsContent cleanly on desktop and phone', { timeout: 30_000 }, async () => {
+test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, accurate header scopes, cell images, keyboard scroll, and closed fold-out image parity cleanly on desktop and phone', { timeout: 45_000 }, async () => {
   const browser = await launch();
   const oversizedRows = Array.from({ length: 22 }, (_, r) => ({
     type: 'tableRow',
@@ -5923,17 +6060,41 @@ test('mounted: Present renders bounded tables with merged spans, cell images, ke
                 type: 'tableCell',
                 content: [
                   { type: 'paragraph', content: [{ type: 'text', text: 'Step one' }] },
-                  { type: 'paragraph', content: [{ type: 'text', text: 'Step two' }] },
+                  {
+                    type: 'taskList',
+                    content: [
+                      { type: 'taskItem', attrs: { checked: true }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Tests green' }] }] },
+                      { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Final signoff' }] }] },
+                    ],
+                  },
                 ],
               },
               {
                 type: 'tableCell',
-                content: [{ type: 'image', attrs: { fileId: 'f-cell', alt: 'Cell thumbnail' } }],
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Before visual' }] },
+                  { type: 'image', attrs: { fileId: 'f-cell', alt: 'Cell thumbnail' } },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'After visual' }] },
+                ],
               },
               {
                 type: 'tableCell',
                 content: [{ type: 'paragraph', content: [{ type: 'nativeMention', attrs: { kind: 'person', id: 'u-ana' } }] }],
               },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', attrs: { colspan: 3 }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Phase 2 rollout' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Canary' }] }] },
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '10%' }] }] },
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'On track' }] }] },
             ],
           },
         ],
@@ -5953,6 +6114,21 @@ test('mounted: Present renders bounded tables with merged spans, cell images, ke
                   { type: 'nativeMention', attrs: { kind: 'task', id: 'task-1' } },
                 ],
               },
+              { type: 'image', attrs: { src: 'https://closed-toggle.example/tracker.png', alt: 'Closed tracker alt' } },
+              { type: 'image', attrs: { fileId: 'f-closed-auth', alt: 'Closed auth visual' } },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Open notes' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'image', attrs: { src: 'https://open-toggle.example/chart.png', alt: 'Open toggle chart' } },
             ],
           },
         ],
@@ -5979,11 +6155,16 @@ test('mounted: Present renders bounded tables with merged spans, cell images, ke
 
   try {
     for (const width of [1280, 390]) {
-      const { tab, errors } = await open(browser, width, {
+      const { tab, errors, externalRequests } = await open(browser, width, {
         ...(width === 390 ? { height: 844, touch: true, mobile: true } : {}),
         document: { live: false, title: 'Rich deck', content_json: richDoc },
         capabilities: { import_export_enabled: false },
         file: () => ({ status: 200, bytes: PNG_800X600 }),
+        external: (url) => (
+          url.href === 'https://open-toggle.example/chart.png'
+            ? { status: 200, bytes: PNG_800X600 }
+            : null
+        ),
         resolveMentions,
         ready: 'Rollout checklist',
       });
@@ -6003,18 +6184,33 @@ test('mounted: Present renders bounded tables with merged spans, cell images, ke
       await dialog.getByRole('columnheader', { name: 'Owner' }).waitFor({ timeout: 3_000 });
       await dialog.getByRole('columnheader', { name: 'Target' }).waitFor({ timeout: 3_000 });
       await dialog.getByText('Step one').waitFor({ timeout: 3_000 });
-      await dialog.getByText('Step two').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Tests green').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Final signoff').waitFor({ timeout: 3_000 });
       await dialog.getByText('@Ana Rao').waitFor({ timeout: 3_000 });
       await dialog.getByText('Rollout checklist').waitFor({ timeout: 3_000 });
       await dialog.getByText('Verify canary metrics with').waitFor({ timeout: 3_000 });
       await dialog.getByText('@Ship canary').waitFor({ timeout: 3_000 });
 
-      // Verify colspan/rowspan attributes, no shifted columns, and cell image rendering.
+      await dialog.locator('table img[alt="Cell thumbnail"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell thumbnail"]');
+        return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+
+      // Verify colspan/rowspan attributes, accurate header scopes (including spanning colgroup header inside tbody), cell part order, and checklist checked state.
       const spanTableInfo = await dialog.locator('table').evaluate((table: HTMLTableElement) => {
         const headRows = Array.from(table.querySelectorAll('thead tr'));
         const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
         const metricsTh = headRows[0]?.children[0] as HTMLTableCellElement | undefined;
         const ownerTh = headRows[0]?.children[1] as HTMLTableCellElement | undefined;
+        const phase2Th = bodyRows[1]?.children[0] as HTMLTableCellElement | undefined;
+        const canaryTh = bodyRows[2]?.children[0] as HTMLTableCellElement | undefined;
+        const checklistCell = bodyRows[0]?.children[0] as HTMLTableCellElement | undefined;
+        const orderedCell = bodyRows[0]?.children[1] as HTMLTableCellElement | undefined;
+        const checklistItems = Array.from(checklistCell?.querySelectorAll('li') ?? []).map((li) => li.textContent?.trim() ?? '');
+        const orderedChildren = Array.from(orderedCell?.firstElementChild?.children ?? []).map((el) => (
+          el.tagName === 'IMG' ? 'IMG' : (el.textContent?.trim() ?? '')
+        ));
         return {
           headRowCount: headRows.length,
           headRow0CellCount: headRows[0]?.children.length ?? 0,
@@ -6022,23 +6218,38 @@ test('mounted: Present renders bounded tables with merged spans, cell images, ke
           bodyRowCount: bodyRows.length,
           bodyRow0CellCount: bodyRows[0]?.children.length ?? 0,
           metricsColSpan: metricsTh?.colSpan ?? 0,
+          metricsScope: metricsTh?.getAttribute('scope') ?? null,
           ownerRowSpan: ownerTh?.rowSpan ?? 0,
+          ownerScope: ownerTh?.getAttribute('scope') ?? null,
+          phase2Scope: phase2Th?.getAttribute('scope') ?? null,
+          canaryScope: canaryTh?.getAttribute('scope') ?? null,
+          checklistItems,
+          orderedChildren,
         };
       });
       assert.deepEqual(spanTableInfo, {
         headRowCount: 2,
         headRow0CellCount: 2,
         headRow1CellCount: 2,
-        bodyRowCount: 1,
+        bodyRowCount: 3,
         bodyRow0CellCount: 3,
         metricsColSpan: 2,
+        metricsScope: 'colgroup',
         ownerRowSpan: 2,
-      }, `${width}: table preserves colspan/rowspan without misaligned cells`);
-      await dialog.locator('table img[alt="Cell thumbnail"]').waitFor({ timeout: 5_000 });
-      await tab.waitForFunction(() => {
-        const img = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell thumbnail"]');
-        return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
-      }, undefined, { timeout: 5_000 });
+        ownerScope: 'col',
+        phase2Scope: 'colgroup',
+        canaryScope: 'row',
+        checklistItems: ['\u2611Checked: Tests green', '\u2610Unchecked: Final signoff'],
+        orderedChildren: ['Before visual', 'IMG', 'After visual'],
+      }, `${width}: table preserves spans, accurate scopes, checklist checked states, and text -> image -> text order`);
+
+      // Closed fold-out keeps fileId image and redacts external https image to placeholder without contacting outside server; open fold-out loads external https image.
+      await dialog.locator('img[alt="Closed auth visual"]').waitFor({ timeout: 5_000 });
+      await dialog.locator('img[alt="Open toggle chart"]').waitFor({ timeout: 5_000 });
+      await dialog.getByText('Image', { exact: true }).waitFor({ timeout: 3_000 });
+      assert.equal(externalRequests.some((r) => r.url.includes('closed-toggle.example')), false, `${width}: closed fold-out never contacts external server`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://open-toggle.example/chart.png'), true, `${width}: open fold-out loads external https image`);
+      assert.equal(((await dialog.textContent()) ?? '').includes('Closed tracker alt'), false, `${width}: closed fold-out external image alt does not leak`);
 
       // Stage remains inert (no links or buttons inside stage).
       assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body is inert`);

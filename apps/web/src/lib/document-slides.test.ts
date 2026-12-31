@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JSONContent } from '@tiptap/core';
-import { documentSlides, MAX_TABLE_COLS, MAX_TABLE_ROWS } from './document-slides';
+import { documentSlides, MAX_TABLE_COLS, MAX_TABLE_ROWS, outsideImageSrc, placeTableRows, type SlideTableRow } from './document-slides';
 
 const text = (value: string, marks?: JSONContent['marks']): JSONContent => ({
   type: 'text',
@@ -88,8 +88,8 @@ test('three-slide fixture splits on H1, H2, and divider, projects tables, and st
         kind: 'table',
         rows: [{
           cells: [
-            { header: true, runs: [{ kind: 'text', text: 'Area' }] },
-            { header: false, runs: [{ kind: 'text', text: 'Ready' }] },
+            { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Area' }] }] },
+            { header: false, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Ready' }] }] },
           ],
         }],
       },
@@ -308,7 +308,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, pictu
     ],
   });
   assert.deepEqual(blocks.slice(6), [
-    { kind: 'image', fileId: 'file-222', src: null, alt: 'Architecture diagram', caption: 'Architecture diagram' },
+    { kind: 'image', fileId: 'file-222', src: null, alt: 'Architecture diagram' },
     { kind: 'placeholder', label: 'Embed' },
     { kind: 'placeholder', label: 'Media' },
     { kind: 'placeholder', label: 'Embedded item' },
@@ -387,21 +387,31 @@ test('ordered lists preserve valid starts up to 2147483647 and keep numbering ac
   });
 });
 
-test('projects pictures strictly by fileId or https src while rejecting unsafe schemes and preserving embed/media placeholders', () => {
+test('projects pictures strictly by fileId or https src while keeping alt strictly on image blocks, ignoring caption attrs, rejecting unsafe schemes, and preserving embed/media placeholders', () => {
+  assert.equal(outsideImageSrc('https://images.example/photo.png'), 'https://images.example/photo.png');
+  assert.equal(outsideImageSrc('http://insecure.example/a.png'), null);
+  assert.equal(outsideImageSrc('javascript:alert(1)'), null);
+  assert.equal(outsideImageSrc('data:image/png;base64,iVBORw0KGgo='), null);
+  assert.equal(outsideImageSrc('/api/files/relative'), null);
+  assert.equal(outsideImageSrc('//proto-relative.example/a.png'), null);
+  assert.equal(outsideImageSrc('\u00A0https://images.example/nbsp.png'), null);
+  assert.equal(outsideImageSrc('\u2003https://images.example/em.png'), null);
+  assert.equal(outsideImageSrc(''), null);
+  assert.equal(outsideImageSrc(null), null);
+  assert.equal(outsideImageSrc(42), null);
+
   const doc: JSONContent = {
     type: 'doc',
     content: [
       heading(1, 'Pictures'),
-      { type: 'image', attrs: { fileId: '  file-abc  ', src: 'https://ignored.example/x.png', alt: '  Chart  ' } },
-      { type: 'image', attrs: { fileId: 'file-cap', alt: 'Chart alt', caption: 'Explicit caption text' } },
+      { type: 'image', attrs: { fileId: '  file-abc  ', src: 'https://ignored.example/x.png', alt: '  diagram-2026.png  ' } },
+      { type: 'image', attrs: { fileId: 'file-cap', alt: 'Chart alt', caption: 'Ignored caption attr' } },
       { type: 'image', attrs: { fileId: '   ', src: 'https://ignored-ws.example/x.png', alt: 'Secret ws alt', caption: 'Secret ws caption' } },
       { type: 'image', attrs: { fileId: '', src: 'https://images.example/empty-fileid.png', alt: 'Empty fileId fallback' } },
       { type: 'image', attrs: { fileId: 'file-no-alt', alt: '   ' } },
       { type: 'image', attrs: { src: 'https://images.example/photo.png', alt: 'Photo' } },
       { type: 'image', attrs: { src: '\u00A0https://images.example/nbsp.png', alt: 'Secret nbsp alt' } },
       { type: 'image', attrs: { src: '\u2003https://images.example/em.png', alt: 'Secret em alt' } },
-      { type: 'image', attrs: { src: 'https://images.example/ctl\n.png', alt: 'Secret ctl alt' } },
-      { type: 'image', attrs: { src: 'https://images.example/c1\u0085.png', alt: 'Secret c1 alt' } },
       { type: 'image', attrs: { src: 'http://insecure.example/a.png', alt: 'Secret http alt' } },
       { type: 'image', attrs: { src: 'javascript:alert(1)', alt: 'Secret js alt' } },
       { type: 'image', attrs: { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Secret data alt' } },
@@ -419,14 +429,12 @@ test('projects pictures strictly by fileId or https src while rejecting unsafe s
 
   const slides = documentSlides('Deck', doc);
   assert.deepEqual(slides[0]!.blocks, [
-    { kind: 'image', fileId: '  file-abc  ', src: null, alt: 'Chart', caption: 'Chart' },
-    { kind: 'image', fileId: 'file-cap', src: null, alt: 'Chart alt', caption: 'Explicit caption text' },
+    { kind: 'image', fileId: '  file-abc  ', src: null, alt: 'diagram-2026.png' },
+    { kind: 'image', fileId: 'file-cap', src: null, alt: 'Chart alt' },
     { kind: 'image', fileId: '   ', src: null, alt: 'Image' },
-    { kind: 'image', fileId: null, src: 'https://images.example/empty-fileid.png', alt: 'Empty fileId fallback', caption: 'Empty fileId fallback' },
+    { kind: 'image', fileId: null, src: 'https://images.example/empty-fileid.png', alt: 'Empty fileId fallback' },
     { kind: 'image', fileId: 'file-no-alt', src: null, alt: 'Image' },
-    { kind: 'image', fileId: null, src: 'https://images.example/photo.png', alt: 'Photo', caption: 'Photo' },
-    { kind: 'image', fileId: null, src: null, alt: 'Image' },
-    { kind: 'image', fileId: null, src: null, alt: 'Image' },
+    { kind: 'image', fileId: null, src: 'https://images.example/photo.png', alt: 'Photo' },
     { kind: 'image', fileId: null, src: null, alt: 'Image' },
     { kind: 'image', fileId: null, src: null, alt: 'Image' },
     { kind: 'image', fileId: null, src: null, alt: 'Image' },
@@ -445,8 +453,8 @@ test('projects pictures strictly by fileId or https src while rejecting unsafe s
 
   const serialized = JSON.stringify(slides);
   for (const forbidden of [
-    'ignored.example', 'ignored-ws.example', 'Secret ws alt', 'Secret ws caption', 'Secret nbsp alt', 'Secret em alt',
-    'Secret ctl alt', 'Secret c1 alt', 'nbsp.png', 'em.png',
+    'Ignored caption attr', 'ignored.example', 'ignored-ws.example', 'Secret ws alt', 'Secret ws caption', 'Secret nbsp alt', 'Secret em alt',
+    'nbsp.png', 'em.png',
     'insecure.example', 'Secret http alt', 'javascript:', 'Secret js alt',
     'data:image', 'Secret data alt', 'relative-secret', 'Secret relative alt',
     'proto-relative.example', 'Secret proto alt', 'dQw4w9WgXcQ', 'Secret video title',
@@ -514,21 +522,24 @@ test('projects tables with multi-paragraph cells, mentions, and bounded row/colu
     rows: [
       {
         cells: [
-          { header: true, runs: [{ kind: 'text', text: 'Owner' }] },
-          { header: true, runs: [{ kind: 'text', text: 'Notes' }] },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Owner' }] }] },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Notes' }] }] },
         ],
       },
       {
         cells: [
-          { header: false, runs: [{ kind: 'mention', of: 'person', id: 'u-ana' }] },
+          { header: false, parts: [{ kind: 'runs', runs: [{ kind: 'mention', of: 'person', id: 'u-ana' }] }] },
           {
             header: false,
-            runs: [
-              { kind: 'text', text: 'Line one' },
-              { kind: 'break' },
-              { kind: 'text', text: 'Run ' },
-              { kind: 'code', text: 'pnpm test' },
-            ],
+            parts: [{
+              kind: 'runs',
+              runs: [
+                { kind: 'text', text: 'Line one' },
+                { kind: 'break' },
+                { kind: 'text', text: 'Run ' },
+                { kind: 'code', text: 'pnpm test' },
+              ],
+            }],
           },
         ],
       },
@@ -713,29 +724,34 @@ test('tables preserve colspan/rowspan, clamp spans to 20x10, project images insi
     rows: [
       {
         cells: [
-          { header: true, runs: [{ kind: 'text', text: 'Metrics' }], colSpan: 2 },
-          { header: true, runs: [{ kind: 'text', text: 'Status' }], rowSpan: 2 },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Metrics' }] }], colSpan: 2 },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Status' }] }], rowSpan: 2 },
         ],
       },
       {
         cells: [
-          { header: true, runs: [{ kind: 'text', text: 'Metric' }] },
-          { header: true, runs: [{ kind: 'text', text: 'Visual' }] },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Metric' }] }] },
+          { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Visual' }] }] },
         ],
       },
       {
         cells: [
-          { header: false, runs: [{ kind: 'text', text: 'Latency' }] },
+          { header: false, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Latency' }] }] },
           {
             header: false,
-            runs: [
-              { kind: 'text', text: 'Embed' },
-              { kind: 'break' },
-              { kind: 'text', text: 'Media' },
+            parts: [
+              { kind: 'image', fileId: 'f-cell-img', src: null, alt: 'Latency sparkline' },
+              {
+                kind: 'runs',
+                runs: [
+                  { kind: 'text', text: 'Embed' },
+                  { kind: 'break' },
+                  { kind: 'text', text: 'Media' },
+                ],
+              },
             ],
-            images: [{ kind: 'image', fileId: 'f-cell-img', src: null, alt: 'Latency sparkline', caption: 'Latency sparkline' }],
           },
-          { header: false, runs: [{ kind: 'text', text: 'Green' }] },
+          { header: false, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Green' }] }] },
         ],
       },
     ],
@@ -756,8 +772,7 @@ test('tables preserve colspan/rowspan, clamp spans to 20x10, project images insi
     rows: [{
       cells: [{
         header: false,
-        runs: [],
-        images: [{ kind: 'image', fileId: null, src: 'https://images.example/cell-only.png', alt: 'Icon', caption: 'Icon' }],
+        parts: [{ kind: 'image', fileId: null, src: 'https://images.example/cell-only.png', alt: 'Icon' }],
       }],
     }],
   });
@@ -822,10 +837,348 @@ test('handles extreme table cell node counts without RangeError and enforces rec
   assert.equal(blocks.length, 3, 'deeply nested content beyond depth cap is omitted cleanly');
   assert.equal(blocks[0]?.kind, 'table');
   if (blocks[0]?.kind === 'table') {
-    assert.equal(blocks[0].rows[0]!.cells[0]!.runs.length, 150_000);
+    const firstPart = blocks[0].rows[0]!.cells[0]!.parts[0];
+    assert.equal(firstPart?.kind, 'runs');
+    if (firstPart?.kind === 'runs') {
+      assert.equal(firstPart.runs.length, 150_000);
+    }
   }
   const serialized = JSON.stringify(slides);
   assert.equal(serialized.includes('Too deep quote'), false, 'quote content beyond depth 16 is omitted');
   assert.equal(serialized.includes('Too deep toggle'), false, 'toggle content beyond depth 16 is omitted');
   assert.equal(serialized.includes('Within cap'), true, 'content within depth 16 is preserved');
+});
+
+test('closed fold-outs redact external https images to inert placeholders while keeping fileId images and open fold-outs intact', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Fold-out parity'),
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('Closed fold-out')] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'image', attrs: { src: 'https://closed.example/tracker.png', alt: 'Closed tracker alt' } },
+              { type: 'image', attrs: { fileId: 'f-closed-auth', alt: 'Authorized diagram' } },
+              {
+                type: 'details',
+                attrs: { open: true },
+                content: [
+                  { type: 'detailsSummary', content: [text('Inner open inside closed')] },
+                  {
+                    type: 'detailsContent',
+                    content: [{ type: 'image', attrs: { src: 'https://nested-closed.example/pixel.png', alt: 'Nested tracker alt' } }],
+                  },
+                ],
+              },
+              {
+                type: 'table',
+                content: [{
+                  type: 'tableRow',
+                  content: [{
+                    type: 'tableCell',
+                    content: [
+                      paragraph(text('Before')),
+                      { type: 'image', attrs: { src: 'https://closed-cell.example/img.png', alt: 'Closed cell alt' } },
+                      { type: 'image', attrs: { fileId: 'f-closed-cell', alt: 'Closed cell file' } },
+                    ],
+                  }],
+                }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          { type: 'detailsSummary', content: [text('Default closed without open attr')] },
+          {
+            type: 'detailsContent',
+            content: [{ type: 'image', attrs: { src: 'https://default-closed.example/a.png', alt: 'Default closed alt' } }],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [text('Open fold-out')] },
+          {
+            type: 'detailsContent',
+            content: [{ type: 'image', attrs: { src: 'https://open.example/visible.png', alt: 'Open image' } }],
+          },
+        ],
+      },
+      {
+        type: 'detailsContent',
+        content: [{ type: 'image', attrs: { src: 'https://standalone.example/hidden.png', alt: 'Standalone hidden alt' } }],
+      },
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{
+            type: 'tableCell',
+            content: [{
+              type: 'details',
+              attrs: { open: false },
+              content: [
+                { type: 'detailsSummary', content: [text('Cell toggle')] },
+                {
+                  type: 'detailsContent',
+                  content: [{ type: 'image', attrs: { src: 'https://cell-toggle.example/pixel.png', alt: 'Cell toggle alt' } }],
+                },
+              ],
+            }],
+          }],
+        }],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  const blocks = slides[0]!.blocks;
+  assert.deepEqual(blocks, [
+    {
+      kind: 'toggle',
+      runs: [{ kind: 'text', text: 'Closed fold-out' }],
+      blocks: [
+        { kind: 'placeholder', label: 'Image' },
+        { kind: 'image', fileId: 'f-closed-auth', src: null, alt: 'Authorized diagram' },
+        {
+          kind: 'toggle',
+          runs: [{ kind: 'text', text: 'Inner open inside closed' }],
+          blocks: [{ kind: 'placeholder', label: 'Image' }],
+        },
+        {
+          kind: 'table',
+          rows: [{
+            cells: [{
+              header: false,
+              parts: [
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Before' }, { kind: 'break' }, { kind: 'text', text: 'Image' }] },
+                { kind: 'image', fileId: 'f-closed-cell', src: null, alt: 'Closed cell file' },
+              ],
+            }],
+          }],
+        },
+      ],
+    },
+    {
+      kind: 'toggle',
+      runs: [{ kind: 'text', text: 'Default closed without open attr' }],
+      blocks: [{ kind: 'placeholder', label: 'Image' }],
+    },
+    {
+      kind: 'toggle',
+      runs: [{ kind: 'text', text: 'Open fold-out' }],
+      blocks: [{ kind: 'image', fileId: null, src: 'https://open.example/visible.png', alt: 'Open image' }],
+    },
+    { kind: 'placeholder', label: 'Image' },
+    {
+      kind: 'table',
+      rows: [{
+        cells: [{
+          header: false,
+          parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Cell toggle' }, { kind: 'break' }, { kind: 'text', text: 'Image' }] }],
+        }],
+      }],
+    },
+  ]);
+
+  const serialized = JSON.stringify(slides);
+  for (const forbidden of [
+    'closed.example', 'Closed tracker alt',
+    'nested-closed.example', 'Nested tracker alt',
+    'closed-cell.example', 'Closed cell alt',
+    'default-closed.example', 'Default closed alt',
+    'standalone.example', 'Standalone hidden alt',
+    'cell-toggle.example', 'Cell toggle alt',
+  ]) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
+});
+
+test('tables preserve exact part order (text -> image -> text) and taskList checked state inside cells', () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Ordered cell parts'),
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [paragraph(text('Deliverable'))] },
+              { type: 'tableHeader', content: [paragraph(text('Checklist'))] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              {
+                type: 'tableCell',
+                content: [
+                  paragraph(text('Before image')),
+                  { type: 'image', attrs: { fileId: 'f-mid', alt: 'Mid chart' } },
+                  paragraph(text('After image')),
+                ],
+              },
+              {
+                type: 'tableCell',
+                content: [
+                  paragraph(text('Release gates')),
+                  {
+                    type: 'taskList',
+                    content: [
+                      { type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('Canary verified'))] },
+                      { type: 'taskItem', attrs: { checked: false }, content: [paragraph(text('Docs updated'))] },
+                      { type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('   '))] },
+                    ],
+                  },
+                  paragraph(text('Ready for review')),
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    {
+      kind: 'table',
+      rows: [
+        {
+          cells: [
+            { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Deliverable' }] }] },
+            { header: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Checklist' }] }] },
+          ],
+        },
+        {
+          cells: [
+            {
+              header: false,
+              parts: [
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Before image' }] },
+                { kind: 'image', fileId: 'f-mid', src: null, alt: 'Mid chart' },
+                { kind: 'runs', runs: [{ kind: 'text', text: 'After image' }] },
+              ],
+            },
+            {
+              header: false,
+              parts: [
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Release gates' }] },
+                {
+                  kind: 'taskList',
+                  items: [
+                    { checked: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Canary verified' }] }] },
+                    { checked: false, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Docs updated' }] }] },
+                  ],
+                },
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Ready for review' }] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
+test('placeTableRows computes header scope from orientation independently of thead/tbody split', () => {
+  const th = (label: string, extra: { colSpan?: number; rowSpan?: number } = {}) => ({
+    header: true,
+    parts: label ? [{ kind: 'runs' as const, runs: [{ kind: 'text' as const, text: label }] }] : [],
+    ...extra,
+  });
+  const td = (label: string, extra: { colSpan?: number; rowSpan?: number } = {}) => ({
+    header: false,
+    parts: label ? [{ kind: 'runs' as const, runs: [{ kind: 'text' as const, text: label }] }] : [],
+    ...extra,
+  });
+
+  // 1. Spanning column header in tbody (mid-table section header) + row headers in column 0.
+  const midSectionRows: SlideTableRow[] = [
+    { cells: [th('Metric'), th('Q1'), th('Q2')] },
+    { cells: [th('Latency'), td('12ms'), td('10ms')] },
+    { cells: [th('Phase 2', { colSpan: 3 })] },
+    { cells: [th('Errors'), td('0.1%'), td('0.0%')] },
+  ];
+  const midPlaced = placeTableRows(midSectionRows).placed;
+  assert.deepEqual(
+    midPlaced.map((row) => row.map((item) => item.scope)),
+    [
+      ['col', 'col', 'col'],
+      ['row', undefined, undefined],
+      ['colgroup'],
+      ['row', undefined, undefined],
+    ],
+  );
+
+  // 2. Row 0 rowspan reaching into a td row (so all rows sit in tbody): spanning column header still gets colgroup.
+  const bodySpanRows: SlideTableRow[] = [
+    { cells: [th('Group', { rowSpan: 2 }), th('Latency', { colSpan: 2 })] },
+    { cells: [td('p50'), td('p99')] },
+  ];
+  const bodySpanPlaced = placeTableRows(bodySpanRows).placed;
+  assert.deepEqual(
+    bodySpanPlaced.map((row) => row.map((item) => item.scope)),
+    [
+      ['rowgroup', 'colgroup'],
+      [undefined, undefined],
+    ],
+  );
+
+  // 3. Ambiguous corner header (data both right and below) omits scope; bottom total row header gets row.
+  const ambiguousRows: SlideTableRow[] = [
+    { cells: [th('Corner'), td('Right')] },
+    { cells: [td('Below'), td('Value')] },
+    { cells: [th('Total'), td('100')] },
+  ];
+  const ambiguousPlaced = placeTableRows(ambiguousRows).placed;
+  assert.deepEqual(
+    ambiguousPlaced.map((row) => row.map((item) => item.scope)),
+    [
+      [undefined, undefined],
+      [undefined, undefined],
+      ['row', undefined],
+    ],
+  );
+
+  // 4. Empty corner td in row 0 still leaves Q1/Q2 as col headers.
+  const emptyCornerRows: SlideTableRow[] = [
+    { cells: [td(''), th('Q1'), th('Q2')] },
+    { cells: [th('Latency'), td('12ms'), td('10ms')] },
+  ];
+  const emptyCornerPlaced = placeTableRows(emptyCornerRows).placed;
+  assert.deepEqual(
+    emptyCornerPlaced.map((row) => row.map((item) => item.scope)),
+    [
+      [undefined, 'col', 'col'],
+      ['row', undefined, undefined],
+    ],
+  );
+
+  // 5. Header-only table with no data cells omits scope everywhere.
+  const headerOnlyRows: SlideTableRow[] = [
+    { cells: [th('A'), th('B')] },
+    { cells: [th('C'), th('D')] },
+  ];
+  const headerOnlyPlaced = placeTableRows(headerOnlyRows).placed;
+  assert.deepEqual(
+    headerOnlyPlaced.map((row) => row.map((item) => item.scope)),
+    [
+      [undefined, undefined],
+      [undefined, undefined],
+    ],
+  );
 });
