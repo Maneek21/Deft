@@ -71,7 +71,7 @@ export async function detectBlocksCycle(
  */
 export async function addTaskLink(
   link: Pick<typeof taskRelationships.$inferInsert, 'source_task_id' | 'target_task_id' | 'type'>,
-  opts?: { orgId?: string; checkBlocksCycle?: boolean },
+  opts?: { orgId?: string },
 ) {
   return db.transaction(async (tx) => {
     if (link.type === 'blocks') {
@@ -85,10 +85,8 @@ export async function addTaskLink(
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${orgId}:task_blocks`}))`);
       }
       await tx.execute(sql`SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${link.source_task_id} FOR NO KEY UPDATE`);
-      if (opts?.checkBlocksCycle && orgId) {
-        if (await detectBlocksCycle(link.source_task_id, link.target_task_id, orgId, tx)) {
-          throw new DependencyCycleError();
-        }
+      if (orgId && await detectBlocksCycle(link.source_task_id, link.target_task_id, orgId, tx)) {
+        throw new DependencyCycleError();
       }
       const [there] = await tx.select({ id: taskRelationships.id }).from(taskRelationships).where(and(
         eq(taskRelationships.source_task_id, link.source_task_id),

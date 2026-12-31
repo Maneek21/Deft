@@ -11,10 +11,13 @@ import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { calendarRoutes } from '../src/routes/calendar.js';
 import { queryCompactTasks } from '../src/lib/task-compact-query.js';
 import { createNativeTask } from '../src/lib/native-task-create.js';
-import { db } from '../src/lib/db.js';
+import { addTaskLink, DependencyCycleError } from '../src/lib/task-dependency.js';
+import { db, closeDb } from '../src/lib/db.js';
 import { setupSocket } from '../src/socket.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-const DATABASE_URL = process.env.DATABASE_URL!;
+const DATABASE_URL = safeTestDatabaseUrl();
+const skipDb = !DATABASE_URL ? 'safe test database unavailable' : false;
 const ORG_ID = crypto.randomUUID();
 const OWNER_ID = crypto.randomUUID();
 const MEMBER_ID = crypto.randomUUID();
@@ -39,7 +42,7 @@ function makeApp(actor: Actor) {
 }
 
 async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: DATABASE_URL });
+  const client = new pg.Client({ connectionString: DATABASE_URL! });
   await client.connect();
   try {
     return await fn(client);
@@ -60,6 +63,7 @@ async function requestJson(app: Hono, method: string, path: string, body?: unkno
 }
 
 before(async () => {
+  if (skipDb) return;
   await withClient(async (c) => {
     await c.query(
       `INSERT INTO orgs (id, name, slug) VALUES ($1, 'AG Bugfix Tasks Org', $2)`,
@@ -79,35 +83,38 @@ before(async () => {
 });
 
 after(async () => {
-  await withClient(async (c) => {
-    const users = [OWNER_ID, MEMBER_ID, GUEST_ID];
-    await c.query(`UPDATE tasks SET parent_task_id = NULL WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM job_queue WHERE payload::text LIKE $1`, [`%${ORG_ID}%`]).catch(() => undefined);
-    await c.query(`DELETE FROM notifications WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM wiki_citations WHERE org_id = $1 OR page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM wiki_ops_log WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM task_relationships WHERE source_task_id IN (SELECT id FROM tasks WHERE org_id = $1) OR target_task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM labels WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM task_activity WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM tasks WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM projects WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM events WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM spaces WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM idempotency_keys WHERE user_id = ANY($1)`, [users]).catch(() => undefined);
-    await c.query(`DELETE FROM org_members WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
-    await c.query(`DELETE FROM users WHERE id = ANY($1)`, [users]).catch(() => undefined);
-    await c.query(`DELETE FROM orgs WHERE id = $1`, [ORG_ID]).catch(() => undefined);
-  });
+  if (!skipDb) {
+    await withClient(async (c) => {
+      const users = [OWNER_ID, MEMBER_ID, GUEST_ID];
+      await c.query(`UPDATE tasks SET parent_task_id = NULL WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM job_queue WHERE payload::text LIKE $1`, [`%${ORG_ID}%`]).catch(() => undefined);
+      await c.query(`DELETE FROM notifications WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM wiki_citations WHERE org_id = $1 OR page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM wiki_ops_log WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM task_relationships WHERE source_task_id IN (SELECT id FROM tasks WHERE org_id = $1) OR target_task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM labels WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM task_activity WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM tasks WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM projects WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM events WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM spaces WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM idempotency_keys WHERE user_id = ANY($1)`, [users]).catch(() => undefined);
+      await c.query(`DELETE FROM org_members WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+      await c.query(`DELETE FROM users WHERE id = ANY($1)`, [users]).catch(() => undefined);
+      await c.query(`DELETE FROM orgs WHERE id = $1`, [ORG_ID]).catch(() => undefined);
+    });
+  }
+  await closeDb();
 });
 
 // ── H-12: Task wiki-links enforce guest org-memory write guard, visibility & org_id ──
 
-test('H-12: guest cannot attach/delete org wiki citations or delete hidden private citations, and org_id is populated', async () => {
+test('H-12: guest cannot attach/delete org wiki citations or delete hidden private citations, and org_id is populated', { skip: skipDb }, async () => {
   const sharedSpaceId = crypto.randomUUID();
   const projectId = crypto.randomUUID();
   const taskId = crypto.randomUUID();
@@ -195,7 +202,7 @@ test('H-12: guest cannot attach/delete org wiki citations or delete hidden priva
 
 // ── H-15: Task table cursor pagination with non-numeric estimation ──
 
-test('H-15: task table cursor pagination traverses non-numeric estimations without drops or repeats', async () => {
+test('H-15: task table cursor pagination traverses non-numeric estimations without drops or repeats', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   await withClient(async (c) => {
     await c.query(
@@ -235,7 +242,7 @@ test('H-15: task table cursor pagination traverses non-numeric estimations witho
 
 // ── H-16: Self-parenting, ancestor cycles (including concurrent), and subtree cycle guard ──
 
-test('H-16: PATCH rejects self-parenting and cycles (sequential & concurrent), and /subtree never repeats cyclic rows', async () => {
+test('H-16: PATCH rejects self-parenting and cycles (sequential & concurrent), and /subtree never repeats cyclic rows', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   const [tA, tB, tC, tX, tY, tZ1, tZ2, tSelf] = Array.from({ length: 8 }, () => crypto.randomUUID());
   await withClient(async (c) => {
@@ -292,7 +299,7 @@ test('H-16: PATCH rejects self-parenting and cycles (sequential & concurrent), a
 
 // ── H-20: >512 historical email invitations don't crash /calendar and dashboard preserves hangoutLink redaction ──
 
-test('H-20: >512 historical one-off email invitations do not crash /calendar or /dashboard and hangoutLink stays redacted', async () => {
+test('H-20: >512 historical one-off email invitations do not crash /calendar or /dashboard and hangoutLink stays redacted', { skip: skipDb }, async () => {
   const closedSpaceId = crypto.randomUUID();
   const todayStr = new Date().toISOString().slice(0, 10);
   const todayNoon = `${todayStr}T12:00:00.000Z`;
@@ -479,7 +486,7 @@ test('H-20: >512 historical one-off email invitations do not crash /calendar or 
 
 // ── H-21: Soft-deleted project sub-routes return 404 / empty, velocity excludes deleted tasks ──
 
-test('H-21: soft-deleted project sub-routes return 404/empty and velocity excludes deleted tasks', async () => {
+test('H-21: soft-deleted project sub-routes return 404/empty and velocity excludes deleted tasks', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   const liveTaskId = crypto.randomUUID();
   const deletedTaskId = crypto.randomUUID();
@@ -522,15 +529,15 @@ test('H-21: soft-deleted project sub-routes return 404/empty and velocity exclud
 
 // ── H-22: Concurrent blocks cycle prevention, duplicates visibility, and symmetric relates_to dedupe ──
 
-test('H-22: concurrent blocks cycles are prevented, duplicates are surfaced, and symmetric relates_to rejects reverse pairs', async () => {
+test('H-22: concurrent blocks cycles are prevented, duplicates are surfaced, and symmetric relates_to rejects reverse pairs', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
-  const [tA, tB, tC, tD, tE, tF, tG, tH] = Array.from({ length: 8 }, () => crypto.randomUUID());
+  const [tA, tB, tC, tD, tE, tF, tG, tH, tI, tJ, tK, tL] = Array.from({ length: 12 }, () => crypto.randomUUID());
   await withClient(async (c) => {
     await c.query(
-      `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, 'H22 Deps', 'H22', $3, 8)`,
+      `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, 'H22 Deps', 'H22', $3, 12)`,
       [projectId, ORG_ID, OWNER_ID],
     );
-    const ids = [tA, tB, tC, tD, tE, tF, tG, tH];
+    const ids = [tA, tB, tC, tD, tE, tF, tG, tH, tI, tJ, tK, tL];
     for (let i = 0; i < ids.length; i++) {
       await c.query(
         `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by) VALUES ($1, $2, $3, $4, $5, 'todo', 'p2', $6)`,
@@ -549,6 +556,23 @@ test('H-22: concurrent blocks cycles are prevented, duplicates are surfaced, and
   assert.deepEqual([b1.status, b2.status].sort((a, b) => a - b), [201, 400]);
   const failedBlock = b1.status === 400 ? b1 : b2;
   assert.equal(failedBlock.body.code, 'DEPENDENCY_CYCLE');
+
+  // Direct addTaskLink without opts (as called by agent-actions.ts) must also enforce atomic blocks cycle detection
+  const directFirst = await addTaskLink({ source_task_id: tI, target_task_id: tJ, type: 'blocks' });
+  assert.ok(directFirst, 'first direct addTaskLink should succeed');
+  await assert.rejects(
+    () => addTaskLink({ source_task_id: tJ, target_task_id: tI, type: 'blocks' }),
+    (err: unknown) => err instanceof DependencyCycleError && err.code === 'DEPENDENCY_CYCLE',
+  );
+  const directRace = await Promise.allSettled([
+    addTaskLink({ source_task_id: tK, target_task_id: tL, type: 'blocks' }),
+    addTaskLink({ source_task_id: tL, target_task_id: tK, type: 'blocks' }),
+  ]);
+  assert.equal(directRace.filter((r) => r.status === 'fulfilled' && r.value !== null).length, 1);
+  assert.equal(
+    directRace.filter((r) => r.status === 'rejected' && r.reason instanceof DependencyCycleError).length,
+    1,
+  );
 
   // duplicates surfaced on GET /dependencies
   assert.equal((await requestJson(ownerApp, 'POST', `/api/tasks/${tC}/dependencies`, { target_task_id: tD, type: 'duplicates' })).status, 201);
@@ -578,7 +602,7 @@ test('H-22: concurrent blocks cycles are prevented, duplicates are surfaced, and
 
 // ── M-7: POST /api/tasks/:id/duplicate returns copied labels, emits task:created, catches ProjectDeletedError ──
 
-test('M-7: task duplicate returns copied labels and emits task:created', async () => {
+test('M-7: task duplicate returns copied labels and emits task:created', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   const labelId = crypto.randomUUID();
   const taskId = crypto.randomUUID();
@@ -632,7 +656,7 @@ test('M-7: task duplicate returns copied labels and emits task:created', async (
 
 // ── M-10: Dashboard my_tasks includes co-assignees; dashboard/projects/calendar exclude is_template=true ──
 
-test('M-10: dashboard my_tasks counts co-assignees and dashboard/projects/calendar exclude template tasks', async () => {
+test('M-10: dashboard my_tasks counts co-assignees and dashboard/projects/calendar exclude template tasks', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   const coAssignedTaskId = crypto.randomUUID();
   const templateTaskId = crypto.randomUUID();
@@ -682,7 +706,7 @@ test('M-10: dashboard my_tasks counts co-assignees and dashboard/projects/calend
 
 // ── L-1.1: Invalid due_date rejected with 400 across all task creation/update routes ──
 
-test('L-1.1: invalid or rolled-over due_date returns 400 VALIDATION_ERROR on all task create/update routes', async () => {
+test('L-1.1: invalid or rolled-over due_date returns 400 VALIDATION_ERROR on all task create/update routes', { skip: skipDb }, async () => {
   const projectId = crypto.randomUUID();
   await withClient(async (c) => {
     await c.query(
@@ -726,7 +750,7 @@ test('L-1.1: invalid or rolled-over due_date returns 400 VALIDATION_ERROR on all
 
 // ── L-2.2: queryCompactTasks rejects rolled-over and loose date strings ──
 
-test('L-2.2: queryCompactTasks rejects rolled-over calendar dates and loose strings', async () => {
+test('L-2.2: queryCompactTasks rejects rolled-over calendar dates and loose strings', { skip: skipDb }, async () => {
   const actor = { orgId: ORG_ID, userId: OWNER_ID };
   await assert.rejects(() => queryCompactTasks({ date_to: '2026-02-30' }, actor), /Invalid task date filter/);
   await assert.rejects(() => queryCompactTasks({ date_from: '2026-02-30' }, actor), /Invalid task date filter/);

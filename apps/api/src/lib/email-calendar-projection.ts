@@ -84,22 +84,24 @@ export async function readEmailCalendarOccurrences(database:Pick<NodePgDatabase,
  // discard historical one-off entries that ended before this window.
  const relevant:typeof rows=[];
  let cursor:{timestamp:Date;id:string}|null=null;
+ let completed=false;
  for(let batch=0;batch<MAX_SCAN_BATCHES;batch++){
   const cursorCond:SQL|undefined=cursor?or(lt(events.timestamp,cursor.timestamp),and(eq(events.timestamp,cursor.timestamp),lt(events.id,cursor.id))):undefined;
   const page:typeof rows=await database.select({id:events.id,title:events.title,body:events.body,url:events.url,event_type:events.event_type,timestamp:events.timestamp,metadata:events.metadata,source:events.source}).from(events)
    .where(and(eq(events.org_id,input.org_id),eq(events.user_id,input.owner_user_id),eq(events.source,'native'),eq(events.event_type,'calendar_event'),
     hostRetainedSourceStorage.calendar.condition,lte(events.timestamp,input.to),cursorCond))
    .orderBy(desc(events.timestamp),desc(events.id)).limit(MAX_ROWS);
-  if(page.length===0)break;
+  if(page.length===0){completed=true;break;}
   for(const row of page){
    if(rowRelevantToWindow(row,input.from)){
     relevant.push(row);
     if(relevant.length>MAX_ROWS)return projectEmailCalendarEvents(relevant,input.from,input.to);
    }
   }
-  if(page.length<MAX_ROWS)break;
+  if(page.length<MAX_ROWS){completed=true;break;}
   const last=page[page.length-1]!;
   cursor={timestamp:last.timestamp,id:last.id};
  }
+ if(!completed)throw Error('EMAIL_CALENDAR_PROJECTION_LIMIT');
  return projectEmailCalendarEvents(relevant,input.from,input.to);
 }

@@ -2623,6 +2623,11 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
       await holdAccount(tx, user.id);
+      const nextParentId = typeof updateData.parent_task_id === 'string' ? updateData.parent_task_id : null;
+      if (nextParentId) {
+        // Serialize parent-link edits per org before taking task row locks so concurrent PATCH calls cannot deadlock or close a cycle.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${user.org_id}:task_parent`}))`);
+      }
       const column: typeof existingTask.status = updateData.status ?? existingTask.status;
       const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
         orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
@@ -2637,11 +2642,6 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       if (placed === null) {
         taskDeleted = !await stillTheirs();
         return null;
-      }
-      const nextParentId = typeof updateData.parent_task_id === 'string' ? updateData.parent_task_id : null;
-      if (nextParentId) {
-        // Serialize parent-link edits per org so concurrent PATCH calls cannot close a cycle.
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${user.org_id}:task_parent`}))`);
       }
       const [lockedTask] = await tx.select()
         .from(tasks)
@@ -3252,7 +3252,7 @@ taskRoutes.post('/:id/dependencies', async (c) => {
         target_task_id,
         type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
       },
-      { orgId: user.org_id, checkBlocksCycle: type === 'blocks' },
+      { orgId: user.org_id },
     );
     if (!rel) return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
 
