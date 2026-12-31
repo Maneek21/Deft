@@ -113,7 +113,6 @@ RUN corepack enable && corepack prepare pnpm@11.10.0 --activate \
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV NODE_OPTIONS=--max-old-space-size=1024
 ENV API_PORT=3001
 ENV DEFT_BUILD_SOURCE_URL=$SOURCE_URL
 ENV DEFT_RELEASE_VERSION=$DEFT_RELEASE_VERSION
