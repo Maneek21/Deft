@@ -61,10 +61,10 @@ after(async () => {
   await closeDb();
 });
 
-type Plan = { 'Relation Name'?: string; 'Actual Loops': number; 'Actual Rows': number; Plans?: Plan[]; [key: string]: unknown };
-/** How many rows of a table a statement looks at. */
+type Plan = { 'Relation Name'?: string; 'CTE Name'?: string; 'Actual Loops': number; 'Actual Rows': number; Plans?: Plan[]; [key: string]: unknown };
+/** How many rows of a table or CTE a statement looks at. */
 function rowsRead(node: Plan, table: string): number {
-  const own = node['Relation Name'] === table
+  const own = (node['Relation Name'] === table || node['CTE Name'] === table)
     ? node['Actual Loops'] * (node['Actual Rows'] + Number(node['Rows Removed by Filter'] ?? 0) + Number(node['Rows Removed by Join Filter'] ?? 0)) : 0;
   return own + (node.Plans ?? []).reduce((sum, child) => sum + rowsRead(child, table), 0);
 }
@@ -87,18 +87,35 @@ async function heard<T>(t: TestContext, work: () => Promise<T>): Promise<{ answe
 }
 
 /** The rows a statement looks at with the planner at its worst: a list it takes for one row is joined row by row. */
-async function atWorst(t: TestContext, { text, values }: Said): Promise<{ held: number; links: number; all: number; tasks: number }> {
+async function atWorst(
+  t: TestContext,
+  { text, values }: Said,
+  extraTables: readonly string[] = [],
+): Promise<{ held: number; links: number; all: number; tasks: number; extra: Record<string, { held: number; read: number }>; mineRead: number }> {
   // One snapshot: other tests write links too.
   await fx.client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
   try {
     for (const setting of ['enable_hashjoin', 'enable_mergejoin', 'enable_material', 'enable_memoize']) await fx.client.query(`SET LOCAL ${setting} = off`);
     const count = (await fx.client.query('SELECT (SELECT count(*) FROM task_relationships) AS links, (SELECT count(*) FROM tasks) AS tasks')).rows[0];
     const [held, all] = [Number(count.links), Number(count.tasks)];
+    const extraHeld: Record<string, number> = {};
+    for (const table of extraTables) {
+      const r = (await fx.client.query(`SELECT count(*) AS n FROM ${table}`)).rows[0];
+      extraHeld[table] = Number(r.n);
+    }
     const plan = await fx.client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${text}`, values);
     const root = plan.rows[0]['QUERY PLAN'][0].Plan as Plan;
     const [links, tasks] = [rowsRead(root, 'task_relationships'), rowsRead(root, 'tasks')];
-    t.diagnostic(`${links} of ${held} links looked at, and ${tasks} tasks`);
-    return { held, links, all, tasks };
+    const extra: Record<string, { held: number; read: number }> = {};
+    for (const table of extraTables) {
+      extra[table] = { held: extraHeld[table]!, read: rowsRead(root, table) };
+    }
+    const extraMsg = extraTables.length
+      ? `, ${extraTables.map((table) => `${table}=${extra[table]!.read}/${extra[table]!.held}`).join(', ')}`
+      : '';
+    const mineRead = rowsRead(root, 'mine');
+    t.diagnostic(`${links} of ${held} links looked at, and ${tasks} tasks${extraMsg}${mineRead ? `, mine=${mineRead}` : ''}`);
+    return { held, links, all, tasks, extra, mineRead };
   } finally {
     await fx.client.query('ROLLBACK');
   }
@@ -128,9 +145,10 @@ for (const [name, path, listed, reader] of [
   });
 }
 
-test('the undo of an import reads links and subtasks once, and keeps the tasks that have one', { skip, timeout: 60_000 }, async (t) => {
+test('the undo of an import reads links, subtasks, and related tables once, and keeps the tasks that have one', { skip, timeout: 60_000 }, async (t) => {
   const { client, orgId, people: { member } } = fx;
-  const [importId, alone, parent] = [randomUUID(), `file-${run}-98`, `file-${run}-99`];
+  const [importId, alone, parent, tagId] = [randomUUID(), `file-${run}-98`, `file-${run}-99`, randomUUID()];
+  const EXTRA = 200;
   for (const [task, n] of [[alone, 98], [parent, 99]]) await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by,status,sort_order) VALUES ($1,$2,$3,$4::int,'Task',$5,'todo',$4::int)", [task, orgId, brought, n, member]);
   // As the import made them: written at its time, each with one line of history.
   await client.query("INSERT INTO task_activity(id,org_id,task_id,user_id,action) SELECT id || '-a', org_id, id, created_by, 'created' FROM tasks WHERE project_id = $1", [brought]);
@@ -138,15 +156,61 @@ test('the undo of an import reads links and subtasks once, and keeps the tasks t
     SELECT $1, $2, $3, $4, 'tasks.csv', count(*), jsonb_agg(jsonb_build_object('id', id, 'label_ids', '[]'::jsonb, 'assignee_ids', '[]'::jsonb)), now() FROM tasks WHERE project_id = $3`, [importId, orgId, brought, member]);
   await client.query('UPDATE tasks SET updated_at = i.imported_at FROM task_imports i WHERE i.id = $1 AND tasks.project_id = i.project_id', [importId]);
   await client.query('UPDATE tasks SET parent_task_id = $1 WHERE id = $2', [parent, `away-${run}-1`]);
-  const { said } = await heard(t, () => undoTaskImport({ orgId, userId: member }, importId));
-  const left = (await client.query('SELECT id FROM tasks WHERE project_id = $1 AND is_deleted = false', [brought])).rows;
-  assert.equal(left.length, TASKS + 1);
-  assert.ok(!left.some((task) => task.id === alone));
-  assert.equal(said.length, 1, 'one statement asks for the links');
-  const { held, links, all, tasks } = await atWorst(t, said[0]!);
-  // Once for each end of a link.
-  assert.ok(links <= 4 * held, `${links} links looked at, the table has ${held}`);
-  assert.ok(tasks <= 4 * all, `${tasks} tasks looked at, the table has ${all}`);
+  // Rows in the five tables checked by sortForUndo, pointing at tasks outside the import.
+  await client.query(
+    `INSERT INTO files(id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id)
+     SELECT $1 || '-f' || n, $2, $3, 'f.txt', 'text/plain', 1, 'k', 'away-' || $1 || '-' || n FROM generate_series(1, $4::int) n`,
+    [run, orgId, member, EXTRA],
+  );
+  await client.query(
+    `INSERT INTO task_reactions(id, org_id, task_id, user_id, emoji)
+     SELECT $1 || '-r' || n, $2, 'away-' || $1 || '-' || n, $3, '👍' FROM generate_series(1, $4::int) n`,
+    [run, orgId, member, EXTRA],
+  );
+  await client.query(
+    `INSERT INTO clips(id, org_id, context_type, context_id, created_by, file_key)
+     SELECT $1 || '-c' || n, $2, 'task', 'away-' || $1 || '-' || n, $3, 'k' FROM generate_series(1, $4::int) n`,
+    [run, orgId, member, EXTRA],
+  );
+  await client.query('INSERT INTO tags(id, org_id, name) VALUES ($1, $2, $3)', [tagId, orgId, `tag-${run}`]);
+  await client.query(
+    `INSERT INTO entity_tags(id, org_id, tag_id, entity_type, entity_id)
+     SELECT $1 || '-et' || n, $2, $3, 'task', 'away-' || $1 || '-' || n FROM generate_series(1, $4::int) n`,
+    [run, orgId, tagId, EXTRA],
+  );
+  await client.query(
+    `INSERT INTO native_reference_states(id, org_id, source_kind, source_id, content_hash, current_refs)
+     SELECT $1 || '-nr' || n, $2, 'message', $1 || '-src-' || n, 'h',
+            jsonb_build_array(jsonb_build_object('schema_version', '1', 'resource_type', 'task', 'resource_id', 'away-' || $1 || '-' || n,
+              'provider', jsonb_build_object('kind', 'core', 'provider_instance_id', 'tasks')))
+     FROM generate_series(1, $3::int) n`,
+    [run, orgId, EXTRA],
+  );
+  try {
+    const { said } = await heard(t, () => undoTaskImport({ orgId, userId: member }, importId));
+    const left = (await client.query('SELECT id FROM tasks WHERE project_id = $1 AND is_deleted = false', [brought])).rows;
+    assert.equal(left.length, TASKS + 1);
+    assert.ok(!left.some((task) => task.id === alone));
+    assert.equal(said.length, 1, 'one statement asks for the links');
+    const checkedTables = ['files', 'task_reactions', 'clips', 'entity_tags', 'native_reference_states'] as const;
+    const { held, links, all, tasks, extra, mineRead } = await atWorst(t, said[0]!, checkedTables);
+    // Once for each end of a link.
+    assert.ok(links <= 4 * held, `${links} links looked at, the table has ${held}`);
+    assert.ok(tasks <= 4 * all, `${tasks} tasks looked at, the table has ${all}`);
+    for (const table of checkedTables) {
+      const { held: tableHeld, read } = extra[table]!;
+      assert.ok(read <= 2 * tableHeld, `${table}: ${read} rows looked at, the table has ${tableHeld}`);
+    }
+    // None of the five tables should join `mine` row by row (200 rows * 31 imported tasks per table).
+    assert.ok(mineRead <= 30 * (TASKS + 2), `mine CTE scanned ${mineRead} rows across joins`);
+  } finally {
+    await client.query('DELETE FROM native_reference_states WHERE id LIKE $1', [`${run}-nr%`]);
+    await client.query('DELETE FROM entity_tags WHERE id LIKE $1', [`${run}-et%`]);
+    await client.query('DELETE FROM tags WHERE id = $1', [tagId]);
+    await client.query('DELETE FROM clips WHERE id LIKE $1', [`${run}-c%`]);
+    await client.query('DELETE FROM task_reactions WHERE id LIKE $1', [`${run}-r%`]);
+    await client.query('DELETE FROM files WHERE id LIKE $1', [`${run}-f%`]);
+  }
 });
 
 test('a task of another workspace is not told what it waits for', { skip }, async () => {
@@ -159,7 +223,8 @@ test('a task of another workspace is not told what it waits for', { skip }, asyn
     await client.query("INSERT INTO task_relationships(id,source_task_id,target_task_id,type) VALUES ($1,$2,$3,'blocks')", [`${stray}-l`, `here-${run}-1`, stray]);
     const res = await fx.request(member, 'GET', `/api/projects/${project}/tasks`);
     const row = (await res.json() as Array<{ id: string; blockers: unknown[] }>).find((task) => task.id === stray);
-    assert.deepEqual(row?.blockers ?? [], []);
+    assert.ok(row);
+    assert.deepEqual(row.blockers, []);
   } finally {
     await client.query('DELETE FROM task_relationships WHERE target_task_id = $1', [stray]);
     await client.query('DELETE FROM tasks WHERE id = $1', [stray]);
