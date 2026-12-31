@@ -173,6 +173,10 @@ async function call(userId: string, orgId: string, method: string, path: string,
   app.route('/api/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/api/projects', (await import('../src/routes/projects.js')).projectRoutes);
   app.route('/api/tasks', (await import('../src/routes/tasks.js')).taskRoutes);
+  app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
+  app.route('/api/spaces', (await import('../src/routes/pins.js')).pinRoutes);
+  app.route('/api/spaces', (await import('../src/routes/knowledge.js')).knowledgeRoutes);
+  app.route('/api/reminders', (await import('../src/routes/reminders.js')).reminderRoutes);
   const init: RequestInit = { method };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
@@ -463,5 +467,139 @@ test('a bookmark list omits a message after the caller leaves its space; the cal
       [PRIVATE_SPACE, MEMBER],
     );
     await q(`DELETE FROM message_bookmarks WHERE user_id = $1`, [MEMBER]);
+  }
+});
+
+test('a hidden work-step message row cannot be edited, deleted, reacted to, forwarded, bookmarked, or linked to a task', async () => {
+  const hiddenId = p('hidden-step');
+  await q(
+    `INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, is_pinned, is_deleted, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, '', '{"kind":"tool_result","hidden":true}'::jsonb, false, false, NOW(), NOW())`,
+    [hiddenId, ORG_A, PRIVATE_SPACE, MEMBER],
+  );
+  try {
+    const edited = await call(MEMBER, ORG_A, 'PATCH', `/api/messages/${hiddenId}`, { content: 'Injected words' });
+    assert.equal(edited.status, 404, edited.text);
+    assert.equal((edited.json as { code?: string }).code, 'NOT_FOUND');
+
+    const deleted = await call(MEMBER, ORG_A, 'DELETE', `/api/messages/${hiddenId}`);
+    assert.equal(deleted.status, 404, deleted.text);
+    assert.equal((deleted.json as { code?: string }).code, 'NOT_FOUND');
+
+    const reacted = await call(MEMBER, ORG_A, 'POST', `/api/messages/${hiddenId}/reactions`, { emoji: 'thumbsup' });
+    assert.equal(reacted.status, 404, reacted.text);
+    assert.equal((reacted.json as { code?: string }).code, 'NOT_FOUND');
+
+    const forwarded = await call(MEMBER, ORG_A, 'POST', '/api/messages/forward', { message_id: hiddenId, target_space_id: PRIVATE_SPACE });
+    assert.equal(forwarded.status, 404, forwarded.text);
+    assert.equal((forwarded.json as { code?: string }).code, 'NOT_FOUND');
+
+    const bookmarked = await call(MEMBER, ORG_A, 'POST', '/api/bookmarks', { message_id: hiddenId, space_id: PRIVATE_SPACE });
+    assert.equal(bookmarked.status, 404, bookmarked.text);
+    assert.equal((bookmarked.json as { code?: string }).code, 'NOT_FOUND');
+
+    const taskFromRoot = await call(MEMBER, ORG_A, 'POST', '/api/tasks', {
+      project_id: UUID_PROJECT_A,
+      title: 'From hidden row',
+      source_message_id: hiddenId,
+    });
+    assert.equal(taskFromRoot.status, 400, taskFromRoot.text);
+    assert.equal((taskFromRoot.json as { code?: string }).code, 'VALIDATION_ERROR');
+
+    const taskFromProject = await call(MEMBER, ORG_A, 'POST', `/api/projects/${UUID_PROJECT_A}/tasks`, {
+      title: 'From hidden row',
+      source_message_id: hiddenId,
+    });
+    assert.equal(taskFromProject.status, 400, taskFromProject.text);
+    assert.equal((taskFromProject.json as { code?: string }).code, 'VALIDATION_ERROR');
+
+    const { rows: [row] } = await q(`SELECT content, is_deleted FROM messages WHERE id = $1`, [hiddenId]);
+    assert.equal(row.content, '', 'hidden row content stayed untouched');
+    assert.equal(row.is_deleted, false, 'hidden row stayed undeleted');
+    assert.equal(await count(`SELECT count(*)::int AS n FROM message_versions WHERE message_id = $1`, [hiddenId]), 0);
+  } finally {
+    await q(`DELETE FROM message_versions WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM reactions WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM message_bookmarks WHERE message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM tasks WHERE source_message_id = $1`, [hiddenId]);
+    await q(`DELETE FROM messages WHERE id = $1`, [hiddenId]);
+  }
+});
+
+test('hidden and deleted rows cannot be pinned, marked unread, saved to knowledge, turned into reminders, or anchored in around/thread-read, while existing pins are omitted from lists and still removable', async () => {
+  const hiddenId = p('hidden-direct');
+  const hiddenReplyId = p('hidden-reply');
+  const deletedId = p('deleted-direct');
+  const remindAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  await q(
+    `INSERT INTO messages (id, org_id, space_id, user_id, parent_id, content, metadata, is_pinned, is_deleted, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, NULL, '', '{"kind":"tool_result","hidden":true}'::jsonb, false, false, NOW(), NOW()),
+            ($5, $2, $3, $4, $6, '', '{"kind":"tool_result","hidden":true}'::jsonb, false, false, NOW(), NOW()),
+            ($7, $2, $3, $4, NULL, 'gone', '{}'::jsonb, false, true, NOW(), NOW())`,
+    [hiddenId, ORG_A, PRIVATE_SPACE, MEMBER, hiddenReplyId, MESSAGE, deletedId],
+  );
+  try {
+    const missingPin = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/pins`, { message_id: MISSING });
+    const hiddenPin = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/pins`, { message_id: hiddenId });
+    assert.equal(hiddenPin.status, missingPin.status, hiddenPin.text);
+    assert.deepEqual(hiddenPin.json, missingPin.json);
+
+    const deletedPin = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/pins`, { message_id: deletedId });
+    assert.equal(deletedPin.status, missingPin.status, deletedPin.text);
+    assert.deepEqual(deletedPin.json, missingPin.json);
+
+    const missingUnread = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/mark-unread`, { message_id: MISSING });
+    const hiddenUnread = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/mark-unread`, { message_id: hiddenId });
+    assert.equal(hiddenUnread.status, missingUnread.status, hiddenUnread.text);
+    assert.deepEqual(hiddenUnread.json, missingUnread.json);
+
+    const missingKnowledge = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/knowledge`, {
+      type: 'note', title: 'From missing', content: 'body', source_message_id: MISSING,
+    });
+    const hiddenKnowledge = await call(MEMBER, ORG_A, 'POST', `/api/spaces/${PRIVATE_SPACE}/knowledge`, {
+      type: 'note', title: 'From hidden', content: 'body', source_message_id: hiddenId,
+    });
+    assert.equal(hiddenKnowledge.status, missingKnowledge.status, hiddenKnowledge.text);
+    assert.deepEqual(hiddenKnowledge.json, missingKnowledge.json);
+
+    const missingReminder = await call(MEMBER, ORG_A, 'POST', '/api/reminders', { source_message_id: MISSING, remind_at: remindAt });
+    const hiddenReminder = await call(MEMBER, ORG_A, 'POST', '/api/reminders', { source_message_id: hiddenId, remind_at: remindAt });
+    assert.equal(hiddenReminder.status, missingReminder.status, hiddenReminder.text);
+    assert.deepEqual(hiddenReminder.json, missingReminder.json);
+
+    // `around` anchor and `thread-read` `through` reply answer like a missing id for hidden rows.
+    const missingAround = await call(MEMBER, ORG_A, 'GET', `/api/messages/${PRIVATE_SPACE}?around=${encodeURIComponent(MISSING)}`);
+    const hiddenAround = await call(MEMBER, ORG_A, 'GET', `/api/messages/${PRIVATE_SPACE}?around=${encodeURIComponent(hiddenId)}`);
+    assert.equal(hiddenAround.status, missingAround.status, hiddenAround.text);
+    assert.deepEqual(hiddenAround.json, missingAround.json);
+
+    const missingThrough = await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: MISSING });
+    const hiddenThrough = await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: hiddenReplyId });
+    assert.equal(hiddenThrough.status, missingThrough.status, hiddenThrough.text);
+    assert.deepEqual(hiddenThrough.json, missingThrough.json);
+
+    // A row that was pinned earlier is omitted from GET /pins, and can still be unpinned even if hidden or deleted.
+    for (const rowId of [hiddenId, deletedId]) {
+      await q(
+        `INSERT INTO pinned_messages (id, message_id, space_id, pinned_by, pinned_at) VALUES (gen_random_uuid()::text, $1, $2, $3, NOW())`,
+        [rowId, PRIVATE_SPACE, MEMBER],
+      );
+      await q(`UPDATE messages SET is_pinned = true WHERE id = $1`, [rowId]);
+      const pinList = await call(MEMBER, ORG_A, 'GET', `/api/spaces/${PRIVATE_SPACE}/pins`);
+      assert.equal(pinList.status, 200, pinList.text);
+      const pinnedIds = (pinList.json as Array<{ message_id: string }>).map((row) => row.message_id);
+      assert.ok(!pinnedIds.includes(rowId), `GET /pins must omit ${rowId}`);
+      const unpin = await call(MEMBER, ORG_A, 'DELETE', `/api/spaces/${PRIVATE_SPACE}/pins/${rowId}`);
+      assert.equal(unpin.status, 200, unpin.text);
+      assert.equal(await count(`SELECT count(*)::int AS n FROM pinned_messages WHERE message_id = $1`, [rowId]), 0);
+      const { rows: [msg] } = await q(`SELECT is_pinned FROM messages WHERE id = $1`, [rowId]);
+      assert.equal(msg.is_pinned, false);
+    }
+  } finally {
+    await q(`DELETE FROM pinned_messages WHERE message_id = ANY($1)`, [[hiddenId, deletedId]]);
+    await q(`DELETE FROM reminders WHERE source_message_id = ANY($1)`, [[hiddenId, deletedId]]);
+    await q(`DELETE FROM wiki_citations WHERE source_id = ANY($1)`, [[hiddenId, deletedId]]);
+    await q(`DELETE FROM wiki_pages WHERE org_id = $1 AND title IN ('From hidden', 'From missing')`, [ORG_A]);
+    await q(`DELETE FROM messages WHERE id = ANY($1)`, [[hiddenId, hiddenReplyId, deletedId]]);
   }
 });

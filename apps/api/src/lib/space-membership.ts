@@ -106,11 +106,16 @@ export async function canReadSpace(
   return !!space;
 }
 
+/** True for messages the chat shows; work-step rows marked `metadata.hidden = true` stay invisible to user actions. */
+export const isShownMessageSql = (metadata: SQLWrapper = messages.metadata): SQL =>
+  sql`${metadata}->>'hidden' IS DISTINCT FROM 'true'`;
+
 /** Non-deleted messages the caller may read, including public spaces before joining. Writes use loadMessagesForMember. */
 export async function loadMessagesForReader(messageIds: readonly string[], userId: string, orgId: string) {
   if (messageIds.length === 0) return new Map<string, { id: string; space_id: string }>();
   const rows = await db.select({ id: messages.id, space_id: messages.space_id }).from(messages).where(and(
     inArray(messages.id, [...new Set(messageIds)]), eq(messages.org_id, orgId), eq(messages.is_deleted, false),
+    isShownMessageSql(messages.metadata),
     readableSpaceSql(userId, messages.space_id, messages.org_id),
   ));
   return new Map(rows.map((row) => [row.id, row]));
@@ -132,7 +137,12 @@ export async function loadMessagesForMember(
   if (ids.length === 0) return result;
   const rows = await db.select({ id: messages.id, space_id: messages.space_id })
     .from(messages)
-    .where(and(inArray(messages.id, ids), eq(messages.org_id, orgId), eq(messages.is_deleted, false)));
+    .where(and(
+      inArray(messages.id, ids),
+      eq(messages.org_id, orgId),
+      eq(messages.is_deleted, false),
+      isShownMessageSql(messages.metadata),
+    ));
   const readableSpaces = new Set<string>();
   for (const spaceId of new Set(rows.map((row) => row.space_id))) {
     if (await requireSpaceMembership(spaceId, userId, orgId)) readableSpaces.add(spaceId);
