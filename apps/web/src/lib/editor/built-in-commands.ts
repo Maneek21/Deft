@@ -19,6 +19,7 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  ListTree,
   Minus,
   Quote,
 } from 'lucide-react';
@@ -188,6 +189,19 @@ const commands: SlashCommand[] = [
       editor.chain().focus().deleteRange(range)
         .insertContent({ type: 'taskView', attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) } })
         .run();
+    },
+  },
+  {
+    id: 'toc',
+    group: 'insert',
+    label: 'Table of contents',
+    description: 'Jump to a heading',
+    keywords: ['toc', 'contents', 'outline'],
+    surfaces: ['document'],
+    icon: ListTree,
+    run: ({ editor, range }) => {
+      if (!editor.isEditable) return;
+      editor.chain().focus().deleteRange(range).insertContent({ type: 'tableOfContents' }).run();
     },
   },
   {
