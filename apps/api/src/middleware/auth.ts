@@ -5,6 +5,7 @@ import { verifyWebAccess } from '../lib/web-sessions.js';
 import { OrgMembershipError, type OrgRole } from '../lib/org-membership.js';
 import { SecondStepRequiredError } from '../lib/two-step-policy.js';
 import { isRecoveryResetToken, RECOVERY_RESET_REFUSAL } from '../lib/two-step.js';
+import { markVerifiedPeopleRole } from '../lib/people-visibility.js';
 
 export type AuthUser = {
   id: string;
@@ -12,6 +13,7 @@ export type AuthUser = {
   org_id: string;
   sid: string;
   role?: OrgRole;
+  exp?: number;
 };
 
 declare module 'hono' {
@@ -40,7 +42,7 @@ async function verifyRequest(request: Request): Promise<WebAuthResult> {
     return { ok: false, status: 401, ...RECOVERY_RESET_REFUSAL };
   }
   try {
-    return { ok: true, user: await verifyWebAccess(authHeader.slice(7)) };
+    return { ok: true, user: markVerifiedPeopleRole(await verifyWebAccess(authHeader.slice(7))) };
   } catch (err) {
     if (isDatabaseFailure(err)) return { ok: false, status: 503, error: 'Session verification unavailable', code: 'DATABASE_UNAVAILABLE' };
     if (err instanceof OrgMembershipError) {

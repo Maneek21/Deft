@@ -3,9 +3,19 @@ import { and, eq, exists, or } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { channelHooks } from '@deft/db/channel-hooks';
 import { db } from '../lib/db.js';
-import { avatarPicture } from '../lib/avatar-address.js';
+import { avatarAddress, avatarPicture } from '../lib/avatar-address.js';
 
 export const avatarRoutes = new Hono();
+
+function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === '*') return true;
+  return trimmed.split(',').some((raw) => {
+    const candidate = raw.trim().replace(/^W\//i, '');
+    return candidate === etag;
+  });
+}
 
 // GET /api/avatars/:userId/:version: one uploaded profile photo.
 // The address comes only with a list or message that shows the photo, after
@@ -22,8 +32,10 @@ avatarRoutes.get('/:userId/:version', async (c) => {
   c.header('Cache-Control', 'private, no-store');
   try {
     const user = c.get('user');
+    const targetUserId = c.req.param('userId');
+    const version = c.req.param('version');
     const [row] = await db.select({ stored: users.avatar_url }).from(users).where(and(
-      eq(users.id, c.req.param('userId')),
+      eq(users.id, targetUserId),
       or(
         exists(db.select({ id: orgMembers.id }).from(orgMembers)
           .where(and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, user.org_id)))),
@@ -33,10 +45,23 @@ avatarRoutes.get('/:userId/:version', async (c) => {
           .where(and(eq(channelHooks.sender_user_id, users.id), eq(channelHooks.org_id, user.org_id)))),
       ),
     )).limit(1);
-    const picture = avatarPicture(user.org_id, c.req.param('userId'), row?.stored, c.req.param('version'));
+    const etag = `"${version}"`;
+    const expectedAddress = avatarAddress(user.org_id, targetUserId, row?.stored);
+    if (
+      expectedAddress === `/api/avatars/${targetUserId}/${version}`
+      && etagMatches(c.req.header('If-None-Match'), etag)
+    ) {
+      return new Response(null, { status: 304, headers: {
+        ETag: etag,
+        'Cache-Control': 'private, no-store',
+      } });
+    }
+    const picture = avatarPicture(user.org_id, targetUserId, row?.stored, version);
     if (!picture) return c.json({ error: 'Photo not found', code: 'NOT_FOUND' }, 404);
     return new Response(new Uint8Array(picture.bytes), { headers: {
       'Content-Type': picture.type,
+      'Content-Length': String(picture.bytes.length),
+      ETag: etag,
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
     } });

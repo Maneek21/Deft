@@ -1,9 +1,11 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono } from 'hono';
 import { eq, and, ilike, desc, inArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { union } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
+import { avatarColumn } from '../lib/avatar-address.js';
 import {
   contextQuerySearches, retrieveContext, startContextEmbedding, type ContextResult,
 } from '../lib/retrieve-context.js';
@@ -132,9 +134,20 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
   const words = i.q.trim();
   const tsQuery = sql`websearch_to_tsquery('simple', ${words})`;
   const like = escapeSearchLike(words);
-  // A blank query matches no title: `%%` would match them all.
+  // Separate FTS and title-ILIKE into UNION branches so PostgreSQL can use the
+  // GIN index on search_vector instead of falling back to a sequential scan
+  // across an unindexed OR predicate. A blank query matches no title (`%%`
+  // would match them all).
   const matches = words
-    ? or(sql`${documents.search_vector} @@ ${tsQuery}`, ilike(documents.title, `%${like}%`))
+    ? inArray(
+        documents.id,
+        union(
+          db.select({ id: documents.id }).from(documents)
+            .where(and(eq(documents.org_id, i.orgId), sql`${documents.search_vector} @@ ${tsQuery}`)),
+          db.select({ id: documents.id }).from(documents)
+            .where(and(eq(documents.org_id, i.orgId), ilike(documents.title, `%${like}%`))),
+        ),
+      )
     : sql`${documents.search_vector} @@ ${tsQuery}`;
   return db.select({
     id: documents.id, kind: documents.kind, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
@@ -173,16 +186,24 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
  * PostgreSQL plans each select as it planned it before and the five people
  * come back in the same order.
  */
-export function searchPeopleGroupStatement(i: { orgId: string; userId: string; q: string }): SQL {
+type AvatarColumnSql = SQL<string | null> | typeof users.avatar_url;
+
+export function searchPeopleGroupStatement(i: {
+  orgId: string;
+  userId: string;
+  q: string;
+  avatarSql?: AvatarColumnSql;
+}): SQL {
   const pattern = `%${escapeSearchLike(i.q)}%`;
   const fullView = sql`(SELECT full_view FROM search_people_viewer)`;
   // The two views. Which one applies comes only from the live gate above.
   const fullViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: false };
   const guestViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: true };
+  const avatarSql = i.avatarSql ?? users.avatar_url;
   const select = (viewer: PeopleViewer, gate: SQL) => db.select({
     id: users.id, name: users.name,
     email: sql<string | null>`${visibleEmailSql(viewer, users.id, users.email)}`.as('email'),
-    avatar_url: users.avatar_url,
+    avatar_url: sql<string | null>`${avatarSql}`.as('avatar_url'),
   })
     .from(users)
     .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
@@ -202,7 +223,12 @@ export function searchPeopleGroupStatement(i: { orgId: string; userId: string; q
 type SearchPerson = { id: string; name: string; email: string | null; avatar_url: string | null };
 
 /** The people group of GET /api/search (searchPeopleGroupStatement), as rows. */
-export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }): Promise<SearchPerson[]> {
+export async function searchPeopleGroup(i: {
+  orgId: string;
+  userId: string;
+  q: string;
+  avatarSql?: AvatarColumnSql;
+}): Promise<SearchPerson[]> {
   const result = await db.execute(searchPeopleGroupStatement(i));
   return ((result as unknown as { rows?: SearchPerson[] }).rows ?? []).map((row) => ({
     id: row.id, name: row.name, email: row.email, avatar_url: row.avatar_url,
@@ -398,7 +424,7 @@ searchRoutes.get('/', async (c) => {
     });
 
     // Search people (searchPeopleGroup).
-    const peopleRead = read(() => searchPeopleGroup({ orgId: user.org_id, userId: user.id, q }));
+    const peopleRead = read(() => searchPeopleGroup({ orgId: user.org_id, userId: user.id, q, avatarSql: avatarColumn(c) }));
 
     // Search messages: the first page;
     // GET /api/search/messages?cursor=messages_next_cursor lists the rest.

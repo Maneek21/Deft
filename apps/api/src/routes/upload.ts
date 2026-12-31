@@ -345,12 +345,18 @@ fileServingRoutes.get('/:id', async (c) => {
   try {
     const user = c.get('user');
     const fileId = c.req.param('id');
-    const authorization = c.req.header('Authorization');
-    let current: Awaited<ReturnType<typeof verifyWebAccess>>;
-    try {
-      current = await verifyWebAccess(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
-      if (current.id !== user.id || current.org_id !== user.org_id || current.sid !== user.sid) throw new Error('Session changed');
-    } catch { return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401); }
+    let jwtExpiresAtMs: number;
+    if (typeof user.exp === 'number' && user.id && user.org_id && user.sid) {
+      jwtExpiresAtMs = user.exp * 1000;
+      if (jwtExpiresAtMs <= Date.now()) return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401);
+    } else {
+      const authorization = c.req.header('Authorization');
+      try {
+        const current = await verifyWebAccess(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
+        if (current.id !== user.id || current.org_id !== user.org_id || current.sid !== user.sid) throw new Error('Session changed');
+        jwtExpiresAtMs = current.exp * 1000;
+      } catch { return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401); }
+    }
 
     const fileRecord = await getVisibleAttachment(fileId, user.org_id, user.id);
     if (!fileRecord) {
@@ -360,6 +366,7 @@ fileServingRoutes.get('/:id', async (c) => {
       return c.json({ error: 'File is blocked by attachment safety policy', code: 'FILE_BLOCKED' }, 423);
     }
 
+    const isHead = c.req.method === 'HEAD';
     const preview = c.req.header('X-Deft-Picture') === 'preview' && canHavePicturePreview(fileRecord)
       ? await readPicturePreview(user.org_id, fileRecord.id) : 'none';
     if (preview === 'missing') {
@@ -370,14 +377,21 @@ fileServingRoutes.get('/:id', async (c) => {
     try {
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
       if (fileRecord.size_bytes < 0 || fileRecord.size_bytes > MAX_ATTACHMENT_BYTES) throw new Error('Invalid file size');
-      // The size and hash are checked before anything is sent, holding one small
-      // piece at a time, and checked again as the pieces go out.
-      const stream = typeof preview === 'object' ? null
-        : await localFileStore.openVerified(fileRecord.storage_key, fileRecord.size_bytes, fileRecord.content_sha256, signal);
+      let stream: ReadableStream<Uint8Array> | null = null;
+      if (typeof preview !== 'object') {
+        if (isHead) {
+          const info = await localFileStore.stat(fileRecord.storage_key);
+          if (!info || info.size !== fileRecord.size_bytes) throw new StoredFileChangedError();
+        } else {
+          // The size and hash are checked before anything is sent, holding one small
+          // piece at a time, and checked again as the pieces go out.
+          stream = await localFileStore.openVerified(fileRecord.storage_key, fileRecord.size_bytes, fileRecord.content_sha256, signal);
+        }
+      }
       let delivery: Awaited<ReturnType<typeof authorizeAttachmentDownload>>;
       try {
         delivery = await authorizeAttachmentDownload({ org_id: user.org_id, user_id: user.id, sid: user.sid,
-          jwt_expires_at: current.exp * 1000, file: fileRecord, signal });
+          jwt_expires_at: jwtExpiresAtMs, file: fileRecord, signal });
         signal.throwIfAborted();
         if (delivery.expires_at <= Date.now()) throw new AttachmentDownloadAuthorityError('INVALID_TOKEN', 401);
       } catch (error) {
@@ -385,7 +399,7 @@ fileServingRoutes.get('/:id', async (c) => {
         throw error;
       }
       if (typeof preview === 'object') {
-        return new Response(new Uint8Array(preview.data), {
+        return new Response(isHead ? null : new Uint8Array(preview.data), {
           headers: {
             'Content-Type': preview.mimeType,
             'Content-Length': String(preview.data.length),
@@ -403,9 +417,7 @@ fileServingRoutes.get('/:id', async (c) => {
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       };
-      // HEAD runs this handler too, and its body is never read: the file is closed here.
-      if (c.req.method === 'HEAD') {
-        await stream!.cancel().catch(() => undefined);
+      if (isHead) {
         return new Response(null, { headers });
       }
       // Ends the transfer if the bytes changed after the first check, or the reader goes away or stops reading.

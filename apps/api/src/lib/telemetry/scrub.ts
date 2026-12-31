@@ -100,21 +100,204 @@ const FILE_NAME = new RegExp(`[^\\s<>()\\[\\]{},;:]+\\.(?:${FILE_EXTENSIONS})\\b
 // Characters that never belong in a one-line message.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
  * Known values to remove wherever they appear: the workspace's own name and
  * slug, and the names of its people.
  *
- * - `words`: each value as whole words, ignoring case ("Acme Robotics").
- * - `compact`: each value with everything but letters and digits removed
- *   ("acmerobotics"), found inside any token however it was written
- *   ("AcmeRobotics", "acme_robotics.upload"). Only values of 4 or more
- *   letters and digits, so a short name cannot blank common words.
+ * - `wordSet`: single-token values matched as whole words, ignoring case.
+ * - `phraseAc`: multi-token / punctuation-bearing values matched as whole words
+ *   (longest match wins at each start offset).
+ * - `compactAc`: values squeezed to letters and digits (4+ chars), found as a
+ *   substring anywhere inside `compactForm(text)`.
  */
-export type KnownValues = { words: RegExp; compact: RegExp | null };
+type AhoCorasickNode = {
+  next: Map<number, number>;
+  fail: number;
+  hit: boolean;
+  /** Distinct lengths (in UTF-16 code units) of patterns ending at this node or via suffix links. */
+  lengths: number[] | null;
+};
+
+type AhoCorasick = {
+  nodes: AhoCorasickNode[];
+  hasAny(text: string): boolean;
+  findAll(text: string, onMatch: (start: number, end: number) => void): void;
+};
+
+function buildAhoCorasick(patterns: readonly string[], recordLengths: boolean): AhoCorasick | null {
+  if (patterns.length === 0) return null;
+  const nodes: AhoCorasickNode[] = [{ next: new Map(), fail: 0, hit: false, lengths: null }];
+  for (const pattern of patterns) {
+    if (!pattern) continue;
+    let cur = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const code = pattern.charCodeAt(i);
+      let next = nodes[cur]!.next.get(code);
+      if (next === undefined) {
+        next = nodes.length;
+        nodes.push({ next: new Map(), fail: 0, hit: false, lengths: null });
+        nodes[cur]!.next.set(code, next);
+      }
+      cur = next;
+    }
+    const node = nodes[cur]!;
+    node.hit = true;
+    if (recordLengths) {
+      if (!node.lengths) node.lengths = [pattern.length];
+      else if (!node.lengths.includes(pattern.length)) node.lengths.push(pattern.length);
+    }
+  }
+  if (nodes.length === 1) return null;
+
+  // BFS failure links + output propagation.
+  const queue: number[] = [];
+  for (const child of nodes[0]!.next.values()) {
+    nodes[child]!.fail = 0;
+    queue.push(child);
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const state = queue[head]!;
+    const stateNode = nodes[state]!;
+    for (const [code, child] of stateNode.next) {
+      let fallback = stateNode.fail;
+      while (fallback !== 0 && !nodes[fallback]!.next.has(code)) {
+        fallback = nodes[fallback]!.fail;
+      }
+      const target = nodes[fallback]!.next.get(code) ?? 0;
+      const childNode = nodes[child]!;
+      childNode.fail = target;
+      const failNode = nodes[target]!;
+      if (failNode.hit) childNode.hit = true;
+      if (recordLengths && failNode.lengths) {
+        if (!childNode.lengths) {
+          childNode.lengths = [...failNode.lengths];
+        } else {
+          for (const len of failNode.lengths) {
+            if (!childNode.lengths.includes(len)) childNode.lengths.push(len);
+          }
+        }
+      }
+      queue.push(child);
+    }
+  }
+
+  return {
+    nodes,
+    hasAny(text: string): boolean {
+      let state = 0;
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        while (state !== 0 && !nodes[state]!.next.has(code)) {
+          state = nodes[state]!.fail;
+        }
+        state = nodes[state]!.next.get(code) ?? 0;
+        if (nodes[state]!.hit) return true;
+      }
+      return false;
+    },
+    findAll(text: string, onMatch: (start: number, end: number) => void): void {
+      let state = 0;
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        while (state !== 0 && !nodes[state]!.next.has(code)) {
+          state = nodes[state]!.fail;
+        }
+        state = nodes[state]!.next.get(code) ?? 0;
+        const lengths = nodes[state]!.lengths;
+        if (lengths) {
+          const end = i + 1;
+          for (let j = 0; j < lengths.length; j++) {
+            onMatch(end - lengths[j]!, end);
+          }
+        }
+      }
+    },
+  };
+}
+
+const SINGLE_WORD = /^[\p{L}\p{N}_]+$/u;
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+const WORD_TOKEN = /[\p{L}\p{N}_]+/gu;
+
+function codePointAtPos(text: string, index: number): string {
+  const cp = text.codePointAt(index);
+  return cp === undefined ? '' : String.fromCodePoint(cp);
+}
+
+function codePointBeforePos(text: string, index: number): string {
+  if (index <= 0) return '';
+  const lo = text.charCodeAt(index - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && index >= 2) {
+    const hi = text.charCodeAt(index - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1]!;
+}
+
+function hasWordBoundaries(text: string, start: number, end: number): boolean {
+  if (start > 0 && WORD_CHAR.test(codePointBeforePos(text, start))) return false;
+  if (end < text.length && WORD_CHAR.test(codePointAtPos(text, end))) return false;
+  return true;
+}
+
+function replaceKnownWordsInSegment(segment: string, wordSet: ReadonlySet<string>): string {
+  if (wordSet.size === 0 || segment.length === 0) return segment;
+  return segment.replace(WORD_TOKEN, (token) => (wordSet.has(token.toLowerCase()) ? P.name : token));
+}
+
+function replaceKnownWords(text: string, known: KnownValues): string {
+  if (!known.phraseAc) return replaceKnownWordsInSegment(text, known.wordSet);
+  // Track lowercase -> original UTF-16 boundaries only if lowercasing changes length.
+  let lower = text.toLowerCase();
+  const sameLength = lower.length === text.length;
+  let origStart: number[] | null = null;
+  let origEnd: number[] | null = null;
+  if (!sameLength) {
+    const parts: string[] = [];
+    origStart = [];
+    origEnd = [];
+    let pos = 0;
+    for (const ch of text) {
+      const lc = ch.toLowerCase();
+      for (let k = 0; k < lc.length; k++) {
+        origStart.push(pos);
+        origEnd.push(pos + ch.length);
+      }
+      parts.push(lc);
+      pos += ch.length;
+    }
+    lower = parts.join('');
+  }
+
+  const matches: Array<[number, number]> = [];
+  known.phraseAc.findAll(lower, (start, end) => {
+    if (hasWordBoundaries(lower, start, end)) {
+      const s = origStart ? origStart[start]! : start;
+      const e = origEnd ? origEnd[end - 1]! : end;
+      matches.push([s, e]);
+    }
+  });
+  if (matches.length === 0) return replaceKnownWordsInSegment(text, known.wordSet);
+
+  // Leftmost-longest non-overlapping selection, matching RegExp alternation semantics.
+  matches.sort((a, b) => a[0] - b[0] || (b[1] - b[0]) - (a[1] - a[0]));
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of matches) {
+    if (start < cursor) continue;
+    if (start > cursor) out += replaceKnownWordsInSegment(text.slice(cursor, start), known.wordSet);
+    out += P.name;
+    cursor = end;
+  }
+  if (cursor < text.length) out += replaceKnownWordsInSegment(text.slice(cursor), known.wordSet);
+  return out;
+}
+
+export type KnownValues = {
+  wordSet: ReadonlySet<string>;
+  phraseAc: AhoCorasick | null;
+  compactAc: AhoCorasick | null;
+};
 
 function compactForm(value: string): string {
   return value.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
@@ -136,16 +319,25 @@ export function knownValuesPattern(values: Iterable<string>, wordsOnly: Iterable
   // Longest first, so "Acme Robotics" wins over "Acme".
   const words = [...new Set([...whole, ...cleanValues(wordsOnly)])].sort((a, b) => b.length - a.length).slice(0, 80_000);
   if (words.length === 0) return null;
+  const wordSet = new Set<string>();
+  const phrases: string[] = [];
+  for (const word of words) {
+    const lower = word.toLowerCase();
+    if (SINGLE_WORD.test(lower)) wordSet.add(lower);
+    else phrases.push(lower);
+  }
+  const uniquePhrases = [...new Set(phrases)];
   const compact = [...new Set(whole.map(compactForm).filter((value) => value.length >= 4))].slice(0, 40_000);
   return {
-    words: new RegExp(`(?<![\\p{L}\\p{N}_])(?:${words.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_])`, 'giu'),
-    compact: compact.length > 0 ? new RegExp(compact.map(escapeRegExp).join('|'), 'u') : null,
+    wordSet,
+    phraseAc: buildAhoCorasick(uniquePhrases, true),
+    compactAc: buildAhoCorasick(compact, false),
   };
 }
 
 /** True when `text`, squeezed to letters and digits, contains a known value. */
 export function containsKnownValue(text: string, known: KnownValues | null): boolean {
-  return Boolean(known?.compact && known.compact.test(compactForm(text)));
+  return Boolean(known?.compactAc && known.compactAc.hasAny(compactForm(text)));
 }
 
 /**
@@ -175,8 +367,8 @@ export function scrubMessage(raw: unknown, known: KnownValues | null = null): st
     .replace(DIGIT_RUN, P.number);
   if (known) {
     // Names last, once the rules above have taken out whole structures.
-    text = text.replace(known.words, P.name);
-    if (known.compact) text = text.replace(/[^\s<>]+/g, (token) => (containsKnownValue(token, known) ? P.name : token));
+    text = replaceKnownWords(text, known);
+    if (known.compactAc) text = text.replace(/[^\s<>]+/g, (token) => (containsKnownValue(token, known) ? P.name : token));
   }
   text = text.replace(/\s+/g, ' ').trim();
   return text.slice(0, MESSAGE_MAX);

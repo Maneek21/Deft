@@ -83,6 +83,10 @@ const AGENT_CHANNEL_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_AGENT_CHANNEL_RATE_LIMIT_PER_MINUTE',
   isProduction ? 180 : 600,
 );
+const AGENT_CHANNEL_FAILED_AUTH_IP_LIMIT_PER_MINUTE = positiveIntFromEnv(
+  'DEFT_AGENT_CHANNEL_FAILED_AUTH_IP_RATE_LIMIT_PER_MINUTE',
+  isProduction ? 60 : 600,
+);
 const MCP_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_MCP_RATE_LIMIT_PER_MINUTE',
   isProduction ? 120 : 600,
@@ -121,12 +125,16 @@ async function userOrIpKey(c: Context): Promise<string> {
   return user?.id || await ipKey(c);
 }
 
-async function agentChannelKey(c: Context): Promise<string> {
-  const authorization = c.req.header('authorization')?.trim();
-  if (authorization) {
-    return `channel:${createHash('sha256').update(authorization).digest('hex').slice(0, 32)}`;
-  }
-  return `ip:${await ipKey(c)}`;
+function createAgentChannelKey(
+  resolveIp: (c: Context) => string | Promise<string> = ipKey,
+): (c: Context) => Promise<string> {
+  return async (c: Context): Promise<string> => {
+    const authorization = c.req.header('authorization')?.trim();
+    if (authorization) {
+      return `channel:${createHash('sha256').update(authorization).digest('hex').slice(0, 32)}`;
+    }
+    return `ip:${await resolveIp(c)}`;
+  };
 }
 
 export function shouldBypassRateLimitForAudit(c: Context): boolean {
@@ -240,19 +248,84 @@ export const agentLimiter = withAuditBypass(rateLimiter({
 export const agentRouteLimiter: MiddlewareHandler = (c, next) =>
   (c.req.method === 'GET' ? agentReadLimiter : agentLimiter)(c, next);
 
+export interface AgentChannelRateLimiterOptions {
+  limit?: number;
+  failedAuthIpLimit?: number;
+  maxConcurrentPerIp?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+}
+
 // Agent Channel clients poll continuously and may share one office/NAT IP.
 // Isolate each channel credential so one employee cannot exhaust another's
-// budget, and leave enough headroom for ack/status/reply bursts around events.
-export const agentChannelLimiter = withAuditBypass(rateLimiter({
-  windowMs: 60 * 1000,
-  limit: AGENT_CHANNEL_LIMIT_PER_MINUTE,
-  standardHeaders: 'draft-7',
-  keyGenerator: agentChannelKey,
-  handler: (c) => c.json({
-    error: 'Agent Channel rate limit hit. Retry shortly.',
-    code: 'AGENT_CHANNEL_RATE_LIMITED',
-  }, 429),
-}));
+// budget, while capping failed auth responses (401) and concurrent in-flight
+// requests per IP so rotating bogus credentials cannot bypass protection.
+export function createAgentChannelRateLimiter(options: AgentChannelRateLimiterOptions = {}): MiddlewareHandler {
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const clientLimit = resolvePositiveOption(options.limit, AGENT_CHANNEL_LIMIT_PER_MINUTE);
+  const failedAuthIpLimit = resolvePositiveOption(options.failedAuthIpLimit, AGENT_CHANNEL_FAILED_AUTH_IP_LIMIT_PER_MINUTE);
+  const maxConcurrentPerIp = resolvePositiveOption(options.maxConcurrentPerIp, isProduction ? 16 : 64);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? ipKey;
+  const keyGenerator = createAgentChannelKey(resolveIp);
+  const failedByIp = new Map<string, FixedWindowBucket>();
+  const inFlightByIp = new Map<string, number>();
+
+  const clientLimiter = rateLimiter({
+    windowMs,
+    limit: clientLimit,
+    standardHeaders: 'draft-7',
+    keyGenerator,
+    handler: (c) => c.json({
+      error: 'Agent Channel rate limit hit. Retry shortly.',
+      code: 'AGENT_CHANNEL_RATE_LIMITED',
+    }, 429),
+  });
+
+  return withAuditBypass(async (c, next) => {
+    const clientIp = await resolveIp(c);
+    const currentNow = now();
+    const existing = failedByIp.get(clientIp);
+    if (existing) {
+      if (currentNow < existing.windowStart || currentNow - existing.windowStart >= windowMs) {
+        failedByIp.delete(clientIp);
+      } else if (existing.count >= failedAuthIpLimit) {
+        c.header('Retry-After', String(Math.max(1, Math.ceil((existing.windowStart + windowMs - currentNow) / 1000))));
+        return c.json({
+          error: 'Agent Channel rate limit hit. Retry shortly.',
+          code: 'AGENT_CHANNEL_RATE_LIMITED',
+        }, 429);
+      }
+    }
+    const activeForIp = inFlightByIp.get(clientIp) ?? 0;
+    if (activeForIp >= maxConcurrentPerIp) {
+      c.header('Retry-After', '1');
+      return c.json({
+        error: 'Agent Channel rate limit hit. Retry shortly.',
+        code: 'AGENT_CHANNEL_RATE_LIMITED',
+      }, 429);
+    }
+    inFlightByIp.set(clientIp, activeForIp + 1);
+    try {
+      const response = await clientLimiter(c, next);
+      if (response instanceof Response) {
+        return response;
+      }
+      if (c.res.status === 401) {
+        incrementFixedWindowBucket(failedByIp, clientIp, now(), windowMs, maxBuckets);
+      }
+    } finally {
+      const remaining = (inFlightByIp.get(clientIp) ?? 1) - 1;
+      if (remaining <= 0) inFlightByIp.delete(clientIp);
+      else inFlightByIp.set(clientIp, remaining);
+    }
+  });
+}
+
+export const agentChannelLimiter = createAgentChannelRateLimiter();
 
 /**
  * Derive the per-client rate-limit key for MCP requests:
@@ -506,6 +579,10 @@ function incrementFixedWindowBucket(
     for (const [entryKey, bucket] of store) {
       if (nowMs < bucket.windowStart || nowMs - bucket.windowStart >= windowMs) {
         store.delete(entryKey);
+      } else {
+        // Buckets are inserted in arrival order with windowStart = nowMs, so
+        // stop at the first live bucket to keep saturated eviction O(1).
+        break;
       }
     }
     if (store.size >= maxBuckets) {
@@ -697,6 +774,14 @@ function authRefreshLimitResponse(c: Context, remainingMs: number): Response {
   return c.json({ error: 'Too many requests. Try again shortly.', code: 'RATE_LIMITED' }, 429);
 }
 
+let cachedRefreshSessionRateLimitKey: ((token: unknown) => string | null) | null = null;
+async function loadRefreshSessionRateLimitKey(): Promise<(token: unknown) => string | null> {
+  if (!cachedRefreshSessionRateLimitKey) {
+    cachedRefreshSessionRateLimitKey = (await import('../lib/refresh-session-key.js')).refreshSessionRateLimitKey;
+  }
+  return cachedRefreshSessionRateLimitKey;
+}
+
 export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOptions = {}): MiddlewareHandler {
   const defaults = resolveAuthRefreshRateLimits();
   const sessionLimit = resolvePositiveOption(options.sessionLimit, defaults.sessionPerMinute);
@@ -725,9 +810,10 @@ export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOpti
       incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
       return c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413);
     }
-    // Loaded on first use: it reads the signing secret (lib/env.ts), which
-    // importing this module must not require.
-    const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
+    // Loaded once on first use: refresh-session-key imports lib/env.ts, which
+    // validates production JWT secrets at module load and must not fail callers
+    // that only import rate-limit.ts.
+    const refreshSessionRateLimitKey = await loadRefreshSessionRateLimitKey();
     const sessionKey = refreshSessionRateLimitKey(token);
     if (sessionKey) {
       const sessionBucket = incrementFixedWindowBucket(bySession, sessionKey, currentNow, windowMs, maxBuckets);

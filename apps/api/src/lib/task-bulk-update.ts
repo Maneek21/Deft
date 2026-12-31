@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   labels,
@@ -7,6 +7,7 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
+  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
@@ -439,8 +440,12 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     finalUpdatedIds = [...committedUpdatedIds];
 
     if (committedLabelAdds.length) await tx.insert(taskLabels).values(committedLabelAdds).onConflictDoNothing();
-    for (const row of committedLabelRemoves) {
-      await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
+    if (committedLabelRemoves.length) {
+      const pairs = sql.join(
+        committedLabelRemoves.map((row) => sql`(${row.task_id}, ${row.label_id})`),
+        sql`, `,
+      );
+      await tx.delete(taskLabels).where(sql`(${taskLabels.task_id}, ${taskLabels.label_id}) IN (${pairs})`);
     }
     if (updates.assignee_id !== undefined && nextAssigneeId && actualAssigneeChangedIds.size) {
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
@@ -482,17 +487,24 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
 
   const agentDispatchNotices: Array<TaskDispatchNotice & { task_id: string }> = [];
   if (nextAssigneeId && actualAssigneeChangedTasks.length) {
-    for (const task of actualAssigneeChangedTasks) {
-      const dispatch = await dispatchAgentEmployeeTask({
-        taskId: task.id,
-        orgId: actor.orgId,
-        assigneeUserId: nextAssigneeId,
-        assignedBy: actor.userId,
-        assignmentRevisionId: assignmentRevisionByTaskId.get(task.id)!,
-        persistedRevision: true,
-      });
-      const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
-      if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
+    const [assigneeUser] = await db
+      .select({ is_agent: users.is_agent, agent_employee_id: users.agent_employee_id })
+      .from(users)
+      .where(eq(users.id, nextAssigneeId))
+      .limit(1);
+    if (assigneeUser?.is_agent && assigneeUser.agent_employee_id) {
+      for (const task of actualAssigneeChangedTasks) {
+        const dispatch = await dispatchAgentEmployeeTask({
+          taskId: task.id,
+          orgId: actor.orgId,
+          assigneeUserId: nextAssigneeId,
+          assignedBy: actor.userId,
+          assignmentRevisionId: assignmentRevisionByTaskId.get(task.id)!,
+          persistedRevision: true,
+        });
+        const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
+        if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
+      }
     }
   }
 

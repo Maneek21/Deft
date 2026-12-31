@@ -50,6 +50,7 @@ import {
 import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
+import { localFileStore } from '../lib/file-store.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, storageFullError } from '../lib/workspace-limits.js';
 
@@ -482,13 +483,22 @@ driveFileRoutes.get('/:id/content', async (c) => {
   const fileId = c.req.param('id');
   const versionId = c.req.query('version') || null;
   const purpose = c.req.query('purpose') === 'preview' ? 'preview' : 'download';
-  const authorization = c.req.header('Authorization');
-  let current: Awaited<ReturnType<typeof verifyWebAccess>>;
-  try {
-    current = await verifyWebAccess(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
-    if (current.id !== user.id || current.org_id !== user.org_id || current.sid !== user.sid) throw new Error('Session changed');
-  } catch {
-    return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401);
+  const isHead = c.req.method === 'HEAD';
+  let jwtExpiresAtMs: number;
+  if (typeof user.exp === 'number' && user.id && user.org_id && user.sid) {
+    jwtExpiresAtMs = user.exp * 1000;
+    if (jwtExpiresAtMs <= Date.now()) {
+      return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401);
+    }
+  } else {
+    const authorization = c.req.header('Authorization');
+    try {
+      const current = await verifyWebAccess(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
+      if (current.id !== user.id || current.org_id !== user.org_id || current.sid !== user.sid) throw new Error('Session changed');
+      jwtExpiresAtMs = current.exp * 1000;
+    } catch {
+      return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401);
+    }
   }
   const release = takeDriveDownloadSlot(user.id);
   if (!release) return busy(c);
@@ -513,16 +523,22 @@ driveFileRoutes.get('/:id/content', async (c) => {
     if (!visible) return refuse(c, notFound);
     if (visible.size_bytes < 0 || visible.size_bytes > MAX_ATTACHMENT_BYTES) return refuse(c, notFound);
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
-    // The bytes are checked (size and hash) before anything is sent; the decision is made after, under its locks.
-    const stream = await openVerifiedDriveFile(visible.storage_key, visible.size_bytes, visible.content_sha256, signal);
+    let stream: ReadableStream<Uint8Array> | null = null;
+    if (isHead) {
+      const info = await localFileStore.stat(visible.storage_key);
+      if (!info || info.size !== visible.size_bytes) throw new DriveFileChangedError();
+    } else {
+      // The bytes are checked (size and hash) before anything is sent; the decision is made after, under its locks.
+      stream = await openVerifiedDriveFile(visible.storage_key, visible.size_bytes, visible.content_sha256, signal);
+    }
     let delivery: Awaited<ReturnType<typeof authorizeAttachmentDownload>>;
     try {
       delivery = await authorizeAttachmentDownload({ org_id: user.org_id, user_id: user.id, sid: user.sid,
-        jwt_expires_at: current.exp * 1000, file: visible, signal, driveFiles: true });
+        jwt_expires_at: jwtExpiresAtMs, file: visible, signal, driveFiles: true });
       signal.throwIfAborted();
       if (delivery.expires_at <= Date.now()) throw new AttachmentDownloadAuthorityError('INVALID_TOKEN', 401);
     } catch (error) {
-      await stream.cancel().catch(() => undefined);
+      await stream?.cancel().catch(() => undefined);
       throw error;
     }
     await logAuditEvent({
@@ -533,12 +549,11 @@ driveFileRoutes.get('/:id/content', async (c) => {
     const headers = driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
       ? versionedName(viewer.file.name, versionNumber) : viewer.file.name);
     // Nobody reads the body of this answer, so there is none to hold the slot.
-    if (c.req.method === 'HEAD') {
-      await stream.cancel().catch(() => undefined);
+    if (isHead) {
       return new Response(null, { headers });
     }
     // The slot is held until the stream ends, fails, stalls or the client goes away (deliverWithRelease).
-    const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });
+    const tracked = deliverWithRelease(stream!, release, { signal: c.req.raw.signal });
     handedOff = true;
     return new Response(tracked, { headers });
   } catch (error) {

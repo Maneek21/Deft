@@ -82,10 +82,12 @@ function segments(path: string): string[] {
   return path.split('/').slice(1);
 }
 
-/** True when `path` (a concrete request path) matches the template. */
-export function matchesTemplate(template: string, path: string): boolean {
-  const t = segments(template);
-  const p = segments(path);
+const COMPILED_EXEMPT_ROUTES = SESSION_EXEMPT_ROUTES.map((route) => ({
+  methods: route.methods ? new Set(route.methods) : null,
+  segments: segments(route.path),
+}));
+
+function matchesSegments(t: readonly string[], p: readonly string[]): boolean {
   for (let i = 0; i < t.length; i++) {
     if (t[i] === '*' && i === t.length - 1) return true;
     if (i >= p.length) return false;
@@ -98,14 +100,20 @@ export function matchesTemplate(template: string, path: string): boolean {
   return t.length === p.length;
 }
 
+/** True when `path` (a concrete request path) matches the template. */
+export function matchesTemplate(template: string, path: string): boolean {
+  return matchesSegments(segments(template), segments(path));
+}
+
 export function isGatedApiPath(path: string): boolean {
   return path === '/api' || path.startsWith('/api/');
 }
 
 export function isPublicApiRequest(method: string, path: string): boolean {
   const verb = method.toUpperCase();
-  return SESSION_EXEMPT_ROUTES.some((route) =>
-    (!route.methods || route.methods.includes(verb)) && matchesTemplate(route.path, path));
+  const pathSegments = segments(path);
+  return COMPILED_EXEMPT_ROUTES.some((route) =>
+    (!route.methods || route.methods.has(verb)) && matchesSegments(route.segments, pathSegments));
 }
 
 /** The only calls the token from a recovery-code sign-in may make. */

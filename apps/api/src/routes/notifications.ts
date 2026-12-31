@@ -19,30 +19,23 @@ notificationRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
 
-    const results = await db.select()
-      .from(notifications)
-      .where(
-        and(
-          eq(notifications.user_id, user.id),
-          eq(notifications.org_id, user.org_id),
-          nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
-        )
-      )
-      .orderBy(desc(notifications.created_at))
-      .limit(50);
-
-    const [unreadResult] = await db.select({
-      count: sql<number>`count(*)::int`,
-    })
-      .from(notifications)
-      .where(
-        and(
-          eq(notifications.user_id, user.id),
-          eq(notifications.org_id, user.org_id),
-          nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
-          eq(notifications.is_read, false),
-        )
-      );
+    const baseWhere = and(
+      eq(notifications.user_id, user.id),
+      eq(notifications.org_id, user.org_id),
+      nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+    );
+    const [results, [unreadResult]] = await Promise.all([
+      db.select()
+        .from(notifications)
+        .where(baseWhere)
+        .orderBy(desc(notifications.created_at))
+        .limit(50),
+      db.select({
+        count: sql<number>`count(*)::int`,
+      })
+        .from(notifications)
+        .where(and(baseWhere, eq(notifications.is_read, false))),
+    ]);
 
     const visible = await currentlyVisibleNotificationIds(user, results.map((row) => row.id));
     return c.json({
@@ -65,29 +58,15 @@ notificationRoutes.patch('/:id/read', async (c) => {
     const alert = parseRoomAlertId(c.req.param('id'));
     const notificationId = alert?.noticeId ?? c.req.param('id');
 
-    const [existing] = await db.select()
-      .from(notifications)
-      .where(
-        and(
-          eq(notifications.id, notificationId),
-          alert ? sql`${notifications.metadata}->>'message_id' = ${alert.messageId}` : undefined,
-          eq(notifications.user_id, user.id),
-          eq(notifications.org_id, user.org_id),
-          nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
-        )
-      )
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
-    }
-
     const [updated] = await db.update(notifications)
       .set({ is_read: true })
-      // Asked again: a newer message may have taken the notice since it was read above.
-      .where(and(eq(notifications.id, notificationId), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id),
+      .where(and(
+        eq(notifications.id, notificationId),
+        eq(notifications.user_id, user.id),
+        eq(notifications.org_id, user.org_id),
         alert ? sql`${notifications.metadata}->>'message_id' = ${alert.messageId}` : undefined,
-        nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)))
+        nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+      ))
       .returning();
 
     if (!updated) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);

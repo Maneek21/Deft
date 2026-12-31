@@ -1,8 +1,11 @@
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 // Clip routes — upload, process, retrieve, play async voice/video clips
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, inArray, sql } from 'drizzle-orm';
+import { open } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import { MIMEType } from 'node:util';
+import { bufferToFormData } from 'hono/utils/buffer';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
 import { holdSeat } from '../lib/space-membership.js';
@@ -13,15 +16,185 @@ import { getIO } from '../socket.js';
 import { randomUUID } from 'node:crypto';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
-import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { WorkspaceLimitError, isDiskFullError, limitResponse, storageFullError } from '../lib/workspace-limits.js';
 import { accessibleClipSql, spaceAccessSql, type SpaceAccess } from '../lib/clip-visibility.js';
 import { clipFiles } from '../lib/uploaded-media.js';
+import { LocalFileStore } from '../lib/file-store.js';
+import { MAX_UPLOAD_MS, readWithin } from '../lib/drive-file-store.js';
 import { clipFormatOfFile, clipFormatOfType } from '../lib/clip-format.js';
 import { parseRecordedSeconds } from '../lib/clip-summary.js';
 
 export const clipRoutes = new Hono();
 export const MAX_CLIP_BYTES = 50 * 1024 * 1024;
 export const CLIP_MAX_BODY_BYTES = MAX_CLIP_BYTES + 1024 * 1024;
+
+const clipWriteStore = new LocalFileStore(clipFiles.rootDir);
+const CRLF = Buffer.from('\r\n');
+const HEADERS_END = Buffer.from('\r\n\r\n');
+const MAX_FORM_HEADER_BYTES = 64 * 1024;
+const MAX_FORM_FIELD_BYTES = 16 * 1024;
+
+class ClipTooLargeError extends Error {}
+class ClipBodyTooLargeError extends Error {}
+class ClipFormUnreadableError extends Error {}
+
+type ParsedClipUpload = {
+  fields: Record<string, string>;
+  file: { name: string; type: string; key: string; size: number } | null;
+};
+
+async function parseClipUploadStream(
+  body: ReadableStream<Uint8Array> | null,
+  contentType: string,
+  signal: AbortSignal | undefined,
+  reserveBytes: number,
+): Promise<ParsedClipUpload> {
+  const fields: Record<string, string> = {};
+  let storedFile: ParsedClipUpload['file'] = null;
+  let boundary: string | null = null;
+  try {
+    boundary = new MIMEType(contentType).params.get('boundary') || null;
+  } catch {
+    boundary = null;
+  }
+  if (!boundary) throw new ClipFormUnreadableError('Missing multipart boundary');
+
+  const reader = (body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() })).getReader();
+  const deadline = Date.now() + MAX_UPLOAD_MS;
+  let total = 0;
+  let headerBytes = 0;
+  let held: Buffer = Buffer.alloc(0);
+
+  const dropStored = async () => {
+    if (storedFile) {
+      await clipFiles.delete(storedFile.key).catch(() => undefined);
+      storedFile = null;
+    }
+  };
+
+  const next = async (): Promise<Buffer | null> => {
+    const { done, value } = await readWithin(reader, deadline, signal);
+    if (done) return null;
+    total += value.byteLength;
+    if (total > CLIP_MAX_BODY_BYTES) throw new ClipBodyTooLargeError();
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  };
+  const more = async (): Promise<void> => {
+    const chunk = await next();
+    if (!chunk) throw new ClipFormUnreadableError('Unexpected end of form');
+    held = held.length > 0 ? Buffer.concat([held, chunk]) : chunk;
+  };
+  const startsWith = async (bytes: Buffer): Promise<boolean> => {
+    while (held.length < bytes.length) await more();
+    return held.subarray(0, bytes.length).equals(bytes);
+  };
+  async function* until(delimiter: Buffer): AsyncGenerator<Buffer> {
+    for (;;) {
+      const at = held.indexOf(delimiter);
+      if (at >= 0) {
+        const last = held.subarray(0, at);
+        held = held.subarray(at + delimiter.length);
+        if (last.length > 0) yield last;
+        return;
+      }
+      const sure = held.length - (delimiter.length - 1);
+      if (sure > 0) {
+        const chunk = held.subarray(0, sure);
+        held = held.subarray(sure);
+        yield chunk;
+      }
+      await more();
+    }
+  }
+  const readHeaders = async (): Promise<{ name: string; file: { name: string; type: string } | null }> => {
+    let at = held.indexOf(HEADERS_END);
+    while (at < 0) {
+      if (headerBytes + held.length > MAX_FORM_HEADER_BYTES) throw new ClipFormUnreadableError('Form headers too large');
+      await more();
+      at = held.indexOf(HEADERS_END);
+    }
+    headerBytes += at;
+    if (headerBytes > MAX_FORM_HEADER_BYTES) throw new ClipFormUnreadableError('Form headers too large');
+    const rawHeaders = held.subarray(0, at);
+    held = held.subarray(at + HEADERS_END.length);
+    const wrapped = Buffer.concat([Buffer.from(`--${boundary}\r\n`), rawHeaders, Buffer.from(`\r\n\r\nAAAA\r\n--${boundary}--\r\n`)]);
+    const entries = [...await bufferToFormData(new Uint8Array(wrapped).buffer, contentType)];
+    const [name, value] = entries.length === 1 ? entries[0]! : [];
+    if (name === undefined || value === undefined) throw new ClipFormUnreadableError('Invalid part headers');
+    const file = typeof value === 'string' ? null : { name: value.name, type: value.type };
+    return { name, file };
+  };
+
+  try {
+    while (await startsWith(CRLF)) held = held.subarray(CRLF.length);
+    const line = Buffer.from(`--${boundary}`);
+    if (!await startsWith(line)) throw new ClipFormUnreadableError('Missing opening boundary');
+    held = held.subarray(line.length);
+    const delimiter = Buffer.concat([CRLF, line]);
+    while (await startsWith(CRLF)) {
+      held = held.subarray(CRLF.length);
+      if (await startsWith(CRLF)) throw new ClipFormUnreadableError('Empty part');
+      const entry = await readHeaders();
+      const bytes = until(delimiter);
+      if (entry.name === 'file' && entry.file) {
+        await dropStored();
+        const fileKey = `${randomUUID()}.${clipFormatOfType(entry.file.type)}`;
+        try {
+          const { size } = await clipWriteStore.putStream(fileKey, bytes, {
+            maxBytes: MAX_CLIP_BYTES,
+            reserve: reserveBytes,
+          });
+          storedFile = { name: entry.file.name, type: entry.file.type, key: fileKey, size };
+        } catch (err) {
+          if (err instanceof Error && err.message === 'STREAM_TOO_LARGE') {
+            throw new ClipTooLargeError();
+          }
+          throw isDiskFullError(err) ? storageFullError(null) : err;
+        }
+      } else if (!entry.file && ['context_type', 'context_id', 'space_id', 'parent_id', 'duration'].includes(entry.name)) {
+        const chunks: Buffer[] = [];
+        let fieldBytes = 0;
+        for await (const chunk of bytes) {
+          fieldBytes += chunk.byteLength;
+          if (fieldBytes > MAX_FORM_FIELD_BYTES) throw new ClipFormUnreadableError('Form field too large');
+          chunks.push(chunk);
+        }
+        fields[entry.name] = Buffer.concat(chunks, fieldBytes).toString('utf8');
+      } else {
+        for await (const _ of bytes) { /* drain ignored entry */ }
+      }
+    }
+    if (!await startsWith(Buffer.from('--'))) throw new ClipFormUnreadableError('Missing closing boundary');
+    return { fields, file: storedFile };
+  } catch (err) {
+    await dropStored();
+    throw err;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+function parseByteRange(rangeHeader: string | undefined, size: number): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!rangeHeader) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return null;
+  if (size === 0) return 'unsatisfiable';
+  if (!rawStart) {
+    const suffix = Number.parseInt(rawEnd!, 10);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'unsatisfiable';
+    const start = Math.max(0, size - suffix);
+    return { start, end: size - 1 };
+  }
+  const start = Number.parseInt(rawStart, 10);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) return 'unsatisfiable';
+  if (!rawEnd) return { start, end: size - 1 };
+  const end = Number.parseInt(rawEnd, 10);
+  if (!Number.isSafeInteger(end) || end < start) return 'unsatisfiable';
+  return { start, end: Math.min(end, size - 1) };
+}
 
 async function canAccessMessage(messageId: string, orgId: string, userId: string) {
   const [row] = await db.select({ id: messages.id, space_id: messages.space_id })
@@ -117,7 +290,55 @@ async function serializeClipForViewer(
   return clip;
 }
 
-// POST /api/clips — upload a clip recording
+async function serializeClipsForViewer(
+  rows: Array<typeof clips.$inferSelect>,
+  orgId: string,
+  userId: string,
+) {
+  const taskIds = [...new Set(rows.filter((c) => c.context_type === 'task' && c.context_id).map((c) => c.context_id))];
+  const projectIds = [...new Set(rows.filter((c) => c.context_type === 'project' && c.context_id).map((c) => c.context_id))];
+
+  const [visibleTaskRows, hiddenProjectRows] = await Promise.all([
+    taskIds.length > 0
+      ? db.select({ id: tasks.id })
+          .from(tasks)
+          .innerJoin(projects, eq(tasks.project_id, projects.id))
+          .where(and(
+            inArray(tasks.id, taskIds),
+            eq(tasks.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            eq(projects.org_id, orgId),
+            eq(projects.is_deleted, false),
+            eq(projects.is_archived, false),
+            visibleTaskCondition(userId),
+          ))
+      : Promise.resolve([]),
+    projectIds.length > 0
+      ? db.select({ id: projects.id })
+          .from(projects)
+          .where(and(
+            inArray(projects.id, projectIds),
+            eq(projects.org_id, orgId),
+            sql`${visibleProjectSql(userId)} IS NOT TRUE`,
+          ))
+      : Promise.resolve([]),
+  ]);
+
+  const visibleTaskIds = new Set(visibleTaskRows.map((row) => row.id));
+  const hiddenProjectIds = new Set(hiddenProjectRows.map((row) => row.id));
+
+  return rows.map((clip) => {
+    if (clip.context_type === 'task' && !visibleTaskIds.has(clip.context_id)) {
+      return { ...clip, context_id: null };
+    }
+    if (clip.context_type === 'project' && clip.context_id && hiddenProjectIds.has(clip.context_id)) {
+      return { ...clip, context_id: null };
+    }
+    return clip;
+  });
+}
+
+// POST /api/clips — stream-upload a clip recording
 clipRoutes.post(
   '/',
   async (c, next) => {
@@ -127,84 +348,106 @@ clipRoutes.post(
     }
     return next();
   },
-  bodyLimit({
-    maxSize: CLIP_MAX_BODY_BYTES,
-    onError: (c) => c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
-  }),
   async (c) => {
+  let uploadedKey: string | null = null;
+  let written = false;
   try {
     const user = c.get('user');
-    const body = await c.req.parseBody();
-    const file = body['file'];
-    const contextType = (body['context_type'] as string) || 'space';
-    const contextId = body['context_id'] as string;
-    const spaceId = body['space_id'] as string | undefined;
-    const parentId = body['parent_id'] as string | undefined; // thread parent message ID
-    const durationStr = body['duration'] as string | undefined;
-
-    if (!file || typeof file === 'string') {
-      return c.json({ error: 'No file provided', code: 'VALIDATION_ERROR' }, 400);
+    const lengthHeader = c.req.header('Content-Length') ?? '';
+    const declaredBytes = c.req.header('Transfer-Encoding') === undefined && /^\d+$/.test(lengthHeader)
+      ? Number(lengthHeader)
+      : null;
+    if (declaredBytes !== null && declaredBytes > CLIP_MAX_BODY_BYTES) {
+      return c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413);
     }
 
+    const parsed = await parseClipUploadStream(
+      c.req.raw.body,
+      c.req.header('Content-Type') ?? '',
+      c.req.raw.signal,
+      Math.min(declaredBytes ?? MAX_CLIP_BYTES, MAX_CLIP_BYTES),
+    );
+    const { fields, file } = parsed;
+    const contextType = fields['context_type'] || 'space';
+    const contextId = fields['context_id'] ?? '';
+    const spaceId = fields['space_id'];
+    const parentId = fields['parent_id'];
+    const durationStr = fields['duration'];
+
+    if (!file) {
+      return c.json({ error: 'No file provided', code: 'VALIDATION_ERROR' }, 400);
+    }
+    uploadedKey = file.key;
+    const cleanupUploaded = async () => {
+      if (uploadedKey && !written) {
+        await clipFiles.delete(uploadedKey).catch(() => undefined);
+        uploadedKey = null;
+      }
+    };
+
     if (!contextId) {
+      await cleanupUploaded();
       return c.json({ error: 'context_id is required', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    // Max 50MB (5 min audio is typically 2-5MB, video up to 30MB)
-    if (file.size > MAX_CLIP_BYTES) {
-      return c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 400);
-    }
-
     if (!['space', 'thread', 'task', 'project'].includes(contextType)) {
+      await cleanupUploaded();
       return c.json({ error: 'Invalid context_type', code: 'VALIDATION_ERROR' }, 400);
     }
 
     const targetSpaceId = spaceId || (contextType === 'space' ? contextId : null);
     if (!targetSpaceId) {
+      await cleanupUploaded();
       return c.json({ error: 'space_id is required for this clip context', code: 'VALIDATION_ERROR' }, 400);
     }
     const isMember = await canAccessSpace(targetSpaceId, user.org_id, user.id);
     if (!isMember) {
+      await cleanupUploaded();
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
     if (contextType === 'thread') {
       const parent = await canAccessMessage(contextId, user.org_id, user.id);
-      if (!parent) return c.json({ error: 'Thread not found', code: 'NOT_FOUND' }, 404);
+      if (!parent) {
+        await cleanupUploaded();
+        return c.json({ error: 'Thread not found', code: 'NOT_FOUND' }, 404);
+      }
       if (targetSpaceId && parent.space_id !== targetSpaceId) {
+        await cleanupUploaded();
         return c.json({ error: 'Thread is not in this space', code: 'VALIDATION_ERROR' }, 400);
       }
     }
     if (contextType === 'task' && !(await canAccessTask(contextId, user.org_id, user.id))) {
+      await cleanupUploaded();
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
     if (contextType === 'project' && !(await projectExists(contextId, user.org_id, user.id))) {
+      await cleanupUploaded();
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
     if (parentId) {
       const parent = await canAccessMessage(parentId, user.org_id, user.id);
-      if (!parent) return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
+      if (!parent) {
+        await cleanupUploaded();
+        return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
+      }
       if (targetSpaceId && parent.space_id !== targetSpaceId) {
+        await cleanupUploaded();
         return c.json({ error: 'Parent message is not in this space', code: 'VALIDATION_ERROR' }, 400);
       }
     }
 
-    // Look up user name
-    const [userRecord] = await db.select({ name: users.name, kind: users.kind })
-      .from(users).where(eq(users.id, user.id)).limit(1);
+    // Look up user name and thread root in parallel
+    const [[userRecord], threadId] = await Promise.all([
+      db.select({ name: users.name, kind: users.kind })
+        .from(users).where(eq(users.id, user.id)).limit(1),
+      parentId ? threadRootId(parentId, user.org_id) : Promise.resolve(null),
+    ]);
     const userName = userRecord?.name || 'Unknown';
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const fileKey = `${randomUUID()}.${clipFormatOfType(file.type)}`;
-
-    const threadId = parentId ? await threadRootId(parentId, user.org_id) : null;
-
-    // The hosted storage limit applies (file-store.ts put).
-    await clipFiles.put(fileKey, buffer);
+    const fileKey = file.key;
 
     // The clip, its placeholder message in the space/thread and their link are saved together, while the person's seat
     // is held. When nothing is saved, the stored file goes. Once all is written only the commit is left, and the clip may
     // be there although its answer was lost: then the file stays.
-    let written = false;
     const saved = await againAfterDeadlock(() => db.transaction(async (tx) => {
       if (!(await holdSeat(tx, targetSpaceId, user.id))) return null;
       const [clip] = await tx.insert(clips).values({
@@ -235,11 +478,11 @@ clipRoutes.post(
       written = true;
       return { clip, msg };
     })).catch(async (error) => {
-      if (!written) await clipFiles.delete(fileKey);
+      if (!written) await cleanupUploaded();
       throw error;
     });
     if (!saved) {
-      await clipFiles.delete(fileKey);
+      await cleanupUploaded();
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
     const { clip, msg } = saved;
@@ -285,6 +528,12 @@ clipRoutes.post(
       status: 'transcribing',
     }, 201);
   } catch (err) {
+    if (uploadedKey && !written) {
+      await clipFiles.delete(uploadedKey).catch(() => undefined);
+    }
+    if (err instanceof ClipBodyTooLargeError) return c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413);
+    if (err instanceof ClipTooLargeError) return c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 400);
+    if (err instanceof ClipFormUnreadableError) return c.json({ error: 'Invalid clip upload', code: 'VALIDATION_ERROR' }, 400);
     if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
     console.error('[clips] Upload failed:');
     return c.json({ error: 'Failed to upload clip', code: 'INTERNAL_ERROR' }, 500);
@@ -299,10 +548,10 @@ clipRoutes.get('/:id', async (c) => {
 
     const [clip] = await db.select()
       .from(clips)
-      .where(and(eq(clips.id, clipId), eq(clips.org_id, user.org_id)))
+      .where(and(eq(clips.id, clipId), accessibleClipSql(user.org_id, user.id, 'read')))
       .limit(1);
 
-    if (!clip || !(await canAccessClip(clip, user.org_id, user.id, 'read'))) {
+    if (!clip) {
       return c.json({ error: 'Clip not found', code: 'NOT_FOUND' }, 404);
     }
 
@@ -313,7 +562,7 @@ clipRoutes.get('/:id', async (c) => {
   }
 });
 
-// GET /api/clips/:id/audio — stream clip audio
+// GET /api/clips/:id/audio — stream clip audio with Content-Length and HTTP Range/206
 clipRoutes.get('/:id/audio', async (c) => {
   try {
     const user = c.get('user');
@@ -321,30 +570,71 @@ clipRoutes.get('/:id/audio', async (c) => {
 
     const [clip] = await db.select()
       .from(clips)
-      .where(and(eq(clips.id, clipId), eq(clips.org_id, user.org_id)))
+      .where(and(eq(clips.id, clipId), accessibleClipSql(user.org_id, user.id, 'read')))
       .limit(1);
 
-    if (!clip || !(await canAccessClip(clip, user.org_id, user.id, 'read'))) {
+    if (!clip) {
       return c.json({ error: 'Clip not found', code: 'NOT_FOUND' }, 404);
     }
 
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-      const data = await clipFiles.get(clip.file_key);
-      // The bytes as read: a clip can be large, so no second copy.
-      return new Response(data as Buffer<ArrayBuffer>, {
-        headers: {
-          'Content-Type': clip.mime_type,
-          // Sent as a download like every other file route (check 14.3). The
-          // player fetches the bytes and plays them from memory, so this does
-          // not change playback.
-          'Content-Disposition': `attachment; filename="clip-${clipId}.${clipFormatOfFile(clip.file_key)}"`,
-          // Clip visibility follows mutable space membership. Never allow an
-          // authenticated response to become a shared/public cache entry.
-          'Cache-Control': 'private, no-store',
-          'X-Content-Type-Options': 'nosniff',
-        },
+      const filePath = await clipFiles.locate(clip.file_key);
+      handle = await open(filePath, 'r');
+      const info = await handle.stat();
+      const totalSize = info.size;
+      const baseHeaders: Record<string, string> = {
+        'Content-Type': clip.mime_type,
+        // Sent as a download like every other file route (check 14.3). The
+        // player fetches the bytes and plays them from memory, so this does
+        // not change playback.
+        'Content-Disposition': `attachment; filename="clip-${clipId}.${clipFormatOfFile(clip.file_key)}"`,
+        // Clip visibility follows mutable space membership. Never allow an
+        // authenticated response to become a shared/public cache entry.
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Accept-Ranges': 'bytes',
+      };
+
+      const range = parseByteRange(c.req.header('Range'), totalSize);
+      if (range === 'unsatisfiable') {
+        await handle.close().catch(() => undefined);
+        handle = null;
+        return new Response(null, {
+          status: 416,
+          headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` },
+        });
+      }
+
+      const start = range ? range.start : 0;
+      const end = range ? range.end : Math.max(0, totalSize - 1);
+      const length = totalSize === 0 ? 0 : end - start + 1;
+      const headers: Record<string, string> = {
+        ...baseHeaders,
+        'Content-Length': String(length),
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${totalSize}` } : {}),
+      };
+      const status = range ? 206 : 200;
+
+      if (c.req.method === 'HEAD' || length === 0) {
+        await handle.close().catch(() => undefined);
+        handle = null;
+        return new Response(null, { status, headers });
+      }
+
+      const nodeStream = handle.createReadStream({
+        start,
+        end,
+        highWaterMark: 64 * 1024,
+        autoClose: true,
       });
+      handle = null;
+      const webStream = Readable.toWeb(nodeStream, {
+        strategy: new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }),
+      }) as unknown as ReadableStream<Uint8Array>;
+      return new Response(webStream, { status, headers });
     } catch {
+      await handle?.close().catch(() => undefined);
       return c.json({ error: 'Clip file not found on disk', code: 'FILE_MISSING' }, 404);
     }
   } catch (err) {
@@ -377,9 +667,7 @@ clipRoutes.get('/space/:spaceId', async (c) => {
       .orderBy(desc(clips.created_at))
       .limit(50);
 
-    return c.json(await Promise.all(
-      result.map((clip) => serializeClipForViewer(clip, user.org_id, user.id)),
-    ));
+    return c.json(await serializeClipsForViewer(result, user.org_id, user.id));
   } catch (err) {
     console.error('[clips] List failed:');
     return c.json({ error: 'Failed to list clips', code: 'INTERNAL_ERROR' }, 500);
@@ -394,10 +682,10 @@ clipRoutes.delete('/:id', async (c) => {
 
     const [clip] = await db.select()
       .from(clips)
-      .where(and(eq(clips.id, clipId), eq(clips.org_id, user.org_id)))
+      .where(and(eq(clips.id, clipId), accessibleClipSql(user.org_id, user.id, 'member')))
       .limit(1);
 
-    if (!clip || !(await canAccessClip(clip, user.org_id, user.id))) {
+    if (!clip) {
       return c.json({ error: 'Clip not found', code: 'NOT_FOUND' }, 404);
     }
 

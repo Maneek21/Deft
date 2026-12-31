@@ -32,6 +32,29 @@ export {
  * view it had before this rule. Reads through `executor` (the pool, or a
  * caller's transaction, so it shares that transaction's snapshot).
  */
+const verifiedRoleUsers = new WeakSet<object>();
+
+/** Marks an AuthUser whose `role` was read live from `org_members` for the current request. */
+export function markVerifiedPeopleRole<T extends object>(user: T): T {
+  verifiedRoleUsers.add(user);
+  return user;
+}
+
+/** True when `user.role` was populated live from `org_members` by request auth middleware. */
+export function hasVerifiedPeopleRole(user: object): boolean {
+  return verifiedRoleUsers.has(user);
+}
+
+/**
+ * Zero-DB PeopleViewer constructed from a user whose `role` is already known
+ * live from `org_members` (e.g. from `verifyWebAccess` / `authMiddleware`).
+ * Callers that accept unverified/synthetic users must check
+ * `hasVerifiedPeopleRole(user)` or call `peopleViewer`.
+ */
+export function peopleViewerFromUser(user: { id: string; org_id: string; role: string }): PeopleViewer {
+  return { orgId: user.org_id, userId: user.id, guest: isGuestRole(user.role) };
+}
+
 export async function peopleViewer(orgId: string, userId: string, executor: Pick<typeof db, 'select'> = db): Promise<PeopleViewer> {
   const [row] = await executor.select({
     role: orgMembers.role,

@@ -25,6 +25,7 @@
  * raw secret: its `secret_hash` is HMAC_ONLY_SECRET_HASH, so only a valid
  * signature dispatches it.
  */
+import { promisify } from 'node:util';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -59,14 +60,20 @@ function randomHmacKey(bytes = 32): string {
  */
 export const HMAC_ONLY_SECRET_HASH = 'hmac-only';
 
-function hashSecret(secret: string): string {
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: crypto.BinaryLike,
+  salt: crypto.BinaryLike,
+  keylen: number,
+) => Promise<Buffer>;
+
+async function hashSecret(secret: string): Promise<string> {
   // scrypt is constant-time-verifiable + expensive enough to blunt
   // brute force, and matches lib/encryption.ts's primitive.
   const salt = 'deft-webhook-salt';
-  return crypto.scryptSync(secret, salt, 32).toString('hex');
+  return (await scryptAsync(secret, salt, 32)).toString('hex');
 }
-function verifySecret(secret: string, hash: string): boolean {
-  const computed = hashSecret(secret);
+async function verifySecret(secret: string, hash: string): Promise<boolean> {
+  const computed = await hashSecret(secret);
   try {
     return crypto.timingSafeEqual(Buffer.from(computed, 'hex'), Buffer.from(hash, 'hex'));
   } catch {
@@ -267,7 +274,7 @@ publicAgentWebhookRoutes.post(
 
     // Only a webhook made before release 158 has a raw secret to check.
     if (!authed && legacySecret && hook.secret_hash !== HMAC_ONLY_SECRET_HASH) {
-      if (verifySecret(legacySecret, hook.secret_hash)) {
+      if (await verifySecret(legacySecret, hook.secret_hash)) {
         authed = true;
         authMethod = 'legacy';
         console.warn('[agent-webhook] DEPRECATED auth: webhook authenticated via x-deft-webhook-secret. ' +

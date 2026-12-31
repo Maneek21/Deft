@@ -47,11 +47,14 @@ async function calendarEventsFor<T extends { id: string; timestamp: Date; metada
   user: { id: string; org_id: string }, rows: readonly T[], stored: Parameters<typeof eventsToAnswer>[1],
 ) {
   const reader = { orgId: user.org_id, userId: user.id };
-  // Each event's meeting notes this viewer can open (M2), in one query.
-  const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, rows.map((event) => event.id));
-  // The events the viewer is on and can answer (lib/event-replies.ts).
-  const toAnswer = await eventsToAnswer(reader, stored);
-  return (await withMeetingChannels(reader, rows)).map((event) => ({
+  const [linkedDocuments, toAnswer, withChannels] = await Promise.all([
+    // Each event's meeting notes this viewer can open (M2), in one query.
+    linkedDocumentsByEvent(user.id, user.org_id, rows.map((event) => event.id)),
+    // The events the viewer is on and can answer (lib/event-replies.ts).
+    eventsToAnswer(reader, stored),
+    withMeetingChannels(reader, rows),
+  ]);
+  return withChannels.map((event) => ({
     ...event, viewer_can_reply: toAnswer.has(event.id), documents: documentsOfDate(linkedDocuments.get(event.id) ?? [], event),
   }));
 }
@@ -81,7 +84,7 @@ calendarRoutes.get('/', async (c) => {
     .orderBy(events.timestamp)
     .limit(CALENDAR_ROW_LIMIT);
 
-  // Run three queries in parallel
+  // Run queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
     // Tasks this user is the assignee or a co-assignee of, with due dates in range
     db.select({
@@ -142,15 +145,16 @@ calendarRoutes.get('/', async (c) => {
     readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from,to}),
   ]);
   const calendarRows = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
-  const calendarEvents = await calendarEventsFor(user, calendarRows, eventRows);
-
   // A message reminder shows its source message while the user can still
   // read it, and is hidden otherwise, as on the Reminders page.
-  const sources = await loadVisibleReminderSources({
-    sourceMessageIds: reminderRows.flatMap((row) => (row.source_message_id ? [row.source_message_id] : [])),
-    orgId: user.org_id,
-    userId: user.id,
-  });
+  const [calendarEvents, sources] = await Promise.all([
+    calendarEventsFor(user, calendarRows, eventRows),
+    loadVisibleReminderSources({
+      sourceMessageIds: reminderRows.flatMap((row) => (row.source_message_id ? [row.source_message_id] : [])),
+      orgId: user.org_id,
+      userId: user.id,
+    }),
+  ]);
   const visibleReminders = reminderRows.flatMap(({ source_message_id: sourceMessageId, ...reminder }) => {
     if (!sourceMessageId) return [reminder];
     const source = sources.get(sourceMessageId);
@@ -229,39 +233,50 @@ calendarRoutes.get('/briefs', async (c) => {
     return c.json({ briefs: [] });
   }
 
-  const itsRuns = sql`FROM ${automationRuns}
-      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
-        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}`;
-  const rows = await db.select({
-    id: meetingBriefs.id,
-    event_id: meetingBriefs.event_id,
-    brief_text: meetingBriefs.brief_text,
-    created_at: meetingBriefs.created_at,
-    generator: sql<string | null>`(SELECT ${automationRuns.generator} ${itsRuns} ORDER BY ${automationRuns.updated_at} DESC LIMIT 1)`,
-    // One list per run that names the brief; one that is not known makes the whole not known.
-    sources: sql<unknown[] | null>`(SELECT jsonb_agg(${automationRuns.output}->'evidence') ${itsRuns})`,
-    written_for: sql<string | null>`(
-      SELECT to_char(${automationRuns.scheduled_for}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ${itsRuns}
-      ORDER BY ${automationRuns.updated_at} DESC LIMIT 1
-    )`,
-    event_metadata: events.metadata,
-    event_timestamp: events.timestamp,
-  }).from(meetingBriefs)
-    .innerJoin(events, and(eq(events.id, meetingBriefs.event_id), eq(events.org_id, user.org_id)))
-    .innerJoin(orgMembers, and(
-      eq(orgMembers.org_id, user.org_id),
-      eq(orgMembers.user_id, user.id),
-      eq(orgMembers.is_active, true),
-    ))
-    .where(and(
-      eq(meetingBriefs.org_id, user.org_id),
-      eq(meetingBriefs.user_id, user.id),
-      inArray(meetingBriefs.event_id, eventIds),
-      // A brief that carries an excerpt of meeting notes is hidden once this reader can't open them (M2).
-      briefCitationsVisibleSql(user.id, user.org_id),
-    ))
-    .orderBy(desc(meetingBriefs.created_at))
-    .limit(50);
+  const rows = (await db.execute(sql`
+    SELECT
+      ${meetingBriefs.id} AS id,
+      ${meetingBriefs.event_id} AS event_id,
+      ${meetingBriefs.brief_text} AS brief_text,
+      ${meetingBriefs.created_at} AS created_at,
+      runs.generator AS generator,
+      runs.sources AS sources,
+      runs.written_for AS written_for,
+      ${events.metadata} AS event_metadata,
+      ${events.timestamp} AS event_timestamp
+    FROM ${meetingBriefs}
+    INNER JOIN ${events}
+      ON ${events.id} = ${meetingBriefs.event_id} AND ${events.org_id} = ${user.org_id}
+    INNER JOIN ${orgMembers}
+      ON ${orgMembers.org_id} = ${user.org_id}
+      AND ${orgMembers.user_id} = ${user.id}
+      AND ${orgMembers.is_active} = true
+    LEFT JOIN LATERAL (
+      SELECT
+        (array_agg(ar.generator ORDER BY ar.updated_at DESC))[1] AS generator,
+        jsonb_agg(ar.output->'evidence') AS sources,
+        (array_agg(to_char(ar.scheduled_for, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ORDER BY ar.updated_at DESC))[1] AS written_for
+      FROM ${automationRuns} ar
+      WHERE ar.result_entity_id = ${meetingBriefs.id}
+        AND ar.org_id = ${meetingBriefs.org_id}
+    ) runs ON true
+    WHERE ${meetingBriefs.org_id} = ${user.org_id}
+      AND ${meetingBriefs.user_id} = ${user.id}
+      AND ${inArray(meetingBriefs.event_id, eventIds)}
+      AND ${briefCitationsVisibleSql(user.id, user.org_id)}
+    ORDER BY ${meetingBriefs.created_at} DESC
+    LIMIT 50
+  `)).rows as Array<{
+    id: string;
+    event_id: string;
+    brief_text: string;
+    created_at: Date;
+    generator: string | null;
+    sources: unknown[] | null;
+    written_for: string | null;
+    event_metadata: unknown;
+    event_timestamp: Date;
+  }>;
 
   const sources = rows.map((row) => row.sources?.flatMap((list) => (Array.isArray(list) && list.length > 0 ? list : [null])));
   const readable = await readablePrepSources(user.id, user.org_id, sources);

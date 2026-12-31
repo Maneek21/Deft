@@ -152,10 +152,13 @@ async function hydrateApprovals(
   // can tell. The ids keep the page's order.
   const visible = new Set(actions.map((action) => action.id));
   const visibleIds = actionIds.filter((id) => visible.has(id));
-  const reviewAuthority = await viewerReviewAuthority(viewer, visibleIds);
-  const facts = await approvalReviewFacts(viewer, visibleIds);
   // What was decided says who did it, to what and when, as the same line does in its room.
-  const receipts = await agentActionReceipts(viewer, actions.filter((action) => action.approval_status !== 'pending').map((action) => action.id));
+  const decidedIds = actions.filter((action) => action.approval_status !== 'pending').map((action) => action.id);
+  const [reviewAuthority, facts, receipts] = await Promise.all([
+    viewerReviewAuthority(viewer, visibleIds),
+    approvalReviewFacts(viewer, visibleIds),
+    agentActionReceipts(viewer, decidedIds),
+  ]);
   const byId = new Map(actions.map((action) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(action, viewer.id);
@@ -249,8 +252,10 @@ attentionRoutes.get('/', async (c) => {
   // statement answers for it.
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
-  const hydrated = await hydrateApprovals(user, page);
-  const counts = await readOpenCounts(user.org_id, user.id);
+  const [hydrated, counts] = await Promise.all([
+    hydrateApprovals(user, page),
+    readOpenCounts(user.org_id, user.id),
+  ]);
   const resolve = new Set(hydrated.map((item) => item.id));
   const checked = new Map((await filterVisibleAttentionItems(user.id, page, { resolve })).map((row) => [row.id, row]));
   // Each shown row carries the body the re-read loaded (M7 fix round 5).

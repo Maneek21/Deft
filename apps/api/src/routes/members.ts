@@ -48,7 +48,7 @@ import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { agentBesidePeople } from '../lib/agent-diagnostics.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { emailFor, hasVerifiedPeopleRole, peopleViewer, peopleViewerFromUser, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { holdNamedPeopleInTx } from '../lib/project-lead.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
@@ -1014,7 +1014,10 @@ memberRoutes.get('/', async (c) => {
     const user = c.get('user');
     // A guest sees only the people who share a space with them, without
     // their email addresses (lib/people-visibility.ts).
-    const viewer = await peopleViewer(user.org_id, user.id);
+    const verifiedRole = hasVerifiedPeopleRole(user) ? user.role : undefined;
+    const viewer = verifiedRole
+      ? peopleViewerFromUser({ id: user.id, org_id: user.org_id, role: verifiedRole })
+      : await peopleViewer(user.org_id, user.id);
 
     const members = await db.select({
       id: users.id,
@@ -1070,20 +1073,29 @@ memberRoutes.get('/', async (c) => {
     const policies = members.map(m => readAgentAccessPolicy({
       runtime_kind: m.agent_runtime_kind, heartbeat_overrides: m.agent_heartbeat_overrides,
     }));
-    const actorTeamIds = policies.some(policy => policy.preset === 'team')
-      ? (await db.select({ id: teamMembers.team_id }).from(teamMembers)
-          .innerJoin(teams, eq(teams.id, teamMembers.team_id))
-          .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.user_id, user.id),
-            eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
-      : [];
+    const needsTeams = policies.some(policy => policy.preset === 'team');
+    const needsOwnerLeft = user.role === 'owner' || user.role === 'admin';
+    const needsPersonalOn = members.some((m) => isPersonalAgent(m.agent_heartbeat_overrides));
+    const [actorTeamIds, ownerLeft, personalOn] = await Promise.all([
+      needsTeams
+        ? db.select({ id: teamMembers.team_id }).from(teamMembers)
+            .innerJoin(teams, eq(teams.id, teamMembers.team_id))
+            .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.user_id, user.id),
+              eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))
+            .then(rows => rows.map(team => team.id))
+        : Promise.resolve<string[]>([]),
+      // An owner the viewer cannot see may still be an active workspace member.
+      needsOwnerLeft
+        ? agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
+            m.agent_employee_id ? [{ id: m.agent_employee_id }] : []))
+        : Promise.resolve(null),
+      needsPersonalOn ? personalAgentsOnFor(user.org_id, db) : Promise.resolve(false),
+    ]);
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
     const peopleNames = new Map(members
       .filter((member) => member.kind === 'human' && ['owner', 'admin', 'member'].includes(member.role))
       .map((member) => [member.id, member.name]));
-    // An owner the viewer cannot see may still be an active workspace member.
-    const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
-      m.agent_employee_id ? [{ id: m.agent_employee_id }] : [])) : null;
-    const personalOn = members.some((m) => isPersonalAgent(m.agent_heartbeat_overrides)) && await personalAgentsOnFor(user.org_id, db);
+    const expiredStatusUserIds: string[] = [];
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       // @claude never means somebody else's own agent.
@@ -1121,13 +1133,16 @@ memberRoutes.get('/', async (c) => {
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
-        // Auto-clear expired status (fire-and-forget DB update)
-        db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })
-          .where(eq(users.id, m.id)).catch(() => {});
+        expiredStatusUserIds.push(m.id);
         return { ...m, status_emoji: null, status_text: null, status_expires_at: null };
       }
       return m;
     });
+    if (expiredStatusUserIds.length > 0) {
+      // Auto-clear expired statuses in one batched fire-and-forget DB update
+      db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })
+        .where(inArray(users.id, expiredStatusUserIds)).catch(() => {});
+    }
 
     return c.json(result);
   } catch (err) {
@@ -1141,9 +1156,14 @@ memberRoutes.get('/', async (c) => {
 memberRoutes.get('/directory', async (c) => {
   try {
     const user = c.get('user');
-    const currentMembership = await getCurrentMembership(user.org_id, user.id);
+    const verifiedRole = hasVerifiedPeopleRole(user) ? user.role : undefined;
+    const [currentMembership, viewer] = verifiedRole
+      ? [{ role: verifiedRole }, peopleViewerFromUser({ id: user.id, org_id: user.org_id, role: verifiedRole })]
+      : await Promise.all([
+          getCurrentMembership(user.org_id, user.id),
+          peopleViewer(user.org_id, user.id),
+        ]);
     const isAdmin = currentMembership?.role === 'owner' || currentMembership?.role === 'admin';
-    const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db.select({
       membership_id: orgMembers.id,
@@ -1429,9 +1449,14 @@ memberRoutes.get('/:id/detail', async (c) => {
   try {
     const user = c.get('user');
     const memberId = c.req.param('id');
-    const currentMembership = await getCurrentMembership(user.org_id, user.id);
+    const verifiedRole = hasVerifiedPeopleRole(user) ? user.role : undefined;
+    const [currentMembership, viewer] = verifiedRole
+      ? [{ role: verifiedRole }, peopleViewerFromUser({ id: user.id, org_id: user.org_id, role: verifiedRole })]
+      : await Promise.all([
+          getCurrentMembership(user.org_id, user.id),
+          peopleViewer(user.org_id, user.id),
+        ]);
     const isAdmin = currentMembership?.role === 'owner' || currentMembership?.role === 'admin';
-    const viewer = await peopleViewer(user.org_id, user.id);
 
     const [member] = await db.select({
       id: users.id,
@@ -1681,7 +1706,10 @@ memberRoutes.get('/:id', async (c) => {
   try {
     const user = c.get('user');
     const memberId = c.req.param('id');
-    const viewer = await peopleViewer(user.org_id, user.id);
+    const verifiedRole = hasVerifiedPeopleRole(user) ? user.role : undefined;
+    const viewer = verifiedRole
+      ? peopleViewerFromUser({ id: user.id, org_id: user.org_id, role: verifiedRole })
+      : await peopleViewer(user.org_id, user.id);
 
     const [member] = await db.select({
       id: users.id,

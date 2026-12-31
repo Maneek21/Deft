@@ -6,15 +6,24 @@ const LOCAL_WEB_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'] as 
  * The configured web address as an origin, for hosted mode. Fails closed:
  * a missing or unusable NEXT_PUBLIC_APP_URL allows no browser origin at all.
  */
+let cachedConfiguredUrl: string | undefined;
+let cachedHostedOrigins: string[] = [];
+
 function hostedWebOrigins(): string[] {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!configured) return [];
+  if (configured === cachedConfiguredUrl) return cachedHostedOrigins;
+  cachedConfiguredUrl = configured;
+  if (!configured) {
+    cachedHostedOrigins = [];
+    return cachedHostedOrigins;
+  }
   try {
     const url = new URL(configured);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? [url.origin] : [];
+    cachedHostedOrigins = url.protocol === 'https:' || url.protocol === 'http:' ? [url.origin] : [];
   } catch {
-    return [];
+    cachedHostedOrigins = [];
   }
+  return cachedHostedOrigins;
 }
 
 /** The two local development web addresses; none in hosted mode. */
