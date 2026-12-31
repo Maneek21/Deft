@@ -407,6 +407,7 @@ type MountOptions = {
   viewport?: { width: number; height: number };
   initConfig?: Record<string, unknown>;
   onApiRoute?: (route: any, url: URL) => void | Promise<void>;
+  onPageCreated?: (page: any) => void;
   useClock?: boolean;
 };
 
@@ -420,6 +421,7 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
   await context.addInitScript(SPY_INIT_SCRIPT);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
+  options.onPageCreated?.(page);
   if (options.useClock) {
     await page.clock.install();
   }
@@ -2217,9 +2219,20 @@ test('in-flight image fetch held across scope change, role demotion, and deletio
 
 test('image fetch passes once: true so network errors make strictly 1 HTTP attempt before focus and 1 on focus retry', async (t) => {
   let foxAttempts = 0;
+  let sawFirstFailed!: () => void;
+  const firstFailed = new Promise<void>((resolve) => {
+    sawFirstFailed = resolve;
+  });
 
   const { page, pageErrors } = await mountPage(t, {
     useClock: true,
+    onPageCreated: (createdPage) => {
+      createdPage.on('requestfailed', (req: any) => {
+        if (new URL(req.url()).pathname === FOX_ITEM.image_url) {
+          sawFirstFailed();
+        }
+      });
+    },
     initConfig: {
       scope: 'org-1:u-member:s1:1',
       user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
@@ -2249,7 +2262,8 @@ test('image fetch passes once: true so network errors make strictly 1 HTTP attem
     },
   });
 
-  // Wait for attempt 1 to actually fail and settle before advancing clock.
+  // Wait for attempt 1 to emit requestfailed and settle in the browser before advancing clock.
+  await withTimeout(firstFailed, 'first aborted image fetch', 5_000);
   await page.waitForFunction((imagePath: string) => {
     const imgFetches = (window as any).__spies.fetches.filter(
       (f: any) => new URL(f.url, location.href).pathname === imagePath,
