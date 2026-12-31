@@ -81,7 +81,7 @@ test('what to type on the server names both addresses and the workspace', () => 
   const { start } = addressApp('email')!;
   const at = { deft: 'https://team.example', api: null, origin: 'https://email.team.example', workspace: 'ws-1' };
   assert.deepEqual(start.lines(at), [
-    'git clone -c advice.detachedHead=false --branch mail-v0.2.0 https://github.com/Maneek21/deft-email',
+    'git clone -c advice.detachedHead=false --branch mail-v0.3.0 https://github.com/Maneek21/deft-email',
     'cd deft-email/mail',
     'echo DEFT_URL=https://team.example >> .env',
     'echo DEFT_EMAIL_URL=https://email.team.example >> .env',
