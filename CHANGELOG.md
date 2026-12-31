@@ -10,6 +10,58 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.181] — 2026-12-31 (prerelease)
+
+Everyday repairs, a document goes exactly where you want it, and everybody reads names by the same rules.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade from 179 or 180.** From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, `0.3.0-preview.179`). From 173 or older, read **Before you upgrade** of 174 below too.
+- **To go back to 180,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Your team's own emoji are in the emoji picker,** and you can react with them. New ones can be up to 256 KB and 1024 pixels wide or high.
+- **Move a document to its exact place:** choose the drive, and then the top of it, a folder or a page.
+- The move dialog tells you when a chat has a folder in that drive, because the place then changes who can open the document.
+- **Slides show names:** people, tasks and pages that a document mentions are named on its slides too, for each reader by what they may see.
+
+### Changed
+
+- **A guest reads an agent's name only when they share a room with it.** Otherwise it says "Connected agent".
+- **The action log in Settings names who asked** for each action.
+- **A guest links pages of the rooms they write in,** and unlinks them there, not in the whole workspace. A team lead who is an ordinary member links rooms they can read.
+- **An event organized by a guest leaves the calendar of people who share no room with them any more,** unless they were invited or answered yes or maybe.
+- **Subpages of an open document** follow changes of its drive, and the list says when a page starts with the access of the page above it.
+- Pinning or forwarding in an archived room says why it is refused.
+- A second answer to a request that is already decided says so in a plain sentence.
+- The CSV of a project's tasks names the same people as the task page.
+- The sidebar no longer says "Online" while the workspace is paused.
+- **"Today" and "Yesterday" follow the time zone of your profile,** in the calendar and in lists, not that of the computer.
+- **Several approvals at once:** Deft tries again by itself instead of saying that it is busy.
+- Pasting cells from a spreadsheet into an app's table says how to import them.
+
+### Fixed
+
+- **A project opens fast right after many tasks were made at once in a new workspace.** Before, it could take half a minute and then show an error.
+- **Task lists of very large projects open faster,** and so does the undo of an import.
+- **Two people who send something from an app into the same chat at the same moment:** both arrive.
+- **Plans from a file make one project per name.** When the name was taken before the approval, nothing is made and the plan can be prepared again.
+- **An app that ends its connection to Deft disappears from Settings > Personal AI connections by itself.** A connection renews and ends as one.
+- **The calendar opens however many invitations you have accepted,** and a moved date of a series stands on its new day only.
+- **Home shows today's standup** to teammates in every time zone.
+- A CSV file is no longer handed out to somebody who was removed from the workspace while it was being made.
+- `/table` in a document makes a table again. `/toc` makes the table of contents.
+- A new tag that could not be saved says so.
+- **Save to Knowledge** and **Capture recent discussion** say so when the connection drops, and a message that is being saved is not saved twice.
+- The table of contents keeps the keyboard's place while the headings change.
+
+### Known limits
+
+- The known limits of 177 below still apply.
+
 ## [0.3.0-preview.180] — 2026-12-31 (prerelease)
 
 Small things that people meet every day, and more care about who sees what.
