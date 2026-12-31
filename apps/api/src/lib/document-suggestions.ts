@@ -124,6 +124,7 @@ import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
+import { emitDocumentUpdated } from './document-access-events.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType, EXPIRED_SUGGESTION_SUBTYPE } from './notification-types.js';
@@ -509,27 +510,30 @@ export async function proposeSheetEdit(tx: Tx, i: {
  * action itself and settle the suggestion whoever holds the claim.
  */
 export async function syncSuggestionWithAction(tx: Tx, actionId: string, status: 'approved' | 'rejected' | 'expired' | 'cancelled',
-  claimToken?: string): Promise<void> {
+  claimToken?: string): Promise<string | null> {
   const now = new Date();
   const owned = claimToken === undefined ? undefined : eq(documentSuggestions.claim_token, claimToken);
   if (status === 'approved') {
-    await tx.update(documentSuggestions).set({
+    const [updated] = await tx.update(documentSuggestions).set({
       status: sql<DocumentSuggestionStatus>`CASE WHEN ${documentSuggestions.applied_block_ids} @> ${documentSuggestions.changed_block_ids}
         THEN 'accepted' ELSE 'partially_accepted' END`,
       claim_token: null,
       resolved_at: now,
       resolved_by: sql<string>`${documentSuggestions.asker_user_id}`,
       updated_at: now,
-    }).where(and(eq(documentSuggestions.action_id, actionId), eq(documentSuggestions.status, 'applying'), owned));
-    return;
+    }).where(and(eq(documentSuggestions.action_id, actionId), eq(documentSuggestions.status, 'applying'), owned))
+      .returning({ documentId: documentSuggestions.document_id });
+    return updated?.documentId ?? null;
   }
-  await tx.update(documentSuggestions).set({
+  const [updated] = await tx.update(documentSuggestions).set({
     status,
     claim_token: null,
     resolved_at: now,
     resolved_by: status === 'rejected' ? sql<string>`${documentSuggestions.asker_user_id}` : null,
     updated_at: now,
-  }).where(and(eq(documentSuggestions.action_id, actionId), inArray(documentSuggestions.status, OPEN_STATUSES), owned));
+  }).where(and(eq(documentSuggestions.action_id, actionId), inArray(documentSuggestions.status, OPEN_STATUSES), owned))
+    .returning({ documentId: documentSuggestions.document_id });
+  return updated?.documentId ?? null;
 }
 
 /** Bulk sibling of `syncSuggestionWithAction` for terminal closes of many actions in one statement. */
@@ -810,6 +814,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
         });
     const [done] = await db.select({ status: documentSuggestions.status, applied: documentSuggestions.applied_block_ids })
       .from(documentSuggestions).where(eq(documentSuggestions.id, s.id)).limit(1);
+    await emitDocumentUpdated(i.orgId, [s.document_id]);
     return {
       success: true,
       result: {
