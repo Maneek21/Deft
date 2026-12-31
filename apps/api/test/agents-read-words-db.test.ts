@@ -200,7 +200,8 @@ before(async () => {
     [driveId, orgId, owner],
   );
   const searchToken = `arwsearch${orgId.slice(0, 8)}`;
-  const docText = `${searchToken} <p>Notes &amp; highlights</p> ${'d'.repeat(85)}${'🚀'.repeat(20)}`;
+  // A document's text is stored as plain text: what looks like markup in it was typed.
+  const docText = `${searchToken} Notes & <b>typed</b> &amp; text\n\n${'d'.repeat(60)}${'🚀'.repeat(30)}`;
   await q(
     `INSERT INTO documents(id,org_id,drive_id,title,content_json,content_text,created_by,last_edited_by)
      VALUES($1,$2,$3,$4,'{"type":"doc","content":[]}'::jsonb,$5,$6,$6)`,
@@ -333,7 +334,9 @@ test('excerpts in heartbeat, team context, people graph, tags, and search use pl
   assert.ok(capturedPrompts.length > 0, 'extractExpertise called llm');
   const promptText = capturedPrompts.join('\n');
   assert.ok(promptText.includes('Review Q&A'), promptText);
-  assert.doesNotMatch(promptText, /<\/?(?:p|strong)\b|&amp;/, promptText);
+  assert.doesNotMatch(promptText, RAW_MARKUP, promptText);
+  assert.ok(promptText.includes('with @Person and @Person'), promptText);
+  assert.doesNotMatch(promptText, /HIDDEN_(?:STEP|ROOT)_SECRET/, 'work steps teach nothing about a person');
   assert.doesNotMatch(promptText, LONE_SURROGATE, 'people-graph cuts on whole characters');
 
   // 4. Tags route message preview: plain words, whole characters, reader-scoped mentions.
@@ -372,7 +375,48 @@ test('excerpts in heartbeat, team context, people graph, tags, and search use pl
   const searchJson = (await searchRes.json()) as { privateNotes: Array<{ id: string; summary: string | null }> };
   const noteHit = searchJson.privateNotes.find((n) => n.id === docId);
   assert.ok(noteHit && noteHit.summary, `expected privateNotes hit, got ${JSON.stringify(searchJson.privateNotes)}`);
-  assert.doesNotMatch(noteHit.summary, /<\/?p\b|&amp;/, noteHit.summary);
   assert.doesNotMatch(noteHit.summary, LONE_SURROGATE, noteHit.summary);
-  assert.ok(noteHit.summary.includes('Notes & highlights'), noteHit.summary);
+  assert.ok(noteHit.summary.includes('Notes & <b>typed</b> &amp; text'), noteHit.summary);
+});
+
+test('team context names a mention only as the caller may read it and everyone who reads the answer may see it', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[] = []) => client!.query(text, values);
+  const { getTeamContext } = await import('../src/lib/mcp-tools/team-context.js');
+  const [project, task, page, message] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Rollout',$3,$4)", [project, orgId, `R${project.slice(0, 5).toUpperCase()}`, owner]);
+  await q("INSERT INTO tasks(id,org_id,project_id,title,number,created_by) VALUES($1,$2,$3,'Draft the rollout note',1,$4)", [task, orgId, project, owner]);
+  await q("INSERT INTO wiki_pages(id,org_id,scope,type,title,slug,content) VALUES($1,$2,'org','concept','Rollout basics',$3,'Text')", [page, orgId, `arw-${page}`]);
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at) VALUES($1,$2,$3,$4,$5,'{}'::jsonb,NOW())",
+    [message, orgId, publicSpace, owner, `<p>See [[deft:task:${task}]] and [[deft:wiki_page:${page}]] with [[deft:person:${hiddenColleague}]]</p>`]);
+  const preview = async (more: Partial<Parameters<typeof getTeamContext>[0]>) => {
+    const answer = await getTeamContext({ org_id: orgId, user_id: owner, role: 'owner', ...more }, { team_id: teamId, include_recent_messages: true });
+    assert.equal(answer.status, 'resolved');
+    return answer.work.recent_messages.find((row) => row.id === message)?.preview ?? '';
+  };
+  try {
+    const whole = await preview({});
+    assert.match(whole, /Draft the rollout note/);
+    assert.match(whole, /Rollout basics/);
+    assert.match(whole, /@SecretColleague/);
+
+    const noTasks = await preview({ can_read_tasks: false });
+    assert.match(noTasks, /See @Task and /);
+    assert.match(noTasks, /Rollout basics/);
+    const noWiki = await preview({ can_read_wiki: false });
+    assert.match(noWiki, /Draft the rollout note/);
+    assert.match(noWiki, / and @Wiki with /);
+
+    const withGuest = await preview({ audience: {
+      orgId, conversationId: publicSpace, askerId: owner, shared: true, readerIds: [guest, owner].sort(), narrowReaderIds: [guest], agentProjectScopes: [],
+    } });
+    assert.match(withGuest, /See @Task and /);
+    assert.match(withGuest, / with @Person$/);
+    assert.doesNotMatch(withGuest, /Draft the rollout note|SecretColleague/);
+  } finally {
+    await q('DELETE FROM messages WHERE id = $1', [message]);
+    await q('DELETE FROM wiki_pages WHERE id = $1', [page]);
+    await q('DELETE FROM tasks WHERE id = $1', [task]);
+    await q('DELETE FROM projects WHERE id = $1', [project]);
+  }
 });

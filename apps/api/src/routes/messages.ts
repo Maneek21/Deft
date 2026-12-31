@@ -19,7 +19,7 @@ import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, ME
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canReadSpace, holdRoomForMember, isShownMessageSql, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { canReadSpace, holdRoomForMember, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { agentsNotInRoom, mentionNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
@@ -156,7 +156,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
       eq(messages.id, messageId),
       eq(messages.org_id, orgId),
       eq(messages.is_deleted, false),
-      isShownMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
       access === 'read'
         ? or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(userId))
         : isNotNull(spaceMembers.id),
@@ -217,7 +217,7 @@ messageRoutes.post('/forward', async (c) => {
         eq(messages.id, message_id),
         eq(messages.org_id, user.org_id),
         eq(messages.is_deleted, false),
-        isShownMessageSql(messages.metadata),
+        isNotHiddenMessageSql(messages.metadata),
       ))
       .limit(1);
 
@@ -300,7 +300,7 @@ messageRoutes.get('/:spaceId', async (c) => {
     if (around) {
       const [targetMsg] = await db.select({ created_at: messages.created_at })
         .from(messages)
-        .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isShownMessageSql(messages.metadata)))
+        .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       if (!targetMsg) {
         return c.json({ messages: [], next_cursor: null });
@@ -753,7 +753,7 @@ messageRoutes.patch('/:id', async (c) => {
   const updated = await againAfterDeadlock(() => db.transaction(async tx => {
     // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
     const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isShownMessageSql(messages.metadata))).for('no key update');
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).for('no key update');
     if (!before) return undefined;
     await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
@@ -795,7 +795,7 @@ messageRoutes.delete('/:id', async (c) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
       // Of two deletes at once, only one takes the message from the Inbox entries that count it.
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isShownMessageSql(messages.metadata)))
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
@@ -1011,9 +1011,10 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
     const body = await c.req.json().catch(() => ({})) as { through?: unknown };
     if (body && body.through !== undefined) {
       if (typeof body.through !== 'string') return c.json({ error: 'through must be a reply id', code: 'VALIDATION_ERROR' }, 400);
+      // That can be a work step, which screens hold but do not draw: this moves only the reader's own mark.
       const [shown] = await db.select({ id: messages.id })
         .from(messages)
-        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id), isShownMessageSql(messages.metadata)))
+        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
         .limit(1);
       if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       // The reply's exact time, in SQL (thread unread state is compared in SQL

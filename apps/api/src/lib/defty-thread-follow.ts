@@ -5,7 +5,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME, isDeftyAlias } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { conversationText, plainHandles } from './conversation-text.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, isVisibleMessageSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, isNotHiddenMessageSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
@@ -104,13 +104,13 @@ export async function loadThreadFollowContext(
     executor.select({ id: messages.id }).from(messages)
       .where(and(eq(messages.id, input.parentId), eq(messages.org_id, input.orgId),
         eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false),
-        isVisibleMessageSql(messages.metadata))).limit(1),
+        isNotHiddenMessageSql(messages.metadata))).limit(1),
     executor.select({ id: users.id }).from(users).where(eq(users.email, DEFTY_EMAIL)).limit(1),
   ]);
   if (!trigger || !parent || !defty || trigger.spaceType !== input.spaceType) return null;
 
   const threadScope = and(eq(messages.org_id, input.orgId), eq(messages.space_id, input.spaceId),
-    eq(messages.is_deleted, false), isVisibleMessageSql(messages.metadata), lte(messages.created_at, trigger.createdAt),
+    eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata), lte(messages.created_at, trigger.createdAt),
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
   const recent = await executor.select({

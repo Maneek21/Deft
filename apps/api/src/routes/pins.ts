@@ -5,7 +5,8 @@ import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { pinnedMessages, messages, users } from '@deft/db/schema';
 import { getIO } from '../socket.js';
-import { canReadSpace, holdRoomForMember, isShownMessageSql, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, holdRoomForMember, requireSpaceMembership } from '../lib/space-membership.js';
+import { isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 
 export const pinRoutes = new Hono();
@@ -24,7 +25,7 @@ async function holdMessageAndRoom(
       eq(messages.id, at.messageId),
       eq(messages.space_id, at.spaceId),
       eq(messages.org_id, at.orgId),
-      at.shownOnly ? and(eq(messages.is_deleted, false), isShownMessageSql(messages.metadata)) : undefined,
+      at.shownOnly ? and(eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)) : undefined,
     ))
     .for('no key update');
   return { message, room: await holdRoomForMember(tx, at.spaceId, at.userId) };
@@ -136,7 +137,7 @@ pinRoutes.get('/:spaceId/pins', async (c) => {
       eq(messages.space_id, spaceId),
       eq(messages.org_id, user.org_id),
       eq(messages.is_deleted, false),
-      isShownMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
     ))
     .innerJoin(users, eq(messages.user_id, users.id))
     .where(eq(pinnedMessages.space_id, spaceId))

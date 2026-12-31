@@ -1,5 +1,5 @@
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { countedMessageSql } from '../lib/thread-turns.js';
+import { countedMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -12,7 +12,7 @@ import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, emitToRoomReaders, emitToUser, evictActiveHuddleParticipants, getIO } from '../socket.js';
-import { canReadSpace, canSelfJoinPublicSpaces, isShownMessageSql, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
@@ -1170,7 +1170,7 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
         eq(messages.id, message_id),
         eq(messages.space_id, spaceId),
         eq(messages.org_id, user.org_id),
-        isShownMessageSql(messages.metadata),
+        isNotHiddenMessageSql(messages.metadata),
       ))
       .limit(1);
 

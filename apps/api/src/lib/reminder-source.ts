@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { messages, spaceMembers, spaces } from '@deft/db/schema';
 import { db } from './db.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
-import { isShownMessageSql } from './space-membership.js';
+import { isNotHiddenMessageSql } from './thread-turns.js';
 
 export type VisibleReminderSource = {
   messageId: string;
@@ -62,7 +62,7 @@ export async function loadVisibleReminderSources(params: {
       inArray(messages.id, ids),
       eq(messages.org_id, params.orgId),
       eq(messages.is_deleted, false),
-      isShownMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
     ));
 
   return new Map(rows.map((source) => [source.id, {

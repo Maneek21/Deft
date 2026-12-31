@@ -103,7 +103,7 @@ export async function threadFetch(
           eq(messages.id, args.parent_message_id),
           eq(messages.org_id, ctx.org_id),
           isConversationMessageSql(messages.metadata),
-          isVisibleMessageSql(messages.metadata),
+          isNotHiddenMessageSql(messages.metadata),
         ),
       )
       .limit(1);
@@ -132,7 +132,7 @@ export async function threadFetch(
           eq(messages.org_id, ctx.org_id),
           eq(messages.space_id, parent.space_id),
           isConversationMessageSql(messages.metadata),
-          isVisibleMessageSql(messages.metadata),
+          isNotHiddenMessageSql(messages.metadata),
           or(
             eq(messages.id, args.parent_message_id),
             eq(messages.parent_id, args.parent_message_id),

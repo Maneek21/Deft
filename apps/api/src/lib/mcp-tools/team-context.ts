@@ -29,9 +29,9 @@ import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonId
 import { listedProjectHiddenFromGuestSql, toldProjectDescriptionSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
-import { isVisibleMessageSql } from '../thread-turns.js';
+import { isNotHiddenMessageSql } from '../thread-turns.js';
 import { messagePreviewTexts } from '../message-preview-text.js';
-import { toPlainText, truncatePlainText } from '../plain-text.js';
+import type { MentionLabelResolver } from '../mention-preview-text.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
   loadEmployeeProjectAccess,
@@ -606,6 +606,18 @@ async function allowedSpaceIds(access: TeamAccessContext, spaceIds: string[]): P
   return rows.map((row) => row.id);
 }
 
+/** The names of mentions in a message preview: what the caller may read, and what everyone who reads the answer may see. */
+function mentionNamesFor(access: TeamAccessContext): MentionLabelResolver {
+  return async (reader, refs) => {
+    const told = refs.filter(({ resource_type: kind }) => (kind !== 'task' || access.can_read_tasks !== false)
+      && (kind !== 'wiki_page' || access.can_read_wiki !== false));
+    if (!access.user_id || told.length === 0) return [];
+    // Loaded on first use, as in lib/mention-preview-text.ts: it loads much of the app.
+    const { resolveNativeMentions } = await import('../native-mentions.js');
+    return resolveNativeMentions({ ...reader, ...(access.audience ? { audience: access.audience } : {}) }, told);
+  };
+}
+
 async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<{ type: string; resource_id: string }>, limit: number) {
   const projectIds = allowedProjectIds(
     access,
@@ -685,7 +697,7 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
             eq(messages.org_id, access.org_id),
             inArray(messages.space_id, spaceIds),
             eq(messages.is_deleted, false),
-            isVisibleMessageSql(messages.metadata),
+            isNotHiddenMessageSql(messages.metadata),
           ))
           .orderBy(desc(messages.created_at))
           .limit(Math.min(limit, 20))
@@ -696,26 +708,8 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
   // the work: those rows keep their counts without a name or id.
   const people = await visiblePeopleFor(access);
   const shown = (id: string | null) => id === null || canSeePerson(people, id);
-  const recentPreviews = recentMessages.length === 0
-    ? []
-    : access.user_id
-      ? await messagePreviewTexts(
-          { orgId: access.org_id, userId: access.user_id },
-          recentMessages.map((message) => message.content),
-          360,
-          access.audience
-            ? async (reader, refs) => {
-                const { resolveNativeMentions } = await import('../native-mentions.js');
-                const resolved = await resolveNativeMentions(reader, refs);
-                return resolved.map((item) => (
-                  item.ref.resource_type === 'person' && !shown(item.ref.resource_id)
-                    ? { ref: item.ref, state: 'unavailable' as const }
-                    : item
-                ));
-              }
-            : undefined,
-        )
-      : recentMessages.map((message) => truncatePlainText(toPlainText(message.content), 360));
+  const recentPreviews = await messagePreviewTexts({ orgId: access.org_id, userId: access.user_id ?? '' },
+    recentMessages.map((message) => message.content), 360, mentionNamesFor(access));
   return {
     tasks: {
       linked_project_count: projectIds.length,

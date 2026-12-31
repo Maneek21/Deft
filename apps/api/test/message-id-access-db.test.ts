@@ -526,7 +526,7 @@ test('a hidden work-step message row cannot be edited, deleted, reacted to, forw
   }
 });
 
-test('hidden and deleted rows cannot be pinned, marked unread, saved to knowledge, turned into reminders, or anchored in around/thread-read, while existing pins are omitted from lists and still removable', async () => {
+test('a hidden row cannot be pinned, marked unread, saved to Knowledge, turned into a reminder or opened around, a thread is still read up to it, and earlier pins of hidden or deleted rows only leave', async () => {
   const hiddenId = p('hidden-direct');
   const hiddenReplyId = p('hidden-reply');
   const deletedId = p('deleted-direct');
@@ -567,16 +567,19 @@ test('hidden and deleted rows cannot be pinned, marked unread, saved to knowledg
     assert.equal(hiddenReminder.status, missingReminder.status, hiddenReminder.text);
     assert.deepEqual(hiddenReminder.json, missingReminder.json);
 
-    // `around` anchor and `thread-read` `through` reply answer like a missing id for hidden rows.
+    // Opening the room around a hidden row answers like a missing id.
     const missingAround = await call(MEMBER, ORG_A, 'GET', `/api/messages/${PRIVATE_SPACE}?around=${encodeURIComponent(MISSING)}`);
     const hiddenAround = await call(MEMBER, ORG_A, 'GET', `/api/messages/${PRIVATE_SPACE}?around=${encodeURIComponent(hiddenId)}`);
     assert.equal(hiddenAround.status, missingAround.status, hiddenAround.text);
     assert.deepEqual(hiddenAround.json, missingAround.json);
 
-    const missingThrough = await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: MISSING });
-    const hiddenThrough = await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: hiddenReplyId });
-    assert.equal(hiddenThrough.status, missingThrough.status, hiddenThrough.text);
-    assert.deepEqual(hiddenThrough.json, missingThrough.json);
+    // The newest row of an open thread can be a hidden one: the thread is read up to it, so its dot goes.
+    assert.equal((await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: MISSING })).status, 404);
+    await q('DELETE FROM thread_reads WHERE user_id = $1 AND parent_message_id = $2', [MEMBER, MESSAGE]);
+    const through = await call(MEMBER, ORG_A, 'POST', `/api/messages/${MESSAGE}/thread-read`, { through: hiddenReplyId });
+    assert.equal(through.status, 200, through.text);
+    assert.equal(await count(`SELECT count(*)::int AS n FROM thread_reads r JOIN messages m ON m.id = $3
+      WHERE r.user_id = $1 AND r.parent_message_id = $2 AND r.last_read_at = m.created_at`, [MEMBER, MESSAGE, hiddenReplyId]), 1);
 
     // A row that was pinned earlier is omitted from GET /pins, and can still be unpinned even if hidden or deleted.
     for (const rowId of [hiddenId, deletedId]) {
@@ -596,6 +599,7 @@ test('hidden and deleted rows cannot be pinned, marked unread, saved to knowledg
       assert.equal(msg.is_pinned, false);
     }
   } finally {
+    await q('DELETE FROM thread_reads WHERE user_id = $1 AND parent_message_id = $2', [MEMBER, MESSAGE]);
     await q(`DELETE FROM pinned_messages WHERE message_id = ANY($1)`, [[hiddenId, deletedId]]);
     await q(`DELETE FROM reminders WHERE source_message_id = ANY($1)`, [[hiddenId, deletedId]]);
     await q(`DELETE FROM wiki_citations WHERE source_id = ANY($1)`, [[hiddenId, deletedId]]);

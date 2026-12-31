@@ -9,7 +9,7 @@ import { conversationText, plainHandles } from './conversation-text.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, isVisibleMessageSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, isNotHiddenMessageSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const STRUCTURED_MENTION_RE = /<@[^<>]+>/u;
@@ -298,7 +298,7 @@ export async function resolveEmployeeThreadFollowTarget(
       eq(messages.org_id, params.orgId),
       eq(messages.space_id, params.spaceId),
       eq(messages.is_deleted, false),
-      isVisibleMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
       not(isDeftNoticeSql(messages.metadata)),
       or(eq(messages.id, params.parentId), eq(messages.parent_id, params.parentId)),
       ...(params.excludeMessageId ? [ne(messages.id, params.excludeMessageId)] : []),

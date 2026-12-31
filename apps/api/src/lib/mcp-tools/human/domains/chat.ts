@@ -346,9 +346,9 @@ export async function humanThreadFetch(args: { parent_message_id?: string; limit
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   if (!args.parent_message_id) return errorResult('thread_fetch requires parent_message_id');
-  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isVisibleMessageSql(messages.metadata))).limit(1);
+  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).limit(1);
   if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('thread_fetch: thread not visible');
-  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isVisibleMessageSql(messages.metadata))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
+  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
   const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(
     { id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [parent, ...replies.reverse()]);
   return textResult({ parent: projectedParent, replies: projectedReplies });

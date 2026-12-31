@@ -37,9 +37,8 @@ import {
 import { sanitizeSkillChecklistItems } from './skill-sanitizer.js';
 import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
 import { projectOfAgentSql } from './mcp-tools/employee-project-access.js';
-import { isVisibleMessageSql } from './thread-turns.js';
+import { isNotHiddenMessageSql } from './thread-turns.js';
 import { messagePreviewTexts } from './message-preview-text.js';
-import { toPlainText, truncatePlainText } from './plain-text.js';
 
 export type HeartbeatContext = {
   employee_id: string;
@@ -205,7 +204,7 @@ export async function buildHeartbeatPrompt(
             eq(messages.org_id, employee.org_id),
             personalWorkAllowedSql({ kind: 'message', orgId: employee.org_id, employeeId, author: messages.user_id }),
             eq(messages.is_deleted, false),
-            isVisibleMessageSql(messages.metadata),
+            isNotHiddenMessageSql(messages.metadata),
             inArray(messages.space_id, spaceIds),
             // Only rooms the employee can read today, not every configured id.
             currentEmployeeSpaceAuthoritySql(sql`${messages.org_id}`, sql`${employee.id}`, messages.space_id),
@@ -262,11 +261,9 @@ export async function buildHeartbeatPrompt(
     .orderBy(desc(tasks.created_at))
     .limit(10);
 
-  const recentPreviews = recentMessages.length === 0
-    ? []
-    : employee.user_id
-      ? await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id }, recentMessages.map((m) => m.content), 400)
-      : recentMessages.map((m) => truncatePlainText(toPlainText(m.content), 400));
+  // Names as this employee may be told them; without an account of its own, a mention stays its kind ("@Person").
+  const recentPreviews = await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id ?? '' },
+    recentMessages.map((m) => m.content), 400, employee.user_id ? undefined : async () => []);
 
   // 4. Compose the final prompt. The checklist is primary; the context
   //    sections are read-only data points the agent can reference.
