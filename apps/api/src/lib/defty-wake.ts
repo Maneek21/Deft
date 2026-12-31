@@ -64,11 +64,15 @@ export function enqueueAgentReply(data: AgentReplyJobData, executor?: QueueExecu
   });
 }
 
-async function resolveGroupMentionUserIds(content: string, orgId: string): Promise<string[]> {
+async function resolveGroupMentionUserIds(
+  content: string,
+  orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<string[]> {
   const handles = [...new Set(plainHandles(content).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
   if (handles.length === 0) return [];
 
-  const rows = await db
+  const rows = await executor
     .select({ user_id: userGroupMembers.user_id })
     .from(userGroups)
     .innerJoin(userGroupMembers, eq(userGroupMembers.group_id, userGroups.id))
@@ -122,9 +126,13 @@ export async function normalizeChatMentions(orgId: string, content: string, acto
 }
 
 /** Direct `<@id|Name>` mentions plus active members of mentioned `@group` handles. */
-export async function resolveMentionedUserIds(content: string, orgId: string): Promise<string[]> {
+export async function resolveMentionedUserIds(
+  content: string,
+  orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<string[]> {
   const { userIds } = parseMentions(conversationText(content));
-  const groupUserIds = await resolveGroupMentionUserIds(content, orgId);
+  const groupUserIds = await resolveGroupMentionUserIds(content, orgId, executor);
   return Array.from(new Set([...userIds, ...groupUserIds]));
 }
 
