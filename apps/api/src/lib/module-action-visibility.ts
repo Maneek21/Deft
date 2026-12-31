@@ -393,7 +393,13 @@ const namedIds = (key: TargetKey): SQL => sql.join(namedInAction(key), sql`, `);
 const namedInTarget = (key: 'space_id' | 'thread_id'): SQL => sql`${agentActions.params}->'target'->>${sql.raw(`'${key}'`)}`;
 /** The rooms an action names by id, and the messages. */
 const namedRooms = (): SQL => sql`${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')}, ${namedInTarget('space_id')}`;
-const namedMessages = (): SQL => sql`${namedIds('message_id')}, ${namedIds('parent_message_id')}, ${namedIds('thread_id')}, ${namedInTarget('thread_id')}`;
+/**
+ * The message an agent cites. When it acts by itself only its params keep it (mcp-tools/cited-message.ts). Defty's
+ * actions follow the rooms they came from (`sourceMessageRoomSql`), and a reminder of an app holds nothing of its room.
+ */
+const citedMessage = (): SQL => sql`(CASE WHEN ${agentActions.agent_employee_id} IS NOT NULL AND ${agentActions.action} <> ${sql.raw(`'${APP_REMINDER_ACTION}'`)}
+  THEN ${agentActions.params}->>'source_message_id' END)`;
+const namedMessages = (): SQL => sql`${namedIds('message_id')}, ${namedIds('parent_message_id')}, ${namedIds('thread_id')}, ${namedInTarget('thread_id')}, ${citedMessage()}`;
 
 /** The other keys under which an action names a task, by its id or by its key (`WEB-12`): one task, or a list of them. */
 const TASK_NAMES = ['resolved_task_id', 'task_identifier', 'source_task_identifier', 'target_task_identifier', 'source_task_id', 'target_task_id'] as const;
@@ -443,8 +449,8 @@ export function namedTargetSql(target: ActionTarget): SQL {
  *    lowercased, punctuation to `-`, exact or partial), archived rooms and
  *    DMs included;
  *  - the rooms of named messages: `message_id`, `parent_message_id` and
- *    `thread_id` in params, result or before/after state, and the `thread_id`
- *    of a message's `target`.
+ *    `thread_id` in params, result or before/after state, the `thread_id`
+ *    of a message's `target`, and the message an agent cites (`citedMessage`).
  * Any other reference that resolves to nothing in the workspace adds nothing.
  *
  * `named` (the targets of an `ActionRuleScope`) leaves out the lookups of the
