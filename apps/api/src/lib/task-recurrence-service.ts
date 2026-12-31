@@ -6,6 +6,7 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { hasValidTaskParentAncestry, normalizeTaskParentId } from './task-parent.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -128,6 +129,14 @@ export async function spawnNextRecurringTaskIfNeeded(
     // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
     const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
+    // Validate inherited parent ancestry on the existing tx without taking the hierarchy lock after locking source.
+    const inheritedParentId = normalizeTaskParentId(recurringTask.parent_task_id);
+    const parentTaskId = inheritedParentId && await hasValidTaskParentAncestry(tx, {
+      orgId: recurringTask.org_id,
+      parentTaskId: inheritedParentId,
+    })
+      ? inheritedParentId
+      : null;
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
@@ -140,7 +149,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       assignee_id: stays ? assigneeId : null,
       due_date: nextDue,
       estimation: recurringTask.estimation,
-      parent_task_id: recurringTask.parent_task_id,
+      parent_task_id: parentTaskId,
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
       created_by: opens ? params.actorUserId : recurringTask.created_by,
