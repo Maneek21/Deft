@@ -34,28 +34,28 @@ This is a core release with no Hermes compatibility claim.
 - **The action log in Settings names who asked** for each action.
 - **A guest links pages of the rooms they write in,** and unlinks them there, not in the whole workspace. A team lead who is an ordinary member links rooms they can read.
 - **An event organized by a guest leaves the calendar of people who share no room with them any more,** unless they were invited or answered yes or maybe.
-- **Subpages of an open document** follow changes of its drive, and the list says when a page starts with the access of the page above it.
+- **Subpages of an open document** are read again when something changes in its drive, and the list says when a page starts with the access of the page above it.
 - Pinning or forwarding in an archived room says why it is refused.
 - A second answer to a request that is already decided says so in a plain sentence.
 - The CSV of a project's tasks names the same people as the task page.
 - The sidebar no longer says "Online" while the workspace is paused.
-- **"Today" and "Yesterday" follow the time zone of your profile,** in the calendar and in lists, not that of the computer.
-- **Several approvals at once:** Deft tries again by itself instead of saying that it is busy.
+- **The calendar opens on today in the time zone of your profile,** not that of the computer. In chat, "Yesterday" is right on the days when the clocks change, and a due date shows its year by your own calendar.
+- **When approvals are busy,** Deft tries once more by itself before it says so.
 - Pasting cells from a spreadsheet into an app's table says how to import them.
 
 ### Fixed
 
-- **A project opens fast right after many tasks were made at once in a new workspace.** Before, it could take half a minute and then show an error.
+- **A project opens fast right after many tasks were made at once in a new workspace.**
 - **Task lists of very large projects open faster,** and so does the undo of an import.
 - **Two people who send something from an app into the same chat at the same moment:** both arrive.
 - **Plans from a file make one project per name.** When the name was taken before the approval, nothing is made and the plan can be prepared again.
 - **An app that ends its connection to Deft disappears from Settings > Personal AI connections by itself.** A connection renews and ends as one.
 - **The calendar opens however many invitations you have accepted,** and a moved date of a series stands on its new day only.
 - **Home shows today's standup** to teammates in every time zone.
-- A CSV file is no longer handed out to somebody who was removed from the workspace while it was being made.
+- A CSV export asks once more, when the file is ready, whether you still belong to the workspace.
 - `/table` in a document makes a table again. `/toc` makes the table of contents.
 - A new tag that could not be saved says so.
-- **Save to Knowledge** and **Capture recent discussion** say so when the connection drops, and a message that is being saved is not saved twice.
+- In a room, **Save to Knowledge** and **Capture recent discussion** say so when the connection drops, and a message that is being saved is not saved twice.
 - The table of contents keeps the keyboard's place while the headings change.
 
 ### Known limits
