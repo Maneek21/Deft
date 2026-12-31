@@ -768,6 +768,60 @@ test('workflow execution rechecks task writability under lease claim and restart
   assert.equal((await fx.client.query("SELECT id FROM notifications WHERE org_id = $1 AND user_id = $2 AND metadata->>'subtype' = 'unblocked'", [fx.orgId, newRecipient])).rows.length, 1, 'restarted workflow notifies new dependent assignee');
 });
 
+async function afterTaskWait<T>(taskId: string, start: () => Promise<T>, change: (client: pg.Client) => Promise<unknown>) {
+  return withHolder(async (holder, pid) => {
+    await holder.query('SELECT id FROM tasks WHERE org_id = $1 AND id = $2 FOR UPDATE', [fx.orgId, taskId]);
+    const work = start();
+    try {
+      assert.ok(await Promise.race([waitForBlockedSession(pid), work.then(() => null)]), 'worker waited for the task');
+      await change(holder);
+      await holder.query('COMMIT');
+      return await work;
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await work.catch(() => undefined);
+    }
+  });
+}
+
+for (const worker of ['workflow', 'GitHub'] as const) {
+  test(`${worker} reads the project after waiting for the task row`, { skip, timeout: 30_000 }, async () => {
+    const taskId = await makeTask();
+    const number = taskSeq;
+    const rule = randomUUID();
+    const actor = fx.people.owner;
+    if (worker === 'workflow') {
+      createdRuleIds.push(rule);
+      await fx.client.query(
+        `INSERT INTO workflow_rules(id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by, is_active)
+         VALUES ($1, $2, 'Waiting comment', 'task.status_changed', '{}', 'add_comment', '{"template":"Waiting"}', $3, true)`,
+        [rule, fx.orgId, actor]);
+    }
+    try {
+      await afterTaskWait<unknown>(taskId, () => worker === 'workflow'
+        ? handleWorkflowExecute({
+          id: randomUUID(), name: 'workflow-execute', orgId: fx.orgId,
+          data: { workflow_id: rule, org_id: fx.orgId, task_id: taskId, actor_user_id: actor },
+        } as Parameters<typeof handleWorkflowExecute>[0])
+        : closeTasksForMergedPR({ org_id: fx.orgId, title: `Fixes ORD-${number}`, pr_number: 121, connected_by: actor, body: null, url: null }),
+      holder => holder.query('UPDATE projects SET is_deleted = true WHERE org_id = $1 AND id = $2', [fx.orgId, projectId]));
+      assert.equal((await fx.client.query('SELECT status FROM tasks WHERE id = $1', [taskId])).rows[0].status, 'todo');
+      assert.equal((await fx.client.query('SELECT id FROM task_comments WHERE task_id = $1', [taskId])).rowCount, 0);
+    } finally {
+      await fx.client.query('UPDATE projects SET is_deleted = false WHERE org_id = $1 AND id = $2', [fx.orgId, projectId]);
+    }
+  });
+}
+
+test('GitHub makes the next occurrence when a task starts repeating during the task wait', { skip, timeout: 30_000 }, async () => {
+  const taskId = await makeTask();
+  const closed = await afterTaskWait(taskId, () => closeTasksForMergedPR({
+    org_id: fx.orgId, title: `Fixes ORD-${taskSeq}`, pr_number: 122, connected_by: fx.people.owner, body: null, url: null,
+  }), holder => holder.query("UPDATE tasks SET recurrence = 'weekly' WHERE org_id = $1 AND id = $2", [fx.orgId, taskId]));
+  assert.deepEqual(closed.closed_task_ids, [taskId]);
+  assert.equal((await fx.client.query('SELECT id FROM tasks WHERE org_id = $1 AND recurrence_source_id = $2', [fx.orgId, taskId])).rowCount, 1);
+});
+
 test('GitHub PR closure rechecks actor and project after holding accounts and skips extra transaction for nonrecurring tasks', { skip, timeout: 60_000 }, async (t) => {
   const { owner } = fx.people;
   // Pick a dedicated project so PR ref matching is isolated.

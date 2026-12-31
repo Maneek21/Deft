@@ -141,6 +141,10 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
 
       const closed = await db.transaction(async (tx) => {
         await holdAccounts(tx, [actorUserId]);
+        // Recheck the actor and project with fresh statements after any wait for this task.
+        const target = and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.status, oldStatus));
+        const [locked] = await tx.select({ id: tasks.id }).from(tasks).where(target).for('no key update');
+        if (!locked) return null;
         const [activeActor] = await tx
           .select({ id: orgMembers.id })
           .from(orgMembers)
@@ -151,12 +155,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         const [updated] = await tx
           .update(tasks)
           .set({ status: 'done', updated_at: new Date() })
-          .where(and(
-            eq(tasks.id, task.id),
-            eq(tasks.org_id, input.org_id),
-            eq(tasks.status, oldStatus),
-            writableTaskCondition(),
-          ))
+          .where(and(target, writableTaskCondition()))
           .returning({
             id: tasks.id,
             project_id: tasks.project_id,
@@ -204,7 +203,9 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
             const [live] = await tx
               .select({
                 assignee_id: tasks.assignee_id,
-                makerId: tasks.created_by,
+                created_by: tasks.created_by,
+                id: tasks.id,
+                metadata: tasks.metadata,
                 recurrence: tasks.recurrence,
                 is_deleted: tasks.is_deleted,
               })
@@ -212,9 +213,9 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
               .where(and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.is_deleted, false)))
               .for('no key update');
             if (!live || live.is_deleted || !live.recurrence) return { created: false, nextTaskId: null };
-            const needed = [live.assignee_id, live.makerId].filter((id): id is string => Boolean(id && !held.has(id)));
+            const needed = [live.assignee_id, live.created_by].filter((id): id is string => Boolean(id && !held.has(id)));
             if (needed.length > 0) needAccounts(needed);
-            return spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } }, tx);
+            return spawnNextRecurringTaskIfNeeded({ task: live, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } }, tx);
           },
         );
         if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: closed.project_id });

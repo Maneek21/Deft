@@ -197,14 +197,12 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
         console.warn(`[workflow-execute] actor for rule ${logId(rule.id)} is not an active member; not run`);
         return false;
       }
-      const taskLockQuery = run
-        .select({ id: tasks.id, title: tasks.title, status: tasks.status, project_id: tasks.project_id })
-        .from(tasks)
-        .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition()));
-      const [liveTask] = typeof (taskLockQuery as { for?: unknown }).for === 'function'
-        ? await (taskLockQuery as { for: (mode: 'no key update') => Promise<Array<{ id: string; title: string; status: typeof tasks.$inferSelect['status']; project_id: string }>> }).for('no key update')
-        : await taskLockQuery;
-      if (!liveTask) return false;
+      const target = and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id));
+      const [locked] = await run.select({ id: tasks.id }).from(tasks).where(target).for('no key update');
+      if (!locked) return false;
+      // A statement that waited on the task still sees the project from before the wait.
+      const [currentTask] = await run.select().from(tasks).where(and(target, writableTaskCondition())).limit(1);
+      if (!currentTask) return false;
       const [liveRule] = await run.select({ id: workflowRules.id }).from(workflowRules)
         .where(and(eq(workflowRules.id, rule.id), eq(workflowRules.org_id, rule.org_id), eq(workflowRules.is_active, true)))
         .limit(1);
@@ -214,13 +212,12 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
         .limit(1);
       if (liveAnswerable?.role === 'guest') {
         const [guestSees] = await run.select({ id: tasks.id }).from(tasks)
-          .where(and(eq(tasks.id, task.id), guestTaskScopeSql(actsFor))).limit(1);
+          .where(and(target, guestTaskScopeSql(actsFor))).limit(1);
         if (!guestSees) {
           console.warn(`[workflow-execute] rule ${logId(rule.id)} acts for a guest who may not see the task; not run`);
           return false;
         }
       }
-      const currentTask = { ...task, ...liveTask };
       for (const action of actions) {
       const before = { results: results.length, notices: notices.length, changed: changed.length };
       try {
@@ -307,7 +304,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 user_id: action.user_id,
                 type: 'system',
                 title,
-                body: task.title,
+                body: currentTask.title,
                 link: await taskLink(rule.org_id, task.id, tx),
                 metadata: { workflow_id, task_id: task.id },
               }, { channel: 'tasks' }, tx);
