@@ -117,6 +117,14 @@ test('a line the server keeps changes in place in the thread, and goes with the 
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });
 
+test('a step of an agent that nobody sees is not counted as a reply', async () => {
+  const step = row('d1', 'step-1', 'u-me', 'Priya', 'human', 7, '', { kind: 'tool_result', hidden: true }, 'root');
+  const mounted = await openThread([ASK, NOTE, step, REPLY]);
+  assert.match(mounted.document.body.textContent, /3 replies/, 'the question, the note and the answer');
+  assert.equal(mounted.document.querySelectorAll('[data-thread-reply="step-1"]').length, 0, 'and it is not drawn');
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+});
+
 test('reopened later, the thread shows no trace of a line that has gone', async () => {
   const mounted = await openThread([ASK, NOTE, { ...LINE, is_deleted: true, content: '', metadata: { kind: 'system_note' } }, REPLY]);
   assert.equal(mounted.document.querySelector('[data-thread-reply="agent-line:1"]'), null);

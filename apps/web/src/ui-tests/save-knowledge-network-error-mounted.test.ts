@@ -152,3 +152,26 @@ test('A message is saved to knowledge once, also when it is asked for again mean
     await close();
   }
 });
+
+test('Save to knowledge in a thread tells the user about a network error, and saves once', async () => {
+  const { page, errors, close } = await openChat(true);
+  try {
+    const save = async () => {
+      await page.locator('[data-reply-more]').first().click();
+      await page.getByRole('menuitem', { name: /Save to knowledge/i }).click();
+    };
+    await save();
+    await page.getByText('Failed to save knowledge').waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__knowledgePosts), 1);
+    await page.evaluate(() => { (window as any).__holdSave = true; });
+    await save();
+    await page.waitForFunction(() => (window as any).__saved);
+    await save();
+    await page.evaluate(() => (window as any).__saved());
+    await page.getByText('Saved to knowledge').waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__knowledgePosts), 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
