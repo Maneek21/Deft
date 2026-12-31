@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import {
   automationRuns,
   events,
@@ -27,6 +27,7 @@ import { resolveReasonProvider } from './org-ai-config.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { knownToOrganizerSql } from './event-people.js';
 import { previousMeetingNotes, type PreviousMeetingNotes } from './meeting-notes.js';
 import { readablePrepSources } from './meeting-prep-access.js';
 import { documentRoleFor } from './document-access.js';
@@ -119,7 +120,10 @@ async function gatherMeetingEvidence(meeting: {
       eq(orgMembers.org_id, meeting.org_id),
       eq(orgMembers.is_active, true),
     ))
-    .where(inArray(users.email, attendeeEmails));
+    .where(and(
+      inArray(sql`lower(btrim(${users.email}))`, attendeeEmails),
+      or(eq(users.id, meeting.user_id), knownToOrganizerSql(sql`${meeting.user_id}`, sql`${meeting.org_id}`, users.id)),
+    ));
   const attendeeUserIds = attendeeUsers.map((user) => user.id);
 
   const evidence: MeetingEvidence[] = [{

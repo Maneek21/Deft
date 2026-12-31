@@ -7,7 +7,7 @@ export function ChatLoadError({
   retrying = false,
 }: {
   message: string;
-  onRetry: () => void;
+  onRetry?: () => void;
   retrying?: boolean;
 }) {
   return (
@@ -17,15 +17,17 @@ export function ChatLoadError({
       style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
     >
       <span>{message}</span>
-      <button
-        type="button"
-        onClick={onRetry}
-        disabled={retrying}
-        aria-busy={retrying}
-        className="deft-btn deft-btn-sm deft-btn-secondary"
-      >
-        {retrying ? 'Retrying…' : 'Retry'}
-      </button>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={retrying}
+          aria-busy={retrying}
+          className="deft-btn deft-btn-sm deft-btn-secondary"
+        >
+          {retrying ? 'Retrying…' : 'Retry'}
+        </button>
+      )}
     </div>
   );
 }

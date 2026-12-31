@@ -15,6 +15,7 @@ import { moduleRoutes } from '../src/routes/modules.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { dropAppRecords } from './fixtures/app-records.js';
 import { DAMAGED_MARK, damageAppFile } from './fixtures/damaged-app-file.js';
+import { whileItWaits } from './fixtures/export-turns.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
@@ -345,6 +346,27 @@ test('an export is in the audit log: who, how many, which list, and nothing from
   await file(await as(people.member!)('export', { ...LIST, search: 'Loan 00015' }));
   const entries = (await ws.run(sql`SELECT actor_id, entity_type, entity_id, metadata FROM audit_log WHERE org_id = ${ws.orgId} AND action = 'module.records_exported' ORDER BY created_at DESC LIMIT 1`)).rows;
   assert.deepEqual(entries, [{ actor_id: people.member, entity_type: 'module_installation', entity_id: loans.id, metadata: { rows: 1, collection_key: 'loans' } }]);
+});
+
+test('the file is not given to somebody taken out of the workspace, or made a guest, meanwhile', options, async () => {
+  const belongs = (yes: boolean, role = 'member') => db.execute(sql`UPDATE org_members SET is_active = ${yes}, role = ${role} WHERE org_id = ${ws.orgId} AND user_id = ${people.member}`);
+  const entries = async () => (await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM audit_log WHERE org_id = ${ws.orgId} AND action = 'module.records_exported'`)).rows[0]!.n;
+  const before = await entries();
+  const ask = () => as(people.member!)('export', { collection_key: 'loans' });
+  try {
+    const refused = await whileItWaits(people.member!, ask, () => belongs(false));
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json() as { code: string }).code, 'ORG_MEMBERSHIP_INACTIVE');
+    await belongs(true);
+    const asGuest = await whileItWaits(people.member!, ask, () => belongs(true, 'guest'));
+    assert.equal(asGuest.status, 404);
+    assert.equal((await asGuest.json() as { code: string }).code, 'MODULE_NOT_FOUND');
+    assert.equal(await entries(), before);
+  } finally {
+    await belongs(true);
+  }
+  await file(await whileItWaits(people.member!, ask, async () => undefined));
+  assert.equal(await entries(), before + 1);
 });
 
 test('10,000 records are exported; one more is refused in words, never cut off', options, async () => {

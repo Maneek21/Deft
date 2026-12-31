@@ -78,7 +78,8 @@ async function open({ width = 1440, room = width, phone = false, thread = false,
     (window as any).__deftApiOverride = (method: string, url: string) => {
       const pins = (window as any).__pinned as string[];
       if (method === 'POST' && url === '/api/spaces/s1/pins') {
-        if ((window as any).__refusesPins) return { status: 500, body: { error: 'Failed to pin message' } };
+        const refusal = (window as any).__refusesPins;
+        if (refusal) return typeof refusal === 'object' ? refusal : { status: 500, body: { error: 'Failed to pin message' } };
         (window as any).__pinned = [(window as any).__deftLastPost.message_id, ...pins];
         return { body: { success: true } };
       }
@@ -305,6 +306,30 @@ test('the notice about a message that was not pinned goes once it is pinned afte
     await pin();
     await page.getByRole('button', { name: '2 pinned messages', exact: true }).waitFor();
     await notice.waitFor({ state: 'detached', timeout: 2_000 });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('pinning in an archived space shows the server sentence without Try again, while other failures keep their words', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const pin = async () => {
+      const row = page.locator('[data-message-id="m2"]');
+      await row.getByRole('button', { name: 'More message actions' }).focus();
+      await row.getByRole('button', { name: 'Pin', exact: true }).click();
+    };
+    await page.evaluate(() => {
+      (window as any).__refusesPins = { status: 409, body: { error: 'This space is archived', code: 'SPACE_ARCHIVED' } };
+    });
+    await pin();
+    await page.getByText('This space is archived').waitFor();
+    assert.equal(await page.getByText("Couldn't pin the message. Try again.").count(), 0);
+
+    await page.evaluate(() => {
+      (window as any).__refusesPins = { status: 500, body: { error: 'Internal failure' } };
+    });
+    await pin();
+    await page.getByText("Couldn't pin the message. Try again.").waitFor();
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

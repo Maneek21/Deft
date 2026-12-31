@@ -15,6 +15,10 @@ let connectionListeners: Array<(connected: boolean) => void> = [];
 // page is reloaded.
 let refusedWhilePaused = false;
 
+export function isRealtimePaused(): boolean {
+  return refusedWhilePaused;
+}
+
 export function onConnectionChange(listener: (connected: boolean) => void) {
   connectionListeners.push(listener);
   return () => {

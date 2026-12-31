@@ -37,6 +37,8 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadCount, setLoadCount] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
 
@@ -67,7 +69,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   const added = appliedTags.find(isTyped);
 
   const toast = useToast();
-  const changeTag = async (tag: Tag, add: boolean) => {
+  const changeTag = async (tag: Tag, add: boolean): Promise<boolean> => {
     const path = `/api/tags/${tag.id}/apply`;
     const body = { entity_type: entityType, entity_id: entityId };
     // The name lets a guest add a tag that was there before they made it.
@@ -76,23 +78,35 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
     const once = `tag:${entityId}:${tag.id}`;
     if (!result?.ok) {
       toast({ message: await deletedProjectText(result) ?? 'The tag change could not be saved. Try again.', tone: 'error', once });
-      return;
+      return false;
     }
     withdrawToast(once);
     onTagsChange((now) => {
       if (!add) return now.filter(t => t.id !== tag.id);
       return now.some(t => t.id === tag.id) ? now : [...now, tag];
     });
+    return true;
   };
 
   const createAndApply = async () => {
-    if (!newName) return;
-    const res = await api.post('/api/tags', { name: newName });
-    if (res.ok) {
-      const tag = await res.json();
-      await changeTag(tag, true);
-      setAllTags(prev => [...prev, { id: tag.id, name: tag.name, color: tag.color }]);
-      setQuery('');
+    if (!newName || creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    try {
+      const res = await api.post('/api/tags', { name: newName }).catch(() => null);
+      const once = `tag:${entityId}:create:${newName}`;
+      const tag = res?.ok ? await res.json().catch(() => null) : null;
+      if (!tag) {
+        toast({ message: await deletedProjectText(res) ?? 'The tag change could not be saved. Try again.', tone: 'error', once });
+        return;
+      }
+      withdrawToast(once);
+      const applied = await changeTag(tag, true);
+      setAllTags(prev => prev.some(t => t.id === tag.id) ? prev : [...prev, { id: tag.id, name: tag.name, color: tag.color }]);
+      if (applied) setQuery(typed => typed === query ? '' : typed);
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   };
 
@@ -132,7 +146,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
           ))}
 
           {canCreate && (
-            <button type="button" onClick={createAndApply} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px] text-[var(--primary)]">
+            <button type="button" aria-disabled={creating || undefined} aria-busy={creating || undefined} onClick={() => { void createAndApply(); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px] text-[var(--primary)]">
               <Plus size={14} aria-hidden="true" className="flex-shrink-0" />
               <span className="min-w-0 truncate">Create &ldquo;#{newName}&rdquo;</span>
             </button>

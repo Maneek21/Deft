@@ -892,7 +892,9 @@ work. The setting is read once, when the API process starts. While paused:
 - every request other than `GET`, `HEAD` and `OPTIONS` is refused with 503 and
   `code: "PAUSED"`, except sign-in (including two-step verification and, where it is
   required, enrolment), token refresh, logout, and the two requests that read an app's
-  list and its totals;
+  list and its totals. What is still written: sign-ins, an empty first-steps record for
+  a person who has none yet, and the audit entry when a drive file is downloaded or
+  previewed;
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
@@ -1519,8 +1521,9 @@ feeds, live updates, and everything agents and Defty do.
 
 To start normally again, take the two lines out and recreate the app the same
 way. Check that `/health` shows `"paused": false`. Pages that are still open say
-so within a minute or two and offer **Reload**. Until they are reloaded they get
-no new messages and documents can't be edited in them.
+so within a minute or two and offer **Reload**. Until they are reloaded, new
+messages do not appear on their own. Open documents and sheets connect again by
+themselves and can then be edited.
 
 The steps below are for workspaces without guests.
 

@@ -2,6 +2,9 @@
 // answer it, who is told about it and who may read a notice about it.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
+/** The key of a person's invitation to an event among their notices (event-replies.ts). */
+export const eventInviteKeySql = (eventId: SQLWrapper): SQL => sql`('event-invite:' || ${eventId})`;
+
 /**
  * True unless the organizer is a guest who shares no room with `personId`: a
  * guest may not learn that this person is in the workspace

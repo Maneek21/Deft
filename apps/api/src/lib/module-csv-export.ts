@@ -3,10 +3,11 @@
 import type { ModuleActor, ModuleField, ModuleFieldV2 } from '@deft/shared/modules';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { assertNotGuestLookup } from './module-access-policy.js';
 import { ModuleError } from './module-errors.js';
 import { readModuleListForExport, type ModuleListExportRow, type ModuleListQuery } from './module-service.js';
 import { isPausedStart } from './paused-start.js';
-import { csvLine, fileNamePart, makeCsvFile, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
+import { csvLine, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
 
 export const MODULE_EXPORT_MAX_ROWS = 10_000;
 const PAGE_ROWS = 250;
@@ -31,7 +32,8 @@ export async function exportModuleListCsv(actor: ModuleActor, query: ModuleListQ
       return { installationId: list.installationId, collection: list.collection, rows: list.ids.length };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    signal?.throwIfAborted();
+    const role = await stillAskedFor({ id: actor.actor_id, org_id: actor.org_id }, signal);
+    assertNotGuestLookup({ ...actor, role });
     // As for tasks: no file leaves without its entry, and a paused install writes none.
     if (!isPausedStart()) await logAuditEvent({
       orgId: actor.org_id, actorType: 'user', actorId: actor.actor_id, action: 'module.records_exported',

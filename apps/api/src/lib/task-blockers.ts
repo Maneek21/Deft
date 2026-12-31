@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { projects, taskRelationships, tasks } from '@deft/db/schema';
 import { db } from './db.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -8,28 +8,39 @@ import { emitOrgTaskEvent } from '../socket.js';
 export type TaskBlocker = { id: string; key: string; open: boolean };
 
 /**
- * For each task of `waiting`, a condition on its id, the tasks it is blocked by as far as this person sees them; one they
- * do not see is not counted either. Those that are done are named too: a list then knows which of its tasks to read again
- * when one of them opens. A subquery, so a list joins it instead of asking once more.
+ * For each of these tasks, the tasks it is blocked by as far as this person sees them; one they do not see is not counted
+ * either. Those that are done are named too: a list then knows which of its tasks to read again when one of them opens.
+ *
+ * Asked with the ids of the tasks a list shows. The links are read first and once (MATERIALIZED), and each blocker is
+ * looked up by its id and nothing else (LATERAL with a limit): joined into the list, or left to the planner, links and
+ * tasks are read again for every task as long as it believes a new workspace has only a few.
  */
-export function blockersByTask(user: { id: string; org_id: string }, waiting: (taskId: typeof taskRelationships.target_task_id) => SQL) {
-  return db.select({
-    task_id: taskRelationships.target_task_id,
-    blockers: sql<TaskBlocker[]>`json_agg(DISTINCT jsonb_build_object('id', ${tasks.id}, 'key', ${projects.prefix} || '-' || ${tasks.number}, 'open', ${tasks.status} NOT IN ('done', 'cancelled')))`.as('blockers'),
+export async function blockersOfTasks(user: { id: string; org_id: string }, taskIds: readonly string[]): Promise<Map<string, TaskBlocker[]>> {
+  if (taskIds.length === 0) return new Map();
+  const link = { source: sql<string>`links.source_task_id`, target: sql<string>`links.target_task_id` };
+  const blocker = db.select({
+    seen: sql<TaskBlocker>`jsonb_build_object('id', ${tasks.id}, 'key', ${projects.prefix} || '-' || ${tasks.number}, 'open', ${tasks.status} NOT IN ('done', 'cancelled'))`.as('seen'),
   })
-    .from(taskRelationships)
-    .innerJoin(tasks, eq(tasks.id, taskRelationships.source_task_id))
+    .from(sql`(SELECT * FROM ${tasks} WHERE ${tasks.id} = ${link.source} LIMIT 1) ${tasks}`)
     .innerJoin(projects, eq(projects.id, tasks.project_id))
     .where(and(
-      eq(taskRelationships.type, 'blocks'),
-      waiting(taskRelationships.target_task_id),
       eq(tasks.org_id, user.org_id),
       eq(tasks.is_deleted, false),
       eq(projects.is_deleted, false),
-      visibleTaskCondition(user.id),
+      visibleTaskCondition(user.id, user.org_id),
     ))
-    .groupBy(taskRelationships.target_task_id)
-    .as('blockers_by_task');
+    .limit(1)
+    .as('blocker');
+  const rows = await db.select({ task_id: link.target, blockers: sql<TaskBlocker[]>`json_agg(DISTINCT ${blocker.seen})` })
+    .from(sql`(WITH found AS MATERIALIZED (
+      SELECT ${taskRelationships.source_task_id}, ${taskRelationships.target_task_id} FROM ${taskRelationships}
+      WHERE ${taskRelationships.type} = 'blocks' AND ${taskRelationships.target_task_id} = ANY(${sql.param([...taskIds])}::text[])
+    ) SELECT * FROM found) links`)
+    .crossJoinLateral(blocker)
+    // The waiting task is of this workspace too.
+    .where(sql`(SELECT waiting.org_id FROM tasks waiting WHERE waiting.id = ${link.target}) = ${user.org_id}`)
+    .groupBy(link.target);
+  return new Map(rows.map((row) => [row.task_id, row.blockers]));
 }
 
 /**

@@ -2219,6 +2219,88 @@ test('the channel panel: when the server says that a text is missing, its words 
   assert.deepEqual(errors, []);
 });
 
+test('the channel panel: a resource link is shown only when it is a non-blank text, and Edit starts empty otherwise', async (t) => {
+  const entries = [
+    { ...ENTRY, id: 'r-num', type: 'resource', title: 'Number link', slug: 'r-num', metadata: { url: 42 } },
+    { ...ENTRY, id: 'r-obj', type: 'resource', title: 'Object link', slug: 'r-obj', metadata: { url: { href: 'https://example.test' } } },
+    { ...ENTRY, id: 'r-blank', type: 'resource', title: 'Blank link', slug: 'r-blank', metadata: { url: '   ' } },
+    { ...ENTRY, id: 'r-good', type: 'resource', title: 'Normal link', slug: 'r-good', metadata: { url: 'https://docs.example.test/guide' } },
+  ];
+  const { page, errors } = await open(t, '/panel', {
+    answers: (_method, url) => (url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries } } : undefined),
+  });
+  for (const title of ['Number link', 'Object link', 'Blank link']) {
+    await page.getByText(title).click();
+    await page.getByRole('link', { name: 'View in Wiki' }).waitFor();
+    assert.equal(await page.locator('a[target="_blank"]').count(), 0, `${title} has no external link`);
+  }
+  await page.getByText('Normal link').click();
+  const link = page.locator('a[target="_blank"]');
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'), 'https://docs.example.test/guide');
+  // Edit on the entry whose stored url is a number opens with an empty URL field.
+  await page.getByText('Number link').click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'URL' }).inputValue(), '');
+  assert.deepEqual(errors, []);
+});
+
+test('the channel panel: a stored link that is no web address is shown as text', async (t) => {
+  const addresses = ['www.example.test/guide', 'ftp://files.example.test/guide', 'https://docs.example.test@files.example.test/guide', 'Shelf 4, blue folder'];
+  const entries = [...addresses, 'https://docs.example.test/The guide.pdf']
+    .map((url, n) => ({ ...ENTRY, id: `r-${n}`, type: 'resource', title: `Entry ${n}`, slug: `r-${n}`, metadata: { url } }));
+  const { page, errors } = await open(t, '/panel', {
+    answers: (_method, url) => (url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries } } : undefined),
+  });
+  for (const [n, address] of addresses.entries()) {
+    await page.getByText(`Entry ${n}`).click();
+    await page.getByText(address, { exact: true }).waitFor();
+    assert.equal(await page.locator('a[target="_blank"]').count(), 0, address);
+  }
+  await page.getByText(`Entry ${addresses.length}`).click();
+  assert.equal(await page.locator('a[target="_blank"]').getAttribute('href'), 'https://docs.example.test/The guide.pdf');
+  assert.deepEqual(errors, []);
+});
+
+test('the page of an entry: a stored link that is no web address is shown as text', async (t) => {
+  const at = async (url: string) => {
+    const { page, errors } = await open(t, '/knowledge?slug=page-1', {
+      answers: (_method, asked) => (asked.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, type: 'resource', metadata: { url } } } : undefined),
+    });
+    await page.getByText('The service keeps one queue.').waitFor();
+    return { page, errors };
+  };
+  for (const address of ['www.example.test/guide', 'https://docs.example.test@files.example.test/guide', 'Shelf 4, blue folder']) {
+    const { page, errors } = await at(address);
+    await page.getByText(address, { exact: true }).waitFor();
+    assert.equal(await page.locator('a[target="_blank"]').count(), 0, address);
+    assert.deepEqual(errors, []);
+  }
+  const { page, errors } = await at('https://docs.example.test/The guide.pdf');
+  assert.equal(await page.locator('a[target="_blank"]').getAttribute('href'), 'https://docs.example.test/The guide.pdf');
+  assert.deepEqual(errors, []);
+});
+
+test('the channel panel: an entry of another kind saves without a link that is no text, and keeps one that is', async (t) => {
+  const entries = [
+    { ...ENTRY, id: 'n-num', type: 'note', title: 'Older note', slug: 'n-num', metadata: { url: 42, topic: 'desk' } },
+    { ...ENTRY, id: 'n-text', type: 'note', title: 'Newer note', slug: 'n-text', metadata: { url: 'https://docs.example.test/guide' } },
+  ];
+  const { page, errors } = await open(t, '/panel', { answers: (method, url) => (method === 'PATCH' ? { body: {} }
+    : url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries } } : undefined) });
+  for (const [title, id, metadata] of [['Older note', 'n-num', { topic: 'desk' }], ['Newer note', 'n-text', { url: 'https://docs.example.test/guide' }]] as const) {
+    await page.getByText(title).click();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    const sent = page.waitForRequest((request: any) => request.method() === 'PATCH');
+    await page.getByRole('button', { name: 'Save' }).click();
+    const request = await sent;
+    assert.ok(request.url().endsWith(`/api/spaces/s1/knowledge/${id}`));
+    assert.deepEqual(request.postDataJSON().metadata, metadata, title);
+    await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test('a text to copy by hand goes once the open page may not be read any more, and stays while it may', async (t) => {
   for (const status of [200, 500, 403, 404]) {
     let letGo = () => {};

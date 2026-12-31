@@ -20,6 +20,7 @@ import {
   type ExternalDecisionStepStatus,
   type ExternalDecisionViewModel,
 } from '@/lib/external-decision-ui';
+import { isSafeExternalUrl } from '@/lib/safe-external-url';
 
 /** A handler left out is something this person may not do: its button is not shown. */
 export interface ExternalDecisionCardProps {
@@ -98,16 +99,6 @@ function StepIcon({ status }: { status: ExternalDecisionStepStatus }) {
       return <XCircle size={14} aria-hidden="true" className="shrink-0" />;
     case 'upcoming':
       return <Circle size={14} aria-hidden="true" className="shrink-0" />;
-  }
-}
-
-function isSafeExternalUrl(raw?: string | null): raw is string {
-  if (!raw) return false;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
   }
 }
 

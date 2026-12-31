@@ -646,3 +646,57 @@ test('other rows are the very same, without a query, and a page of notices takes
   const broken = { select: () => { throw new Error('no connection'); } } as unknown as typeof db;
   await assert.rejects(withoutUnreadablePreps([notice], broken), /no connection/);
 });
+
+test('a guest organizer’s meeting brief gathers tasks and messages of those who share a room; a member gets both', { skip }, async () => {
+  for (const role of ['guest', 'member'] as const) {
+    const [organizer, known, stranger, sharedRoom, project, knownTask, strangerTask, event] = Array.from({ length: 8 }, () => randomUUID()) as [string, string, string, string, string, string, string, string];
+    await person(organizer, `Org-${role}`, role);
+    await person(known, 'Known', 'member');
+    await person(stranger, 'Stranger', 'member');
+    await q('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,$4,$5)', [sharedRoom, org, `Shared-${role}`, 'private', ana]);
+    for (const user of [organizer, known]) {
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), sharedRoom, user]);
+    }
+    await q('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$3,$4)', [project, org, `Proj-${role}`, `K${made += 1}`]);
+    await q('INSERT INTO project_spaces(id,project_id,space_id) VALUES($1,$2,$3)', [randomUUID(), project, sharedRoom]);
+    // An address is the same one however it is written.
+    await q("UPDATE users SET email = $1 || '@Prep.Test' WHERE id = $1", [known]);
+    const [knownMessage, strangerMessage] = [randomUUID(), randomUUID()];
+    for (const [message, writer] of [[knownMessage, known], [strangerMessage, stranger]]) {
+      await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [message, org, sharedRoom, writer, 'Q4 numbers are in']);
+    }
+    // Both tasks are in the organizer's project, so visibleTaskCondition allows both.
+    await q("INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by) VALUES($1,$2,$3,1,'Alpha known task','todo',$4,$4)", [knownTask, org, project, known]);
+    await q("INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by) VALUES($1,$2,$3,2,'Beta stranger task','todo',$4,$4)", [strangerTask, org, project, stranger]);
+    await q(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+      VALUES($1,$2,$3,'ics','calendar_event',$1,'Q4',$4,$5::jsonb)`,
+    [event, org, organizer, new Date(Date.now() + 20 * 60_000).toISOString().replace('Z', ''),
+      JSON.stringify({ attendees: [{ email: `${known}@prep.test` }, { email: `${stranger}@prep.test` }] })]);
+
+    const res = await generateMeetingPrep(event);
+    assert.ok(res.run, `${role}: run created`);
+    const { rows: [runRow] } = await q('SELECT output FROM automation_runs WHERE id = $1', [res.run!.id]);
+    const evidence = (runRow.output?.evidence ?? []) as Array<{ source_id: string; text: string }>;
+    const sources = new Set(evidence.map((item) => item.source_id));
+
+    assert.equal(sources.has(`task:${knownTask}`), true, `${role}: known attendee task is in evidence`);
+    assert.equal(sources.has(`task:${strangerTask}`), role === 'member', `${role}: stranger attendee task`);
+    assert.equal(sources.has(`message:${knownMessage}`), true, `${role}: known attendee message`);
+    assert.equal(sources.has(`message:${strangerMessage}`), role === 'member', `${role}: stranger attendee message`);
+    const eventLine = evidence.find((item) => item.source_id === `event:${event}`)?.text ?? '';
+    assert.ok(eventLine.includes(`${known}@prep.test`) && eventLine.includes(`${stranger}@prep.test`), `${role}: first line keeps organizer's attendees`);
+  }
+});
+
+test('a guest organizer in no room gets their own tasks into the brief when they are on the event themselves', { skip }, async () => {
+  const [organizer, project, own, event] = Array.from({ length: 4 }, () => randomUUID()) as [string, string, string, string];
+  await person(organizer, 'Alone', 'guest');
+  await q('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$3,$4)', [project, org, 'Alone', `K${made += 1}`]);
+  await q("INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by) VALUES($1,$2,$3,1,'Own task','todo',$4,$5)", [own, org, project, organizer, ana]);
+  await q(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+    VALUES($1,$2,$3,'ics','calendar_event',$1,'Q4',$4,$5::jsonb)`,
+  [event, org, organizer, new Date(Date.now() + 20 * 60_000).toISOString().replace('Z', ''), JSON.stringify({ attendees: [{ email: `${organizer}@prep.test` }] })]);
+  const { run } = await generateMeetingPrep(event);
+  const { rows: [row] } = await q('SELECT output FROM automation_runs WHERE id = $1', [run!.id]);
+  assert.ok((row.output.evidence as Array<{ source_id: string }>).some((item) => item.source_id === `task:${own}`));
+});

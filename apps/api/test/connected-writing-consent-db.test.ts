@@ -189,5 +189,6 @@ test('a member who becomes a guest in between gives nothing', { skip }, async ()
   const tokens = (await exchange(named, codeOf(await approve(member, named, 'ask:defty')))).body;
   await house.run(sql`UPDATE org_members SET role = 'guest' WHERE user_id = ${member}`);
   assert.equal((await house.call(tokens.access_token, 'defty_write', {})).code, 'insufficient_scope');
-  assert.equal((await refresh(named, tokens.refresh_token)).body.error, 'invalid_scope');
+  // The word that makes an app ask the person to connect again.
+  assert.equal((await refresh(named, tokens.refresh_token)).body.error, 'invalid_grant');
 });

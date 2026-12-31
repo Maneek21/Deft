@@ -251,6 +251,34 @@ test('170: Forward writes "#" or a lock for a channel, and a direct message by t
   assert.equal(f.dialog().querySelector('[role="alert"] span').textContent, 'The message was not forwarded to Rahul Mehta.');
 });
 
+test('Forward shows the server sentence without Retry when the target space is archived, and keeps its fallback on other failures', async (t) => {
+  const archived = await open(t, 'Forward', {
+    'POST /api/messages/forward': { status: 409, body: { error: 'This space is archived', code: 'SPACE_ARCHIVED' } },
+  }, {
+    __people: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }],
+    __spaces: [{ id: 'a', name: 'orchard', type: 'public' }],
+  });
+  const archivedRows = archived.buttons().filter((button) => button.hasAttribute('aria-pressed'));
+  archivedRows[0].click();
+  await archived.until(() => archived.dialog().querySelector('[role="alert"]'), 'shows archived refusal');
+  const archivedAlert = archived.dialog().querySelector('[role="alert"]');
+  assert.equal(archivedAlert.querySelector('span').textContent, 'This space is archived');
+  assert.equal(archivedAlert.querySelector('button'), null, 'archived space offers no Retry');
+
+  const other = await open(t, 'Forward', {
+    'POST /api/messages/forward': { status: 500, body: { error: 'Internal failure' } },
+  }, {
+    __people: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }],
+    __spaces: [{ id: 'a', name: 'orchard', type: 'public' }],
+  });
+  const otherRows = other.buttons().filter((button) => button.hasAttribute('aria-pressed'));
+  otherRows[0].click();
+  await other.until(() => other.dialog().querySelector('[role="alert"]'), 'shows fallback error');
+  const otherAlert = other.dialog().querySelector('[role="alert"]');
+  assert.equal(otherAlert.querySelector('span').textContent, 'The message was not forwarded to #orchard.');
+  assert.equal(otherAlert.querySelector('button')?.textContent?.trim(), 'Retry');
+});
+
 test('170: only who made the channel or the group message is offered to remove someone, and it asks first', async (t) => {
   const members = {
     'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] },
