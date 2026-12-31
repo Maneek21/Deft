@@ -140,7 +140,7 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
   if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
   const ofFiles = text.includes('from "drive_files"');
-  const ofAssignees = /from "task_assignees"\s+inner join "tasks"/i.test(text);
+  const ofAssignees = /with\s+candidate_links\s+as\s+materialized\b/i.test(text);
   if (!ofFiles && !ofAssignees) counter.sent.push(args.filter((arg) => typeof arg !== 'function'));
   const started = performance.now();
   const done = (result?: { rows?: unknown[] }) => {

@@ -66,7 +66,7 @@ const hidden = {
 
 let client: pg.Client;
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
-const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
+const JUNCTION_BATCH_SQL = /with\s+candidate_links\s+as\s+materialized\b/i;
 const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
 const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
 const SELECT_INTO_SQL = /\binto\b(?!\s*\()/i;

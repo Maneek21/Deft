@@ -41,7 +41,7 @@ let fx: DrivesFixture;
 
 // What one request asks of the database: every statement of the app's connections, the rows each returns, and the
 // time each takes. The fixture's own connection is left out, and so is the setting a new connection is given.
-const ASSIGNEE_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
+const ASSIGNEE_BATCH_SQL = /with\s+candidate_links\s+as\s+materialized\b/i;
 const counter = { on: false, statements: 0, rows: 0, assigneeRows: 0, ms: 0, texts: [] as string[] };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {

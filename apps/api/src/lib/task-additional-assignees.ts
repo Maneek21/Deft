@@ -1,13 +1,13 @@
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { taskAssignees, tasks, users } from '@deft/db/schema';
-import { avatarInRows, withAvatars } from './avatar-address.js';
+import { projectSpaces, projects, spaceMembers, spaces, taskAssignees, tasks, users } from '@deft/db/schema';
+import { asksForAvatarAddresses, avatarInRows, withAvatars } from './avatar-address.js';
 import { db } from './db.js';
 import { personVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleLiveMemberForOrg } from './member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql } from './people-visibility-sql.js';
 import { activeInOrgSql } from './resolve-assignee.js';
-import { visibleTaskSql } from './task-visibility.js';
+import { taskNamesPersonSql } from './task-visibility.js';
 
 export type CompactAdditionalAssignee = {
   user_id: string;
@@ -34,11 +34,13 @@ export type AdditionalAssigneesActor = Readonly<{
   audience?: DeftyAudience | null;
   projectIds?: readonly string[] | null;
   context?: Context;
+  includeTemplates?: boolean;
+  hydrateAvatars?: boolean;
 }>;
 
-export type CompactAdditionalAssigneesActor = Omit<AdditionalAssigneesActor, 'context'>;
+export type CompactAdditionalAssigneesActor = Omit<AdditionalAssigneesActor, 'context' | 'hydrateAvatars'>;
 
-export type SelectExecutor = Pick<typeof db, 'select'>;
+export type SelectExecutor = Pick<typeof db, 'execute'>;
 
 /** Group visible junction rows by task in query order, excluding the stored primary and duplicate users. */
 export function groupAdditionalAssignees(rows: readonly RawTaskAssigneeRow[]): Map<string, AdditionalAssignee[]> {
@@ -97,7 +99,7 @@ export function standaloneTaskAssignees(rows: readonly RawTaskAssigneeRow[]): Ta
   return out;
 }
 
-/** Load visible, active task_assignees rows in one typed batch query over distinct returned task IDs. */
+/** Load visible, active task_assignees rows in one materialized-CTE batch query over distinct returned task IDs. */
 export async function loadVisibleTaskAssigneeRows(
   taskIds: readonly string[],
   actor: AdditionalAssigneesActor,
@@ -115,39 +117,104 @@ export async function loadVisibleTaskAssigneeRows(
   }
 
   const held = sharedAudience(actor.audience);
+  const avatarExpr = actor.context ? avatarInRows(actor.context) : sql<string | null>`NULL::text`;
+  const viewerFullView = sql`COALESCE((SELECT full_view FROM viewer_scope), false)`;
   const guestPersonVisible = personVisibleSql({ orgId: actor.orgId, userId: actor.userId, guest: true }, users.id);
-  const conditions: SQL[] = [
-    sql`${taskAssignees.task_id} = ANY(${sql.param(ids)}::text[])`,
-    eq(tasks.org_id, actor.orgId),
-    eq(tasks.is_deleted, false),
-    eq(tasks.is_template, false),
-    visibleTaskSql(actor.userId, undefined, actor.orgId),
+  const personConditions: SQL[] = [
     activeInOrgSql(actor.orgId, users.id),
     visibleLiveMemberForOrg(actor.orgId),
-    sql`(${fullWorkspaceViewSql(actor.userId, sql`${actor.orgId}`)} OR ${guestPersonVisible})`,
+    sql`(${viewerFullView} OR ${guestPersonVisible})`,
   ];
-  if (scopedProjects !== null) {
-    conditions.push(sql`${tasks.project_id} = ANY(${sql.param(scopedProjects)}::text[])`);
-  }
   if (held) {
-    conditions.push(taskVisibleToAudienceSql(held), personVisibleToAudienceSql(held, users.id));
+    personConditions.push(personVisibleToAudienceSql(held, users.id));
   }
 
-  const rows = await executor
-    .select({
-      id: taskAssignees.id,
-      task_id: taskAssignees.task_id,
-      primary_assignee_id: tasks.assignee_id,
-      user_id: taskAssignees.user_id,
-      user_name: users.name,
-      user_avatar: actor.context ? avatarInRows(actor.context) : sql<string | null>`NULL::text`,
-      user_kind: users.kind,
-    })
-    .from(taskAssignees)
-    .innerJoin(tasks, eq(tasks.id, taskAssignees.task_id))
-    .innerJoin(users, eq(users.id, taskAssignees.user_id))
-    .where(and(...conditions))
-    .orderBy(asc(taskAssignees.created_at), asc(taskAssignees.id));
+  const taskVisible = sql`COALESCE((
+    (coalesce(${tasks.metadata}->>'visibility', 'org') != 'restricted'
+      AND (${viewerFullView}
+        OR COALESCE(${tasks.project_id} = ANY(COALESCE((SELECT room_project_ids FROM viewer_scope), ARRAY[]::text[])), false)))
+    OR ${taskNamesPersonSql(actor.userId)}
+    OR COALESCE((SELECT true FROM ${projects} led_project
+      WHERE led_project.id = ${tasks.project_id} AND led_project.lead_id = ${actor.userId}), false)
+  ), false)`;
+  const taskConditions: SQL[] = [
+    eq(tasks.org_id, actor.orgId),
+    eq(tasks.is_deleted, false),
+    ...(actor.includeTemplates ? [] : [eq(tasks.is_template, false)]),
+    taskVisible,
+  ];
+  if (scopedProjects !== null) {
+    taskConditions.push(sql`${tasks.project_id} = ANY(${sql.param(scopedProjects)}::text[])`);
+  }
+  if (held) {
+    taskConditions.push(taskVisibleToAudienceSql(held));
+  }
+
+  const result = await executor.execute(sql`
+    WITH candidate_links AS MATERIALIZED (
+      SELECT
+        ${taskAssignees.id} AS id,
+        ${taskAssignees.task_id} AS task_id,
+        ${taskAssignees.user_id} AS user_id,
+        ${taskAssignees.created_at} AS created_at
+      FROM ${taskAssignees}
+      WHERE ${taskAssignees.task_id} = ANY(${sql.param(ids)}::text[])
+    ),
+    viewer_scope AS MATERIALIZED (
+      SELECT
+        v.full_view,
+        CASE WHEN v.full_view THEN ARRAY[]::text[]
+        ELSE ARRAY(
+          SELECT DISTINCT member_link.project_id
+          FROM ${projectSpaces} member_link
+          INNER JOIN ${spaceMembers} member_space_member
+            ON member_space_member.space_id = member_link.space_id
+           AND member_space_member.user_id = ${actor.userId}
+          INNER JOIN ${spaces} member_space
+            ON member_space.id = member_link.space_id
+           AND member_space.org_id = ${actor.orgId}
+          WHERE member_link.project_id IS NOT NULL
+        ) END AS room_project_ids
+      FROM (SELECT ${fullWorkspaceViewSql(actor.userId, sql`${actor.orgId}`)} AS full_view) v
+      WHERE EXISTS (SELECT 1 FROM candidate_links)
+    ),
+    visible_people AS MATERIALIZED (
+      SELECT
+        ${users.id} AS user_id,
+        ${users.name} AS user_name,
+        ${avatarExpr} AS user_avatar,
+        ${users.kind} AS user_kind
+      FROM ${users}
+      WHERE EXISTS (SELECT 1 FROM candidate_links)
+        AND ${users.id} = ANY(ARRAY(SELECT DISTINCT user_id FROM candidate_links))
+        AND ${and(...personConditions)}
+    ),
+    visible_tasks AS MATERIALIZED (
+      SELECT
+        ${tasks.id} AS task_id,
+        ${tasks.assignee_id} AS primary_assignee_id
+      FROM (
+        SELECT DISTINCT cl.task_id
+        FROM candidate_links cl
+        INNER JOIN visible_people vp ON vp.user_id = cl.user_id
+      ) needed_tasks
+      INNER JOIN ${tasks} ON ${tasks.id} = needed_tasks.task_id
+      WHERE ${and(...taskConditions)}
+    )
+    SELECT
+      candidate_links.id,
+      candidate_links.task_id,
+      visible_tasks.primary_assignee_id,
+      candidate_links.user_id,
+      visible_people.user_name,
+      visible_people.user_avatar,
+      visible_people.user_kind
+    FROM candidate_links
+    INNER JOIN visible_tasks ON visible_tasks.task_id = candidate_links.task_id
+    INNER JOIN visible_people ON visible_people.user_id = candidate_links.user_id
+    ORDER BY candidate_links.created_at ASC, candidate_links.id ASC
+  `);
+  const rows = result.rows as unknown as RawTaskAssigneeRow[];
   return actor.context ? rows : rows.map((row) => ({ ...row, user_avatar: null }));
 }
 
@@ -157,16 +224,69 @@ export async function additionalAssigneesByTask(
   executor: SelectExecutor = db,
 ): Promise<Map<string, AdditionalAssignee[]>> {
   const grouped = groupAdditionalAssignees(await loadVisibleTaskAssigneeRows(taskIds, actor, executor));
-  if (!actor.context || grouped.size === 0) {
+  if (!actor.context || actor.hydrateAvatars === false || grouped.size === 0 || !asksForAvatarAddresses(actor.context)) {
     return grouped;
   }
-  const hydrated = await withAvatars(actor.context, [...grouped.values()].flat(), 'user_id', 'user_avatar');
-  let offset = 0;
-  for (const [taskId, list] of grouped) {
-    grouped.set(taskId, hydrated.slice(offset, offset + list.length));
-    offset += list.length;
+  const uniqueIds = new Set<string>();
+  for (const list of grouped.values()) {
+    for (const person of list) {
+      uniqueIds.add(person.user_id);
+    }
+  }
+  const hydrated = await withAvatars(
+    actor.context,
+    [...uniqueIds].map((user_id) => ({ user_id, user_avatar: null as string | null })),
+    'user_id',
+    'user_avatar',
+  );
+  const avatarByUserId = new Map(hydrated.map((entry) => [entry.user_id, entry.user_avatar]));
+  for (const list of grouped.values()) {
+    for (const person of list) {
+      person.user_avatar = avatarByUserId.get(person.user_id) ?? null;
+    }
   }
   return grouped;
+}
+
+/** Hydrate primary and co-assignee avatar addresses in one distinct-user query when requested. */
+export async function hydrateTaskListAvatars<T extends { id: string; assignee_id: string | null; assignee_avatar: string | null }>(
+  c: Context,
+  rows: readonly T[],
+  additionalMap: ReadonlyMap<string, AdditionalAssignee[]>,
+): Promise<T[]> {
+  if (!asksForAvatarAddresses(c)) {
+    return [...rows];
+  }
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.assignee_id) {
+      ids.add(row.assignee_id);
+    }
+  }
+  for (const list of additionalMap.values()) {
+    for (const person of list) {
+      ids.add(person.user_id);
+    }
+  }
+  if (ids.size === 0) {
+    return [...rows];
+  }
+  const hydrated = await withAvatars(
+    c,
+    [...ids].map((id) => ({ id, avatar: null as string | null })),
+    'id',
+    'avatar',
+  );
+  const avatarById = new Map(hydrated.map((entry) => [entry.id, entry.avatar]));
+  for (const list of additionalMap.values()) {
+    for (const person of list) {
+      person.user_avatar = avatarById.get(person.user_id) ?? null;
+    }
+  }
+  return rows.map((row) => ({
+    ...row,
+    assignee_avatar: row.assignee_id ? (avatarById.get(row.assignee_id) ?? null) : null,
+  }));
 }
 
 export async function compactAdditionalAssigneesByTask(
@@ -181,6 +301,7 @@ export async function compactAdditionalAssigneesByTask(
       userId: actor.userId,
       audience: actor.audience,
       projectIds: actor.projectIds,
+      includeTemplates: actor.includeTemplates,
     },
     executor,
   );

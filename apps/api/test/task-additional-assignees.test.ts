@@ -33,28 +33,11 @@ function makeRow(overrides: Partial<RawTaskAssigneeRow> & { id: string; task_id:
 }
 
 function makeFakeExecutor(rowsToReturn: RawTaskAssigneeRow[]) {
-  const calls: Array<{ fields: Record<string, unknown>; where: unknown; orderBy: unknown[] }> = [];
+  const calls: Array<unknown> = [];
   const executor = {
-    select: (fields: Record<string, unknown>) => {
-      const record: { fields: Record<string, unknown>; where: unknown; orderBy: unknown[] } = {
-        fields,
-        where: undefined,
-        orderBy: [],
-      };
-      const chain: any = {
-        from: () => chain,
-        innerJoin: () => chain,
-        where: (cond: unknown) => {
-          record.where = cond;
-          return chain;
-        },
-        orderBy: (...clauses: unknown[]) => {
-          record.orderBy = clauses;
-          calls.push(record);
-          return Promise.resolve(rowsToReturn);
-        },
-      };
-      return chain;
+    execute: (query: unknown) => {
+      calls.push(query);
+      return Promise.resolve({ rows: rowsToReturn });
     },
   };
   return { executor: executor as unknown as SelectExecutor, calls };
@@ -172,8 +155,9 @@ test('compact helpers omit user_avatar and drop empty additional_assignees on li
   assert.equal('additional_assignees' in compactList[1]!, false);
 
   const dialect = new PgDialect();
-  const compactAvatarSql = dialect.sqlToQuery(compactExec.calls[0]!.fields.user_avatar as any);
-  assert.equal(compactAvatarSql.sql, 'NULL::text');
+  const compactSql = dialect.sqlToQuery(compactExec.calls[0] as any).sql;
+  assert.match(compactSql, /NULL::text\s+AS\s+user_avatar/i);
+  assert.doesNotMatch(compactSql, /"avatar_url"/);
 
   // Tool mode (no Hono context) on full helper: null avatars and empty arrays kept for compatibility.
   const toolExec = makeFakeExecutor(fixture);
@@ -188,8 +172,9 @@ test('compact helpers omit user_avatar and drop empty additional_assignees on li
   ]);
   assert.deepEqual(enriched[1]!.additional_assignees, []);
 
-  const toolAvatarSql = dialect.sqlToQuery(toolExec.calls[0]!.fields.user_avatar as any);
-  assert.equal(toolAvatarSql.sql, 'NULL::text');
+  const toolSql = dialect.sqlToQuery(toolExec.calls[0] as any).sql;
+  assert.match(toolSql, /NULL::text\s+AS\s+user_avatar/i);
+  assert.doesNotMatch(toolSql, /"avatar_url"/);
 
   // REST mode without avatars=address: keeps stored avatar directly and adds Vary: Accept.
   const plainRest = makeRestContext('application/json');
@@ -198,6 +183,7 @@ test('compact helpers omit user_avatar and drop empty additional_assignees on li
   assert.equal(restExec.calls.length, 1);
   assert.equal(restMap.get('task-1')?.[0]?.user_avatar, 'https://cdn.test/avatar.png');
   assert.match(plainRest.headers.get('vary') ?? '', /accept/i);
+  assert.match(dialect.sqlToQuery(restExec.calls[0] as any).sql, /"users"\."avatar_url"\s+AS\s+user_avatar/i);
 
   const standalone = await listTaskAssignees('task-1', { ...ACTOR, context: plainRest.ctx }, restExec.executor);
   assert.deepEqual(standalone.map((row) => [row.id, row.user_id]), [
@@ -210,12 +196,13 @@ test('compact helpers omit user_avatar and drop empty additional_assignees on li
   const addrExec = makeFakeExecutor([]);
   await additionalAssigneesByTask(['task-1'], { ...ACTOR, context: addrRest.ctx }, addrExec.executor);
   assert.equal(addrExec.calls.length, 1);
-  const addrAvatarSql = dialect.sqlToQuery(addrExec.calls[0]!.fields.user_avatar as any);
-  assert.equal(addrAvatarSql.sql, 'NULL::text');
+  const addrSql = dialect.sqlToQuery(addrExec.calls[0] as any).sql;
+  assert.match(addrSql, /NULL::text\s+AS\s+user_avatar/i);
+  assert.doesNotMatch(addrSql, /"avatar_url"/);
   assert.match(addrRest.headers.get('vary') ?? '', /accept/i);
 });
 
-test('batch query compiles visibility, active membership, guest, project scope, and audience predicates without task_watchers', { timeout: 30_000 }, async () => {
+test('batch query compiles materialized CTEs, visibility, active membership, guest, project scope, audience, and template gate without task_watchers', { timeout: 30_000 }, async () => {
   const dialect = new PgDialect();
   const { executor, calls } = makeFakeExecutor([]);
   await loadVisibleTaskAssigneeRows(
@@ -237,9 +224,15 @@ test('batch query compiles visibility, active membership, guest, project scope, 
     executor,
   );
   assert.equal(calls.length, 1);
-  const compiled = dialect.sqlToQuery(calls[0]!.where as any);
+  const compiled = dialect.sqlToQuery(calls[0] as any);
   const query = compiled.sql.toLowerCase();
   assert.ok(!query.includes('task_watchers'), 'must never reference task_watchers');
+  assert.match(query, /with\s+candidate_links\s+as\s+materialized\s*\(/);
+  assert.match(query, /viewer_scope\s+as\s+materialized\s*\(/);
+  assert.match(query, /visible_people\s+as\s+materialized\s*\(/);
+  assert.match(query, /visible_tasks\s+as\s+materialized\s*\(/);
+  assert.match(query, /select\s+distinct\s+user_id\s+from\s+candidate_links/);
+  assert.match(query, /select\s+distinct\s+cl\.task_id\s+from\s+candidate_links\s+cl\s+inner join\s+visible_people\s+vp/);
   assert.match(query, /"task_assignees"\."task_id" = any\(\$\d+::text\[\]\)/);
   assert.match(query, /"tasks"\."org_id" = \$\d+/);
   assert.match(query, /"tasks"\."is_deleted" = \$\d+/);
@@ -249,6 +242,16 @@ test('batch query compiles visibility, active membership, guest, project scope, 
   assert.match(query, /"agent_employees"/);
   assert.match(query, /"space_members"/);
   assert.match(query, /audience_reader/);
+  assert.match(query, /order by\s+candidate_links\.created_at\s+asc,\s*candidate_links\.id\s+asc/);
   // Distinct task IDs only (2, not 3).
   assert.ok(compiled.params.some((param) => Array.isArray(param) && param.length === 2 && param[0] === 'task-1' && param[1] === 'task-2'));
+
+  // Opt-in includeTemplates omits only the is_template filter while keeping org, live, and visibility bounds.
+  await loadVisibleTaskAssigneeRows(['tpl-1'], { ...ACTOR, includeTemplates: true }, executor);
+  assert.equal(calls.length, 2);
+  const templateQuery = dialect.sqlToQuery(calls[1] as any).sql.toLowerCase();
+  assert.doesNotMatch(templateQuery, /"tasks"\."is_template"/);
+  assert.match(templateQuery, /"tasks"\."org_id" = \$\d+/);
+  assert.match(templateQuery, /"tasks"\."is_deleted" = \$\d+/);
+  assert.match(templateQuery, /"org_members"/);
 });

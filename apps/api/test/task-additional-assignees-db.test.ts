@@ -82,7 +82,7 @@ const dayIso = (offsetDays: number) => `${new Date(Date.now() + offsetDays * 86_
 let client: pg.Client;
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
 
-const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
+const JUNCTION_BATCH_SQL = /with\s+candidate_links\s+as\s+materialized\b/i;
 const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
 const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
 const SELECT_INTO_SQL = /\binto\b(?!\s*\()/i;
@@ -1082,5 +1082,126 @@ test('DELETE /api/tasks/:id/assignees/:userId still removes hidden inactive and 
     await q('DELETE FROM agent_employees WHERE id = $1', [deletedAgentEmp]);
     await q('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [orgId, deletedAgent]);
     await q('DELETE FROM users WHERE id = $1', [deletedAgent]);
+  }
+});
+
+test('opening a template task by ID returns visible co-assignees while hiding inactive, invisible, restricted, and foreign rows', { skip, timeout: 30_000 }, async () => {
+  const templateVisible = randomUUID();
+  const templateRestricted = randomUUID();
+  const templateForeignProj = randomUUID();
+  const templateForeign = randomUUID();
+  const templateTitle = `TemplateCoAsgn-${run}`;
+
+  await q(
+    `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+     VALUES ($1, $2, 'Foreign Template Proj', $3, $4, 10)`,
+    [templateForeignProj, otherOrgId, `F${run.slice(0, 3).toUpperCase()}`, foreignUser],
+  );
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata)
+     VALUES
+       ($1, $2, $3, 91, $4, 'todo', 'p2', $5, $5, false, true, 91, NULL),
+       ($6, $2, $3, 92, $7, 'todo', 'p2', $5, $5, false, true, 92, $8),
+       ($9, $10, $11, 1, $12, 'todo', 'p2', $13, $13, false, true, 1, NULL)`,
+    [
+      templateVisible, orgId, projVisible, templateTitle, owner,
+      templateRestricted, `RestrictedTemplate-${run}`, JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner] }),
+      templateForeign, otherOrgId, templateForeignProj, `ForeignTemplate-${run}`, foreignUser,
+    ],
+  );
+  const baseTime = Date.parse('2026-05-02T10:00:00.000Z');
+  for (const [idx, [id, taskId, userId]] of [
+    [`jt-00-${run}`, templateVisible, owner],
+    [`jt-01-${run}`, templateVisible, peer],
+    [`jt-02-${run}`, templateVisible, agentOnly],
+    [`jt-03-${run}`, templateVisible, stranger],
+    [`jt-04-${run}`, templateVisible, inactiveUser],
+    [`jt-05-${run}`, templateVisible, foreignUser],
+    [`jt-06-${run}`, templateVisible, pausedAgent],
+    [`jt-07-${run}`, templateVisible, unhealthyAgent],
+    [`jt-r1-${run}`, templateRestricted, peer],
+    [`jt-f1-${run}`, templateForeign, foreignUser],
+  ].entries()) {
+    await q(
+      'INSERT INTO task_assignees (id, task_id, user_id, created_at) VALUES ($1, $2, $3, $4)',
+      [id, taskId, userId, new Date(baseTime + idx * 1000)],
+    );
+  }
+
+  try {
+    // Member opening template assignees gets active same-org assignees including primary duplicate, hiding inactive/foreign/paused/unhealthy.
+    const memberStandalone = await countJunctionQueries(
+      () => getJson(member, `/api/tasks/${templateVisible}/assignees`, 'application/json;avatars=address'),
+    );
+    assert.equal(memberStandalone.result.status, 200);
+    assert.equal(memberStandalone.junctionQueries, 1);
+    assert.deepEqual(
+      memberStandalone.result.body.assignees.map((a: any) => [a.id, a.user_id]),
+      [
+        [`jt-00-${run}`, owner],
+        [`jt-01-${run}`, peer],
+        [`jt-02-${run}`, agentOnly],
+        [`jt-03-${run}`, stranger],
+      ],
+    );
+    assert.equal(
+      memberStandalone.result.body.assignees.find((a: any) => a.user_id === peer).user_avatar,
+      avatarAddressOf(peer, peerPhoto),
+    );
+    for (const secret of [inactiveUser, foreignUser, pausedAgent, unhealthyAgent]) {
+      assert.equal(memberStandalone.result.text.includes(secret), false, `template assignees leaked ${secret}`);
+    }
+
+    // Guest opening template assignees sees only shared/self active people, never stranger or hidden people.
+    const guestStandalone = await getJson(guest, `/api/tasks/${templateVisible}/assignees`, undefined, 'member');
+    assert.equal(guestStandalone.status, 200);
+    assert.deepEqual(
+      guestStandalone.body.assignees.map((a: any) => a.user_id),
+      [owner, peer, agentOnly],
+    );
+    for (const secret of [stranger, hiddenMarkers.strangerName, inactiveUser, foreignUser, pausedAgent, unhealthyAgent]) {
+      assert.equal(guestStandalone.text.includes(secret), false, `guest template assignees leaked ${secret}`);
+    }
+
+    // GET /api/tasks/:id on a template returns visible additional_assignees (excluding primary) without exposing is_template.
+    const memberDetail = await getJson(member, `/api/tasks/${templateVisible}`);
+    assert.equal(memberDetail.status, 200);
+    assert.equal('is_template' in memberDetail.body, false, 'GET /api/tasks/:id must keep response keys unchanged');
+    assert.deepEqual(
+      memberDetail.body.additional_assignees.map((a: any) => a.user_id),
+      [peer, agentOnly, stranger],
+    );
+    const guestDetail = await getJson(guest, `/api/tasks/${templateVisible}`, undefined, 'member');
+    assert.equal(guestDetail.status, 200);
+    assert.deepEqual(guestDetail.body.additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
+    assert.equal(guestDetail.text.includes(stranger), false);
+
+    // Restricted template and cross-org template stay 404 for callers without access.
+    assert.equal((await getJson(member, `/api/tasks/${templateRestricted}/assignees`)).status, 404);
+    assert.equal((await getJson(guest, `/api/tasks/${templateRestricted}/assignees`)).status, 404);
+    assert.equal((await getJson(member, `/api/tasks/${templateForeign}/assignees`)).status, 404);
+    assert.equal((await getJson(owner, `/api/tasks/${templateForeign}/assignees`, undefined, 'owner')).status, 404);
+
+    // Owner who can see restricted template still gets its visible co-assignees.
+    const ownerRestricted = await getJson(owner, `/api/tasks/${templateRestricted}/assignees`, undefined, 'owner');
+    assert.equal(ownerRestricted.status, 200);
+    assert.deepEqual(ownerRestricted.body.assignees.map((a: any) => a.user_id), [peer]);
+
+    // Default list/search/batch paths continue excluding template co-assignees.
+    const defaultBatch = await additionalAssigneesByTask([templateVisible], { orgId, userId: owner });
+    assert.equal(defaultBatch.size, 0, 'default additionalAssigneesByTask must exclude templates');
+    const board = await getJson(member, `/api/projects/${projVisible}/tasks`);
+    assert.equal(board.body.some((t: any) => t.id === templateVisible), false);
+    const projectList = await getJson(member, `/api/tasks/project/${projVisible}`);
+    assert.equal(projectList.body.some((t: any) => t.id === templateVisible), false);
+    const search = await getJson(member, `/api/tasks/search?q=${encodeURIComponent(templateTitle)}`);
+    const searchHit = search.body.find((t: any) => t.id === templateVisible);
+    if (searchHit) {
+      assert.deepEqual(searchHit.additional_assignees, [], 'default search batch excludes template co-assignees');
+    }
+  } finally {
+    await q('DELETE FROM task_assignees WHERE task_id = ANY($1::text[])', [[templateVisible, templateRestricted, templateForeign]]);
+    await q('DELETE FROM tasks WHERE id = ANY($1::text[])', [[templateVisible, templateRestricted, templateForeign]]);
+    await q('DELETE FROM projects WHERE id = $1', [templateForeignProj]);
   }
 });

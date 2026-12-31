@@ -86,7 +86,7 @@ import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
 import { blockersByTask, tellLinkChanged } from '../lib/task-blockers.js';
 import { signOffsIfOpen } from '../lib/task-sign-offs.js';
 import { taskTimeIfOpen } from '../lib/task-time.js';
-import { additionalAssigneesByTask, listTaskAssignees, withAdditionalAssignees } from '../lib/task-additional-assignees.js';
+import { additionalAssigneesByTask, hydrateTaskListAvatars, listTaskAssignees, withAdditionalAssignees } from '../lib/task-additional-assignees.js';
 
 export const taskRoutes = new Hono();
 
@@ -421,7 +421,7 @@ taskRoutes.get('/my', async (c) => {
       )
       .orderBy(desc(tasks.updated_at));
 
-    // Fetch labels alongside co-assignees (at most 2 reads in flight), then blockers and subtask counts.
+    // Fetch labels alongside co-assignees, then blockers alongside subtask counts (at most 2 reads in flight).
     const taskIds = result.map((t) => t.id);
     if (taskIds.length === 0) {
       return c.json([]);
@@ -430,25 +430,26 @@ taskRoutes.get('/my', async (c) => {
       getLabelsForTasks(taskIds),
       additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c }),
     ]);
-    const blockerRows = await db.select()
-      .from(blockersByTask(user, (id) => sql`${id} = ANY(${sql.param(taskIds)}::text[])`));
-    const blockers = new Map(blockerRows.map((row) => [row.task_id, row.blockers]));
-
-    const subtaskCounts = await db.select({
-      parent_task_id: tasks.parent_task_id,
-      total: sql<number>`count(*)::int`,
-      done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
-    })
-      .from(tasks)
-      .where(
-        and(
-          inArray(tasks.parent_task_id, taskIds),
-          eq(tasks.org_id, user.org_id),
-          eq(tasks.is_deleted, false),
-          visibleTaskSql(user.id),
+    const [blockerRows, subtaskCounts] = await Promise.all([
+      db.select()
+        .from(blockersByTask(user, (id) => sql`${id} = ANY(${sql.param(taskIds)}::text[])`)),
+      db.select({
+        parent_task_id: tasks.parent_task_id,
+        total: sql<number>`count(*)::int`,
+        done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+      })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.parent_task_id, taskIds),
+            eq(tasks.org_id, user.org_id),
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id),
+          )
         )
-      )
-      .groupBy(tasks.parent_task_id);
+        .groupBy(tasks.parent_task_id),
+    ]);
+    const blockers = new Map(blockerRows.map((row) => [row.task_id, row.blockers]));
     const subtaskCountMap = new Map(
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }]),
     );
@@ -842,25 +843,33 @@ taskRoutes.get('/table', async (c) => {
         next_cursor: null,
       });
     }
-    // Hydrate page avatars alongside co-assignees (at most 2 reads in flight), then labels, subtask counts, and creators.
-    const [pageRows, additionalMap] = await Promise.all([
-      withAvatars(c, rawPageRows, 'assignee_id', 'assignee_avatar'),
-      additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c }),
+    // Hydrate labels alongside co-assignees, then subtask counts alongside avatar addresses (at most 2 reads in flight).
+    const [labelsMap, additionalMap] = await Promise.all([
+      getLabelsForTasks(taskIds),
+      additionalAssigneesByTask(taskIds, {
+        orgId: user.org_id,
+        userId: user.id,
+        projectIds: query.projectId ? [query.projectId] : undefined,
+        context: c,
+        hydrateAvatars: false,
+      }),
     ]);
-    const labelsMap = await getLabelsForTasks(taskIds);
-    const subtaskCounts = await db.select({
-      parent_task_id: tasks.parent_task_id,
-      total: sql<number>`count(*)::int`,
-      done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
-    })
-      .from(tasks)
-      .where(and(
-        inArray(tasks.parent_task_id, taskIds),
-        eq(tasks.org_id, user.org_id),
-        eq(tasks.is_deleted, false),
-        visibleTaskSql(user.id),
-      ))
-      .groupBy(tasks.parent_task_id);
+    const [subtaskCounts, pageRows] = await Promise.all([
+      db.select({
+        parent_task_id: tasks.parent_task_id,
+        total: sql<number>`count(*)::int`,
+        done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+      })
+        .from(tasks)
+        .where(and(
+          inArray(tasks.parent_task_id, taskIds),
+          eq(tasks.org_id, user.org_id),
+          eq(tasks.is_deleted, false),
+          visibleTaskSql(user.id),
+        ))
+        .groupBy(tasks.parent_task_id),
+      hydrateTaskListAvatars(c, rawPageRows, additionalMap),
+    ]);
     const subtaskMap = new Map(subtaskCounts.map((item) => [item.parent_task_id, item]));
     const creatorIds = [...new Set(pageRows.map((task) => task.created_by))];
     const creatorRows = creatorIds.length > 0
@@ -1186,7 +1195,12 @@ taskRoutes.get('/:id/assignees', async (c) => {
     const taskId = c.req.param('id');
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    const assignees = await listTaskAssignees(taskId, { orgId: user.org_id, userId: user.id, context: c });
+    const assignees = await listTaskAssignees(taskId, {
+      orgId: user.org_id,
+      userId: user.id,
+      context: c,
+      includeTemplates: true,
+    });
     return c.json({ assignees });
   } catch (err) {
     console.error('Failed to fetch assignees:');
@@ -1307,6 +1321,7 @@ taskRoutes.get('/:id', async (c) => {
       recurrence: tasks.recurrence,
       recurrence_source_id: tasks.recurrence_source_id,
       is_deleted: tasks.is_deleted,
+      is_template: tasks.is_template,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       text_version: textVersionSql,
@@ -1446,7 +1461,7 @@ taskRoutes.get('/:id', async (c) => {
 
       const additionalMap = await additionalAssigneesByTask(
         [task.id, ...subtasks.map((subtask) => subtask.id)],
-        { orgId: user.org_id, userId: user.id, context: c },
+        { orgId: user.org_id, userId: user.id, context: c, includeTemplates: task.is_template },
       );
 
       // Fetch source message if any
@@ -1529,8 +1544,9 @@ taskRoutes.get('/:id', async (c) => {
       { subtasks, additionalMap, sourceMessage, parentTask, parentTaskId },
     ] = await read.rest;
 
+    const { is_template: _isTemplate, ...taskBody } = task;
     return c.json({
-      ...withoutTaskAssignmentMetadata(task),
+      ...withoutTaskAssignmentMetadata(taskBody),
       parent_task_id: parentTaskId,
       assignee_name: assignee?.name ?? null,
       assignee_avatar: assignee?.avatar_url ?? null,
@@ -2039,7 +2055,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       // Tasks with the same sort_order stay in the order they were made in, as on that route.
       .orderBy(tasks.sort_order, tasks.number);
 
-    // Fetch creator names alongside co-assignees (at most 2 reads in flight), then labels, subtask counts, and avatar addresses.
+    // Fetch creator names alongside co-assignees, then labels alongside subtask counts, then avatar addresses (at most 2 reads in flight).
     const taskIds = result.map((t) => t.id);
     if (taskIds.length === 0) {
       return c.json([]);
@@ -2049,31 +2065,38 @@ taskRoutes.get('/project/:projectId', async (c) => {
       db.select({ id: users.id, name: users.name })
         .from(users)
         .where(inArray(users.id, creatorIds)),
-      additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c }),
+      additionalAssigneesByTask(taskIds, {
+        orgId: user.org_id,
+        userId: user.id,
+        projectIds: [projectId],
+        context: c,
+        hydrateAvatars: false,
+      }),
     ]);
     const creatorMap = new Map(creatorRows.map((u) => [u.id, u.name]));
-    const labelsMap = await getLabelsForTasks(taskIds);
-
-    const subtaskCounts = await db.select({
-      parent_task_id: tasks.parent_task_id,
-      total: sql<number>`count(*)::int`,
-      done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
-    })
-      .from(tasks)
-      .where(
-        and(
-          inArray(tasks.parent_task_id, taskIds),
-          eq(tasks.org_id, user.org_id),
-          eq(tasks.is_deleted, false),
-          visibleTaskSql(user.id),
+    const [labelsMap, subtaskCounts] = await Promise.all([
+      getLabelsForTasks(taskIds),
+      db.select({
+        parent_task_id: tasks.parent_task_id,
+        total: sql<number>`count(*)::int`,
+        done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+      })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.parent_task_id, taskIds),
+            eq(tasks.org_id, user.org_id),
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id),
+          )
         )
-      )
-      .groupBy(tasks.parent_task_id);
+        .groupBy(tasks.parent_task_id),
+    ]);
     const subtaskCountMap = new Map(
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }]),
     );
 
-    const hydratedResult = await withAvatars(c, result, 'assignee_id', 'assignee_avatar');
+    const hydratedResult = await hydrateTaskListAvatars(c, result, additionalMap);
     const tasksWithExtras = hydratedResult.map((t) => ({
       ...t,
       additional_assignees: additionalMap.get(t.id) ?? [],
