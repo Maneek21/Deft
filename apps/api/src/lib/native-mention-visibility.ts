@@ -88,8 +88,8 @@ export function nativeSourceAccessSql(
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
-            WHERE sm.space_id = w.space_id AND sm.user_id = ${userId}
-              AND (${WIKI_NOT_ROUTED} OR (ws.is_archived = false AND ws.org_id = w.org_id)))))${once})`,
+            WHERE sm.space_id = w.space_id AND sm.user_id = ${userId} AND ws.org_id = w.org_id
+              AND (${WIKI_NOT_ROUTED} OR ws.is_archived = false))))${once})`,
     document: options.documents === false ? null : visibleDocumentIdSql(userId, orgId, sourceId),
     document_comment: null,
   };
