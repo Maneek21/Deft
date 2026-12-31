@@ -19,8 +19,18 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/signup',
 ]);
 
+const LEAVING_FOR_LOGIN_TTL_MS = 10_000;
 let leavingForLogin = false;
+let leavingForLoginTimer: ReturnType<typeof setTimeout> | null = null;
 const leavingForLoginListeners = new Set<() => void>();
+
+function clearLeavingForLogin(): void {
+  leavingForLogin = false;
+  if (leavingForLoginTimer !== null) {
+    clearTimeout(leavingForLoginTimer);
+    leavingForLoginTimer = null;
+  }
+}
 
 /**
  * True once this page has started leaving for /login after a refused session,
@@ -30,7 +40,7 @@ const leavingForLoginListeners = new Set<() => void>();
 export function isLeavingForLogin(): boolean {
   if (!leavingForLogin) return false;
   if (readStoredAccessToken() || readStoredRefreshToken()) {
-    leavingForLogin = false;
+    clearLeavingForLogin();
     return false;
   }
   return true;
@@ -53,6 +63,10 @@ export function onLeavingForLogin(listener: () => void): () => void {
 function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefined {
   if (isLeavingForLogin()) return undefined;
   leavingForLogin = true;
+  if (leavingForLoginTimer !== null) clearTimeout(leavingForLoginTimer);
+  // If the browser stayed on the page (for example after "Leave site?"), stop suppressing requests after 10 s.
+  leavingForLoginTimer = setTimeout(clearLeavingForLogin, LEAVING_FOR_LOGIN_TTL_MS);
+  (leavingForLoginTimer as unknown as { unref?: () => void })?.unref?.();
   for (const listener of leavingForLoginListeners) {
     try { listener(); } catch { /* a listener must not block leaving for /login */ }
   }
@@ -380,6 +394,7 @@ class ApiClient {
     this.refreshToken = refresh;
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', refresh);
+    clearLeavingForLogin();
   }
 
   /** Takes over what another window stored. Never written back: storage may have moved on since it was read. */

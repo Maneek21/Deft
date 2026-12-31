@@ -320,3 +320,46 @@ test('real Socket.IO manager stops reconnecting when leaving for /login and new 
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(secondAttempts, 0, 'socket created while leaving starts no connection attempts');
 });
+
+test('if the page stays open past 10 seconds after leaving starts, requests go out again and can redirect again', async (t) => {
+  const browser = installBrowser(t, '/d/doc1');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const realFetch = globalThis.fetch;
+  let resourceCalls = 0;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/auth/refresh')) {
+      return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+    }
+    resourceCalls += 1;
+    return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  t.mock.method(console, 'warn', () => {});
+
+  api.setTokens(jwt('ana', 's1', 'a1'), jwt('ana', 's1', 'r1'));
+  await api.get('/api/documents/doc1');
+  assert.equal(resourceCalls, 1);
+  assert.equal(browser.redirects, 1);
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), true);
+
+  // Quiet while the browser is leaving (before 10 s).
+  t.mock.timers.tick(9_000);
+  assert.equal((await api.post('/api/documents/doc1', { content: 'draft' })).status, 401);
+  assert.equal(resourceCalls, 1, 'still quiet before 10 seconds');
+  assert.equal(browser.redirects, 1);
+
+  // If the person chose to stay on the page, leaving expires at 10 s and the next save goes out again.
+  t.mock.timers.tick(1_000);
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), false);
+  assert.equal((await api.post('/api/documents/doc1', { content: 'draft' })).status, 401);
+  assert.equal(resourceCalls, 2, 'request goes out to server again after 10 seconds');
+  assert.equal(browser.redirects, 2, 'refused request leads to /login again');
+
+  // Storing a new token before 10 s clears the timer and immediately allows requests again.
+  t.mock.timers.tick(5_000);
+  api.setTokens(jwt('bob', 's2', 'a1'), jwt('bob', 's2', 'r1'));
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), false);
+  t.mock.timers.tick(10_000);
+  assert.equal((apiModule as { isLeavingForLogin?: () => boolean }).isLeavingForLogin?.(), false);
+});
