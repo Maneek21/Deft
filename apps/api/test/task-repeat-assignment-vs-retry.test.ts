@@ -1136,6 +1136,7 @@ describe('repeat task assignment vs job retry', () => {
         let liveRow = { assignee_id: HUMAN_USER_ID as string | null, metadata: structuredClone(liveMeta) as Record<string, unknown> | null };
         const prev = mode === 'same' ? HUMAN_USER_ID : mode === 'clear' ? null : AGENT_USER_ID;
         const tx = {
+          select: () => ({ from: () => ({ where: () => ({ limit: async () => (prev ? [{ id: prev }] : []) }) }) }),
           update: () => ({
             set: (patch: Record<string, any>) => ({
               where: () => {
@@ -1152,6 +1153,9 @@ describe('repeat task assignment vs job retry', () => {
         await bind(`async function run(){ switch('assign_task') { ${undoCode} } }`, {
           ...schema, ...revTools, ...orm, tx,
           clearAdditionalAssigneeForPrimary: async () => [],
+          activeInOrgSql: () => orm.sql.raw('true'),
+          mayAssign: async () => true,
+          UndoRefusal: Error,
           logUndo: noop, emitOrgTaskEvent: noop,
           user: { org_id: ORG_ID, id: 'user-reviewer' }, targetId: TASK_ID,
           beforeState: { assignee_id: prev }, afterState: { assignee_id: HUMAN_USER_ID },

@@ -197,3 +197,89 @@ test('undoing assign_task holds accounts before the task and skips restoring a p
     );
   }
 });
+
+test('undoing assign_task holds the former primary account and refuses if that person leaves while undo waits', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const former = randomUUID();
+  await fx.client.query(
+    `INSERT INTO users(id, email, name) VALUES ($1, $2, 'Former Assignee')`,
+    [former, `former-${former}@test.invalid`],
+  );
+  await fx.client.query(
+    `INSERT INTO org_members(id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`,
+    [randomUUID(), fx.orgId, former],
+  );
+
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    const taskId = await makeTask(former, [member]);
+    const actionId = await runAssignTaskAction(taskId, member, owner);
+    assert.deepEqual(await assigneeState(taskId), { primary: member, extras: [] });
+
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [former]);
+    await holder.query(
+      'UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2',
+      [fx.orgId, former],
+    );
+
+    const undoPromise = fx.request(owner, 'POST', `/api/agent/actions/${actionId}/undo`);
+    const blocked = await Promise.race([
+      waitUntilBlockedBy(holderPid),
+      undoPromise.then(() => false),
+    ]);
+    assert.equal(blocked, true, 'undo must hold the former primary assignee account before locking the task');
+
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('COMMIT');
+
+    const undoRes = await undoPromise;
+    assert.equal(undoRes.status, 409, await undoRes.clone().text());
+    const body = await undoRes.json() as { code: string };
+    assert.equal(body.code, 'UNDO_CONFLICT');
+    assert.deepEqual(await assigneeState(taskId), { primary: member, extras: [] });
+    const [act] = (await fx.client.query('SELECT undone_at FROM agent_actions WHERE id = $1', [actionId])).rows;
+    assert.equal(act?.undone_at, null, 'refused undo must not stamp undone_at');
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_activity WHERE user_id = $1', [former]);
+    await fx.client.query('DELETE FROM tasks WHERE assignee_id = $1', [former]);
+    await fx.client.query('DELETE FROM org_members WHERE user_id = $1', [former]);
+    await fx.client.query('DELETE FROM users WHERE id = $1', [former]);
+  }
+});
+
+test('undoing assign_task refuses when the former primary is someone else personal agent', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const agentUserId = randomUUID();
+  const employeeId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO users(id, email, name, kind, is_agent) VALUES ($1, $2, 'Member Agent', 'agent', true)`,
+    [agentUserId, `agent-${agentUserId}@test.invalid`],
+  );
+  await fx.client.query(
+    `INSERT INTO agent_employees(id, org_id, user_id, name, slug, role, system_prompt, runtime_kind, created_by, is_active, is_deleted, unhealthy)
+     VALUES ($1, $2, $3, 'Member Agent', $4, 'custom', 'test', 'codex', $5, true, false, false)`,
+    [employeeId, fx.orgId, agentUserId, `member-agent-${employeeId.slice(0, 8)}`, member],
+  );
+  try {
+    const taskId = await makeTask(agentUserId, []);
+    const actionId = await runAssignTaskAction(taskId, owner, owner);
+    assert.deepEqual(await assigneeState(taskId), { primary: owner, extras: [] });
+
+    const undoRes = await fx.request(owner, 'POST', `/api/agent/actions/${actionId}/undo`);
+    assert.equal(undoRes.status, 409, await undoRes.clone().text());
+    const body = await undoRes.json() as { code: string };
+    assert.equal(body.code, 'UNDO_CONFLICT');
+    assert.deepEqual(await assigneeState(taskId), { primary: owner, extras: [] });
+    const [act] = (await fx.client.query('SELECT undone_at FROM agent_actions WHERE id = $1', [actionId])).rows;
+    assert.equal(act?.undone_at, null);
+  } finally {
+    await fx.client.query('DELETE FROM agent_employees WHERE id = $1', [employeeId]);
+    await fx.client.query('DELETE FROM tasks WHERE assignee_id = $1', [agentUserId]);
+    await fx.client.query('DELETE FROM users WHERE id = $1', [agentUserId]);
+  }
+});

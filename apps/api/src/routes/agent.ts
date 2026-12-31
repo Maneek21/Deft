@@ -24,7 +24,7 @@ import { receiptTold } from '../lib/agent-action-people.js';
 import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
-import { holdAccountsForTaskParent } from '../lib/task-parent.js';
+import { holdAccounts } from '../lib/task-held.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -2252,10 +2252,13 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
       const beforeState = claimed.before_state as Record<string, any> | null;
       const afterState = claimed.after_state as Record<string, any> | null;
       if (undoKind === 'assign_task') {
+        const oldAssigneeId = typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
+          ? beforeState.assignee_id
+          : null;
         const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
           ? beforeState.removed_additional_assignee_id
           : null;
-        await holdAccountsForTaskParent(tx, user.id, restoredAdditionalAssigneeId);
+        await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId]);
       }
       const check = await checkUndo(tx, undoKind, claimed, true);
       if (!check.ok) throw new UndoRefusal(check);
@@ -2317,6 +2320,18 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
           const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
             ? beforeState.removed_additional_assignee_id
             : null;
+          if (oldAssigneeId) {
+            const [formerActive] = await tx.select({ id: users.id }).from(users)
+              .where(and(eq(users.id, oldAssigneeId), activeInOrgSql(user.org_id, users.id)))
+              .limit(1);
+            if (!formerActive || !(await mayAssign(oldAssigneeId, user.org_id, { visibleTo: user.id }, tx))) {
+              throw new UndoRefusal({
+                status: 409,
+                code: 'UNDO_CONFLICT',
+                message: 'The previous assignee can no longer be assigned to this task.',
+              });
+            }
+          }
           await tx.update(tasks).set({
             assignee_id: oldAssigneeId,
             updated_at: new Date(),
