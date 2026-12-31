@@ -136,3 +136,21 @@ test('Today button in Day view jumps to 2026-12-31 when user timezone is America
     await page.close();
   }
 });
+
+test('The calendar asks for the days it shows, whatever the browser’s own time zone', async () => {
+  // It is January 1 in both zones, but midnight in Honolulu is already the evening of that day in Kiritimati.
+  const { page, errors } = await openCalendar({
+    browserZone: 'Pacific/Honolulu',
+    profileZone: 'Pacific/Kiritimati',
+    fixedIso: '2027-01-01T10:00:00Z',
+    query: 'view=day&date=2027-01-01',
+  });
+  try {
+    const asked = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.startsWith('/api/calendar?')).map((call: any) => call.path));
+    assert.ok(asked.length > 0);
+    for (const path of asked) assert.match(path, /[?&]from=2027-01-01&to=2027-01-01&/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

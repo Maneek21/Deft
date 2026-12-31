@@ -101,8 +101,9 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
         return;
       }
       withdrawToast(once);
+      const applied = await changeTag(tag, true);
       setAllTags(prev => prev.some(t => t.id === tag.id) ? prev : [...prev, { id: tag.id, name: tag.name, color: tag.color }]);
-      if (await changeTag(tag, true)) setQuery('');
+      if (applied) setQuery(typed => typed === query ? '' : typed);
     } finally {
       creatingRef.current = false;
       setCreating(false);

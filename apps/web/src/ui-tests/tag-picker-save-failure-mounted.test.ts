@@ -171,3 +171,31 @@ test('TagPicker does not send duplicate POST /api/tags requests on double-click'
     await page.close();
   }
 });
+
+test('A new tag is offered in the list once it is on the task, and what was typed meanwhile stays', async () => {
+  const { page, errors } = await mountTagPicker(`(method, bare) => {
+    if (method === 'GET' && bare === '/api/tags') return { status: 200, body: [] };
+    if (method === 'POST' && bare === '/api/tags') return { status: 201, body: { id: 'tag-1', name: 'release', color: null } };
+    if (method === 'POST' && bare === '/api/tags/tag-1/apply') {
+      window.__applies = (window.__applies || 0) + 1;
+      return new Promise((resolve) => { window.__applied = () => resolve({ status: 200, body: {} }); });
+    }
+    return { status: 200, body: {} };
+  }`);
+  try {
+    await page.getByRole('button', { name: 'Tag' }).click();
+    const input = page.getByRole('textbox', { name: 'Search or create tag' });
+    await input.fill('release');
+    await page.getByRole('button', { name: /Create “#release”/ }).click();
+    await page.waitForFunction(() => (window as any).__applied);
+    assert.equal(await page.getByRole('button', { name: '#release', exact: true }).count(), 0);
+    await input.fill('rel');
+    await page.evaluate(() => (window as any).__applied());
+    await page.locator('button[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal(await input.inputValue(), 'rel');
+    assert.equal(await page.evaluate(() => (window as any).__applies), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

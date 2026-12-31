@@ -117,7 +117,8 @@ export default function CalendarPage() {
     const { from, to } = getDateRangeForView(view, anchor);
     const began = taskChangeSent();
     try {
-      const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
+      // As days, not moments: the browser's midnight may be another day in the person's time zone.
+      const res = await api.get(`/api/calendar?from=${toDateKey(from)}&to=${toDateKey(to)}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       const data = await res.json() as CalendarData;
       if (read <= calShown.current) return;
