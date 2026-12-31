@@ -269,8 +269,8 @@ test('teams: a guest who leads one can’t find out by it about others, people, 
     await q('DELETE FROM agent_employees WHERE id = $1', [lou]);
     await q('UPDATE teams SET is_archived = false, lead_user_id = $2 WHERE id = $1', [T.led, guest]);
   }
-  // An owner names everybody and everything, as before.
-  const byOwner = await call(owner, `/api/teams/${T.other}/resources`, 'POST', { resource_type: 'space', resource_id: roomA });
+  // An owner can still link a private room they belong to (unjoined private rooms require membership).
+  const byOwner = await call(owner, `/api/teams/${T.other}/resources`, 'POST', { resource_type: 'space', resource_id: roomB });
   assert.equal(byOwner.status, 201);
   await c.query('DELETE FROM team_resources WHERE team_id = $1', [T.other]);
 });

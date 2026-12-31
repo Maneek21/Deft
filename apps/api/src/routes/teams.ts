@@ -278,14 +278,21 @@ async function storedResource(orgId: string, type: ResourceType, id: string): Pr
 }
 
 /** `viewerId`, when given, must be able to see the resource; a hidden one answers like a missing one. */
-/** Whether there is such a thing here. For a guest who leads a team a room, a feed or an agent that is not theirs answers like none. */
 async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id: string) {
   const { orgId, userId: viewerId } = viewer;
   switch (type) {
     case 'space': {
-      const [row] = await db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, id),
-        // By value: inside the rule `spaces` is its own.
-        viewer.guest ? readableSpaceSql(viewerId, sql`${id}`, sql`${orgId}`) : undefined)).limit(1);
+      const [row] = await db
+        .select({ id: spaces.id })
+        .from(spaces)
+        .where(and(
+          eq(spaces.org_id, orgId),
+          eq(spaces.id, id),
+          inArray(spaces.type, ['public', 'private']),
+          // By value: inside the rule `spaces` is its own.
+          readableSpaceSql(viewerId, sql`${id}`, sql`${orgId}`),
+        ))
+        .limit(1);
       return Boolean(row);
     }
     case 'project': {
@@ -319,7 +326,7 @@ async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id
       const [row] = await db
         .select({ id: icsSubscriptions.id })
         .from(icsSubscriptions)
-        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id), viewer.guest ? eq(icsSubscriptions.user_id, viewerId) : undefined))
+        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id), eq(icsSubscriptions.user_id, viewerId)))
         .limit(1);
       return Boolean(row);
     }
@@ -403,6 +410,17 @@ async function decorateResourcesForUser(
   const wikiIds = resources
     .filter((resource) => resource.resource_type === 'wiki_page')
     .map((resource) => resource.resource_id);
+  const calendarFeedIds = resources
+    .filter((resource) => resource.resource_type === 'calendar_feed')
+    .map((resource) => resource.resource_id);
+  const ownCalendarFeedIds = new Set(calendarFeedIds.length === 0 ? [] : (await db
+    .select({ id: icsSubscriptions.id })
+    .from(icsSubscriptions)
+    .where(and(
+      eq(icsSubscriptions.org_id, orgId),
+      eq(icsSubscriptions.user_id, userId),
+      inArray(icsSubscriptions.id, Array.from(new Set(calendarFeedIds))),
+    ))).map((feed) => feed.id));
 
   // A linked wiki page the reader may not see (lib/wiki-visibility.ts) is
   // redacted the same way: no label, marked restricted. Use IS NOT TRUE so
@@ -418,6 +436,9 @@ async function decorateResourcesForUser(
   const withRestrictedText = (resource: typeof resources[number]) => {
     if (resource.resource_type === 'wiki_page' && hiddenWikiIds.has(resource.resource_id)) {
       return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'wiki_page_not_visible' };
+    }
+    if (resource.resource_type === 'calendar_feed' && !ownCalendarFeedIds.has(resource.resource_id)) {
+      return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'calendar_feed_not_visible' };
     }
     const type = resource.resource_type as string;
     const documentId = type === 'document' ? resource.resource_id : type === 'note' ? noteDocuments.get(resource.resource_id) : undefined;
@@ -1026,8 +1047,16 @@ teamRoutes.post('/:id/members', async (c) => {
   const { refusal, member } = await db.transaction(async (tx) => {
     const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, [parsed.data.user_id]);
     if (refusal) return { refusal };
-    if (parsed.data.role === 'lead') {
-      await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    const [team] = await tx
+      .select({ lead: teams.lead_user_id })
+      .from(teams)
+      .where(and(eq(teams.org_id, user.org_id), eq(teams.id, manager.team.id)));
+    const lead = parsed.data.role === 'lead';
+    if (lead || team?.lead === parsed.data.user_id) {
+      await tx
+        .update(teams)
+        .set({ lead_user_id: lead ? parsed.data.user_id : null, updated_at: new Date() })
+        .where(and(eq(teams.org_id, user.org_id), eq(teams.id, manager.team.id)));
     }
     const [member] = await tx
       .insert(teamMembers)

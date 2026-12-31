@@ -1653,6 +1653,10 @@ memberRoutes.get('/:id/offboarding-preview', async (c) => {
       return adminForbidden(c, err);
     }
 
+    if (memberId === currentUser.id) {
+      return c.json({ error: 'Cannot remove yourself', code: 'FORBIDDEN' }, 403);
+    }
+
     const [targetMembership] = await db.select({ role: orgMembers.role })
       .from(orgMembers)
       .where(and(
@@ -1668,6 +1672,15 @@ memberRoutes.get('/:id/offboarding-preview', async (c) => {
 
     if (targetMembership.role === 'owner') {
       return c.json({ error: 'Cannot remove the org owner', code: 'FORBIDDEN' }, 403);
+    }
+
+    const notRemovable = await checkMembershipOperation(db, {
+      orgId: currentUser.org_id,
+      targetUserId: memberId,
+      actor: { userId: currentUser.id },
+    });
+    if (notRemovable) {
+      return c.json({ error: notRemovable, code: 'FORBIDDEN' }, 403);
     }
 
     return c.json(await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id));

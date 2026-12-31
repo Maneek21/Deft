@@ -100,7 +100,7 @@ async function withFixture(opts: { admin: boolean }, run: (f: Fixture) => Promis
     ];
     for (const [id, role, name] of roles) {
       if (!id) continue;
-      await c.query("INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@pulse-burnout.test',$2,'UTC')", [id, name]);
+      await c.query("INSERT INTO users(id,email,name,password_hash,email_verified,timezone) VALUES($1,$1||'@pulse-burnout.test',$2,'hash',true,'UTC')", [id, name]);
       await c.query('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,true)',
         [randomUUID(), f.org, id, role]);
     }
@@ -279,7 +279,7 @@ test('manager pulse: cards come in name order, then user id, on every run', { co
     ];
     try {
       for (const [id, name] of added) {
-        await f.c.query("INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@pulse-burnout.test',$2,'UTC')", [id, name]);
+        await f.c.query("INSERT INTO users(id,email,name,password_hash,email_verified,timezone) VALUES($1,$1||'@pulse-burnout.test',$2,'hash',true,'UTC')", [id, name]);
         await f.c.query("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)",
           [randomUUID(), f.org, id]);
       }

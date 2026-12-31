@@ -58,7 +58,7 @@ async function seedFixture(c: pg.Client): Promise<Fixture> {
 
   for (const uid of [managerId, assigneeId]) {
     await c.query(
-      `INSERT INTO users (id, email, name) VALUES ($1, $2, $3)`,
+      `INSERT INTO users (id, email, name, password_hash, email_verified) VALUES ($1, $2, $3, 'hash', true)`,
       [uid, `${uid}@test.local`, uid],
     );
   }

@@ -5,7 +5,7 @@
 //
 // Every caller passes what its reader may see; nothing here is an access check
 // except `personListRefusal`.
-import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, ne, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { isManager } from '../middleware/privacy-guard.js';
@@ -87,11 +87,12 @@ export async function workloadByPerson(orgId: string, options: {
   return new Map(rows.map((row) => [row.user_id, row]));
 }
 
-/** People on the Team card: active members of the workspace, no agents. Needs `users` joined on `org_members`. */
+/** People on the Team card: active joined members of the workspace, no agents or pending invitees. Needs `users` joined on `org_members`. */
 function teamPersonSql(orgId: string): SQL {
   return and(
     eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true),
     ne(users.kind, 'agent'), eq(users.is_agent, false), ne(users.email, DEFTY_EMAIL),
+    isNotNull(users.password_hash), eq(users.email_verified, true),
   )!;
 }
 

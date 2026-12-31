@@ -66,7 +66,7 @@ before(async () => {
   await c.connect();
   await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Restricted Tasks', $2)`, [org, `restricted-tasks-${run}`]);
   for (const [id, name, role] of people) {
-    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, 'human', false, 'hash')`,
+    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash, email_verified) VALUES ($1, $2, $3, 'human', false, 'hash', true)`,
       [id, `rtr-${run}-${role}-${id.slice(0, 4)}@test.local`, `${name} ${run}`]);
     await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)`, [org, id, role]);
   }

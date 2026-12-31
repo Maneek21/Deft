@@ -523,17 +523,31 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
   }
 
   const feedIds = idsByType.get('calendar_feed') ?? [];
+  const hiddenCalendarFeeds = new Set<string>();
   if (feedIds.length) {
-    const rows = await db.select({
-      id: icsSubscriptions.id,
-      label: icsSubscriptions.label,
-      is_active: icsSubscriptions.is_active,
-      sync_interval_min: icsSubscriptions.sync_interval_min,
-      last_synced_at: icsSubscriptions.last_synced_at,
-      last_error: icsSubscriptions.last_error,
-      last_event_count: icsSubscriptions.last_event_count,
-    }).from(icsSubscriptions).where(and(eq(icsSubscriptions.org_id, access.org_id), inArray(icsSubscriptions.id, feedIds)));
-    rows.forEach((row) => put('calendar_feed', row.id, row));
+    const ownFeedIds = new Set<string>();
+    if (access.user_id) {
+      const rows = await db.select({
+        id: icsSubscriptions.id,
+        label: icsSubscriptions.label,
+        is_active: icsSubscriptions.is_active,
+        sync_interval_min: icsSubscriptions.sync_interval_min,
+        last_synced_at: icsSubscriptions.last_synced_at,
+        last_error: icsSubscriptions.last_error,
+        last_event_count: icsSubscriptions.last_event_count,
+      }).from(icsSubscriptions).where(and(
+        eq(icsSubscriptions.org_id, access.org_id),
+        eq(icsSubscriptions.user_id, access.user_id),
+        inArray(icsSubscriptions.id, feedIds),
+      ));
+      rows.forEach((row) => {
+        ownFeedIds.add(row.id);
+        put('calendar_feed', row.id, row);
+      });
+    }
+    for (const id of feedIds) {
+      if (!ownFeedIds.has(id)) hiddenCalendarFeeds.add(id);
+    }
   }
 
   const templateIds = idsByType.get('task_template') ?? [];
@@ -573,7 +587,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
     const restrictedSpace = row.resource_type === 'space' && rowMetadata?.access === 'restricted';
     const hiddenNote = hiddenDocuments.has(`${row.resource_type}:${row.resource_id}`);
     const hiddenWiki = row.resource_type === 'wiki_page' && (access.can_read_wiki === false || hiddenWikiPages.has(row.resource_id));
-    const restricted = restrictedSpace || hiddenNote || hiddenWiki;
+    const hiddenFeed = row.resource_type === 'calendar_feed' && hiddenCalendarFeeds.has(row.resource_id);
+    const restricted = restrictedSpace || hiddenNote || hiddenWiki || hiddenFeed;
     return {
       id: row.id,
       type: row.resource_type,
@@ -581,7 +596,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       label: restricted ? null : row.label,
       access: restricted ? 'restricted' : 'visible',
       restricted_reason: restrictedSpace ? 'space_membership_required' : hiddenNote
-        ? (row.resource_type === 'note' ? 'note_not_visible' : 'document_not_visible') : null,
+        ? (row.resource_type === 'note' ? 'note_not_visible' : 'document_not_visible') : hiddenFeed
+          ? 'calendar_feed_not_visible' : null,
       created_at: row.created_at,
       metadata: rowMetadata,
     };

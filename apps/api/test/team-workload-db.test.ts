@@ -68,7 +68,7 @@ before(async () => {
   await c.query('INSERT INTO orgs (id, name, slug, timezone) VALUES ($1, $2, $2, $3), ($4, $5, $5, $3)', [org, `wl-${run}`, WORKSPACE_TZ, otherOrg, `wl-other-${run}`]);
   for (const [name, id] of Object.entries({ ...PEOPLE, outsider })) {
     const email = `wl-${run}-${name}@test.local`, home = name === 'outsider' ? otherOrg : org;
-    await c.query('INSERT INTO users (id, email, name, email_verified, timezone) VALUES ($1, $2, $3, true, $4)', [id, email, nameOf(name), OWNER_TZ]);
+    await c.query(`INSERT INTO users (id, email, name, password_hash, email_verified, timezone) VALUES ($1, $2, $3, 'hash', true, $4)`, [id, email, nameOf(name), OWNER_TZ]);
     await c.query('INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)',
       [home, id, name === 'outsider' ? 'owner' : ['owner', 'admin', 'guest'].includes(name) ? name : 'member']);
     tokens[name] = (await createWebSession({ id, email, org_id: home })).accessToken;

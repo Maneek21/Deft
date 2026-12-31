@@ -16,8 +16,14 @@ import { peopleViewer } from '../lib/people-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { teamCard } from '../lib/team-workload.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
+import { postgresTextSchema } from '../lib/input-text.js';
 
 export const managerRoutes = new Hono();
+
+const updateOneOnePrepSchema = z.object({
+  status: z.enum(['generated', 'reviewed', 'completed', 'archived']).optional(),
+  notes: postgresTextSchema.max(20000).optional(),
+});
 
 function humanManagerMemberForOrg() {
   return sql`
@@ -25,6 +31,8 @@ function humanManagerMemberForOrg() {
       ${users.kind} <> 'agent'
       AND ${users.is_agent} = false
       AND ${users.email} <> ${DEFTY_EMAIL}
+      AND ${users.password_hash} IS NOT NULL
+      AND ${users.email_verified} = true
     )
   `;
 }
@@ -85,9 +93,9 @@ async function sanitizeTeamHealthSnapshot(snapshot: typeof teamHealthSnapshots.$
 managerRoutes.post('/oneone-prep', async (c) => {
   try {
     const user = c.get('user');
-    const body = await c.req.json<{ report_id: string }>();
+    const body = await c.req.json<{ report_id?: unknown }>().catch(() => null);
 
-    if (!body.report_id || typeof body.report_id !== 'string') {
+    if (!body || typeof body !== 'object' || !body.report_id || typeof body.report_id !== 'string') {
       return c.json({ error: 'report_id is required', code: 'VALIDATION_ERROR' }, 400);
     }
 
@@ -119,9 +127,9 @@ managerRoutes.post('/oneone-prep', async (c) => {
 managerRoutes.get('/oneone-preps', async (c) => {
   try {
     const user = c.get('user');
-    // A guest is no one's manager (POST above): preps made before they became
-    // a guest hold workspace task titles they may no longer see.
-    if ((await peopleViewer(user.org_id, user.id)).guest) return c.json({ preps: [] });
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required', code: 'FORBIDDEN' }, 403);
+    }
 
     const prepRows = await db
       .select({
@@ -158,11 +166,16 @@ managerRoutes.get('/oneone-preps', async (c) => {
 managerRoutes.patch('/oneone-preps/:id', async (c) => {
   try {
     const user = c.get('user');
-    const prepId = c.req.param('id');
-    const body = await c.req.json<{ status?: string; notes?: string }>();
-    if ((await peopleViewer(user.org_id, user.id)).guest) {
-      return c.json({ error: 'Prep not found', code: 'NOT_FOUND' }, 404);
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required', code: 'FORBIDDEN' }, 403);
     }
+
+    const prepId = c.req.param('id');
+    const parsed = updateOneOnePrepSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid 1:1 prep update', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const body = parsed.data;
 
     // Verify ownership
     const [existing] = await db
@@ -181,24 +194,31 @@ managerRoutes.patch('/oneone-preps/:id', async (c) => {
       return c.json({ error: 'Prep not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const updateData: Record<string, any> = {};
-    if (body.status) {
+    const updateData: Partial<typeof oneonePreps.$inferInsert> = {};
+    if (body.status !== undefined) {
       updateData.status = body.status;
     }
     if (body.notes !== undefined) {
       // Merge notes into existing prep_content
-      const currentContent = (existing.prep_content as any) ?? {};
+      const currentContent = (existing.prep_content as Record<string, unknown> | null) ?? {};
       updateData.prep_content = { ...currentContent, manager_notes: body.notes };
     }
 
     if (Object.keys(updateData).length === 0) {
       return c.json({ error: 'No update fields provided', code: 'VALIDATION_ERROR' }, 400);
     }
+    updateData.updated_at = new Date();
 
     const [updated] = await db
       .update(oneonePreps)
       .set(updateData)
-      .where(eq(oneonePreps.id, prepId))
+      .where(
+        and(
+          eq(oneonePreps.id, prepId),
+          eq(oneonePreps.manager_id, user.id),
+          eq(oneonePreps.org_id, user.org_id),
+        ),
+      )
       .returning();
 
     return c.json({ prep: updated });
@@ -212,6 +232,9 @@ managerRoutes.patch('/oneone-preps/:id', async (c) => {
 managerRoutes.get('/settings', async (c) => {
   try {
     const user = c.get('user');
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required', code: 'FORBIDDEN' }, 403);
+    }
 
     const [settings] = await db
       .select()
@@ -258,54 +281,43 @@ const managerSettingsSchema = z.object({
 managerRoutes.patch('/settings', async (c) => {
   try {
     const user = c.get('user');
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required', code: 'FORBIDDEN' }, 403);
+    }
+
     const parsed = managerSettingsSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Invalid manager settings', code: 'VALIDATION_ERROR' }, 400);
     }
     const body = parsed.data;
 
-    // Upsert settings
-    const [existing] = await db
-      .select({ id: managerSettings.id })
-      .from(managerSettings)
-      .where(
-        and(
-          eq(managerSettings.user_id, user.id),
-          eq(managerSettings.org_id, user.org_id),
-        ),
-      )
-      .limit(1);
+    const now = new Date();
+    const updateFields: Partial<typeof managerSettings.$inferInsert> = { updated_at: now };
+    if (body.team_pulse_frequency !== undefined) updateFields.team_pulse_frequency = body.team_pulse_frequency;
+    if (body.oneone_prep_enabled !== undefined) updateFields.oneone_prep_enabled = body.oneone_prep_enabled;
+    if (body.burnout_alerts_enabled !== undefined) updateFields.burnout_alerts_enabled = body.burnout_alerts_enabled;
+    if (body.overload_threshold !== undefined) updateFields.overload_threshold = body.overload_threshold;
+    if (body.blocked_threshold_hours !== undefined) updateFields.blocked_threshold_hours = body.blocked_threshold_hours;
+    if (body.weekly_digest_enabled !== undefined) updateFields.weekly_digest_enabled = body.weekly_digest_enabled;
 
-    let settings;
-    if (existing) {
-      const updateFields: Record<string, any> = { updated_at: new Date() };
-      if (body.team_pulse_frequency !== undefined) updateFields.team_pulse_frequency = body.team_pulse_frequency;
-      if (body.oneone_prep_enabled !== undefined) updateFields.oneone_prep_enabled = body.oneone_prep_enabled;
-      if (body.burnout_alerts_enabled !== undefined) updateFields.burnout_alerts_enabled = body.burnout_alerts_enabled;
-      if (body.overload_threshold !== undefined) updateFields.overload_threshold = body.overload_threshold;
-      if (body.blocked_threshold_hours !== undefined) updateFields.blocked_threshold_hours = body.blocked_threshold_hours;
-      if (body.weekly_digest_enabled !== undefined) updateFields.weekly_digest_enabled = body.weekly_digest_enabled;
-
-      [settings] = await db
-        .update(managerSettings)
-        .set(updateFields)
-        .where(eq(managerSettings.id, existing.id))
-        .returning();
-    } else {
-      [settings] = await db
-        .insert(managerSettings)
-        .values({
-          user_id: user.id,
-          org_id: user.org_id,
-          team_pulse_frequency: body.team_pulse_frequency ?? 'daily',
-          oneone_prep_enabled: body.oneone_prep_enabled ?? true,
-          burnout_alerts_enabled: body.burnout_alerts_enabled ?? true,
-          overload_threshold: body.overload_threshold ?? 6,
-          blocked_threshold_hours: body.blocked_threshold_hours ?? 24,
-          weekly_digest_enabled: body.weekly_digest_enabled ?? true,
-        })
-        .returning();
-    }
+    const [settings] = await db
+      .insert(managerSettings)
+      .values({
+        user_id: user.id,
+        org_id: user.org_id,
+        team_pulse_frequency: body.team_pulse_frequency ?? 'daily',
+        oneone_prep_enabled: body.oneone_prep_enabled ?? true,
+        burnout_alerts_enabled: body.burnout_alerts_enabled ?? true,
+        overload_threshold: body.overload_threshold ?? 6,
+        blocked_threshold_hours: body.blocked_threshold_hours ?? 24,
+        weekly_digest_enabled: body.weekly_digest_enabled ?? true,
+        updated_at: now,
+      })
+      .onConflictDoUpdate({
+        target: [managerSettings.user_id, managerSettings.org_id],
+        set: updateFields,
+      })
+      .returning();
 
     return c.json({ settings });
   } catch (err) {
@@ -318,9 +330,9 @@ managerRoutes.patch('/settings', async (c) => {
 managerRoutes.get('/team-health', async (c) => {
   try {
     const user = c.get('user');
-    // A snapshot made before its author became a guest holds workspace task
-    // counts and stalled-task keys they may no longer see (lib/task-visibility.ts).
-    if ((await peopleViewer(user.org_id, user.id)).guest) return c.json({ snapshot: null });
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required', code: 'FORBIDDEN' }, 403);
+    }
 
     const [snapshot] = await db
       .select()

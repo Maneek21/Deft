@@ -204,10 +204,10 @@ describe('PR 2 dashboard truth API contracts', () => {
 
         await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)`, [orgId, 'Team Org', orgId]);
         await c.query(
-          `INSERT INTO users (id, email, name, kind, is_agent) VALUES
-            ($1, $2, 'Manager Maya', 'human', false),
-            ($3, $4, 'Priya Nair', 'human', false),
-            ($5, $6, 'Ops Bot', 'agent', true)`,
+          `INSERT INTO users (id, email, name, kind, is_agent, password_hash, email_verified) VALUES
+            ($1, $2, 'Manager Maya', 'human', false, 'hash', true),
+            ($3, $4, 'Priya Nair', 'human', false, 'hash', true),
+            ($5, $6, 'Ops Bot', 'agent', true, NULL, true)`,
           [managerId, `${managerId}@test.local`, humanId, `${humanId}@test.local`, agentUserId, `${agentUserId}@test.local`],
         );
 

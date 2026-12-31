@@ -366,7 +366,7 @@ skillsRoutes.patch('/:id', async (c) => {
     const [existing] = await db
       .select()
       .from(skills)
-      .where(eq(skills.id, id))
+      .where(and(eq(skills.id, id), or(isNull(skills.org_id), eq(skills.org_id, user.org_id))))
       .limit(1);
     if (!existing || existing.is_deleted) {
       return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);
@@ -422,7 +422,7 @@ skillsRoutes.delete('/:id', async (c) => {
     const [existing] = await db
       .select()
       .from(skills)
-      .where(eq(skills.id, id))
+      .where(and(eq(skills.id, id), or(isNull(skills.org_id), eq(skills.org_id, user.org_id))))
       .limit(1);
     if (!existing || existing.is_deleted) {
       return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);

@@ -54,7 +54,7 @@ async function workspace(orgTz: string, personTz: string, due: Record<string, st
   await c.query('INSERT INTO orgs(id,name,slug,timezone) VALUES($1,$1,$1,$2)', [w.org, orgTz]);
   for (const [id, role, tz] of [[w.owner, 'owner', personTz], [w.member, 'member', personTz], [w.unset, 'member', null]] as const) {
     // A person who never chose a time zone keeps the column's default, 'UTC'.
-    await c.query(`INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@overdue-day.test',$1,COALESCE($2,'UTC'))`, [id, tz]);
+    await c.query(`INSERT INTO users(id,email,name,password_hash,email_verified,timezone) VALUES($1,$1||'@overdue-day.test',$1,'hash',true,COALESCE($2,'UTC'))`, [id, tz]);
     await c.query('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,true)', [randomUUID(), w.org, id, role]);
   }
   await c.query('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$1,$3)', [w.project, w.org, w.prefix]);

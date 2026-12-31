@@ -489,9 +489,9 @@ test('025: malformed input is a 400, not a 500', async () => {
     ['search: bad date_from', call(MEMBER, '/api/search', searchRoutes(), 'GET', `?q=${TOKEN}&date_from=not-a-date`)],
     ['search: bad date_to', call(MEMBER, '/api/search', searchRoutes(), 'GET', `?q=${TOKEN}&date_to=not-a-date`)],
     ['inbox: bad cursor', call(MEMBER, '/api/inbox', (async () => (await import('../src/routes/inbox.js')).inboxRoutes)(), 'GET', '?cursor=not-a-date')],
-    ['manager: bad threshold', call(MEMBER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { overload_threshold: 'lots' })],
-    ['manager: bad flag', call(MEMBER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { weekly_digest_enabled: 'yes' })],
-    ['manager: bad JSON', call(MEMBER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', '{not json')],
+    ['manager: bad threshold', call(OWNER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { overload_threshold: 'lots' })],
+    ['manager: bad flag', call(OWNER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { weekly_digest_enabled: 'yes' })],
+    ['manager: bad JSON', call(OWNER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', '{not json')],
   ];
   for (const [label, pending] of bad) {
     const res = await pending;
@@ -518,10 +518,10 @@ test('025: well-formed input still works', async () => {
   const inbox = await call(MEMBER, '/api/inbox', (async () => (await import('../src/routes/inbox.js')).inboxRoutes)(), 'GET', `?cursor=${encodeURIComponent(new Date().toISOString())}`);
   assert.equal(inbox.status, 200, inbox.text);
   const manager = (async () => (await import('../src/routes/manager.js')).managerRoutes)();
-  const settings = await call(MEMBER, '/api/manager', manager, 'PATCH', '/settings', { overload_threshold: 4, weekly_digest_enabled: false, team_pulse_frequency: 'weekly' });
+  const settings = await call(OWNER, '/api/manager', manager, 'PATCH', '/settings', { overload_threshold: 4, weekly_digest_enabled: false, team_pulse_frequency: 'weekly' });
   assert.equal(settings.status, 200, settings.text);
   assert.equal(settings.json().settings.overload_threshold, 4);
-  const again = await call(MEMBER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { blocked_threshold_hours: 12 });
+  const again = await call(OWNER, '/api/manager', (async () => (await import('../src/routes/manager.js')).managerRoutes)(), 'PATCH', '/settings', { blocked_threshold_hours: 12 });
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json().settings.blocked_threshold_hours, 12);
   assert.equal(again.json().settings.overload_threshold, 4, 'an update keeps the other settings');
