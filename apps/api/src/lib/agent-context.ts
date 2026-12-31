@@ -68,6 +68,7 @@ import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../serv
 import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE, taskPriorityError } from './task-priority.js';
 import { peopleViewer } from './people-visibility.js';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition } from './task-visibility.js';
@@ -686,6 +687,13 @@ async function executeToolCallFor(
     }
 
     case 'search_tasks': {
+      if (params.status !== undefined && params.status !== null && params.status !== '' && !isTaskStatus(params.status)) {
+        return { result: { error: TASK_STATUS_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] };
+      }
+      if (params.priority !== undefined && params.priority !== null && params.priority !== '') {
+        const priorityErr = taskPriorityError(params.priority);
+        if (priorityErr) return { result: { error: priorityErr, code: 'VALIDATION_ERROR' }, citations: [] };
+      }
       // Task 3.8 — consult retrieveContext for fuzzy/semantic hits first, then
       // merge with SQL-filtered (status/priority/assignee/etc.) results by id.
       // Semantic pass only runs when a query string is provided; structural-only
@@ -732,10 +740,10 @@ async function executeToolCallFor(
           conditions.push(or(ilike(tasks.title, `%${escapeSearchLike(String(params.query))}%`), ilike(tasks.description, `%${escapeSearchLike(String(params.query))}%`), ilike(projects.name, `%${escapeSearchLike(String(params.query))}%`)));
         }
       }
-      if (params.status) {
+      if (isTaskStatus(params.status)) {
         conditions.push(eq(tasks.status, params.status));
       }
-      if (params.priority) {
+      if (isTaskPriority(params.priority)) {
         conditions.push(eq(tasks.priority, params.priority));
       }
       if (params.overdue) {

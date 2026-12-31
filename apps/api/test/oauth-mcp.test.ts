@@ -1468,6 +1468,14 @@ test('OAuth refresh tokens rotate and reject replay', async () => {
   assert.ok(refreshedBody.refresh_token);
   assert.notEqual(refreshedBody.refresh_token, token.refresh_token);
 
+  const secondRefresh = await jsonPost('/oauth/token', {
+    grant_type: 'refresh_token',
+    client_id: client.client_id,
+    refresh_token: refreshedBody.refresh_token,
+  });
+  assert.equal(secondRefresh.status, 200);
+  const secondBody = (await secondRefresh.json()) as { access_token: string; refresh_token: string };
+
   const replay = await jsonPost('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: client.client_id,
@@ -1477,12 +1485,13 @@ test('OAuth refresh tokens rotate and reject replay', async () => {
   const replayBody = (await replay.json()) as { error: string };
   assert.equal(replayBody.error, 'invalid_grant');
 
-  const secondRefresh = await jsonPost('/oauth/token', {
+  // RFC 9700 §4.14.2: replaying a rotated refresh token revokes the grant and descendant tokens.
+  const afterReplay = await jsonPost('/oauth/token', {
     grant_type: 'refresh_token',
     client_id: client.client_id,
-    refresh_token: refreshedBody.refresh_token,
+    refresh_token: secondBody.refresh_token,
   });
-  assert.equal(secondRefresh.status, 200);
+  assert.equal(afterReplay.status, 400);
 });
 
 test('OAuth token audience and revocation are enforced', async () => {

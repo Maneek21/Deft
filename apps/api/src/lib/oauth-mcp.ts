@@ -498,17 +498,73 @@ export async function refreshOAuthAccessToken(params: {
     .from(oauthRefreshTokens)
     .where(eq(oauthRefreshTokens.token_hash, sha256(params.refreshToken)))
     .limit(1);
-  if (!refresh || refresh.revoked_at) throw new OAuthMcpError(400, 'invalid_grant', 'Invalid refresh token');
-  if (refresh.expires_at.getTime() < Date.now()) throw new OAuthMcpError(400, 'invalid_grant', 'Refresh token expired');
+  if (!refresh) throw new OAuthMcpError(400, 'invalid_grant', 'Invalid refresh token');
   const [grant] = await db.select().from(oauthGrants).where(eq(oauthGrants.id, refresh.grant_id)).limit(1);
-  if (!grant || grant.revoked_at) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
+  if (!grant) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
   if (grant.client_id !== params.clientId) throw new OAuthMcpError(400, 'invalid_grant', 'client_id mismatch');
+  if (refresh.revoked_at) {
+    // RFC 9700 §4.14.2: replay of an already-rotated/revoked refresh token revokes the grant family.
+    if (!grant.revoked_at) {
+      await db.transaction(tx => revokeGrantsInTx(tx, grant.org_id, grant.user_id, { grantId: grant.id, reason: 'refresh_token_reuse' }));
+    }
+    throw new OAuthMcpError(400, 'invalid_grant', 'Invalid refresh token');
+  }
+  if (grant.revoked_at) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
+  if (refresh.expires_at.getTime() < Date.now()) throw new OAuthMcpError(400, 'invalid_grant', 'Refresh token expired');
   const resource = canonicalizeOAuthMcpResource(params.resource);
   if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
-  await db.update(oauthRefreshTokens).set({ revoked_at: new Date() }).where(eq(oauthRefreshTokens.id, refresh.id));
-  return issueTokensForGrant(grant.id, grant.org_id, grant.user_id, grant.client_id, resource, grant.scopes, refresh.id);
+
+  const accessToken = randomToken('deft_oat');
+  const refreshToken = randomToken('deft_ort');
+  const now = new Date();
+  const accessExpiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+  const refreshExpiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  let replayDetected = false;
+
+  await withApprovalScopeGuard({ orgId: grant.org_id, userId: grant.user_id, scopes: grant.scopes, grantId: grant.id }, async tx => {
+    const [claimed] = await tx
+      .update(oauthRefreshTokens)
+      .set({ revoked_at: now })
+      .where(and(eq(oauthRefreshTokens.id, refresh.id), isNull(oauthRefreshTokens.revoked_at)))
+      .returning({ id: oauthRefreshTokens.id });
+    if (!claimed) {
+      replayDetected = true;
+      return;
+    }
+    await tx.insert(oauthAccessTokens).values({
+      token_hash: sha256(accessToken),
+      grant_id: grant.id,
+      org_id: grant.org_id,
+      user_id: grant.user_id,
+      client_id: grant.client_id,
+      resource,
+      scopes: grant.scopes,
+      expires_at: accessExpiresAt,
+    });
+    await tx.insert(oauthRefreshTokens).values({
+      token_hash: sha256(refreshToken),
+      grant_id: grant.id,
+      rotated_from: refresh.id,
+      expires_at: refreshExpiresAt,
+    });
+  });
+
+  if (replayDetected) {
+    // Another concurrent caller already consumed this refresh token; revoke the grant family outside the share lock.
+    await db.transaction(tx => revokeGrantsInTx(tx, grant.org_id, grant.user_id, { grantId: grant.id, reason: 'refresh_token_reuse' }));
+    throw new OAuthMcpError(400, 'invalid_grant', 'Invalid refresh token');
+  }
+
+  await auditOAuth({ orgId: grant.org_id, userId: grant.user_id, clientId: grant.client_id, event: 'token_issued', metadata: { grant_id: grant.id, scopes: grant.scopes, resource } });
+  return {
+    access_token: accessToken,
+    token_type: 'Bearer',
+    expires_in: 3600,
+    refresh_token: refreshToken,
+    scope: grant.scopes.join(' '),
+  };
 }
 
 async function lookupOAuthAccessToken(bearer: string) {
@@ -608,7 +664,10 @@ export function personalTokenRevocation(orgId: string, userId: string, tokenId: 
 /** Retire only live grants, along with their bearer and refresh tokens and one audit event per grant. */
 export async function revokeGrantsInTx(
   tx: Pick<typeof db, 'insert' | 'update'>, orgId: string, userId: string,
-  selection: { grantId: string } | { scopes: string[]; reason: 'role_changed' }, now = new Date(),
+  selection:
+    | { grantId: string; reason?: 'role_changed' | 'refresh_token_reuse' | 'revoked' }
+    | { scopes: string[]; reason: 'role_changed' },
+  now = new Date(),
 ) {
   const grants = await tx.update(oauthGrants).set({ revoked_at: now, updated_at: now }).where(and(
     eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId), isNull(oauthGrants.revoked_at),
@@ -625,13 +684,82 @@ export async function revokeGrantsInTx(
   ));
   await tx.insert(oauthAuditEvents).values(grants.map(grant => ({
     org_id: orgId, user_id: userId, client_id: grant.client_id, event: 'grant_revoked',
-    metadata: { grant_id: grant.id, ...('reason' in selection && { reason: selection.reason }) },
+    metadata: { grant_id: grant.id, ...('reason' in selection && selection.reason ? { reason: selection.reason } : {}) },
   })));
   return true;
 }
 
 export async function revokeGrant(grantId: string, orgId: string, userId: string) {
   return db.transaction(tx => revokeGrantsInTx(tx, orgId, userId, { grantId }));
+}
+
+/**
+ * RFC 7009 token revocation. Validates client_id (when supplied) and revokes
+ * the owning grant along with all companion access and refresh tokens.
+ */
+export async function revokeOAuthToken(params: {
+  token: string;
+  tokenTypeHint?: 'access_token' | 'refresh_token';
+  clientId?: string;
+}): Promise<void> {
+  if (params.clientId !== undefined) {
+    const client = await getOAuthClient(params.clientId);
+    if (!client) throw new OAuthMcpError(400, 'invalid_client', 'Unknown OAuth client');
+  }
+  const tokenHash = sha256(params.token);
+
+  const findAccess = async () => {
+    const [row] = await db
+      .select({ id: oauthAccessTokens.id, grant_id: oauthAccessTokens.grant_id, client_id: oauthAccessTokens.client_id })
+      .from(oauthAccessTokens)
+      .where(eq(oauthAccessTokens.token_hash, tokenHash))
+      .limit(1);
+    return row ?? null;
+  };
+  const findRefresh = async () => {
+    const [row] = await db
+      .select({ id: oauthRefreshTokens.id, grant_id: oauthRefreshTokens.grant_id })
+      .from(oauthRefreshTokens)
+      .where(eq(oauthRefreshTokens.token_hash, tokenHash))
+      .limit(1);
+    return row ?? null;
+  };
+
+  let accessRow: Awaited<ReturnType<typeof findAccess>> = null;
+  let refreshRow: Awaited<ReturnType<typeof findRefresh>> = null;
+  if (params.tokenTypeHint === 'refresh_token') {
+    refreshRow = await findRefresh();
+    if (!refreshRow) accessRow = await findAccess();
+  } else {
+    accessRow = await findAccess();
+    if (!accessRow) refreshRow = await findRefresh();
+  }
+
+  const grantId = refreshRow?.grant_id ?? accessRow?.grant_id ?? null;
+  if (!grantId) return;
+
+  const [grant] = await db
+    .select({ id: oauthGrants.id, org_id: oauthGrants.org_id, user_id: oauthGrants.user_id, client_id: oauthGrants.client_id })
+    .from(oauthGrants)
+    .where(eq(oauthGrants.id, grantId))
+    .limit(1);
+  const ownerClientId = grant?.client_id ?? accessRow?.client_id ?? null;
+  // RFC 7009 §2.1: never revoke a token owned by a different client.
+  if (params.clientId !== undefined && ownerClientId !== params.clientId) return;
+
+  const now = new Date();
+  await db.transaction(async tx => {
+    if (grant) {
+      await revokeGrantsInTx(tx, grant.org_id, grant.user_id, { grantId: grant.id, reason: 'revoked' }, now);
+    }
+    // Belt-and-suspenders: ensure any lingering unrevoked tokens on this grant are marked revoked even if grant was already revoked.
+    await tx.update(oauthAccessTokens)
+      .set({ revoked_at: now, updated_at: now })
+      .where(and(eq(oauthAccessTokens.grant_id, grantId), isNull(oauthAccessTokens.revoked_at)));
+    await tx.update(oauthRefreshTokens)
+      .set({ revoked_at: now, updated_at: now })
+      .where(and(eq(oauthRefreshTokens.grant_id, grantId), isNull(oauthRefreshTokens.revoked_at)));
+  });
 }
 
 export function metadataUrls() {

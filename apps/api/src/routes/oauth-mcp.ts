@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { oauthClients, oauthGrants, oauthAccessTokens, oauthRefreshTokens, oauthAuditEvents, orgMembers, orgs, users } from '@deft/db/schema';
+import { oauthClients, oauthGrants, oauthAccessTokens, oauthAuditEvents, orgMembers, orgs, users } from '@deft/db/schema';
 import {
   OAuthMcpError,
   REMOTE_MCP_AUTHORIZATION_SCOPES,
@@ -21,7 +21,7 @@ import {
   refreshOAuthAccessToken,
   reservedOnlyRequest,
   revokeGrant,
-  sha256,
+  revokeOAuthToken,
   validateAuthorizeRequest,
 } from '../lib/oauth-mcp.js';
 import { isHttpsPublicUrl } from '../lib/public-url.js';
@@ -298,9 +298,11 @@ oauthPublicRoutes.post('/revoke', async (c) => {
     if (!parsed.success) throw new OAuthMcpError(400, 'invalid_request', 'Invalid revocation request');
     const token = parsed.data.token ?? '';
     if (!token) return c.json({ ok: true });
-    const tokenHash = sha256(token);
-    await db.update(oauthAccessTokens).set({ revoked_at: new Date() }).where(eq(oauthAccessTokens.token_hash, tokenHash));
-    await db.update(oauthRefreshTokens).set({ revoked_at: new Date() }).where(eq(oauthRefreshTokens.token_hash, tokenHash));
+    await revokeOAuthToken({
+      token,
+      tokenTypeHint: parsed.data.token_type_hint,
+      clientId: parsed.data.client_id,
+    });
     return c.json({ ok: true });
   } catch (err) {
     return oauthError(c, err);

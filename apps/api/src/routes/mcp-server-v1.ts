@@ -61,7 +61,7 @@ import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
 import { PERSONAL_TOOL_REFUSAL, personalToolAllowed, withoutRefusedTools } from '../lib/mcp-tools/personal-access.js';
-import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
   humanToolChallengeScope,
@@ -1101,8 +1101,41 @@ mcpServerV1Routes.post('/', async (c) => {
             challengeScope,
           );
         }
-        const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
-        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
+        const ctx = humanContext(c, principal);
+        let knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
+        if (!knownTool && requestMetadata.era === 'modern') {
+          try {
+            const installed = await discoverPersonalInstalledTools(ctx, Object.keys(HUMAN_TOOLS));
+            knownTool = installed.some((tool) => tool.name === canonicalToolName);
+          } catch {
+            knownTool = false;
+          }
+          if (!knownTool) {
+            await auditOAuth({
+              orgId: principal.org_id,
+              userId: principal.user_id,
+              clientId: principal.client_id ?? `personal-token:${principal.token_id}`,
+              event: 'mcp_tool_call',
+              metadata: {
+                tool_name: toolName,
+                success: false,
+                surface: 'jsonrpc',
+                ...requestAuditMetadata(requestMetadata),
+                principal_kind: principal.kind,
+                token_id: principal.kind === 'human' ? principal.token_id : null,
+                grant_id: principal.grant_id ?? null,
+                target_id: null,
+              },
+            });
+            throw new McpJsonRpcError(
+              -32602,
+              `Unknown tool: ${toolName}`,
+              200,
+              { name: toolName },
+            );
+          }
+        }
+        const result = await dispatchHumanTool(toolName, args, ctx);
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
@@ -1135,14 +1168,6 @@ mcpServerV1Routes.post('/', async (c) => {
                     : null,
           },
         });
-        if (requestMetadata.era === 'modern' && !knownTool) {
-          throw new McpJsonRpcError(
-            -32602,
-            `Unknown tool: ${toolName}`,
-            200,
-            { name: toolName },
-          );
-        }
         if (ownerLeftConflict(canonicalToolName, result)) c.status(409);
         return result;
       }

@@ -117,6 +117,12 @@ mcpConnectionRoutes.post('/', async (c) => {
 
   const data = parsed.data;
   const slug = slugify(data.name);
+  if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+    return c.json(
+      { error: 'Connection name must contain at least one ASCII letter or digit', code: 'VALIDATION_ERROR' },
+      400,
+    );
+  }
 
   if (data.auth_type === 'api_key' && !data.credential) {
     return c.json({ error: 'API key authentication requires a credential', code: 'VALIDATION_ERROR' }, 400);
@@ -380,30 +386,15 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
   }
 
-  // Load overrides for this connection
-  const overrideRows = await db
-    .select()
-    .from(mcpToolOverrides)
-    .where(and(
-      eq(mcpToolOverrides.mcp_connection_id, id),
-      eq(mcpToolOverrides.org_id, user.org_id),
-    ));
-
-  const overrides = overrideRows.map((row) => ({
-    toolName: row.tool_name,
-    approvalTier: row.trust_tier_override
-      ? (row.trust_tier_override === 'auto' ? 'auto-execute' as const : row.trust_tier_override === 'quick' ? 'quick-approve' as const : 'full-review' as const)
-      : undefined,
-    disabled: row.is_disabled,
-  }));
-
   try {
+    // Store the full unfiltered provider tool list in tools_cache (matching /:id/test)
+    // so disabled tools remain visible and toggleable in Settings -> Integrations.
+    // Runtime execution always re-applies mcpToolOverrides in discoverMcpToolsForConnections.
     const { tools } = await capabilityService.discover({
       provider_kind: 'mcp',
       mode: 'refresh',
       org_id: user.org_id,
       provider_instance_id: connection.id,
-      overrides,
     });
 
     await db

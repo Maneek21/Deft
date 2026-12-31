@@ -2,7 +2,9 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../../../agent-diagnostics.js';
 import { currentDailyUsage } from '../../../agent-daily-limit.js';
+import { employeeOwnerSql } from '../../../agent-owner-rule.js';
 import { changeAgentState } from '../../../agent-state.js';
+import { personalAgentRowSql } from '../../../personal-agent-rule.js';
 import { agentEmployees } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from '../../../people-visibility.js';
@@ -10,19 +12,51 @@ import { type HumanToolContext, requireScope, canManageWorkspace, type HumanTool
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit } from '../schema-helpers.js';
 
+// Mirrors REST personalAgentForOthers (routes/agent-employees.ts): non-owners
+// of a personal agent only see its public identity/status fields (plus counts
+// for org owners/admins), never private fields such as expertise_description.
+const PERSONAL_AGENT_PUBLIC_FIELDS = new Set([
+  'id', 'name', 'slug', 'role', 'job_title', 'runtime_kind', 'is_active', 'url',
+]);
+const PERSONAL_AGENT_ADMIN_FIELDS = new Set([
+  'trust_level', 'unhealthy', 'daily_action_count', 'max_daily_actions', 'last_mcp_call_at',
+]);
+
+function personalAgentForViewer<T extends object>(
+  row: T,
+  isPersonal: boolean,
+  ownerId: string | null,
+  ctx: HumanToolContext,
+): T {
+  if (!isPersonal || ownerId === ctx.user_id) return row;
+  const full = row as Record<string, unknown>;
+  const admin = ctx.role === 'owner' || ctx.role === 'admin';
+  return Object.fromEntries(
+    Object.entries(full).filter(([key]) => PERSONAL_AGENT_PUBLIC_FIELDS.has(key) || (admin && PERSONAL_AGENT_ADMIN_FIELDS.has(key))),
+  ) as T;
+}
+
 function employeeFields(ctx: HumanToolContext) {
   return {
     id: agentEmployees.id, name: agentEmployees.name, slug: agentEmployees.slug, role: agentEmployees.role,
     job_title: agentEmployees.job_title, runtime_kind: agentEmployees.runtime_kind, is_active: agentEmployees.is_active,
     canUse: agentDiagnosticsVisibleSql(ctx.org_id, ctx.user_id),
+    isPersonal: personalAgentRowSql,
+    personalOwnerId: employeeOwnerSql(ctx.org_id),
     unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
     certification_status: agentEmployees.certification_status, last_mcp_call_at: agentEmployees.last_mcp_call_at,
     last_work_outcome_at: agentEmployees.last_work_outcome_at,
   };
 }
 
-const forViewer = (viewer: PeopleViewer) => <T extends { id: string; canUse: boolean }>(row: T) =>
-  agentForGuest({ ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` }, viewer);
+const forViewer = (viewer: PeopleViewer, ctx: HumanToolContext) =>
+  <T extends { id: string; canUse: boolean; isPersonal: boolean; personalOwnerId: string | null }>(
+    { isPersonal, personalOwnerId, ...row }: T,
+  ) =>
+    agentForGuest(
+      personalAgentForViewer({ ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` }, isPersonal, personalOwnerId, ctx),
+      viewer,
+    );
 
 export async function humanAgentEmployeeList(args: { include_paused?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
@@ -32,7 +66,7 @@ export async function humanAgentEmployeeList(args: { include_paused?: boolean; l
     eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     args.include_paused ? sql`true` : eq(agentEmployees.is_active, true), personVisibleSql(viewer, agentEmployees.user_id),
   )).orderBy(agentEmployees.name).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map(forViewer(viewer)));
+  return textResult(rows.map(forViewer(viewer, ctx)));
 }
 
 export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -47,7 +81,7 @@ export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx:
     eq(agentEmployees.id, args.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     personVisibleSql(viewer, agentEmployees.user_id),
   )).limit(1);
-  return row ? textResult(forViewer(viewer)(row)) : errorResult('Agent employee not found');
+  return row ? textResult(forViewer(viewer, ctx)(row)) : errorResult('Agent employee not found');
 }
 
 export async function humanAgentEmployeeUpdateState(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
