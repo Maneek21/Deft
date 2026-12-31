@@ -1480,4 +1480,45 @@ test('placeTableRows keeps simple col/row scopes on simple tables and computes e
       ],
     ],
   );
+
+  // 9. Repeated mid-table spanning section with the same column span replaces earlier top spanning header and sub-headers.
+  const repeatedSectionRows: SlideTableRow[] = [
+    { cells: [th('2025', { colSpan: 2 })] },
+    { cells: [th('Month'), th('Total')] },
+    { cells: [td('Jan'), td('100')] },
+    { cells: [th('2026', { colSpan: 2 })] },
+    { cells: [th('Month'), th('Total')] },
+    { cells: [td('Feb'), td('120')] },
+  ];
+  const repeatedSectionResult = placeTableRows(repeatedSectionRows, 'rep');
+  assertNoGroupScopesOrSelfRefs(repeatedSectionResult.placed);
+  assert.equal(repeatedSectionResult.headRowCount, 2);
+  assert.deepEqual(
+    repeatedSectionResult.placed.map((row) => row.map((item) => item.id)),
+    [
+      ['slide-table-rep-h-0-0'],
+      ['slide-table-rep-h-1-0', 'slide-table-rep-h-1-1'],
+      [undefined, undefined],
+      ['slide-table-rep-h-3-0'],
+      ['slide-table-rep-h-4-0', 'slide-table-rep-h-4-1'],
+      [undefined, undefined],
+    ],
+  );
+  assert.deepEqual(
+    repeatedSectionResult.placed.map((row) => row.map((item) => item.headers)),
+    [
+      [undefined],
+      [['slide-table-rep-h-0-0'], ['slide-table-rep-h-0-0']],
+      [
+        ['slide-table-rep-h-0-0', 'slide-table-rep-h-1-0'],
+        ['slide-table-rep-h-0-0', 'slide-table-rep-h-1-1'],
+      ],
+      [undefined],
+      [['slide-table-rep-h-3-0'], ['slide-table-rep-h-3-0']],
+      [
+        ['slide-table-rep-h-3-0', 'slide-table-rep-h-4-0'],
+        ['slide-table-rep-h-3-0', 'slide-table-rep-h-4-1'],
+      ],
+    ],
+  );
 });

@@ -6184,7 +6184,7 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
         resolveMentions,
         ready: 'Rollout checklist',
       });
-      if (width === 390) await ensureNameGuard(tab);
+      await ensureNameGuard(tab);
 
       await tab.getByRole('button', { name: 'More actions' }).click();
       if (width === 390) {

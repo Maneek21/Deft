@@ -460,21 +460,6 @@ export function placeTableRows(
     }
   }
 
-  const topHeaderHasSubHeader = new Set<PlacedTableCell>();
-  for (const sub of topColHeaders) {
-    for (const anc of topColHeaders) {
-      if (
-        anc !== sub
-        && anc.rowEnd <= sub.row
-        && anc.col <= sub.col
-        && anc.colEnd >= sub.colEnd
-        && (anc.colEnd - anc.col) > (sub.colEnd - sub.col)
-      ) {
-        topHeaderHasSubHeader.add(anc);
-      }
-    }
-  }
-
   const collectColHeadersAbove = (beforeRow: number, col: number, out: Set<PlacedTableCell>): void => {
     const activeMidSpans: Array<{ col: number; colEnd: number }> = [];
     const visited = new Set<PlacedTableCell>();
@@ -485,8 +470,7 @@ export function placeTableRows(
       if (headerKind.get(h) !== 'col' || h.rowEnd > beforeRow) continue;
 
       if (topColHeaders.has(h)) {
-        const replaced = !topHeaderHasSubHeader.has(h)
-          && activeMidSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd);
+        const replaced = activeMidSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd);
         if (!replaced) out.add(h);
       } else {
         const shadowed = activeMidSpans.some((m) => m.col <= h.col && m.colEnd >= h.colEnd);
@@ -523,7 +507,7 @@ export function placeTableRows(
             && (h.colEnd - h.col) > (target.colEnd - target.col)
           ) {
             const shadowed = topColHeaders.has(h)
-              ? !topHeaderHasSubHeader.has(h) && activeSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd)
+              ? activeSpans.some((m) => m.col === h.col && m.colEnd === h.colEnd)
               : activeSpans.some((m) => m.col <= h.col && m.colEnd >= h.colEnd);
             if (!shadowed) {
               covered.add(h);
