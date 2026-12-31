@@ -19,6 +19,8 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const skip = !safeTestDatabaseUrl();
 const TASKS = 30;
 const LINKS = 1_000;
+/** The task of the project that a guest may not see. */
+const KEPT = 5;
 const run = randomUUID().slice(0, 8);
 const project = randomUUID();
 const elsewhere = randomUUID();
@@ -41,6 +43,9 @@ before(async () => {
   await chain(elsewhere, 'away', LINKS + 1);
   await chain(project, 'here', TASKS);
   await chain(brought, 'file', TASKS);
+  // The guest is in the room the project belongs to, and one of its tasks is kept from them.
+  await fx.client.query('INSERT INTO project_spaces(id, project_id, space_id) VALUES ($1, $1, $2)', [project, fx.spaces.team]);
+  await fx.client.query(`UPDATE tasks SET metadata = '{"visibility":"restricted"}' WHERE id = $1`, [`here-${run}-${KEPT}`]);
 });
 
 after(async () => {
@@ -49,6 +54,7 @@ after(async () => {
     await fx.client.query('DELETE FROM task_imports WHERE project_id = $1', [brought]);
     await fx.client.query('DELETE FROM task_activity WHERE task_id LIKE $1', [`file-${run}-%`]);
     await fx.client.query('DELETE FROM tasks WHERE project_id = ANY($1::text[])', [[project, elsewhere, brought]]);
+    await fx.client.query('DELETE FROM project_spaces WHERE id = $1', [project]);
     await fx.client.query('DELETE FROM projects WHERE id = ANY($1::text[])', [[project, elsewhere, brought]]);
     await fx.teardown();
   }
@@ -98,19 +104,21 @@ async function atWorst(t: TestContext, { text, values }: Said): Promise<{ held: 
   }
 }
 
-for (const [name, path, listed] of [
-  ['a project', `/api/projects/${project}/tasks`, TASKS],
-  ['one task of a project', `/api/projects/${project}/tasks?ids=here-${run}-7`, 1],
-  ['my tasks', `/api/tasks/my?ids=here-${run}-7,here-${run}-8`, 2],
+for (const [name, path, listed, reader] of [
+  ['a project', `/api/projects/${project}/tasks`, TASKS, 'member'],
+  ['a project a guest reads', `/api/projects/${project}/tasks`, TASKS - 1, 'guest'],
+  ['one task of a project', `/api/projects/${project}/tasks?ids=here-${run}-7`, 1, 'member'],
+  ['my tasks', `/api/tasks/my?ids=here-${run}-7,here-${run}-8`, 2, 'member'],
 ] as const) {
   test(`the links table is read once for ${name}`, { skip, timeout: 60_000 }, async (t) => {
-    const { answer: res, said } = await heard(t, () => fx.request(fx.people.member, 'GET', path));
+    const { answer: res, said } = await heard(t, () => fx.request(fx.people[reader], 'GET', path));
     assert.equal(res.status, 200);
     const rows = await res.json() as Array<{ id: string; blockers: Array<{ id: string; key: string; open: boolean }> }>;
     assert.equal(rows.length, listed);
     for (const row of rows) {
       const n = Number(row.id.split('-').at(-1));
-      assert.deepEqual(row.blockers, n === 1 ? [] : [{ id: `here-${run}-${n - 1}`, key: `LNK-${n - 1}`, open: true }]);
+      const told = n > 1 && !(reader === 'guest' && n - 1 === KEPT);
+      assert.deepEqual(row.blockers, !told ? [] : [{ id: `here-${run}-${n - 1}`, key: `LNK-${n - 1}`, open: true }]);
     }
     assert.equal(said.length, 1, 'one statement asks for the links');
     const { held, links, tasks } = await atWorst(t, said[0]!);
