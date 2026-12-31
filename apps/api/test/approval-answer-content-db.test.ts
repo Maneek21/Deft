@@ -11,6 +11,7 @@ import { visibleTaskCondition } from '../src/lib/task-visibility.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { humanApprovalApprove, humanApprovalGet } from '../src/lib/mcp-tools/human.js';
 import { agentRoutes } from '../src/routes/agent.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -24,7 +25,7 @@ const q = (text: string, values: unknown[] = []) => fx.client.query(text, values
 
 before(async () => {
   if (skip) return;
-  fx = await setupDrivesFixture('approval-answer', { routes: [{ path: '/api/agent', app: agentRoutes }] });
+  fx = await setupDrivesFixture('approval-answer', { routes: [{ path: '/api/agent', app: agentRoutes }, { path: '/api/dashboard', app: dashboardRoutes }] });
   employee = (await q('SELECT id FROM agent_employees WHERE org_id = $1 AND user_id = $2', [fx.orgId, fx.people.agentUser])).rows[0].id;
   await q("INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Harbour', 'HRB', $3)", [project, fx.orgId, fx.people.member2]);
   await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, fx.people.owner]);
@@ -201,17 +202,21 @@ test('a new title for a task is shown before and after the approval as it was as
   assert.equal((await checkAnswers(user, request)).title, 'Launch day');
 });
 
-test('a page edit in another room returns the page id and version', { skip }, async () => {
-  const user = fx.people.member;
+async function proposePageEdit(user: string, space: string) {
   const page = randomUUID();
   const title = `plan-${page}`;
-  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.other, fx.people.agentUser]);
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [randomUUID(), space, fx.people.agentUser]);
   await q(`INSERT INTO wiki_pages (id, org_id, scope, space_id, type, title, slug, content, created_via)
-    VALUES ($1, $2, 'space', $3, 'fact', $4, $5, 'Initial.', 'human')`, [page, fx.orgId, fx.spaces.other, title, title]);
+    VALUES ($1, $2, 'space', $3, 'fact', $4, $5, 'Initial.', 'human')`, [page, fx.orgId, space, title, title]);
   const params = { page_id: page, patch: { content: 'Revised.' } };
   const target = await wikiUpdateProposalTarget(params, fx.orgId, employee);
   assert.ok(target);
-  const request = await proposal(user, 'wiki_update', params, target.values.before_state);
+  return { page, title, request: await proposal(user, 'wiki_update', params, target.values.before_state) };
+}
+
+test('a page edit in another room returns the page id and version', { skip }, async () => {
+  const user = fx.people.member;
+  const { page, title, request } = await proposePageEdit(user, fx.spaces.other);
   const readable = await db.select({ id: wikiPages.id }).from(wikiPages).where(and(
     eq(wikiPages.id, page), eq(wikiPages.org_id, fx.orgId), visibleWikiPageCondition(user, fx.orgId),
   ));
@@ -221,6 +226,26 @@ test('a page edit in another room returns the page id and version', { skip }, as
   assert.ok(result.version);
   assert.equal('slug' in result, false);
   assert.deepEqual(result.changed_fields, ['content']);
+});
+
+test('the finished page edit links the page for a person who can open it', { skip }, async () => {
+  const user = fx.people.member;
+  const { page, title, request } = await proposePageEdit(user, fx.spaces.team);
+  const views = async () => {
+    const lists = await Promise.all([`/api/agent/actions/settled-by-space?space_id=${fx.spaces.team}`, '/api/dashboard/agent-activity']
+      .map(async (path) => (await (await fx.request(user, 'GET', path)).json()).find((row: { id: string }) => row.id === request.id)));
+    return [await web(user, request.id, true), await web(user, request.id), ...lists];
+  };
+  for (const view of [await web(user, request.id, true), ...await views()]) {
+    assert.equal(view.result.page_id, page);
+    assert.equal(view.result.slug, title);
+    assert.equal('title' in view.result, false);
+  }
+  // The link is the page's own of today, and only while it can be opened.
+  await q('UPDATE wiki_pages SET slug = $2 WHERE id = $1', [page, `${title}-next`]);
+  for (const view of await views()) assert.equal(view.result.slug, `${title}-next`);
+  await q('UPDATE wiki_pages SET is_deleted = true WHERE id = $1', [page]);
+  for (const view of await views()) assert.equal('slug' in view.result, false);
 });
 
 test('a task created just before its project closes returns the task without the project name', { skip }, async () => {

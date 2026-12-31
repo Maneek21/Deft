@@ -8,7 +8,7 @@ import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
-import { withContentVisible } from '../lib/action-content.js';
+import { withContentVisible, withPageLinks } from '../lib/action-content.js';
 import { redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
@@ -811,7 +811,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     return shown;
   });
 
-  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent));
+  const shownActions = await withApprovalReviewFacts(user, await withPageLinks(user, recentActions.map(redactActionContent)));
   return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
 

@@ -1,8 +1,9 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { agentActions } from '@deft/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { agentActions, wikiPages } from '@deft/db/schema';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { db } from './db.js';
 import { actionContentStateSql } from './module-action-visibility.js';
+import { visibleWikiPageCondition } from './wiki-visibility.js';
 
 type Viewer = { id: string; org_id: string; role?: string | null };
 
@@ -37,4 +38,14 @@ export async function withContentVisible<T extends { id: string }>(
 ): Promise<Array<T & { content_visible: boolean }>> {
   const visible = await contentVisibleActionIds(viewer, rows.map((row) => row.id), options);
   return rows.map((row) => ({ ...row, content_visible: visible.has(row.id) }));
+}
+
+/** The finished card links a changed page by its slug, which is given to a person who can open that page. */
+export async function withPageLinks<T extends { action: string; result?: unknown }>(viewer: Viewer, rows: T[]): Promise<T[]> {
+  const pageOf = (row: T) => (row.action === 'wiki_update' && (row.result as { page_id?: string } | null)?.page_id) || '';
+  const ids = rows.map(pageOf).filter(Boolean);
+  if (ids.length === 0) return rows;
+  const pages = new Map((await db.select({ id: wikiPages.id, slug: wikiPages.slug }).from(wikiPages).where(and(eq(wikiPages.org_id, viewer.org_id),
+    inArray(wikiPages.id, ids), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(viewer.id, viewer.org_id)))).map((page) => [page.id, page.slug]));
+  return rows.map((row) => (pages.has(pageOf(row)) ? { ...row, result: { ...(row.result as object), slug: pages.get(pageOf(row)) } } : row));
 }

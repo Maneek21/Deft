@@ -14,7 +14,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { contentVisibleActionIds, withContentVisible } from '../lib/action-content.js';
+import { contentVisibleActionIds, withContentVisible, withPageLinks } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -1154,7 +1154,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     });
     return rest;
   });
-  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));
+  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, await withPageLinks(user, shown))));
 });
 
 // Block 3.8 — Agent trace export. Downloads the full tool-call tree
@@ -1683,17 +1683,19 @@ async function approvalResultResponse(
   body: Record<string, unknown> & { result: unknown },
 ) {
   if (body.result === undefined) return c.json(body);
-  let visible = false;
+  let shown: { action: string; result: unknown } | undefined;
   try {
     const membership = await getActiveOrgMembership(user.org_id, user.id);
     if (membership) {
       const [row] = await withContentVisible({ ...user, role: membership.role }, [{ id: action.id }]);
-      visible = row?.content_visible === true;
+      if (row?.content_visible === true) {
+        [shown] = await withPageLinks(user, [{ action: action.action, result: actionResultForPerson(action.action, action.params, body.result) }]);
+      }
     }
   } catch {
     console.warn('[approve] The result visibility could not be read');
   }
-  return c.json({ ...body, result: visible ? actionResultForPerson(action.action, action.params, body.result) : undefined });
+  return c.json({ ...body, result: shown?.result });
 }
 
 function settledApprovalResponse(c: Context, user: ActionReviewer, row: typeof agentActions.$inferSelect) {
@@ -2346,7 +2348,7 @@ agentRoutes.get('/actions/:id', async (c) => {
   const authorized = await withReviewAuthority(user, [{
     ...shown, error: error ? clientSafeErrorText(error, `action ${row.action}`) : null,
   }]);
-  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, authorized));
+  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, await withPageLinks(user, authorized)));
   return c.json(answer);
 });
 
