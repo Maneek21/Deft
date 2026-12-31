@@ -83,26 +83,48 @@ let client: pg.Client;
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
 
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
-const READ_ONLY_SQL = /^\s*(?:select|with)\b/i;
-const READ_ONLY_SNAPSHOT_BEGIN = /^\s*begin\s+isolation\s+level\s+repeatable\s+read\s+read\s+only\s*$/i;
-const READ_ONLY_SNAPSHOT_COMMIT = /^\s*commit\s*$/i;
+const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
+const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
+const READ_ONLY_SNAPSHOT_BEGIN = /^begin\s+isolation\s+level\s+repeatable\s+read\s+read\s+only$/i;
+const READ_ONLY_SNAPSHOT_COMMIT = /^commit$/i;
 
-function assertReadOnlyStatements(statements: readonly string[], allowReadOnlySnapshot: boolean) {
-  assert.ok(statements.length > 0, 'expected at least one non-fixture SQL statement');
-  let openReadOnlySnapshots = 0;
-  for (const stmt of statements) {
-    if (READ_ONLY_SQL.test(stmt)) continue;
-    if (allowReadOnlySnapshot && READ_ONLY_SNAPSHOT_BEGIN.test(stmt)) {
-      openReadOnlySnapshots += 1;
+function sanitizeSql(sqlText: string): string {
+  return sqlText
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"(?:""|[^"])*"/g, '""')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .trim()
+    .replace(/;\s*$/, '');
+}
+
+function assertReadOnlyStatements(
+  recorded: ReadonlyArray<{ conn: pg.Client; sql: string }>,
+  allowReadOnlySnapshot: boolean,
+): void {
+  assert.ok(recorded.length > 0, 'expected at least one non-fixture SQL statement');
+  const openSnapshots = new Map<pg.Client, number>();
+  for (const { conn, sql: rawSql } of recorded) {
+    const sanitized = sanitizeSql(rawSql);
+    assert.equal(sanitized.includes(';'), false, `unexpected multi-statement SQL: ${rawSql}`);
+    if (allowReadOnlySnapshot && READ_ONLY_SNAPSHOT_BEGIN.test(sanitized)) {
+      openSnapshots.set(conn, (openSnapshots.get(conn) ?? 0) + 1);
       continue;
     }
-    if (allowReadOnlySnapshot && openReadOnlySnapshots > 0 && READ_ONLY_SNAPSHOT_COMMIT.test(stmt)) {
-      openReadOnlySnapshots -= 1;
+    if (allowReadOnlySnapshot && READ_ONLY_SNAPSHOT_COMMIT.test(sanitized)) {
+      const depth = openSnapshots.get(conn) ?? 0;
+      assert.ok(depth > 0, `unmatched COMMIT without active read-only snapshot on connection: ${rawSql}`);
+      openSnapshots.set(conn, depth - 1);
       continue;
     }
-    assert.match(stmt, READ_ONLY_SQL, `unexpected non-read SQL statement: ${stmt}`);
+    assert.ok(
+      READ_ONLY_SQL.test(sanitized) && !WRITE_OR_DDL_SQL.test(sanitized),
+      `unexpected non-read SQL statement: ${rawSql}`,
+    );
   }
-  assert.equal(openReadOnlySnapshots, 0, 'read-only snapshot transaction was not closed');
+  for (const depth of openSnapshots.values()) {
+    assert.equal(depth, 0, 'read-only snapshot transaction was not closed on connection');
+  }
 }
 
 async function countJunctionQueries<T>(
@@ -110,20 +132,20 @@ async function countJunctionQueries<T>(
   options: { allowReadOnlySnapshot?: boolean } = {},
 ): Promise<{ result: T; junctionQueries: number; statements: string[] }> {
   let junctionQueries = 0;
-  const statements: string[] = [];
+  const recorded: Array<{ conn: pg.Client; sql: string }> = [];
   const original = pg.Client.prototype.query as (...args: any[]) => any;
   pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
     const sqlText: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
     if (this !== client && !sqlText.startsWith('SET jit')) {
-      statements.push(sqlText);
+      recorded.push({ conn: this, sql: sqlText });
       if (JUNCTION_BATCH_SQL.test(sqlText)) junctionQueries += 1;
     }
     return original.apply(this, args);
   } as never;
   try {
     const result = await fn();
-    assertReadOnlyStatements(statements, options.allowReadOnlySnapshot === true);
-    return { result, junctionQueries, statements };
+    assertReadOnlyStatements(recorded, options.allowReadOnlySnapshot === true);
+    return { result, junctionQueries, statements: recorded.map((entry) => entry.sql) };
   } finally {
     pg.Client.prototype.query = original as never;
   }

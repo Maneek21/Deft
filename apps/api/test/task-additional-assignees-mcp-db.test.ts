@@ -65,7 +65,18 @@ const hidden = {
 let client: pg.Client;
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
-const READ_ONLY_SQL = /^\s*(?:select|with)\b/i;
+const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
+const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
+
+function sanitizeSql(sqlText: string): string {
+  return sqlText
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"(?:""|[^"])*"/g, '""')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .trim()
+    .replace(/;\s*$/, '');
+}
 
 async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: T; junctionQueries: number; statements: string[] }> {
   let junctionQueries = 0;
@@ -83,7 +94,11 @@ async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: 
     const result = await fn();
     assert.ok(statements.length > 0, 'expected at least one non-fixture SQL statement');
     for (const stmt of statements) {
-      assert.match(stmt, READ_ONLY_SQL, `unexpected non-read SQL statement: ${stmt}`);
+      const sanitized = sanitizeSql(stmt);
+      assert.ok(
+        READ_ONLY_SQL.test(sanitized) && !sanitized.includes(';') && !WRITE_OR_DDL_SQL.test(sanitized),
+        `unexpected non-read SQL statement: ${stmt}`,
+      );
     }
     return { result, junctionQueries, statements };
   } finally {

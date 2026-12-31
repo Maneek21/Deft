@@ -392,7 +392,8 @@ type Answer = { text: string; statements: number; texts: string[] };
  * The chats' and projects' statements counted for themselves, so that statements left out elsewhere can hide none
  * among them: before, one per chat, one more per unread one and three per project; now three at most. Everything
  * else is sent as often as before except the four lists drawn from My Work, the task details joined to activity,
- * and the two candidate/scope statements when agent actions are narrowed.
+ * the two candidate/scope statements when agent actions are narrowed, and the batch co-assignee statement when My
+ * Work is non-empty.
  */
 function assertLoops(was: Answer, is: Answer, size: { all: number; unread: number }, line: string) {
   const loops = (side: Answer) => side.texts.filter((text) => LOOP_STATEMENT.test(text)).length;
