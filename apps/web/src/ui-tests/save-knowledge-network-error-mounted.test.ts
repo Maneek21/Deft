@@ -157,12 +157,13 @@ test('Save to knowledge in a thread tells the user about a network error, and sa
   const { page, errors, close } = await openChat(true);
   try {
     const save = async () => {
-      await page.locator('[data-reply-more]').first().click();
+      await page.locator('[data-thread-reply="r1"] [data-reply-more]').click();
       await page.getByRole('menuitem', { name: /Save to knowledge/i }).click();
     };
     await save();
     await page.getByText('Failed to save knowledge').waitFor();
     assert.equal(await page.evaluate(() => (window as any).__knowledgePosts), 1);
+    assert.equal(await page.evaluate(() => (window as any).__deftLastPost.source_message_id), 'r1', 'the reply is saved, not the question');
     await page.evaluate(() => { (window as any).__holdSave = true; });
     await save();
     await page.waitForFunction(() => (window as any).__saved);
