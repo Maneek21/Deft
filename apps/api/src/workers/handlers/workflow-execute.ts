@@ -34,6 +34,7 @@ import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '.
 import type { TaskRuleEvent } from '../../lib/task-rules.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../../lib/people-visibility-sql.js';
+import { holdAccounts } from '../../lib/task-held.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
@@ -163,6 +164,23 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   // The web address is a step of its own, kept with the rule's settings.
   actions = actions.filter((action) => (action.kind as string) !== WEB_SEND_STEP);
 
+  const stepUserIds = actions.flatMap((action) => (
+    (action.kind === 'assign_to' || action.kind === 'notify') && typeof action.user_id === 'string'
+      ? [action.user_id]
+      : []
+  ));
+  const unblockAssigneeIds = actions.some((action) => action.kind === 'unblock_dependents')
+    ? (await db.select({ assignee_id: tasks.assignee_id }).from(taskRelationships)
+      .innerJoin(tasks, eq(tasks.id, taskRelationships.target_task_id))
+      .where(and(
+        eq(taskRelationships.source_task_id, task.id),
+        eq(taskRelationships.type, 'blocks' as any),
+        eq(tasks.org_id, rule.org_id),
+        writableTaskCondition(),
+      ))).map((row) => row.assignee_id)
+    : [];
+  const heldAccountIds = [actor_user_id, ...stepUserIds, ...unblockAssigneeIds];
+
   const results: Array<{ kind: string; ok: boolean; error?: string; code?: string }> = [];
   const notices: Array<{ id: string; org_id: string; user_id: string }> = [];
   /** What the steps changed on the task, for the open screens. */
@@ -170,6 +188,11 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
 
   const ran = await db.transaction(async (run) => {
     if (!(await claimRun(run, job))) return false;
+    await holdAccounts(run, heldAccountIds);
+    if (!(await isActiveMember(rule.org_id, actor_user_id, run))) {
+      console.warn(`[workflow-execute] actor for rule ${logId(rule.id)} is not an active member; not run`);
+      return false;
+    }
     for (const action of actions) {
       const before = { results: results.length, notices: notices.length, changed: changed.length };
       try {
