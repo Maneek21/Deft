@@ -24,7 +24,7 @@ import { sql, eq, and, inArray, type SQL } from 'drizzle-orm';
 import { holdRoom } from '../space-membership.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
-import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
+import { nativeMentionRecipients, saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
@@ -63,7 +63,7 @@ import {
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
-import { holdAccounts } from '../task-held.js';
+import { runWithHeldAccounts } from '../task-held.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
@@ -307,10 +307,11 @@ type AccessibleTaskSnapshot = {
 export async function loadAccessibleTaskForEmployee(
   taskId: string,
   ctx: ToolContext,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<{ task: AccessibleTaskSnapshot; userId: string } | null> {
-  const access = await loadEmployeeProjectAccess(ctx);
+  const access = await loadEmployeeProjectAccess(ctx, executor);
   if (!access.resolved) return null;
-  const [task] = await db
+  const [task] = await executor
     .select({
       id: tasks.id,
       title: tasks.title,
@@ -339,8 +340,13 @@ export async function loadAccessibleTaskForEmployee(
   return task ? { task, userId: access.userId } : null;
 }
 
-async function taskVisibleToUser(taskId: string, userId: string, orgId: string): Promise<boolean> {
-  const [row] = await db
+async function taskVisibleToUser(
+  taskId: string,
+  userId: string,
+  orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<boolean> {
+  const [row] = await executor
     .select({ id: tasks.id })
     .from(tasks)
     .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, orgId)))
@@ -375,8 +381,9 @@ async function verifyMessageVisibleToUser(
   messageId: string,
   userId: string,
   orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
-  const [row] = await db
+  const [row] = await executor
     .select({ id: messages.id })
     .from(messages)
     .innerJoin(spaceMembers, and(
@@ -881,24 +888,33 @@ export async function executeTaskUpdate(
     let accessLost = false;
 
     if (typeof update.description === 'string' || typeof update.status === 'string' || 'assignee_id' in update || (opts?.basis && Object.keys(update).length > 0)) {
-      const txResult = await db.transaction(async (tx) => {
-        // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
-        const recurrenceAssigneeId = typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && existingTask.recurrence
-          ? existingTask.assignee_id
-          : null;
-        await holdAccounts(tx, [shadowUserId, typeof update.assignee_id === 'string' ? update.assignee_id : null, recurrenceAssigneeId]);
-        const lockQuery = tx.select().from(tasks)
-          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
-        const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-          : await lockQuery;
-        if (!before || before.is_deleted) return { row: null, updated: null };
-        const liveAccess = await loadEmployeeProjectAccess(ctx, tx);
-        if (!employeeProjectAccessAllows(liveAccess, before.project_id)) {
-          accessLost = true;
-          return { row: null, updated: null };
-        }
+      const recurrenceAssigneeId = typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && existingTask.recurrence
+        ? existingTask.assignee_id
+        : null;
+      const mentionRecipientIds = typeof update.description === 'string' ? nativeMentionRecipients(update.description) : [];
+      const txResult = await runWithHeldAccounts(
+        (fn) => db.transaction(fn),
+        [shadowUserId, typeof update.assignee_id === 'string' ? update.assignee_id : null, recurrenceAssigneeId, ...mentionRecipientIds],
+        async (tx, held, needAccounts) => {
+          const lockQuery = tx.select().from(tasks)
+            .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+          const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+            : await lockQuery;
+          if (!before || before.is_deleted) return { row: null, updated: null };
+          if (typeof update.status === 'string' && isRecurrenceTerminalStatus(update.status) && before.recurrence
+            && !('assignee_id' in update) && before.assignee_id && !held.has(before.assignee_id)) {
+            needAccounts([before.assignee_id]);
+          }
+          const liveAccessible = await loadAccessibleTaskForEmployee(args.task_id, ctx, tx);
+          if (!liveAccessible
+            || (opts?.sourceReaderUserId && !(await taskVisibleToUser(before.id, opts.sourceReaderUserId, ctx.org_id, tx)))
+            || (opts?.sourceReaderUserId && typeof sourceMessageId === 'string' && sourceMessageId.trim()
+              && !(await verifyMessageVisibleToUser(sourceMessageId, opts.sourceReaderUserId, ctx.org_id, tx)))) {
+            accessLost = true;
+            return { row: null, updated: null };
+          }
         // An edit that was being saved while this waited for the row.
         if (editedSince(opts?.basis, before, patch, opts?.review).length > 0) {
           editedMeanwhile.task = before;
@@ -982,7 +998,8 @@ export async function executeTaskUpdate(
           }]);
         }
         return { row: saved[0], updated: saved[0] };
-      });
+        },
+      );
       const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
       if (refused) return refused;
       if (accessLost) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
