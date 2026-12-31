@@ -1,6 +1,6 @@
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { roomMessageDeleted } from '../lib/room-notices.js';
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionRequesterIdSql, actionReviewerSql, loadActionRequesterIds } from '../lib/agent-action-requester.js';
 import { canUndoAgentAction } from '../lib/agent-action-visibility.js';
@@ -365,7 +365,7 @@ async function maybePostApprovalConfirmation(params: {
       const [replies] = await db.select({
         reply_count: sql<number>`count(*)::int`,
         latest_reply_at: sql<string | null>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata)));
       io.to(`space:${spaceId}`).emit('thread:updated', { parent_id: parentId, ...replies });
     }
   }

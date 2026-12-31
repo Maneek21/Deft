@@ -154,10 +154,12 @@ test('a .131 head applies the tail once and the second run is a no-op',
         to_regclass('address_apps') IS NOT NULL AS address_apps,
         to_regclass('workspace_connected_writing') IS NOT NULL AND to_regclass('connected_writing_questions_org_asked_idx') IS NOT NULL AS connected_writing,
         (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('task_activity_org_created_idx', 'agent_action_approved_waiting_idx',
-          'message_version_message_idx', 'file_message_idx', 'reminder_open_user_due_idx')) AS activity_file_reminder_indexes`);
+          'message_version_message_idx', 'file_message_idx', 'reminder_open_user_due_idx')) AS activity_file_reminder_indexes,
+        (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('message_counted_org_space_created_idx', 'task_relationship_target_type_idx',
+          'task_relationship_source_type_idx', 'agent_employee_user_idx')) AS count_and_link_indexes`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
-        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, sign_offs: true, project_updates: true, task_time: true, document_links: true, event_dates: true, web_search: true, app_reminders: true, usage_indexes: true, member_exports: true, task_rules: true, app_events_index: true, action_lookup_indexes: 4, address_apps: true, connected_writing: true, activity_file_reminder_indexes: 5 },
-        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links, the .172.10 sections, the .172.11 sign-offs, the .172.12 project updates, the .172.13 hours on tasks, the .172.14 document links, the .172.15 event dates and reminders, the .172.17 usage indexes, the .172.19 member exports, the .172.20 task rule settings, the .172.21 web search setting, the .172.22 index of app events, the .172.23 indexes of agent actions, the .174 apps at their own address, the .174.1 connected writing and the .179 activity, file and reminder indexes exist after upgrade');
+        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, sign_offs: true, project_updates: true, task_time: true, document_links: true, event_dates: true, web_search: true, app_reminders: true, usage_indexes: true, member_exports: true, task_rules: true, app_events_index: true, action_lookup_indexes: 4, address_apps: true, connected_writing: true, activity_file_reminder_indexes: 5, count_and_link_indexes: 4 },
+        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links, the .172.10 sections, the .172.11 sign-offs, the .172.12 project updates, the .172.13 hours on tasks, the .172.14 document links, the .172.15 event dates and reminders, the .172.17 usage indexes, the .172.19 member exports, the .172.20 task rule settings, the .172.21 web search setting, the .172.22 index of app events, the .172.23 indexes of agent actions, the .174 apps at their own address, the .174.1 connected writing, the .179 activity, file and reminder indexes and the .182 count and link indexes exist after upgrade');
 
       const before = (await client.query('SELECT version FROM deft_schema_migrations ORDER BY version')).rows
         .map((row: { version: string }) => row.version);
@@ -219,6 +221,8 @@ async function tailState(client: pg.Client) {
     to_regclass('connected_writing_questions') IS NOT NULL AS connected_writing,
     (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('task_activity_org_created_idx', 'agent_action_approved_waiting_idx',
       'message_version_message_idx', 'file_message_idx', 'reminder_open_user_due_idx')) AS activity_file_reminder_indexes,
+    (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('message_counted_org_space_created_idx', 'task_relationship_target_type_idx',
+      'task_relationship_source_type_idx', 'agent_employee_user_idx')) AS count_and_link_indexes,
     (SELECT count(*)::int FROM information_schema.columns
       WHERE table_name='web_sessions' AND column_name='refresh_rotated_at') AS renewal_time`)).rows[0];
   return { ledger, shape };
@@ -263,6 +267,7 @@ test('PR424-F11: --status and --dry-run on a .131 head change nothing',
       assert.equal(before.shape.address_apps, false, '.174 apps at their own address are absent at the head');
       assert.equal(before.shape.connected_writing, false, '.174.1 connected writing is absent at the head');
       assert.equal(before.shape.activity_file_reminder_indexes, 0, '.179 activity, file and reminder indexes are absent at the head');
+      assert.equal(before.shape.count_and_link_indexes, 0, '.182 count and link indexes are absent at the head');
       await runUpgrade(['--status']);
       assert.deepEqual(await tailState(client), before, '--status is read-only');
       await runUpgrade(['--dry-run']);
@@ -319,6 +324,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.address_apps, true);
       assert.equal(state.shape.connected_writing, true);
       assert.equal(state.shape.activity_file_reminder_indexes, 5, 'the .179 activity, file and reminder indexes are built once');
+      assert.equal(state.shape.count_and_link_indexes, 4, 'the .182 count and link indexes are built once');
     } finally {
       await finish(client, name);
     }
