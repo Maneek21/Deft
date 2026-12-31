@@ -4,7 +4,7 @@ import { getIO } from '../socket.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { db } from './db.js';
 import { extractUrls, fetchLinkPreview, type LinkPreview } from './link-preview.js';
-import { isConversationMessageSql, isNotHiddenMessageSql } from './thread-turns.js';
+import { isConversationMessageSql } from './thread-turns.js';
 
 /**
  * Stores fetched link previews on a message and tells the space. The previews
@@ -45,7 +45,6 @@ export async function getReplyStats(messageIds: string[]) {
         inArray(messages.parent_id, messageIds),
         eq(messages.is_deleted, false),
         isConversationMessageSql(messages.metadata),
-        isNotHiddenMessageSql(messages.metadata),
       )
     )
     .groupBy(messages.parent_id);

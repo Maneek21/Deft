@@ -1,4 +1,4 @@
-import { isConversationMessageSql, isNotHiddenMessageSql } from '../thread-turns.js';
+import { isConversationMessageSql } from '../thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.js';
 /**
  * Phase 4 — task_create, task_update, message_post MCP tools.
@@ -1169,7 +1169,7 @@ async function announceEmployeeMessage(row: typeof messages.$inferSelect, author
         latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       })
       .from(messages)
-      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata)));
+      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
     io.to(`space:${row.space_id}`).emit('thread:updated', {
       parent_id: row.parent_id,
       reply_count: replyStats?.count ?? 1,

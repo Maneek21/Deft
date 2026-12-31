@@ -3,7 +3,6 @@ import { messages, orgMembers, spaceMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
-import { isNotHiddenMessageSql } from './thread-turns.js';
 
 /** At most this many earlier repliers hear about a new reply. */
 export const THREAD_REPLY_NOTICE_LIMIT = 50;
@@ -13,7 +12,7 @@ export const THREAD_REPLY_NOTICE_LIMIT = 50;
  * replied most recently, among active human members of the space. Nobody in
  * `excludeUserIds` is told: the sender, the parent's author (who has their own
  * notice) and anyone @mentioned in the reply (who has a mention). A deleted
- * reply makes nobody a participant, nor does a decision on a request. Each person keeps one needs-you entry per
+ * reply makes nobody a participant. Each person keeps one needs-you entry per
  * thread. `noticeId` names each person's one notice of the reply, so running
  * this again tells nobody twice.
  */
@@ -38,7 +37,6 @@ export async function notifyThreadRepliers(input: {
       eq(messages.space_id, input.spaceId),
       eq(messages.parent_id, input.parentId),
       eq(messages.is_deleted, false),
-      isNotHiddenMessageSql(messages.metadata),
       eq(users.kind, 'human'),
       eq(users.is_agent, false),
       notInArray(messages.user_id, [...new Set(input.excludeUserIds)]),

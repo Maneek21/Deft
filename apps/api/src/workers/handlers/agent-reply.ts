@@ -1,4 +1,4 @@
-import { isConversationMessageSql, isNotHiddenMessageSql } from '../../lib/thread-turns.js';
+import { isConversationMessageSql } from '../../lib/thread-turns.js';
 import { logId } from '../../lib/log-metadata.js';
 import { hangReplyForTestSwitch } from '../../lib/test-failure-switches.js';
 import { projectAgentReadDiagnostics } from '../../lib/agent-read-diagnostics.js';
@@ -2908,7 +2908,6 @@ async function broadcastAgentReply(params: {
         eq(messages.parent_id, threadParentId),
         eq(messages.is_deleted, false),
         isConversationMessageSql(messages.metadata),
-        isNotHiddenMessageSql(messages.metadata),
       ));
 
     io.to(`space:${spaceId}`).emit('thread:updated', {

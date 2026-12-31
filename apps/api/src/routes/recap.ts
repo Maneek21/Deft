@@ -3,7 +3,6 @@ import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { messageAuthorForAgents } from '../lib/message-author-for-agents.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
-import { isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { messages, users, spaceMembers, spaces } from '@deft/db/schema';
 import { toPlainText } from '../lib/plain-text.js';
 
@@ -47,7 +46,6 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
       eq(messages.space_id, spaceId),
       eq(messages.org_id, user.org_id),
       eq(messages.is_deleted, false),
-      isNotHiddenMessageSql(messages.metadata),
       sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
     ))
     .orderBy(messages.created_at)
@@ -67,7 +65,6 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
         eq(messages.space_id, spaceId),
         eq(messages.org_id, user.org_id),
         eq(messages.is_deleted, false),
-        isNotHiddenMessageSql(messages.metadata),
       ))
       .orderBy(desc(messages.created_at))
       .limit(50);

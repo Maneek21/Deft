@@ -1,6 +1,6 @@
 import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
-import { directReply, isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
+import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
@@ -267,7 +267,6 @@ async function unreadThreadIds(parentIds: string[], { id: userId, org_id: orgId 
       ne(messages.user_id, userId),
       eq(messages.is_deleted, false),
       isConversationMessageSql(messages.metadata),
-      isNotHiddenMessageSql(messages.metadata),
       sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
         WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${userId}), 'epoch'::timestamp)`,
     ))
