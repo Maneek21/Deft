@@ -17,7 +17,7 @@ export const appIntegrationTaskAdapter:Pick<AppIntegrationDestinationPorts<Tx>,'
   const readers=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true),visibleTaskSql(orgMembers.user_id,prospectiveTask,caller.org_id)));
   readers.sort((a,b)=>a.id.localeCompare(b.id));
   const projectIdentity={id:project.id,name:project.name,prefix:project.prefix,lead_id:project.lead_id};
-  return {visibility:'project',label:project.name+' · Organization members',member_count:readers.length,identity:{project:projectIdentity,members:readers},legacy_identity:{project:projectIdentity,members}};
+  return {visibility:'project',label:project.name+' · Organization members',member_count:readers.length,identity:{project:projectIdentity,readers},legacy_identity:{project:projectIdentity,members}};
  },
  async create(tx,caller,input,snapshot,request_id){if(input.destination.kind!=='task')throw Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
   const citation='/apps/source/transfer/'+encodeURIComponent(request_id),quote=input.mode==='excerpt'?'\n\n'+input.excerpt!:'';

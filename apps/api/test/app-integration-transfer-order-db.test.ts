@@ -720,3 +720,162 @@ test('task preview counts only people who can see the task, excludes hidden gues
     await admin.query('DELETE FROM users WHERE id = $1', [linkedGuest]).catch(() => undefined);
   }
 });
+
+test('reader-based and pre-update approval identities never collide for tasks or public rooms, and public rooms use the open-room label', { skip }, async () => {
+  const callerA = makeCaller(alice);
+  const callerB = makeCaller(bob);
+  const svc = makeService(db1);
+  const projectId = randomUUID();
+  const linkedRoom = randomUUID();
+  const extraGuest = randomUUID();
+  await admin.query(
+    `INSERT INTO spaces (id, org_id, name, type, is_archived, created_by) VALUES ($1, $2, 'collision room', 'private', false, $3)`,
+    [linkedRoom, org, alice],
+  );
+  await admin.query(
+    `INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2), (gen_random_uuid()::text, $1, $3)`,
+    [linkedRoom, alice, guest],
+  );
+  await admin.query(
+    `INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Collision Project', 'COL', $3)`,
+    [projectId, org, alice],
+  );
+  await admin.query(
+    `INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`,
+    [projectId, linkedRoom],
+  );
+  try {
+    // ── Task: readers == active org members at approval time (alice, bob, outsider, guest = 4) ──
+    const taskInput = {
+      source: sourceIdentity,
+      destination: { kind: 'task' as const, project_id: projectId },
+      title: `Disjoint task ${run}`,
+      mode: 'source_link' as const,
+      task_details: { status: 'todo' as const, priority: 'p2' as const, assignee_id: bob },
+    };
+    const newTaskReview = await svc.review(callerA, taskInput);
+    assert.equal(newTaskReview.audience.member_count, 4);
+
+    // Unchanged new approval commits cleanly.
+    const unchangedNewTask = await svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: newTaskReview.review_digest });
+    assert.equal(unchangedNewTask.destination_kind, 'task');
+
+    // Case 1 (task): new approval taken while all 4 members can read it; then guest loses the project but stays in the org.
+    // Readers drop to 3 while org members remain 4 -> new approval MUST NOT match legacy_identity.
+    await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [linkedRoom, guest]);
+    await assert.rejects(
+      svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: newTaskReview.review_digest }),
+      /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+      'new task approval must not fall back to legacy org-members digest when a reader loses project access',
+    );
+    await admin.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [linkedRoom, guest]);
+
+    // Case 2 (task): pre-update waiting approval covers all 4 org members; unchanged commits cleanly;
+    // then a new guest joins the org without project access (org members = 5, readers still = 4) -> old approval MUST fail.
+    const { rows: allFour } = await admin.query(
+      `SELECT id, user_id, app_run_authorization_version AS version FROM org_members WHERE org_id = $1 AND is_active = true ORDER BY id`,
+      [org],
+    );
+    const snapA = makeSnapshot(callerA);
+    const legacyTaskDigest = appIntegrationSourceDigest([
+      'deft.app_integration_destination_review.v1',
+      callerA.org_id, callerA.user_id, callerA.kind, callerA.principal_id,
+      taskInput,
+      { publication: snapA.publication, authority_identity: snapA.authority.identity, resource: snapA.resource },
+      { project: { id: projectId, name: 'Collision Project', prefix: 'COL', lead_id: alice }, members: allFour },
+    ]);
+    const unchangedOldTask = await svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: legacyTaskDigest });
+    assert.equal(unchangedOldTask.destination_kind, 'task');
+
+    await admin.query("INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $1 || '@test.local', 'Extra Guest', 'human', false)", [extraGuest]);
+    await admin.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'guest', true)", [org, extraGuest]);
+    try {
+      await assert.rejects(
+        svc.commit(callerA, { ...taskInput, request_id: randomUUID(), review_digest: legacyTaskDigest }),
+        /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+        'old task approval must not match current readers digest when org membership grows',
+      );
+    } finally {
+      await admin.query('DELETE FROM org_members WHERE user_id = $1', [extraGuest]);
+      await admin.query('DELETE FROM users WHERE id = $1', [extraGuest]);
+    }
+
+    // ── Public room label vs private room label, and both collision cases ──
+    const privChatReview = await svc.review(callerA, {
+      source: sourceIdentity,
+      destination: { kind: 'chat' as const, space_id: room },
+      title: `Private label ${run}`,
+      mode: 'source_link' as const,
+    });
+    assert.equal(privChatReview.audience.label, 'transfer room members', 'private room keeps its label');
+
+    // Seat alice and outsider in publicUnseatedRoom so joined members == readers == [alice, bob, outsider].
+    await admin.query(
+      'INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2), (gen_random_uuid()::text, $1, $3)',
+      [publicUnseatedRoom, alice, outsider],
+    );
+    try {
+      const pubChatInput = {
+        source: sourceIdentity,
+        destination: { kind: 'chat' as const, space_id: publicUnseatedRoom },
+        title: `Disjoint public chat ${run}`,
+        mode: 'source_link' as const,
+      };
+      const newPubReview = await svc.review(callerB, pubChatInput);
+      assert.equal(newPubReview.audience.label, 'Everyone who can open this room', 'public room uses open-room label');
+      assert.equal(newPubReview.audience.member_count, 3);
+      const unchangedNewPub = await svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: newPubReview.review_digest });
+      assert.equal(unchangedNewPub.destination_kind, 'chat');
+
+      // Case 1 (public room): new approval taken while readers == joined members (3); a 4th non-guest joins the org (not the room).
+      // Readers = 4 while joined members stay 3 -> new approval must fail.
+      await admin.query("INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $1 || '@test.local', 'Org Reader', 'human', false)", [newcomer]);
+      await admin.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)", [org, newcomer]);
+      try {
+        await assert.rejects(
+          svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: newPubReview.review_digest }),
+          /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+          'new public-room approval must not match legacy joined-members digest when org readers grow',
+        );
+      } finally {
+        await goesAgain();
+      }
+
+      // Case 2 (public room): old waiting approval covers joined members [alice, bob, outsider]; unchanged commits cleanly;
+      // then outsider leaves the room while staying an active org member (joined = 2, readers still = 3) -> old approval must fail.
+      const { rows: [spaceRow] } = await admin.query('SELECT id, name, is_archived AS archived FROM spaces WHERE id = $1', [publicUnseatedRoom]);
+      const { rows: joinedRows } = await admin.query(
+        `SELECT sm.id, sm.user_id, sm.joined_at, om.app_run_authorization_version AS version
+         FROM space_members sm JOIN org_members om ON om.org_id = $1 AND om.user_id = sm.user_id AND om.is_active = true
+         WHERE sm.space_id = $2 ORDER BY sm.id`,
+        [org, publicUnseatedRoom],
+      );
+      const snapB = makeSnapshot(callerB);
+      const legacyPubDigest = appIntegrationSourceDigest([
+        'deft.app_integration_destination_review.v1',
+        callerB.org_id, callerB.user_id, callerB.kind, callerB.principal_id,
+        pubChatInput,
+        { publication: snapB.publication, authority_identity: snapB.authority.identity, resource: snapB.resource },
+        { space: spaceRow, members: joinedRows.map((m) => ({ ...m, joined_at: new Date(m.joined_at).toISOString() })) },
+      ]);
+      const unchangedOldPub = await svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: legacyPubDigest });
+      assert.equal(unchangedOldPub.destination_kind, 'chat');
+
+      await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [publicUnseatedRoom, outsider]);
+      await assert.rejects(
+        svc.commit(callerB, { ...pubChatInput, request_id: randomUUID(), review_digest: legacyPubDigest }),
+        /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/,
+        'old public-room approval must not match readers digest when joined members shrink',
+      );
+    } finally {
+      await admin.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = ANY($2::text[])', [publicUnseatedRoom, [alice, outsider]]);
+    }
+  } finally {
+    await admin.query('DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE project_id = $1)', [projectId]).catch(() => undefined);
+    await admin.query('DELETE FROM tasks WHERE project_id = $1', [projectId]).catch(() => undefined);
+    await admin.query('DELETE FROM project_spaces WHERE project_id = $1', [projectId]).catch(() => undefined);
+    await admin.query('DELETE FROM projects WHERE id = $1', [projectId]).catch(() => undefined);
+    await admin.query('DELETE FROM space_members WHERE space_id = $1', [linkedRoom]).catch(() => undefined);
+    await admin.query('DELETE FROM spaces WHERE id = $1', [linkedRoom]).catch(() => undefined);
+  }
+});

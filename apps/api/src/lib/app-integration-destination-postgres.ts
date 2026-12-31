@@ -50,7 +50,7 @@ export function appIntegrationDestinationPostgres(input:{
   if(destination.kind==='chat'&&space.type==='public'){
    const readers=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true),readableSpaceSql(sql`${orgMembers.user_id}`,sql`${id}`,sql`${caller.org_id}`)));
    readers.sort((a,b)=>a.id.localeCompare(b.id));
-   return {visibility:'space',label:space.name+' members',member_count:readers.length,identity:{...legacyIdentity,readers},legacy_identity:legacyIdentity};
+   return {visibility:'space',label:'Everyone who can open this room',member_count:readers.length,identity:{space:spaceIdentity,readers},legacy_identity:legacyIdentity};
   }
   return {visibility:'space',label:space.name+' members',member_count:active.length,identity:legacyIdentity};
  },

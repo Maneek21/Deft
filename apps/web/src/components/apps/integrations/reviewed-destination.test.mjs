@@ -42,3 +42,12 @@ for(const [name,failure]of [['publication pending',{ok:false,status:409,value:{c
  assert.deepEqual(remounted.requests.map(r=>r.path),['/api/app-integrations/destinations/review','/api/app-integrations/destinations/status/'+requestId,'/api/app-integrations/destinations/status/'+requestId]);
  assert.ok(remounted.requests.slice(1).every(r=>r.options===undefined),'recovery uses only the authorized status GET');
 });
+
+test('public room review displays Everyone who can open this room while private rooms keep their member label',async()=>{
+ const publicReply={ok:true,status:200,value:{schema_version:'deft.app_integration_destination_review.v1',review_digest:'sha256:'+'b'.repeat(64),audience:{label:'Everyone who can open this room',visibility:'space',member_count:200},observed_at:'2026-10-18T12:27:00Z',partial:false,expires_at:'2099-10-18T12:28:00Z'}};
+ const privateReply={ok:true,status:200,value:{schema_version:'deft.app_integration_destination_review.v1',review_digest:'sha256:'+'c'.repeat(64),audience:{label:'Team room members',visibility:'space',member_count:4},observed_at:'2026-10-18T12:27:00Z',partial:false,expires_at:'2099-10-18T12:28:00Z'}};
+ const pub=fixture([publicReply]);pub.render();await new Promise(setImmediate);
+ assert.ok(pub.render().some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Everyone who can open this room (200)'));
+ const priv=fixture([privateReply]);priv.render();await new Promise(setImmediate);
+ assert.ok(priv.render().some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Team room members (4)'));
+});
