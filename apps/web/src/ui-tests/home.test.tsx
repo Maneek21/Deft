@@ -28,6 +28,8 @@ import * as time from '@/lib/time';
 import * as dueDate from '@/lib/due-date';
 import * as taskSurfaceUrl from '@/lib/task-surface-url';
 import { attentionPreview } from '@/lib/attention-preview';
+import * as loadError from '@/lib/load-error';
+import * as pausedNotice from '@/lib/paused-notice';
 
 const html = (element: React.ReactElement) => renderToStaticMarkup(element);
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -228,13 +230,14 @@ test('a failed approvals request is an error, never a count of none', async () =
 
 // ───── Needs you ─────
 
-type Lane = { open: number | null; failed: boolean; openFailed: boolean; retry: () => void };
-const laneOf = (open: number | null, failed = false): Lane => ({ open, failed, openFailed: open === null && failed, retry: () => {} });
+type Lane = { open: number | null; failed: boolean; openFailed: boolean; paused?: boolean; retry: () => void };
+const laneOf = (open: number | null, failed = false, paused = false): Lane => ({ open, failed, openFailed: open === null && failed, paused, retry: () => {} });
 function needsYou(data: unknown, queue = approvals(), coreError: string | null = null, lane: Lane = laneOf(0)) {
   return load('app/(app)/dashboard/widgets/needs-you.tsx', {
     '../lib/data-provider': { useDashboardData: () => ({ core: data, coreError }) },
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
     '@/hooks/use-inbox-count': { useInboxCount: () => lane },
+    '@/lib/paused-notice': pausedNotice,
     '../attention-chips': { AttentionChips },
     '../lib/dashboard-helpers': helpers,
     '../lib/shared': shared,
@@ -722,17 +725,22 @@ test('the day is called clear only when every count is known and no agent action
 
 test('an unread count that did not load is not a count of none', async () => {
   let fetcher!: () => Promise<unknown>;
-  let reply: { ok: boolean; json: () => Promise<unknown> } = { ok: false, json: async () => ({}) };
+  let reply: { ok: boolean; status?: number; json: () => Promise<unknown> } = { ok: false, status: 500, json: async () => ({}) };
   let swr: { data?: unknown; error?: unknown } = {};
   const hook = load('hooks/use-inbox-count.ts', {
     react: { ...React, useEffect: () => {} },
     swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>) => { fetcher = given; return { mutate: async () => undefined, ...swr }; }, mutate: async () => undefined },
     '@/lib/api': { api: { get: async () => reply } },
     '@/lib/socket': { getSocket: () => ({ on() {}, off() {} }) },
+    '@/lib/load-error': loadError,
   });
-  assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false, open: null, failed: false, openFailed: false });
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false, open: null, failed: false, openFailed: false, paused: false });
   // A refused read throws, so SWR keeps the last counts that loaded (round 3, point 5).
   await assert.rejects(fetcher());
+  reply = { ok: false, status: 503, json: async () => ({ code: 'DATABASE_UNAVAILABLE', error: 'Database unavailable' }) };
+  await assert.rejects(fetcher(), (err: unknown) => !loadError.isPausedLoadError(err) && /Unable to load the count \(503\)/.test(String(err)));
+  reply = { ok: false, status: 503, json: async () => ({ code: 'PAUSED', error: pausedNotice.PAUSED_READ_MESSAGE }) };
+  await assert.rejects(fetcher(), (err: unknown) => loadError.isPausedLoadError(err));
   reply = { ok: true, json: async () => ({}) };
   assert.equal(await fetcher(), null);
   reply = { ok: true, json: async () => ({ counts: { needs_you: { unseen: 0 } } }) };
@@ -747,9 +755,15 @@ test('an unread count that did not load is not a count of none', async () => {
   assert.equal(hook.useInboxCount().known, false);
   assert.equal(hook.useInboxCount().failed, true);
   assert.equal(hook.useInboxCount().openFailed, true);
+  assert.equal(hook.useInboxCount().paused, false);
+  swr = { error: new loadError.PausedLoadError() };
+  assert.equal(hook.useInboxCount().openFailed, true);
+  assert.equal(hook.useInboxCount().paused, true);
   // Round 3, point 5: one failed poll over counts that loaded is no failure on screen; the last counts stand.
   swr = { data: { unseen: 2, open: 5 }, error: new Error('down') };
-  assert.deepEqual(plain(hook.useInboxCount()), { count: 2, hasUnread: true, known: true, open: 5, failed: false, openFailed: false });
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 2, hasUnread: true, known: true, open: 5, failed: false, openFailed: false, paused: false });
+  swr = { data: { unseen: 2, open: 5 }, error: new loadError.PausedLoadError() };
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 2, hasUnread: true, known: true, open: 5, failed: false, openFailed: false, paused: false });
   swr = { data: { unseen: 0, open: 34 } };
   assert.equal(hook.useInboxCount().known, true);
   assert.equal(hook.useInboxCount().open, 34);
@@ -952,6 +966,13 @@ test('round 2, point 4: a lane that could not be read is said in both cards, wit
   const unknownCount: Lane = { open: null, failed: false, openFailed: true, retry: () => {} };
   assert.match(widgetHtml(core(), approvals(), null, unknownCount), /Couldn’t check what waits in Notifications\./);
   assert.doesNotMatch(widgetHtml(core(), approvals(), null, unknownCount), /Loading…/);
+});
+
+test('a paused workspace shows the paused message on Home without Retry and Open', () => {
+  for (const markup of [widgetHtml(core(), approvals(), null, laneOf(null, true, true)), cardHtml(core(), approvals(), null, laneOf(null, true, true))]) {
+    assert.ok(markup.includes(pausedNotice.PAUSED_READ_MESSAGE), markup);
+    assert.doesNotMatch(markup, />Retry<|>Open<|role="alert"|Couldn’t check what waits in Notifications\.|Nothing needs you|Loading…/);
+  }
 });
 
 test('round 2, point 5: an unread map that never loaded is not "none unread"', () => {

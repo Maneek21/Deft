@@ -25,6 +25,7 @@ import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
+import { isPausedStart } from '../lib/paused-start.js';
 import { readUploadForm, streamOf, UploadFormTooLargeError, type FormFile } from '../lib/upload-form.js';
 import { discardUnrecordedFile } from '../lib/drive-files.js';
 import { isDiskFullError, storageFullError, WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
@@ -362,7 +363,7 @@ fileServingRoutes.get('/:id', async (c) => {
 
     const preview = c.req.header('X-Deft-Picture') === 'preview' && canHavePicturePreview(fileRecord)
       ? await readPicturePreview(user.org_id, fileRecord.id) : 'none';
-    if (preview === 'missing') {
+    if (preview === 'missing' && !isPausedStart()) {
       await enqueuePicturePreview(user.org_id, fileRecord.id)
         .catch(() => console.warn('[files] could not queue a picture preview; the file is shown instead'));
     }

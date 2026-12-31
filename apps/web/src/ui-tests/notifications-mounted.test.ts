@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
+import { PAUSED_PANEL_MESSAGE, PAUSED_READ_MESSAGE } from '../lib/paused-notice';
 
 // Notifications (170) in a browser: one press does one thing by mouse, touch and keyboard, how many rows a phone shows,
 // the way back from a task, and the bell. The real page, panel and hooks; the API is answered here. Links change the
@@ -138,8 +139,9 @@ const reminder = (id: string, message: string, offsetMs: number, source_message_
   source_message_id,
 });
 
-/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. `deduping`: a list read this short ago is not read again. */
-type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; reminderList?: ReminderItem[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+/** `fails`: true is a 500, a number is that answer, or a status and body. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. `deduping`: a list read this short ago is not read again. */
+type Failure = boolean | number | { status: number; body: unknown };
+type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; reminderList?: ReminderItem[]; fails?: (path: string) => Failure; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
 async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), reminderList, fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -156,7 +158,10 @@ async function open(t: any, { width, height, touch = false, mobile = false, at =
     const changed = /^\/api\/attention\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
     if (changed) server.posted.push([changed[1], changed[2], route.request().postDataJSON()?.feedback].filter(Boolean).join(' '));
     const failure = fails(url.pathname);
-    if (failure) return reply(route, { error: 'The list is resting', code: 'TEST' }, failure === true ? 500 : failure);
+    if (failure) {
+      if (typeof failure === 'object') return reply(route, failure.body, failure.status);
+      return reply(route, { error: 'The list is resting', code: 'TEST' }, failure === true ? 500 : failure);
+    }
     const decided = /^\/api\/agent\/actions\/([^/]+)\/(approve|reject)$/.exec(url.pathname);
     if (decided) {
       server.decided.push(`${decided[2]} ${decided[1]}`);
@@ -2117,5 +2122,114 @@ test('Reminders on phone (390x844): equal-width tabs and separate 44 px touch ta
   await page.getByText('Page /chat').waitFor();
   assert.deepEqual(await opened(page), ['/chat?message=msg-launch']);
   assert.equal(server.reminders.some((one) => one.id === 's1'), true);
+  assert.deepEqual(server.errors, []);
+});
+
+const PAUSED_REPLY: Failure = { status: 503, body: { error: PAUSED_READ_MESSAGE, code: 'PAUSED' } };
+const OTHER_503: Failure = { status: 503, body: { error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' } };
+
+for (const [width, height] of [[1280, 800], [390, 844]] as const) {
+  for (const at of ['/inbox', '/bell'] as const) {
+    test(`${width} px ${at}: paused refusal shows an info notice without Try again, keeps older rows, and recovers when open`, async (t) => {
+      let state: 'paused' | 'open' = 'paused';
+      const { page, server } = await open(t, {
+        width, height, at, rows: listOf(3), retry: true,
+        fails: (p) => state === 'paused' && p === '/api/attention' && PAUSED_REPLY,
+      });
+      if (at === '/bell') await button(page, 'Bell').click();
+      // The panel can cover the notice at the top, so it does not send anybody there.
+      const said = at === '/bell' ? PAUSED_PANEL_MESSAGE : PAUSED_READ_MESSAGE;
+      const notice = page.getByRole('status').filter({ hasText: PAUSED_PANEL_MESSAGE });
+      await notice.waitFor();
+      assert.equal(await button(page, 'Try again').count(), 0);
+      const text = await page.evaluate(() => document.body.innerText);
+      assert.doesNotMatch(text, /Could not load the count|Could not load your notifications\.|Nothing is waiting on you/);
+      assert.equal((await notice.innerText()).trim(), said);
+      const infoBorder = await notice.evaluate((el: HTMLElement) => getComputedStyle(el).borderColor);
+      const expectedInfo = await notice.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.borderColor = 'color-mix(in srgb, var(--callout-info) 35%, transparent)';
+        document.body.appendChild(probe);
+        const color = getComputedStyle(probe).borderColor;
+        probe.remove();
+        return color;
+      });
+      assert.equal(infoBorder, expectedInfo, 'info callout colour');
+      const subline = at === '/bell'
+        ? page.locator('[role="dialog"] p').nth(1)
+        : page.locator('h1 + p');
+      assert.equal((await subline.innerText()).trim(), '');
+
+      // When the workspace opens again, the list arrives without clicking anything.
+      state = 'open';
+      await row(page, 'n1').waitFor();
+      await notice.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('[data-notification]').count(), 3);
+
+      // Pausing after rows were loaded keeps those rows on screen under the info notice.
+      state = 'paused';
+      await readAgain(page);
+      await notice.waitFor();
+      assert.equal(await button(page, 'Try again').count(), 0);
+      assert.equal(await page.locator('[data-notification]').count(), 3);
+      assert.equal((await subline.innerText()).trim(), '');
+      assert.deepEqual(server.errors, []);
+    });
+
+    test(`${width} px ${at}: Mark seen rests while the workspace is paused`, async (t) => {
+      let paused = false;
+      const { page, server } = await open(t, {
+        width, height, at, rows: listOf(3), unseen: 2,
+        fails: (p) => p === '/api/attention/mark-all-seen' ? (paused ? PAUSED_REPLY : 500) : paused && p === '/api/attention' && PAUSED_REPLY,
+      });
+      if (at === '/bell') await button(page, 'Bell').click();
+      const markSeen = button(page, 'Mark seen');
+      await markSeen.click();
+      const refused = page.getByRole('alert').filter({ hasText: 'These were not marked as seen. Try again.' });
+      await refused.waitFor();
+      paused = true;
+      await readAgain(page);
+      await page.getByRole('status').filter({ hasText: PAUSED_PANEL_MESSAGE }).waitFor();
+      // The page takes the button away, the panel keeps its place.
+      if (at === '/bell') assert.equal(await markSeen.isDisabled(), true);
+      else assert.equal(await markSeen.count(), 0);
+      assert.equal(await refused.count(), 0, 'nothing to try again now');
+      paused = false;
+      await readAgain(page);
+      assert.equal(await markSeen.isEnabled(), true);
+      assert.deepEqual(server.errors, []);
+    });
+
+    test(`${width} px ${at}: a 503 without PAUSED keeps the error wording and Try again`, async (t) => {
+      const { page, server } = await open(t, {
+        width, height, at, rows: listOf(2),
+        fails: (p) => p === '/api/attention' && OTHER_503,
+      });
+      if (at === '/bell') await button(page, 'Bell').click();
+      await button(page, 'Try again').waitFor();
+      const text = await page.evaluate(() => document.body.innerText);
+      assert.match(text, /Could not load the count/);
+      assert.match(text, /Could not load your notifications\./);
+      assert.equal(text.includes(PAUSED_PANEL_MESSAGE), false);
+      assert.deepEqual(server.errors, []);
+    });
+  }
+}
+
+test('Activity: a history that failed for another reason keeps its words and Try again while the workspace is paused', async (t) => {
+  let history = true;
+  const { page, server } = await open(t, {
+    width: 1280, height: 800, at: '/inbox?lane=activity',
+    fails: (p) => (p === '/api/attention' ? PAUSED_REPLY : p === '/api/work-intents' && history && OTHER_503),
+  });
+  await button(page, 'Try again').waitFor();
+  // Both answers are in after this, whichever came first.
+  await readAgain(page);
+  assert.equal(await page.getByRole('status').filter({ hasText: PAUSED_PANEL_MESSAGE }).count(), 0);
+  await page.getByText('Could not load your activity.').first().waitFor();
+  history = false;
+  await button(page, 'Try again').click();
+  await page.getByRole('status').filter({ hasText: PAUSED_READ_MESSAGE }).waitFor();
+  assert.equal(await button(page, 'Try again').count(), 0);
   assert.deepEqual(server.errors, []);
 });
