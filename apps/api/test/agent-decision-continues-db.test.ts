@@ -366,6 +366,8 @@ test('a decision on a document comment still arrives when document reading is tu
     assert.equal(desk.runs.length, 1);
     const prompt = desk.runs[0]!.prompt;
     assert.ok(prompt.includes(commentId));
+    assert.ok(prompt.includes(documentId));
+    assert.match(prompt, /Maya: shorter please/);
     assert.doesNotMatch(prompt, /Name ideas/);
     assert.match(prompt, /no access to documents/i);
   } finally {

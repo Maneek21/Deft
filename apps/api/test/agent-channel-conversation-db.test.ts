@@ -243,11 +243,16 @@ test('a document comment arrives with the title and its own thread only', async 
     shortened: false,
   });
   await publish(null);
+  assert.equal((await claim(root))?.author, 'Sam');
+  const followUp = await reply(root, maya, 'Please confirm.');
+  await publish(followUp);
   await db.execute(sql`INSERT INTO mcp_tokens(id, org_id, agent_employee_id, principal_kind, name, token_hash, token_prefix, scopes, created_by)
     VALUES (${limited}, ${orgId}, ${employeeId}, 'agent', 'Test', ${limited}, 'limited', '{}'::text[], ${maya})`);
   const restricted = await claimEvent(root);
-  assert.equal(restricted.conversation?.author, 'Sam');
+  assert.equal(restricted.conversation?.author, 'Maya');
+  assert.equal(restricted.payload.document_id, documentId);
   assert.equal(restricted.payload.comment_id, root);
+  assert.equal(restricted.payload.reply_id, followUp);
   assert.equal(restricted.payload.text, 'x');
   assert.doesNotMatch(JSON.stringify(restricted), /Name ideas|Quoted words/);
   assert.match(JSON.stringify(restricted), /no access to documents/i);
