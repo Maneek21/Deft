@@ -96,7 +96,7 @@ function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): 
     } else if (node.type === 'hardBreak') runs.push({ kind: 'break' });
     else if (node.type === 'nativeMention') runs.push(mentionRun(node));
     else if (node.type === 'mention') runs.push({ kind: 'text', text: 'Mention' });
-    else if (node.type === 'tableOfContents') continue;
+    else if (node.type === 'tableOfContents' || node.type === 'detailsContent') continue;
     else if (node.type === 'image' || (typeof node.type === 'string' && MEDIA_TYPES.has(node.type))) runs.push({ kind: 'text', text: mediaLabel(node) });
     else if (node.type === 'taskView') runs.push({ kind: 'text', text: 'Task view' });
     else if (node.type === 'table') runs.push({ kind: 'text', text: 'Table' });
@@ -167,7 +167,7 @@ function extractCellParts(
       if (Array.isArray(node.content)) {
         const items: SlideTableTaskItem[] = [];
         for (const item of node.content) {
-          if (!item || typeof item !== 'object') continue;
+          if (!item || typeof item !== 'object' || item.type !== 'taskItem') continue;
           const itemParts = extractCellParts(item.content, depth + 1);
           if (itemParts.length > 0) {
             items.push({ checked: item.attrs?.checked === true, parts: itemParts });
@@ -178,7 +178,7 @@ function extractCellParts(
     } else if (type === 'bulletList' || type === 'orderedList') {
       if (Array.isArray(node.content)) {
         for (const item of node.content) {
-          if (item && typeof item === 'object') {
+          if (item && typeof item === 'object' && item.type === 'listItem') {
             for (const nestedPart of extractCellParts(item.content, depth + 1)) {
               appendCellPart(parts, nestedPart);
             }
@@ -665,10 +665,15 @@ function projectList(
   if (!Array.isArray(node.content) || depth > MAX_DEPTH) return [];
   const raw = node.attrs?.start;
   const start = typeof raw === 'number' && Number.isInteger(raw) && raw >= -MAX_START && raw <= MAX_START ? raw : 1;
+  const expectedItemType = style === 'task' ? 'taskItem' : 'listItem';
   const items: SlideListItem[] = [];
   let skipped = false;
-  for (const [idx, item] of node.content.entries()) {
-    const blocks = item && typeof item === 'object' ? projectChildren(item.content, depth + 1) : [];
+  let itemIndex = 0;
+  for (const item of node.content) {
+    if (!item || typeof item !== 'object' || item.type !== expectedItemType) continue;
+    const idx = itemIndex;
+    itemIndex += 1;
+    const blocks = projectChildren(item.content, depth + 1);
     if (blocks.length === 0) { skipped = true; continue; }
     items.push(style === 'task' ? { checked: item.attrs?.checked === true, blocks }
       : style === 'ordered' && skipped ? { value: start + idx, blocks } : { blocks });

@@ -5497,7 +5497,7 @@ test('mounted: Present is excluded for spreadsheets, History, and suggestion rev
 interface PresentBlobTracker {
   created: string[];
   revoked: string[];
-  caches?: Array<{ url: string; cache: string | undefined }>;
+  caches?: Array<{ origin: string; pathname: string; cache: string | undefined }>;
 }
 
 interface PresentTestWindow extends Window {
@@ -5568,7 +5568,7 @@ test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps
     await tab.evaluate(() => {
       const created: string[] = [];
       const revoked: string[] = [];
-      const caches: Array<{ url: string; cache: string | undefined }> = [];
+      const caches: Array<{ origin: string; pathname: string; cache: string | undefined }> = [];
       const origCreate = URL.createObjectURL.bind(URL);
       const origRevoke = URL.revokeObjectURL.bind(URL);
       const origFetch = window.fetch.bind(window);
@@ -5584,8 +5584,15 @@ test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps
         origRevoke(url);
       };
       window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes('/api/files/')) caches.push({ url, cache: init?.cache });
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        try {
+          const parsed = new URL(raw, window.location.origin);
+          if (parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/files/')) {
+            caches.push({ origin: parsed.origin, pathname: parsed.pathname, cache: init?.cache });
+          }
+        } catch {
+          // ignore unparseable URLs
+        }
         return origFetch(input, init);
       };
     });
@@ -5618,7 +5625,10 @@ test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps
     assert.ok(slide1Calls.some((c) => c.id === 'f-corrupt'), 'f-corrupt attempted');
     assert.equal(slide1Calls.some((c) => c.id === 'f-slide2'), false, 'unshown slide 2 image not fetched on slide 1');
     const trackedFetch: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
-    assert.ok(trackedFetch.caches?.some((c) => c.url.endsWith('/api/files/f-ok') && c.cache === 'no-store'), 'fileId fetch uses cache: no-store');
+    assert.ok(
+      trackedFetch.caches?.some((c) => c.origin === ORIGIN && c.pathname === '/api/files/f-ok' && c.cache === 'no-store'),
+      'fileId fetch uses cache: no-store',
+    );
     const slide1BlobUrl = await slide1Img.getAttribute('src');
     assert.ok(slide1BlobUrl?.startsWith('blob:'));
     const desktopOverflowWhileOpen = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -5666,9 +5676,9 @@ test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps
     const goodReq = externalRequests.find((r) => r.url === 'https://images.example/good.png');
     assert.ok(goodReq, 'https external image requested');
     assert.equal(goodReq?.referer, undefined, 'no Referer header sent with no-referrer');
-    assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'insecure.example'), false, 'http image never requested');
-    assert.equal(externalRequests.some((r) => new URL(r.url).pathname === '/nbsp.png'), false, 'nbsp-prefixed https image never requested');
-    assert.equal(externalRequests.some((r) => new URL(r.url).pathname === '/ws-fallback.png'), false, 'whitespace-only fileId never falls back to external src');
+    assert.equal(externalRequests.some((r) => new URL(r.url).origin === 'http://insecure.example'), false, 'http image never requested');
+    assert.equal(externalRequests.some((r) => r.url === 'https://images.example/nbsp.png'), false, 'nbsp-prefixed https image never requested');
+    assert.equal(externalRequests.some((r) => r.url === 'https://images.example/ws-fallback.png'), false, 'whitespace-only fileId never falls back to external src');
     assert.equal(fileCalls.some((c) => c.id === 'f-relative'), false, 'relative /api/files src never requested');
     const afterSlide3Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
     assert.equal(afterSlide3Blobs.revoked.includes(slide2BlobUrl!), true, 'slide 2 blob URL revoked on slide change');
@@ -6366,7 +6376,7 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
       assert.equal(presentFileCalls.includes('f-cell'), true, `${width}: visible table cell fileId fetched`);
       assert.equal(presentFileCalls.includes('f-closed-auth'), false, `${width}: closed fold-out fileId never fetched`);
       assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'closed-toggle.example'), false, `${width}: closed fold-out never contacts external server`);
-      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'open-toggle.example' && new URL(r.url).pathname === '/chart.png'), true, `${width}: open fold-out loads external https image`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://open-toggle.example/chart.png'), true, `${width}: open fold-out loads external https image`);
       const slide1Text = (await dialog.textContent()) ?? '';
       for (const forbidden of ['Verify canary metrics with', 'Ship canary', 'Closed tracker alt', 'Closed auth visual']) {
         assert.equal(slide1Text.includes(forbidden), false, `${width}: closed fold-out must not leak ${forbidden}`);
@@ -6677,8 +6687,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
           return { status: 200, bytes: PNG_800X600 };
         },
         external: (url) => {
-          if (url.hostname === 'open-slide.example' && url.pathname === '/chart.png') return { status: 200, bytes: PNG_800X600 };
-          if (url.hostname === 'cell-open.example' && url.pathname === '/icon.png') return { status: 200, bytes: PNG_800X600 };
+          if (url.href === 'https://open-slide.example/chart.png') return { status: 200, bytes: PNG_800X600 };
+          if (url.href === 'https://cell-open.example/icon.png') return { status: 200, bytes: PNG_800X600 };
           return null;
         },
         ready: 'Open rollout brief',
@@ -6810,8 +6820,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
       assert.equal(presentFileCalls.includes('f-cell-open'), true, `${width}: open table cell fileId fetched`);
       assert.equal(presentFileCalls.some((id) => forbiddenFileIds.has(id)), false, `${width}: zero closed fold-out fileId requests (${presentFileCalls.join(', ')})`);
 
-      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'open-slide.example' && new URL(r.url).pathname === '/chart.png'), true, `${width}: open slide external image fetched`);
-      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'cell-open.example' && new URL(r.url).pathname === '/icon.png'), true, `${width}: open cell external image fetched`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://open-slide.example/chart.png'), true, `${width}: open slide external image fetched`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://cell-open.example/icon.png'), true, `${width}: open cell external image fetched`);
       assert.equal(externalRequests.some((r) => forbiddenHosts.has(new URL(r.url).hostname)), false, `${width}: zero closed fold-out external requests`);
 
       assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body remains inert`);

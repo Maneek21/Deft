@@ -1663,3 +1663,424 @@ test('placeTableRows keeps simple col/row scopes on simple tables and computes e
     ],
   );
 });
+
+test('drops orphaned detailsContent inside malformed lists, quotes, callouts, and tables on slides and in table cells', () => {
+  const orphanDetailsContent = (prefix: string): JSONContent => ({
+    type: 'detailsContent',
+    content: [
+      paragraph(
+        text(`${prefix} hidden text `),
+        { type: 'nativeMention', attrs: { kind: 'person', id: `u-${prefix}` } },
+      ),
+      { type: 'image', attrs: { fileId: `f-${prefix}`, alt: `${prefix} file alt` } },
+      { type: 'image', attrs: { src: `https://${prefix}.example/img.png`, alt: `${prefix} ext alt` } },
+    ],
+  });
+
+  const trappedDetailsContent = (label: string): JSONContent => {
+    const node: JSONContent = { type: 'detailsContent' };
+    Object.defineProperty(node, 'content', {
+      enumerable: true,
+      get() {
+        throw new Error(`orphaned detailsContent (${label}) must never be inspected`);
+      },
+    });
+    return node;
+  };
+
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Malformed containers'),
+      {
+        type: 'bulletList',
+        content: [
+          orphanDetailsContent('slide-ul'),
+          trappedDetailsContent('slide-ul-trap'),
+          { type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('Wrong taskItem in bulletList'))] },
+          { type: 'listItem', content: [paragraph(text('Valid bullet item'))] },
+        ],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 1 },
+        content: [
+          orphanDetailsContent('slide-ol'),
+          trappedDetailsContent('slide-ol-trap'),
+          { type: 'listItem', content: [paragraph(text('Valid ordered item'))] },
+        ],
+      },
+      {
+        type: 'taskList',
+        content: [
+          orphanDetailsContent('slide-tl'),
+          trappedDetailsContent('slide-tl-trap'),
+          { type: 'listItem', content: [paragraph(text('Wrong listItem in taskList'))] },
+          { type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('Valid task item'))] },
+        ],
+      },
+      {
+        type: 'bulletList',
+        content: [orphanDetailsContent('slide-ul-only')],
+      },
+      {
+        type: 'orderedList',
+        content: [orphanDetailsContent('slide-ol-only')],
+      },
+      {
+        type: 'taskList',
+        content: [orphanDetailsContent('slide-tl-only')],
+      },
+      {
+        type: 'blockquote',
+        content: [
+          orphanDetailsContent('slide-bq'),
+          trappedDetailsContent('slide-bq-trap'),
+          paragraph(text('Valid quote line')),
+        ],
+      },
+      {
+        type: 'callout',
+        content: [
+          orphanDetailsContent('slide-callout'),
+          trappedDetailsContent('slide-callout-trap'),
+          paragraph(text('Valid callout line')),
+        ],
+      },
+      {
+        type: 'table',
+        content: [
+          orphanDetailsContent('tbl-direct'),
+          trappedDetailsContent('tbl-direct-trap'),
+          {
+            type: 'tableRow',
+            content: [
+              orphanDetailsContent('tr-direct'),
+              trappedDetailsContent('tr-direct-trap'),
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'bulletList',
+                    content: [
+                      orphanDetailsContent('cell-ul'),
+                      trappedDetailsContent('cell-ul-trap'),
+                      { type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('Wrong cell taskItem in bulletList'))] },
+                      { type: 'listItem', content: [paragraph(text('Valid cell bullet'))] },
+                    ],
+                  },
+                  {
+                    type: 'orderedList',
+                    content: [
+                      orphanDetailsContent('cell-ol'),
+                      trappedDetailsContent('cell-ol-trap'),
+                      { type: 'listItem', content: [paragraph(text('Valid cell ordered'))] },
+                    ],
+                  },
+                  {
+                    type: 'taskList',
+                    content: [
+                      orphanDetailsContent('cell-tl'),
+                      trappedDetailsContent('cell-tl-trap'),
+                      { type: 'listItem', content: [paragraph(text('Wrong cell listItem in taskList'))] },
+                      { type: 'taskItem', attrs: { checked: false }, content: [paragraph(text('Valid cell task'))] },
+                    ],
+                  },
+                  {
+                    type: 'blockquote',
+                    content: [orphanDetailsContent('cell-bq'), trappedDetailsContent('cell-bq-trap')],
+                  },
+                  {
+                    type: 'callout',
+                    content: [orphanDetailsContent('cell-callout'), trappedDetailsContent('cell-callout-trap')],
+                  },
+                  paragraph(text('Inline cell text'), orphanDetailsContent('cell-inline'), trappedDetailsContent('cell-inline-trap')),
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    {
+      kind: 'list',
+      style: 'bullet',
+      items: [{ blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Valid bullet item' }] }] }],
+    },
+    {
+      kind: 'list',
+      style: 'ordered',
+      start: 1,
+      items: [{ blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Valid ordered item' }] }] }],
+    },
+    {
+      kind: 'list',
+      style: 'task',
+      items: [{ checked: true, blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Valid task item' }] }] }],
+    },
+    {
+      kind: 'quote',
+      blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Valid quote line' }] }],
+    },
+    {
+      kind: 'quote',
+      blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Valid callout line' }] }],
+    },
+    {
+      kind: 'table',
+      rows: [{
+        cells: [{
+          header: false,
+          parts: [
+            {
+              kind: 'runs',
+              runs: [
+                { kind: 'text', text: 'Valid cell bullet' },
+                { kind: 'break' },
+                { kind: 'text', text: 'Valid cell ordered' },
+              ],
+            },
+            {
+              kind: 'taskList',
+              items: [{ checked: false, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Valid cell task' }] }] }],
+            },
+            { kind: 'runs', runs: [{ kind: 'text', text: 'Inline cell text' }] },
+          ],
+        }],
+      }],
+    },
+  ]);
+
+  const serialized = JSON.stringify(slides);
+  for (const prefix of [
+    'slide-ul',
+    'slide-ol',
+    'slide-tl',
+    'slide-ul-only',
+    'slide-ol-only',
+    'slide-tl-only',
+    'slide-bq',
+    'slide-callout',
+    'tbl-direct',
+    'tr-direct',
+    'cell-ul',
+    'cell-ol',
+    'cell-tl',
+    'cell-bq',
+    'cell-callout',
+    'cell-inline',
+  ]) {
+    for (const forbidden of [
+      `${prefix} hidden text`,
+      `u-${prefix}`,
+      `f-${prefix}`,
+      `${prefix} file alt`,
+      `${prefix}.example`,
+      `${prefix} ext alt`,
+    ]) {
+      assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+    }
+  }
+  for (const wrongKind of [
+    'Wrong taskItem in bulletList',
+    'Wrong listItem in taskList',
+    'Wrong cell taskItem in bulletList',
+    'Wrong cell listItem in taskList',
+  ]) {
+    assert.equal(serialized.includes(wrongKind), false, `must not project ${wrongKind}`);
+  }
+});
+
+test('treats non-boolean open attrs (null, "true", 1) as closed without inspecting detailsContent and projects untitled open fold-outs inside table cells', () => {
+  const hiddenBody = (prefix: string): JSONContent => ({
+    type: 'detailsContent',
+    content: [
+      paragraph(
+        text(`${prefix} hidden text `),
+        { type: 'nativeMention', attrs: { kind: 'person', id: `u-${prefix}` } },
+      ),
+      { type: 'image', attrs: { fileId: `f-${prefix}`, alt: `${prefix} file alt` } },
+      { type: 'image', attrs: { src: `https://${prefix}.example/pixel.png`, alt: `${prefix} ext alt` } },
+    ],
+  });
+
+  const trappedBody = (label: string): JSONContent => {
+    const node: JSONContent = { type: 'detailsContent' };
+    Object.defineProperty(node, 'content', {
+      enumerable: true,
+      get() {
+        throw new Error(`closed fold-out (${label}) must never inspect detailsContent`);
+      },
+    });
+    return node;
+  };
+
+  const invalidOpenCases: Array<{ label: string; open: unknown }> = [
+    { label: 'null', open: null },
+    { label: 'string-true', open: 'true' },
+    { label: 'number-one', open: 1 },
+  ];
+
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      heading(1, 'Strict open attr and untitled open cell fold-outs'),
+      ...invalidOpenCases.flatMap(({ label, open }) => ([
+        {
+          type: 'details',
+          attrs: { open },
+          content: [
+            { type: 'detailsSummary', content: [text(`Slide open=${label}`)] },
+            hiddenBody(`slide-open-${label}`),
+          ],
+        },
+        {
+          type: 'details',
+          attrs: { open },
+          content: [
+            { type: 'detailsSummary', content: [text(`Slide trap=${label}`)] },
+            trappedBody(`slide-${label}`),
+          ],
+        },
+      ])),
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [
+            {
+              type: 'tableCell',
+              content: invalidOpenCases.flatMap(({ label, open }) => ([
+                {
+                  type: 'details',
+                  attrs: { open },
+                  content: [
+                    { type: 'detailsSummary', content: [text(`Cell open=${label}`)] },
+                    hiddenBody(`cell-open-${label}`),
+                  ],
+                },
+                {
+                  type: 'details',
+                  attrs: { open },
+                  content: [
+                    { type: 'detailsSummary', content: [text(`Cell trap=${label}`)] },
+                    trappedBody(`cell-${label}`),
+                  ],
+                },
+              ])),
+            },
+            {
+              type: 'tableCell',
+              content: [
+                {
+                  type: 'details',
+                  attrs: { open: true },
+                  content: [
+                    {
+                      type: 'detailsContent',
+                      content: [
+                        paragraph(text('Untitled open cell body without summary')),
+                        { type: 'image', attrs: { fileId: 'f-cell-untitled-open', alt: 'Untitled cell diagram' } },
+                        { type: 'image', attrs: { src: 'https://untitled-cell.example/chart.png', alt: 'Untitled cell chart' } },
+                        { type: 'codeBlock', content: [text('const ok = true;')] },
+                        {
+                          type: 'taskList',
+                          content: [{ type: 'taskItem', attrs: { checked: true }, content: [paragraph(text('Ready'))] }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  type: 'details',
+                  attrs: { open: true },
+                  content: [
+                    { type: 'detailsSummary', content: [text('   ')] },
+                    {
+                      type: 'detailsContent',
+                      content: [
+                        paragraph(
+                          text('Empty summary open body for '),
+                          { type: 'nativeMention', attrs: { kind: 'person', id: 'u-open-cell' } },
+                        ),
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }],
+      },
+    ],
+  };
+
+  const slides = documentSlides('Deck', doc);
+  assert.deepEqual(slides[0]!.blocks, [
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide open=null' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide trap=null' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide open=string-true' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide trap=string-true' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide open=number-one' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Slide trap=number-one' }] },
+    {
+      kind: 'table',
+      rows: [{
+        cells: [
+          {
+            header: false,
+            parts: [
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell open=null' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell trap=null' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell open=string-true' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell trap=string-true' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell open=number-one' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell trap=number-one' }] },
+            ],
+          },
+          {
+            header: false,
+            parts: [
+              { kind: 'runs', runs: [{ kind: 'text', text: 'Untitled open cell body without summary' }] },
+              { kind: 'image', fileId: 'f-cell-untitled-open', src: null, alt: 'Untitled cell diagram' },
+              { kind: 'image', fileId: null, src: 'https://untitled-cell.example/chart.png', alt: 'Untitled cell chart' },
+              { kind: 'code', text: 'const ok = true;' },
+              {
+                kind: 'taskList',
+                items: [{ checked: true, parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Ready' }] }] }],
+              },
+              {
+                kind: 'runs',
+                runs: [
+                  { kind: 'text', text: 'Empty summary open body for ' },
+                  { kind: 'mention', of: 'person', id: 'u-open-cell' },
+                ],
+              },
+            ],
+          },
+        ],
+      }],
+    },
+  ]);
+
+  const serialized = JSON.stringify(slides);
+  for (const { label } of invalidOpenCases) {
+    for (const scope of ['slide', 'cell']) {
+      const prefix = `${scope}-open-${label}`;
+      for (const forbidden of [
+        `${prefix} hidden text`,
+        `u-${prefix}`,
+        `f-${prefix}`,
+        `${prefix} file alt`,
+        `${prefix}.example`,
+        `${prefix} ext alt`,
+      ]) {
+        assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+      }
+    }
+  }
+});
