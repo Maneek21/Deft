@@ -1,6 +1,6 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { holdAccount, holdAccounts, tasksStillOpen } from '../src/lib/task-held.js';
+import { holdAccount, holdAccounts, isMissingHeldAccountError, runWithHeldAccounts, tasksStillOpen } from '../src/lib/task-held.js';
 import { holdAccountsForTaskParent } from '../src/lib/task-parent.js';
 import assert from 'node:assert/strict';
 
@@ -21,7 +21,8 @@ const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<strin
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
   WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
   // What the writers ask again once they hold the task, as it is.
-  holdAccount, holdAccounts, holdAccountsForTaskParent, tasksStillOpen,
+  holdAccount, holdAccounts, isMissingHeldAccountError, runWithHeldAccounts, holdAccountsForTaskParent, tasksStillOpen,
+  nativeMentionRecipients: () => [] as string[],
   isRecurrenceTerminalStatus: (status: unknown) => status === 'done' || status === 'cancelled' };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
@@ -2349,7 +2350,7 @@ describe('repeat task assignment vs job retry', () => {
         'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
         'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
         'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers', 'startTaskRules', 'options', 'refusedMoveCopy',
-        'holdAccounts', 'tasksStillOpen', 'isRecurrenceTerminalStatus',
+        'holdAccounts', 'runWithHeldAccounts', 'tasksStillOpen', 'isRecurrenceTerminalStatus',
         `${compiledNative}; return runNative`,
       )(
         schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and, writableTaskCondition,
@@ -2357,7 +2358,7 @@ describe('repeat task assignment vs job retry', () => {
         priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
         isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
         () => null, async () => {}, 'Defty', async () => {}, noTaskRules.startTaskRules, undefined, refusedMoveCopy,
-        holdAccounts, tasksStillOpen, noTaskRules.isRecurrenceTerminalStatus,
+        holdAccounts, runWithHeldAccounts, tasksStillOpen, noTaskRules.isRecurrenceTerminalStatus,
       );
       const res = await runNative(nc.action, nc.params);
       assert.equal(res.success, nc.expectOk, `${nc.action} from ${nc.startStatus} expected success=${nc.expectOk}, got ${JSON.stringify(res)}`);
