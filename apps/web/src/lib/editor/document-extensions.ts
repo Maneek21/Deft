@@ -47,6 +47,7 @@ import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortc
 import { DocumentImageWithView } from './blocks/document-image';
 import { DocumentCodeBlockView } from '@/components/documents/code-block-node';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
+import { TableOfContentsWithView } from '@/components/documents/table-of-contents-node';
 import { AgentHighlights } from './agent-highlights';
 import { SuggestionPreview } from './suggestion-preview';
 import { DocumentEmbeds, type EmbedOffer } from './document-embeds';
@@ -343,6 +344,7 @@ function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id
     if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
+    if (extension.name === 'tableOfContents') return TableOfContentsWithView;
     if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document', onPersonTagged });
     if (extension.name === 'uniqueID') {
       return mode === 'live'
