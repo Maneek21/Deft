@@ -175,15 +175,16 @@ function EmojiPickerInner({
     'inline-flex h-8 max-[720px]:h-11 max-[720px]:min-h-[44px] ' +
     'pointer-coarse:h-11 pointer-coarse:min-h-[44px] min-w-[24px] flex-1 ' +
     'items-center justify-center rounded-[var(--radius-sm)] text-[15px] leading-none ' +
-    'transition-colors hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] ' +
+    'text-[var(--on-surface-variant)] transition-colors ' +
+    'hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] ' +
+    'aria-pressed:text-[var(--primary)] aria-pressed:hover:text-[var(--primary)] ' +
+    'forced-colors:aria-pressed:[&>svg]:border-b-2 forced-colors:aria-pressed:[&>svg]:border-[Highlight] ' +
     'active:bg-[var(--surface-container-highest)] ' +
-    'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)]';
+    'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)] ' +
+    'forced-colors:focus-visible:outline-[3px] forced-colors:focus-visible:outline-offset-[-3px] ' +
+    'forced-colors:focus-visible:outline-[CanvasText]';
   const activeTabStyle: CSSProperties = {
     background: 'var(--bg-active)',
-    color: 'var(--primary)',
-  };
-  const inactiveTabStyle: CSSProperties = {
-    color: 'var(--on-surface-variant)',
   };
 
   // It draws on the page itself, not inside the message toolbar or composer: a clipped, transformed or
@@ -256,7 +257,7 @@ function EmojiPickerInner({
                   setActiveCategory(cat);
                 }}
                 className={tabClass}
-                style={active ? activeTabStyle : inactiveTabStyle}
+                style={active ? activeTabStyle : undefined}
                 aria-pressed={active}
                 aria-label={cat}
                 title={cat}
@@ -273,7 +274,7 @@ function EmojiPickerInner({
                 setActiveCategory(WORKSPACE);
               }}
               className={tabClass}
-              style={showingWorkspace ? activeTabStyle : inactiveTabStyle}
+              style={showingWorkspace ? activeTabStyle : undefined}
               aria-pressed={showingWorkspace}
               aria-label={WORKSPACE}
               title={WORKSPACE}
