@@ -164,3 +164,15 @@ CodeQL run `52501296746` on `ba57ee11fd5c2777c49756ee4cff6247513ab66f` reported 
 | FP-014 | `apps/web/src/components/apps/installed-app-experience.tsx:1210` | Renewed. |
 
 All three have the same sink, the same value (the session id) and the same flow as in the passing run `52468857939` on `741d682f0b3214219890f096f62fb5e08f6493a0`. Each now has a second flow, which says where that value comes from: the server's answer when a session is opened, checked by `apps/web/src/lib/app-experience-session.ts` and kept in the state of the page. That file and the lines of the page on this flow are unchanged. With the second flow and its message line taken out, all three earlier fingerprints come back exactly.
+
+## Connected AI refusal words review, 2026-12-31
+
+CodeQL run `53012820005` on `135d4135dab8f5cf55f7b0fe5acc735b9be33a2a` reported 31 findings: 28 matched their reviews and three known ones had a changed fingerprint. The original SARIF SHA-256 is `61691720376c3decc1585b1449e665d026cbcbcf52bce49697a1828dc19bf3f4`.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-004 | `apps/api/src/lib/app-installed-tool-discovery.ts:33` | Renewed. |
+| FP-028 | `apps/api/src/lib/app-authority-content-cache.ts:11` | Renewed. |
+| FP-029 | `apps/api/src/lib/app-grant-service.ts:58` | Renewed. |
+
+All three have the same sink, message and sources, and the same steps in all four flows, as in the passing run `53011786765` on `7e1064dd3e48c2ec1f34ee668d397e634dd84d60`. Three lines on these flows have a new text, in `apps/api/src/routes/mcp-server-v1.ts` and `apps/api/src/lib/mcp-tools/installed-apps.ts`: the call of a tool now also says whether the tool was found. They hand on the same ids of the workspace, the person and the token. With the earlier text of these lines, all three earlier fingerprints come back exactly. The hashed inputs are unchanged.
