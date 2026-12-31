@@ -798,7 +798,7 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
-    const member = await db.transaction(async (tx) => {
+    const member = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // The person who adds may leave at this moment, and the one they add may
       // become a guest or leave. All of it takes the same lock, so read the
       // adder's seat (their own Claude or Codex goes with it) and the other's
@@ -813,7 +813,7 @@ spaceRoutes.post('/:id/members', async (c) => {
       if (!added) return 'there' as const;
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added;
-    });
+    }));
     if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);

@@ -89,6 +89,7 @@ before(async () => {
 after(async () => {
   if (client) {
     const q = (text: string, values: unknown[]) => client!.query(text, values).catch(() => undefined);
+    await q('DELETE FROM audit_log WHERE org_id = $1', [ORG]);
     await q('DELETE FROM messages WHERE org_id = $1', [ORG]);
     await q('DELETE FROM space_members WHERE space_id = ANY($1)', [Object.values(S)]);
     await q('DELETE FROM spaces WHERE org_id = $1', [ORG]);
@@ -275,4 +276,43 @@ test('two people who add the same person at one moment: one adds them, the other
     assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409], answers.map((answer) => answer.text).join());
   }
   await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, U.owner]);
+});
+
+test('adding someone to a room runs again when the database ended it to resolve a deadlock', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const name = `add_once_${randomUUID().replaceAll('-', '')}`;
+  await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.general, U.guest]);
+  await client!.query("DELETE FROM audit_log WHERE org_id = $1 AND action = 'general_guests.kept'", [ORG]);
+  await client!.query(`CREATE SEQUENCE ${name}`);
+  // The first try ends after writing the membership row; the sequence keeps its count across rollback.
+  await client!.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF nextval('${name}') = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$`);
+  await client!.query(`CREATE TRIGGER ${name} AFTER INSERT ON space_members FOR EACH ROW
+    WHEN (NEW.space_id = '${S.general}' AND NEW.user_id = '${U.guest}') EXECUTE FUNCTION ${name}()`);
+  const realtime = await harness();
+  try {
+    const guestTab = await realtime.open(U.guest);
+    const ownerTab = await realtime.open(U.owner);
+    const added = await call(U.owner, 'POST', `/api/spaces/${S.general}/members`, { user_id: U.guest });
+    assert.equal(added.status, 201, added.text);
+    const runs = Number((await client!.query(`SELECT last_value::int AS runs FROM ${name}`)).rows[0]?.runs ?? 0);
+    assert.ok(runs >= 2, `expected retry after deadlock, got ${runs} run(s)`);
+    getIO()!.to(`org:${ORG}`).emit('workspace:updated', { id: 'last' });
+    await waitFor(() => named(guestTab.events, 'workspace:updated').length > 0 && named(ownerTab.events, 'workspace:updated').length > 0, 'the last event');
+    assert.deepEqual(named(guestTab.events, 'space:member_joined'), [{ space_id: S.general, user_id: U.guest }]);
+    assert.deepEqual(named(ownerTab.events, 'space:member_joined'), []);
+    const members = await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [S.general, U.guest]);
+    assert.equal(members.rows.length, 1, 'one membership row');
+    const kept = await client!.query("SELECT 1 FROM audit_log WHERE org_id = $1 AND action = 'general_guests.kept'", [ORG]);
+    assert.equal(kept.rows.length, 1, 'one audit entry');
+    const notices = await client!.query('SELECT 1 FROM notifications WHERE org_id = $1 AND user_id = $2', [ORG, U.guest]);
+    assert.equal(notices.rows.length, 0, 'no stray notification');
+  } finally {
+    await realtime.close();
+    await client!.query(`DROP TRIGGER IF EXISTS ${name} ON space_members`);
+    await client!.query(`DROP FUNCTION IF EXISTS ${name}()`);
+    await client!.query(`DROP SEQUENCE IF EXISTS ${name}`);
+    await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.general, U.guest]);
+    await client!.query("DELETE FROM audit_log WHERE org_id = $1 AND action = 'general_guests.kept'", [ORG]);
+  }
 });
