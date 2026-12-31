@@ -9,6 +9,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { ChevronRight, FileText } from 'lucide-react';
 import { api } from '@/lib/api';
+import { getSocket } from '@/lib/socket';
 import { HttpError } from '@/lib/drive-actions';
 import {
   buildDriveTree,
@@ -103,6 +104,7 @@ export function DocumentSubpages({
   onNavigate,
 }: DocumentSubpagesProps) {
   const panelId = useId();
+  const accessNoteId = useId();
   const [expanded, setExpanded] = useState(false);
   const [creating, setCreating] = useState(false);
   const [writeError, setWriteError] = useState<string | null>(null);
@@ -121,6 +123,34 @@ export function DocumentSubpages({
   const tree = useSWR<DriveTreeResponse>(treeKey, fetchScopedJson, {
     shouldRetryOnError: false,
   });
+
+  // The open list reads again when a page of its drive changes, at most once a second.
+  const mutateTree = tree.mutate;
+  const changeWaitsRef = useRef(false);
+  useEffect(() => {
+    if (!expanded || !scope) return;
+    const token = api.getAccessToken();
+    if (!token) return;
+    const socket = getSocket(token);
+    // A change that was still waiting when the list was closed.
+    if (changeWaitsRef.current) void mutateTree();
+    changeWaitsRef.current = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onUpdated = (payload: unknown) => {
+      if (!payload || typeof payload !== 'object' || (payload as { drive_id?: unknown }).drive_id !== driveId) return;
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void mutateTree();
+      }, 1_000);
+    };
+    socket.on('document:updated', onUpdated);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      changeWaitsRef.current = timer !== null;
+      socket.off('document:updated', onUpdated);
+    };
+  }, [expanded, scope, driveId, mutateTree]);
 
   const drivesKey = keepLoaded && canEdit ? drivesListKey(scope) : null;
   const drives = useSWR<DrivesListResponse>(drivesKey, fetchScopedJson, {
@@ -323,17 +353,27 @@ export function DocumentSubpages({
           <span>Subpages</span>
         </button>
         {canAddSubpage && (
-          <button
-            type="button"
-            onClick={() => {
-              void handleAddSubpage();
-            }}
-            disabled={paused || creating}
-            aria-busy={creating || undefined}
-            className="deft-btn deft-btn-secondary deft-btn-sm"
-          >
-            {creating ? 'Adding…' : '+ Add subpage'}
-          </button>
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
+            <span
+              id={accessNoteId}
+              className="text-[12px]"
+              style={{ color: 'var(--on-surface-variant)' }}
+            >
+              Starts with this page&apos;s access
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void handleAddSubpage();
+              }}
+              disabled={paused || creating}
+              aria-busy={creating || undefined}
+              aria-describedby={accessNoteId}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+            >
+              {creating ? 'Adding…' : '+ Add subpage'}
+            </button>
+          </div>
         )}
       </div>
       {expanded && (

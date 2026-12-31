@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.178`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.180`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.178` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.180` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.178
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.180
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -892,7 +892,9 @@ work. The setting is read once, when the API process starts. While paused:
 - every request other than `GET`, `HEAD` and `OPTIONS` is refused with 503 and
   `code: "PAUSED"`, except sign-in (including two-step verification and, where it is
   required, enrolment), token refresh, logout, and the two requests that read an app's
-  list and its totals;
+  list and its totals. What is still written: sign-ins, an empty first-steps record for
+  a person who has none yet, and the audit entry when a drive file is downloaded or
+  previewed;
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
 - the API process does not call AI and embedding providers, transcription, outside tool
@@ -1458,6 +1460,19 @@ configuration backups for recovery.
 
 ## Upgrading
 
+### Moving from 179 to 180
+
+180 has no database upgrade of its own. Follow the [upgrade procedure](#upgrade-procedure)
+as usual; its upgrade step finds nothing to do. Check that `/health` reports
+`0.3.0-preview.180` as the release and `0.3.0-preview.179` for both `schema_head` and
+`schema_applied`. Reload open pages afterwards.
+
+**Going back to 179.** Stop 180, set `DEFT_IMAGE` to the 179 image digest you used
+before, and start it with the same database and uploads. Keep a fresh backup, as
+before every change of version. Documents can be edited on 179 and nothing in them is
+lost. A table of contents made with 180 looks empty on 179 and is there again on 180.
+Plan steps that closed on 180 because somebody lost access stay closed.
+
 ### Moving from 171 to 172
 
 Stop the old app before you run `pnpm db:upgrade`, and start the new one after
@@ -1506,8 +1521,9 @@ feeds, live updates, and everything agents and Defty do.
 
 To start normally again, take the two lines out and recreate the app the same
 way. Check that `/health` shows `"paused": false`. Pages that are still open say
-so within a minute or two and offer **Reload**. Until they are reloaded they get
-no new messages and documents can't be edited in them.
+so within a minute or two and offer **Reload**. Until they are reloaded, new
+messages do not appear on their own. Open documents and sheets connect again by
+themselves and can then be edited.
 
 The steps below are for workspaces without guests.
 

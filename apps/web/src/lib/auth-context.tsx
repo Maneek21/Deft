@@ -10,6 +10,8 @@ import { disconnectSocket } from './socket';
 import {
   createSessionCacheScope,
   getActiveSessionCacheScope,
+  onActiveSessionRoleChange,
+  sessionSWRKey,
   setActiveSessionCacheScope,
   setActiveSessionRole,
 } from './session-cache';
@@ -238,6 +240,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const ownSignIns = useRef(0);
 
   const { mutate: mutateCache } = useSWRConfig();
+
+  useEffect(() => onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+    if (!scope || nextRole === 'owner' || nextRole === 'admin' || nextRole === 'member') return;
+    const emojiKey = sessionSWRKey(scope, '/api/emoji');
+    if (emojiKey) void mutateCache(emojiKey, undefined, { revalidate: false });
+  }), [mutateCache]);
   /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
   const cacheDropped = useRef(false);
   // Every end or change of the signed-in session (sign-out, sign-in, a refused identity check, another tab's switch)

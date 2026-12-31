@@ -7,6 +7,9 @@ import { stripHtml } from '@/lib/strip-html';
 
 export type KnowledgeSaveRequest = { type: 'decision'; title: string; content: string; source_message_id: string };
 
+/** The messages being saved. A second save meanwhile would make a second page, also after leaving the room and coming back. */
+export const savingToKnowledge = new Set<string>();
+
 /** POST /api/spaces/:id/knowledge for a message: its first sentence names the page, its text is the page. */
 export function knowledgeSaveRequest(message: { id: string; content: string }): KnowledgeSaveRequest {
   const text = stripHtml(message.content);

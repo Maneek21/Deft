@@ -443,7 +443,7 @@
     "path": "apps/api/src/lib/email-calendar-projection.ts",
     "rule": "mail-storage",
     "token": "email_invitation",
-    "digest": "3f8e5f11de61eed34fc5ea7c284fa9cf6ac645746a89611341dba584217d8d7a",
+    "digest": "b6f8312581b208fb2418b42a547f1a98743ef072c274d5787483820fabfb9a2e",
     "occurrences": 1,
     "reason": "Existing retained Knowledge/Calendar/key-reference caller or helper; to be removed by plan C/D only after audience, recurrence, historical-link and key-custody migration gates pass.",
     "owner": "@Maneek21",

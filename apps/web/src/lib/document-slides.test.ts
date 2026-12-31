@@ -263,13 +263,13 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
     kind: 'paragraph',
     runs: [
       { kind: 'text', text: 'Owner: ' },
-      { kind: 'text', text: '@Person' },
+      { kind: 'mention', of: 'person', id: 'user-id-888' },
       { kind: 'text', text: ', ' },
-      { kind: 'text', text: '@Task' },
+      { kind: 'mention', of: 'task', id: 'task-id-777' },
       { kind: 'text', text: ', ' },
-      { kind: 'text', text: '@Document' },
+      { kind: 'mention', of: 'document', id: 'doc-id-666' },
       { kind: 'text', text: ', ' },
-      { kind: 'text', text: '@Wiki' },
+      { kind: 'mention', of: 'wiki_page', id: 'wiki-id-555' },
       { kind: 'text', text: ', ' },
       { kind: 'text', text: 'Mention' },
       { kind: 'text', text: ', ' },
@@ -304,7 +304,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, and t
 
   const serialized = JSON.stringify(slides);
   for (const forbidden of [
-    'secret.example', 'token=abc', 'user-id-888', 'task-id-777', 'doc-id-666', 'wiki-id-555',
+    'secret.example', 'token=abc',
     'legacy-id-444', 'Private Name', 'inline-atom-333', 'inline.secret',
     'Hidden heading inside toggle', 'secret-toggle-999', 'toc-secret-111',
     'file-secret-222', 'cdn.secret', 'secret-alt.png', 'secret-title',

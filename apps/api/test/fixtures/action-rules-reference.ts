@@ -16,6 +16,7 @@ import { currentRoleReviewableActionSql, reviewsActionSql } from '../../src/lib/
 import { currentEmployeeOwnerSql } from '../../src/lib/agent-owner-rule.js';
 import { postingOnlyColumnSql } from '../../src/lib/agent-posting-only.js';
 import { actionRequesterIdSql, actionReviewerSql } from '../../src/lib/agent-action-requester.js';
+import { APP_REMINDER_ACTION } from '../../src/lib/app-reminder-action.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../../src/lib/defty-identity.js';
 import { readableSpaceSql } from '../../src/lib/space-visibility.js';
 import { actionPlanRoomsReadableSql } from '../../src/lib/plan-room-access.js';
@@ -37,6 +38,7 @@ export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'his
     WHEN ${agentActions.conversation_id} IS NULL AND ${agentActions.message_id} IS NULL
       AND (${agentActions.params}->>'source_message_id') IS NULL THEN true
     WHEN COALESCE(${agentActions.source} = 'defty_capture', false) THEN true
+    WHEN ${agentActions.action} = ${sql.raw(`'${APP_REMINDER_ACTION}'`)} THEN true
     WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} THEN true
     ELSE ${referencedRoomsReadableSql(userId, rule)}
     END) AND ${actionPlanRoomsReadableSql(sql`${userId}`)})`;

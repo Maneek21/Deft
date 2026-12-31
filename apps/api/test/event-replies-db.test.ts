@@ -465,10 +465,11 @@ test('the answers are read only by who organizes the event now', async () => {
   assert.deepEqual(await reach(adam, id), { listed: false, counted: 0, push: 'source_access_revoked' });
 });
 
-test('somebody a guest who organizes may not see gets no buttons, and is not on the event for an answer', async () => {
+test('an event a guest organizes is on the calendar of those who share a room with them, who also answer it', async () => {
   const id = await makeEvent([mia, noah], { organizer: gus });
   const canReply = async (viewer: string) => (await call(viewer, 'GET', `/api/calendar?from=${at(0)}&to=${at(72)}`)).body.events.find((e: any) => e.id === id)?.viewer_can_reply;
-  assert.equal(await canReply(mia), false);
+  assert.equal(await canReply(mia), undefined, 'not on the calendar');
+  assert.equal((await call(mia, 'GET', `/api/calendar/events/${id}`)).status, 404);
   const refused = await reply(mia, id, 'accepted');
   const stranger = await reply(adam, id, 'accepted');
   assert.deepEqual([refused.status, refused.body], [stranger.status, stranger.body]);
@@ -477,10 +478,47 @@ test('somebody a guest who organizes may not see gets no buttons, and is not on 
   assert.deepEqual(await items(gus, id), []);
   await sharingARoom([gus, mia], 'private', async () => {
     assert.equal(await canReply(mia), true);
-    assert.equal(await canReply(noah), false);
+    assert.equal(await canReply(noah), undefined);
     assert.equal((await reply(mia, id, 'accepted')).status, 200);
     assert.equal((await reply(noah, id, 'accepted')).status, 404);
   });
+  assert.equal(await canReply(mia), false, 'still on the calendar, without buttons');
+  assert.equal(await canReply(noah), undefined);
+  // Who organizes it reads and changes it as before.
+  assert.equal((await call(gus, 'GET', `/api/calendar/events/${id}`)).status, 200);
+  assert.deepEqual(await stored(id), { Mia: 'accepted', Noah: null });
+  assert.equal((await edit(id, { title: 'Planning again' }, gus)).status, 200);
+});
+
+test('without a shared room the event stays with who was invited or said yes or maybe, and goes from who declined', async () => {
+  const listed = async (viewer: string, id: string) => {
+    const inList = (await call(viewer, 'GET', `/api/calendar?from=${at(-72)}&to=${at(72)}`)).body.events.some((e: any) => e.id === id);
+    assert.equal((await call(viewer, 'GET', `/api/calendar/events/${id}`)).status, inList ? 200 : 404);
+    return inList;
+  };
+  let id = '', past = '';
+  await sharingARoom([gus, adam, mia, noah, quiet], 'private', async () => {
+    id = await makeEvent([adam, mia, noah, quiet], { organizer: gus });
+    past = await makeEvent([mia], { organizer: gus, start: 1 });
+    await reply(adam, id, 'tentative');
+    await reply(noah, id, 'declined');
+    for (const viewer of [adam, mia, noah, quiet]) assert.equal(await listed(viewer, id), true);
+  });
+  await c.query(`UPDATE events SET timestamp = timestamp - interval '2 days', metadata = metadata || jsonb_build_object('start', $2::text, 'end', $3::text) WHERE id = $1`, [past, at(-47), at(-46)]);
+  assert.deepEqual([await listed(adam, id), await listed(mia, id), await listed(noah, id)], [true, true, false], 'maybe, invited, declined');
+  assert.equal(await listed(quiet, id), false, 'neither invited nor answered');
+  // Without an invitation of theirs, a yes or a maybe keeps the event by itself.
+  assert.deepEqual(await items(quiet, id), []);
+  for (const [answer, stays] of [['accepted', true], ['tentative', true], ['declined', false]] as const) {
+    await sharingARoom([gus, quiet], 'private', async () => assert.equal((await reply(quiet, id, answer)).status, 200));
+    assert.equal(await listed(quiet, id), stays, answer);
+  }
+  assert.equal(await listed(mia, past), true, 'a meeting that is over stays');
+  // Taken off the event, it is on their calendar no more.
+  await edit(id, { metadata: on(mia) }, gus);
+  assert.deepEqual([await listed(adam, id), await listed(mia, id)], [false, true]);
+  // An event of a member is on the calendar of everybody on it.
+  assert.equal(await listed(mia, await makeEvent([mia], { organizer: olivia })), true);
 });
 
 test('people who were never told get an invitation when a past event moves ahead', async () => {

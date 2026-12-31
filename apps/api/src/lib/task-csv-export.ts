@@ -8,16 +8,18 @@ import { randomUUID } from 'node:crypto';
 import { open, unlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
-import { labels, projects, taskActivity, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { labels, projects, taskActivity, taskLabels, tasks, users } from '@deft/db/schema';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { contentDispositionAttachment } from './impex-image.js';
 import { nameOrderSql } from './name-order.js';
+import { getActiveOrgMembership, type OrgRole } from './org-membership.js';
 import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { additionalAssigneesByTask } from './task-additional-assignees.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
 import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, type TaskTableQuery } from './task-table-sql.js';
 
@@ -36,7 +38,7 @@ const WAIT_FOR_TURN_MS = 3_000;
 export const TASK_EXPORT_RETRY_SECONDS = 5;
 
 export class TaskExportError extends Error {
-  constructor(readonly status: 404 | 409 | 422 | 503, readonly code: string, message: string) {
+  constructor(readonly status: 403 | 404 | 409 | 422 | 503, readonly code: string, message: string) {
     super(message);
     this.name = 'TaskExportError';
   }
@@ -110,6 +112,14 @@ export async function makeCsvFile(userId: string, signal: AbortSignal | undefine
   }
 }
 
+/** Asked once a file is made, before its entry is written: somebody still waits for it, and is still of the workspace. Answers what they are there now. */
+export async function stillAskedFor(user: Viewer, signal: AbortSignal | undefined): Promise<OrgRole> {
+  signal?.throwIfAborted();
+  const membership = await getActiveOrgMembership(user.org_id, user.id);
+  if (!membership) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
+  return membership.role;
+}
+
 export function csvFileResponse(file: TaskCsvFile): Response {
   return new Response(file.body, {
     headers: {
@@ -138,8 +148,8 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       return { rows: ids.length, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // Nobody waits for the file any more: it is not sent, so there is no entry.
-    signal?.throwIfAborted();
+    // What is not sent has no entry.
+    await stillAskedFor(user, signal);
     // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
     if (!isPausedStart()) await logAuditEvent({
@@ -314,12 +324,9 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
     .where(and(eq(labels.org_id, user.org_id), inArray(taskLabels.task_id, ids)))
     .orderBy(sql`lower(${nameOrderSql(labels.name)})`, labels.id);
 
-  const otherRows = await tx.select({ task_id: taskAssignees.task_id, name: users.name })
-    .from(taskAssignees)
-    .innerJoin(tasks, eq(tasks.id, taskAssignees.task_id))
-    .innerJoin(users, eq(users.id, taskAssignees.user_id))
-    .where(and(eq(tasks.org_id, user.org_id), inArray(taskAssignees.task_id, ids), or(sql`${tasks.assignee_id} is null`, ne(taskAssignees.user_id, tasks.assignee_id))))
-    .orderBy(sql`lower(${users.name})`, users.id);
+  // The people the task lists show this person, by name.
+  const others = await additionalAssigneesByTask(ids, { orgId: user.org_id, userId: user.id }, tx);
+  const othersOf = (id: string) => (others.get(id) ?? []).map((one) => one.user_name ?? '').sort((a, b) => a.localeCompare(b)).join('; ');
 
   const doneIds = rows.filter((row) => row.status === 'done').map((row) => row.id);
   const completedRows = doneIds.length === 0 ? [] : await tx.selectDistinctOn([taskActivity.task_id], { task_id: taskActivity.task_id, at: taskActivity.created_at })
@@ -340,7 +347,6 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
     .where(and(...shownTaskConditions(user), eq(projects.is_deleted, false), inArray(tasks.id, parentIds)));
 
   const labelsOf = namesByTask(labelRows);
-  const othersOf = namesByTask(otherRows);
   const completedAt = new Map(completedRows.map((row) => [row.task_id, row.at]));
   const parentKeys = new Map(parentRows.map((row) => [row.id, `${row.prefix}-${row.number}`]));
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -355,7 +361,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
       ENGINEERING_STATUSES.find((status) => status.id === row.status)?.label ?? row.status,
       row.priority.toUpperCase(),
       row.assignee_name,
-      othersOf.get(id)?.join('; '),
+      othersOf(id),
       calendarDate(row.start_date),
       calendarDate(row.due_date),
       row.estimation,

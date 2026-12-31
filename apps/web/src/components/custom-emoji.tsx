@@ -28,6 +28,7 @@ type CustomEmojiImageState =
   | { status: 'failed'; url: null };
 
 type SubscriberCallback = (state: CustomEmojiImageState) => void;
+type NotFoundListener = (sessionScope: string, imageUrl: string) => void;
 
 type LoaderEntry = {
   key: string;
@@ -51,9 +52,33 @@ const entries = new Map<string, LoaderEntry>();
 const loadQueue: LoaderEntry[] = [];
 const inFlightEntries = new Set<LoaderEntry>();
 const retryBuckets = new Map<string, RetryBucket>();
+const notFoundListeners = new Set<NotFoundListener>();
 let nextGeneration = 1;
 let focusListenerAttached = false;
 let drainScheduled = false;
+
+export function onCustomEmojiNotFound(listener: NotFoundListener): () => void {
+  notFoundListeners.add(listener);
+  return () => {
+    notFoundListeners.delete(listener);
+  };
+}
+
+function notifyCustomEmojiNotFound(sessionScope: string, imageUrl: string): void {
+  if (!sessionScope || !imageUrl || getActiveSessionCacheScope() !== sessionScope) {
+    return;
+  }
+  for (const listener of [...notFoundListeners]) {
+    if (!notFoundListeners.has(listener)) {
+      continue;
+    }
+    try {
+      listener(sessionScope, imageUrl);
+    } catch {
+      // Isolate listener errors so remaining subscribers still run.
+    }
+  }
+}
 
 function makeEntryKey(sessionScope: string, imageUrl: string): string {
   return `${sessionScope}\0${imageUrl}`;
@@ -280,6 +305,7 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
       : null;
     if (!res.ok || !headerType) {
       const denied = !res.ok && (res.status === 401 || res.status === 403);
+      const notFound = !res.ok && res.status === 404;
       const transient = !res.ok && (res.status === 429 || res.status >= 500);
       if (entry.controller === controller) {
         entry.controller = null;
@@ -288,6 +314,9 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
         clearCustomEmojiImages(entry.sessionScope);
       } else {
         failEntry(transient);
+        if (notFound) {
+          notifyCustomEmojiNotFound(entry.sessionScope, entry.imageUrl);
+        }
       }
       await res.body?.cancel?.().catch(() => {});
       return;

@@ -203,6 +203,18 @@ test('each person exports what they may see, and nothing names what they may not
   }
 });
 
+test('the other people on a task are named as the task names them', async () => {
+  const others = async (who: string) => (await exported(who, `project_id=${project}`)).find((row) => row.Key === 'CAF-1')!['Other assignees'];
+  assert.equal(await others('member'), 'admin Pérez; owner Pérez');
+  assert.equal(await others('guest'), '', 'nobody the guest shares a room with');
+  await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, admin]);
+  try {
+    assert.equal(await others('guest'), 'admin Pérez');
+  } finally {
+    await c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, admin]);
+  }
+});
+
 test('a guest exports a closed project only as far as they see it', async () => {
   assert.deepEqual(keys(await exported('guest', `project_id=${closedProject}`)), ['CLO-2']);
   assert.deepEqual(keys(await exported('guest', 'mine=true')), ['CLO-2']);

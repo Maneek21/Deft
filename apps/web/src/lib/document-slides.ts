@@ -1,6 +1,9 @@
 import type { JSONContent } from '@tiptap/core';
+import { NativeMentionKindSchema, nativeMentionPlaceholder, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 
-export type InlineRun = { kind: 'text'; text: string } | { kind: 'code'; text: string } | { kind: 'break' };
+/** A mention keeps what it names: the slide asks for the name as the page does, so only whoever may read it is told. */
+export type InlineRun = { kind: 'text'; text: string } | { kind: 'code'; text: string } | { kind: 'break' } | { kind: 'mention'; of: NativeMentionKind; id: string };
 export type SlideListItem = { checked?: boolean; value?: number; blocks: SlideBlock[] };
 export type SlideBlock =
   | { kind: 'paragraph'; runs: InlineRun[] }
@@ -10,20 +13,24 @@ export type SlideBlock =
   | { kind: 'quote'; blocks: SlideBlock[] }
   | { kind: 'code'; text: string }
   | { kind: 'placeholder'; label: string; note?: string };
-export type Slide = { title: string; blocks: SlideBlock[] };
+/** `titleRuns`: the title again, where it names somebody or something. */
+export type Slide = { title: string; titleRuns?: InlineRun[]; blocks: SlideBlock[] };
 
 const MAX_DEPTH = 16;
 const MAX_START = 2_147_483_647;
 const EXIT_NOTE = 'Exit to view in the document.';
-const MENTION_LABELS = new Map([['person', '@Person'], ['task', '@Task'], ['document', '@Document'], ['wiki_page', '@Wiki']]);
 const LIST_STYLES = new Map<string, 'bullet' | 'ordered' | 'task'>([['bulletList', 'bullet'], ['orderedList', 'ordered'], ['taskList', 'task']]);
 const MEDIA_TYPES = new Set(['video', 'audio', 'file', 'embed', 'iframe']);
 
 const cleanTitle = (value: string | null | undefined) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '') || 'Untitled';
 const isEmbedSrc = (src: unknown) => typeof src === 'string' && src.replace(/^[\s\p{Cc}]+/u, '').toLowerCase().startsWith('deft-embed:');
-const hasText = (runs: readonly InlineRun[]) => runs.some((r) => r.kind !== 'break' && r.text.trim().length > 0);
-const plainText = (runs: readonly InlineRun[]) => runs.map((r) => (r.kind === 'break' ? ' ' : r.text)).join('').replace(/\s+/g, ' ').trim();
-const mentionLabel = (node: JSONContent) => (typeof node.attrs?.kind === 'string' ? MENTION_LABELS.get(node.attrs.kind) : undefined) ?? 'Mention';
+const hasText = (runs: readonly InlineRun[]) => runs.some((r) => r.kind === 'mention' || (r.kind !== 'break' && r.text.trim().length > 0));
+const plainText = (runs: readonly InlineRun[]) => runs.map((r) => (r.kind === 'break' ? ' ' : r.kind === 'mention' ? nativeMentionPlaceholder(r.of) : r.text)).join('').replace(/\s+/g, ' ').trim();
+/** What names nothing says what the page says of it. */
+function mentionRun(node: JSONContent): InlineRun {
+  const of = NativeMentionKindSchema.safeParse(node.attrs?.kind), id = ResourceOpaqueIdSchema.safeParse(node.attrs?.id);
+  return of.success && id.success ? { kind: 'mention', of: of.data, id: id.data } : { kind: 'text', text: 'Unavailable reference' };
+}
 const mediaLabel = (node: JSONContent) => (node.type === 'image' ? (isEmbedSrc(node.attrs?.src) ? 'Embed' : 'Image') : node.type === 'embed' ? 'Embed' : 'Media');
 
 function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): InlineRun[] {
@@ -36,7 +43,8 @@ function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): 
         runs.push(Array.isArray(node.marks) && node.marks.some((m: { type?: unknown }) => m?.type === 'code') ? { kind: 'code', text: node.text } : { kind: 'text', text: node.text });
       }
     } else if (node.type === 'hardBreak') runs.push({ kind: 'break' });
-    else if (node.type === 'nativeMention' || node.type === 'mention') runs.push({ kind: 'text', text: mentionLabel(node) });
+    else if (node.type === 'nativeMention') runs.push(mentionRun(node));
+    else if (node.type === 'mention') runs.push({ kind: 'text', text: 'Mention' });
     else if (node.type === 'tableOfContents') continue;
     else if (node.type === 'image' || (typeof node.type === 'string' && MEDIA_TYPES.has(node.type))) runs.push({ kind: 'text', text: mediaLabel(node) });
     else if (node.type === 'taskView') runs.push({ kind: 'text', text: 'Task view' });
@@ -107,10 +115,10 @@ export function documentSlides(title: string | null | undefined, json: JSONConte
     if (!node || typeof node !== 'object') continue;
     if (node.type === 'horizontalRule') { flush(); continue; }
     if (node.type === 'heading' && (node.attrs?.level === 1 || node.attrs?.level === 2)) {
-      const heading = plainText(extractRuns(node.content, 0));
+      const runs = extractRuns(node.content, 0), heading = plainText(runs);
       if (!heading) continue;
       flush();
-      current = { title: heading, blocks: [] };
+      current = { title: heading, ...(runs.some((r) => r.kind === 'mention') ? { titleRuns: runs } : {}), blocks: [] };
       continue;
     }
     const projected = projectBlock(node, 0);

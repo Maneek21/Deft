@@ -1,4 +1,5 @@
 import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
+import { dateKeyInUserTimezone } from '@/lib/time';
 
 /** Colours come from the fixed status pairs: overdue is the blocked pair, due today the review pair. */
 export type TaskDue = { text: string; /** The date in full words for a tooltip. */ date: string; color: string; badge?: string; badgeBg?: string; /** Late: shown with the octagon, so the colour is not alone. */ overdue?: boolean };
@@ -9,7 +10,8 @@ export function taskDue(value: string | null | undefined, status?: string, now: 
   const day = dueDateAsLocalDay(value);
   const offset = dueDayOffset(value, now);
   if (!day || offset === null) return null;
-  const date = day.toLocaleDateString('en-US', day.getFullYear() === now.getFullYear()
+  const todayYear = Number(dateKeyInUserTimezone(now).slice(0, 4));
+  const date = day.toLocaleDateString('en-US', day.getFullYear() === todayYear
     ? { month: 'short', day: 'numeric' }
     : { month: 'short', day: 'numeric', year: 'numeric' });
   const quiet = { date, color: 'var(--outline)' };

@@ -282,7 +282,9 @@ inboxRoutes.get('/', async (c) => {
         eq(agentEmployees.org_id, user.org_id),
       ))
       .where(approvalWhere)
-      .orderBy(desc(agentActions.created_at)))).map(redactActionContent);
+      .orderBy(desc(agentActions.created_at)))).map((r) =>
+        // D-003 last, so it always wins, as on the other lists.
+        redactActionContent(documentTextParamsForViewer(r, user.id)));
 
     const approvalKind = (r: { action_source: string | null }): InboxItemKind =>
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';
@@ -304,8 +306,7 @@ inboxRoutes.get('/', async (c) => {
         approval: {
           action_id: r.id,
           action: r.action,
-          // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-          params: (documentTextParamsForViewer(r, user.id).params ?? {}) as Record<string, unknown>,
+          params: (r.params ?? {}) as Record<string, unknown>,
           approval_tier: r.approval_tier as 'auto' | 'quick' | 'full',
           agent_employee_id: r.agent_employee_id,
           employee_name: r.employee_name,

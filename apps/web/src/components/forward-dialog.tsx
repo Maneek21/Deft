@@ -48,6 +48,7 @@ export function ForwardDialog({ messageId, fileCount = 0, spaces, onClose }: {
   const files = fileCount === 1 ? 'its file' : `its ${fileCount} files`;
   const [chosen, setChosen] = useState<Target | null>(null);
   const [state, setState] = useState<'idle' | 'sending' | 'failed'>('idle');
+  const [failure, setFailure] = useState<{ message: string; retryable: boolean } | null>(null);
   // State is a render late: this stops a second click of the same moment.
   const sending = useRef(false);
   const open = useRef(false);
@@ -62,17 +63,30 @@ export function ForwardDialog({ messageId, fileCount = 0, spaces, onClose }: {
     if (sending.current) return;
     sending.current = true;
     setChosen(target);
+    setFailure(null);
     setState('sending');
+    const fallback = `The message was not forwarded to ${said(target)}.`;
     let accepted = false;
+    let problem = { message: fallback, retryable: true };
     try {
-      accepted = (await api.post('/api/messages/forward', { message_id: messageId, target_space_id: target.id })).ok;
+      const response = await api.post('/api/messages/forward', { message_id: messageId, target_space_id: target.id });
+      accepted = response.ok;
+      if (!accepted) {
+        const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+        if (body?.code === 'SPACE_ARCHIVED' && typeof body.error === 'string' && body.error.trim()) {
+          problem = { message: body.error, retryable: false };
+        }
+      }
     } catch { /* no answer: told below, like a refusal */ }
     sending.current = false;
     if (accepted) toast({ message: `Forwarded to ${said(target)}${fileCount > 0 ? `, without ${files}` : ''}` });
-    else if (!open.current) toast({ tone: 'error', message: `The message was not forwarded to ${said(target)}.` });
+    else if (!open.current) toast({ tone: 'error', message: problem.message });
     if (!open.current) return;
     if (accepted) onClose();
-    else setState('failed');
+    else {
+      setFailure(problem);
+      setState('failed');
+    }
   };
 
   return (
@@ -94,7 +108,12 @@ export function ForwardDialog({ messageId, fileCount = 0, spaces, onClose }: {
           </p>
         )}
         {state !== 'idle' && chosen && (state === 'failed'
-          ? <ChatLoadError message={`The message was not forwarded to ${said(chosen)}.`} onRetry={() => { void forward(chosen); }} />
+          ? (
+            <ChatLoadError
+              message={failure?.message ?? `The message was not forwarded to ${said(chosen)}.`}
+              onRetry={failure?.retryable === false ? undefined : () => { void forward(chosen); }}
+            />
+          )
           : <p role="status" className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Forwarding to {said(chosen)}…</p>)}
         {spaces.map((space, index) => {
           const { people, label } = chatPlace(space, user, orgMembers);
