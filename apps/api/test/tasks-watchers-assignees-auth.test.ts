@@ -103,7 +103,7 @@ async function seedFixtures() {
       VALUES ($1, $2, $3, 'Alex Agent', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`,
     [employee, ORG_ID, agent, 'alex-' + RUN, MEMBER_USER_ID]);
     await c.query('UPDATE users SET agent_employee_id = $1 WHERE id = $2', [employee, agent]);
-    for (const id of [WATCHER_USER_ID, agent]) {
+    for (const id of [WATCHER_USER_ID, ASSIGNEE_USER_ID, agent]) {
       await c.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)", [ORG_ID, id]);
     }
 
