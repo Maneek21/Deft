@@ -56,9 +56,12 @@ export type DocumentEventAudience = {
 };
 
 /** The current viewers of `documentIds` (existing, not deleted), from one statement. */
-export async function documentEventAudience(orgId: string, documentIds: readonly string[], executor: Executor = db): Promise<DocumentEventAudience> {
+export async function documentEventAudience(
+  orgId: string, documentIds: readonly string[], executor: Executor = db,
+  options?: { driveViewersOnlyFor?: readonly string[] },
+): Promise<DocumentEventAudience> {
   if (documentIds.length === 0) return { orgId, documents: [] };
-  return { orgId, documents: await documentViewers(orgId, documentIds, executor) };
+  return { orgId, documents: await documentViewers(orgId, documentIds, executor, options) };
 }
 
 /**
@@ -78,9 +81,12 @@ export function sendDocumentEvent(audience: DocumentEventAudience, event: 'docum
 }
 
 /** After commit: `document:updated` for `documentIds` to the people who can view them now. Never throws. */
-export async function emitDocumentUpdated(orgId: string, documentIds: readonly string[]): Promise<void> {
+export async function emitDocumentUpdated(
+  orgId: string, documentIds: readonly string[],
+  options?: { driveViewersOnlyFor?: readonly string[] },
+): Promise<void> {
   try {
-    sendDocumentEvent(await documentEventAudience(orgId, documentIds), 'document:updated');
+    sendDocumentEvent(await documentEventAudience(orgId, documentIds, db, options), 'document:updated');
   } catch {
     console.error('[document-access-events] document:updated could not be sent');
   }

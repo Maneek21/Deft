@@ -1679,6 +1679,11 @@ test('explicit connected review activates atomically, rejects stale CAS, and re-
     prepareConnectedAppReview(actor, staged.id, baseRequest, capability),
     (error: unknown) => error instanceof AppError && error.code === 'APP_PROVIDER_UNAVAILABLE',
   );
+  const legacyDisabledManagement = await getConnectedAppGrantManagement(actor, staged.id);
+  const legacyCandidate = legacyDisabledManagement.review_target?.connector_requirements[0]?.candidates
+    .find((candidate) => candidate.id === connectionId);
+  assert.equal(legacyCandidate?.status, 'operation_disabled');
+  assert.equal(legacyCandidate?.eligible_for_review, false);
   await db.delete(mcpToolOverrides).where(eq(mcpToolOverrides.id, legacyDisabledOverrideId));
   const disabledDependency = await disableAppInstallation(
     actor,

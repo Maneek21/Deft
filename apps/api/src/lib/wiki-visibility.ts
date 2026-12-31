@@ -71,10 +71,12 @@ function wikiPageHasNoTextFromSql(page: PageColumns, outside: (room: SQL) => SQL
       FROM wiki_ops_log entry WHERE entry.org_id = ${page.org_id} AND entry.page_id = ${page.id} OFFSET 0) added)`;
 }
 
-/** True when `userId` is in every room the page has text from. */
+/** True when `userId` is in every room of the page's workspace that the page has text from. */
 export function wikiPageTextFromOwnRoomsSql(userId: string | SQLWrapper, page: PageColumns): SQL {
   return wikiPageHasNoTextFromSql(page, (room) => sql`NOT EXISTS (SELECT 1 FROM space_members added_member
-        WHERE added_member.user_id = ${userId} AND added_member.space_id = ${room} OFFSET 0)`);
+        JOIN spaces added_room ON added_room.id = added_member.space_id
+        WHERE added_member.user_id = ${userId} AND added_member.space_id = ${room}
+          AND added_room.org_id = ${page.org_id} OFFSET 0)`);
 }
 
 /**
@@ -106,16 +108,14 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
     // it as a member of that space, like anyone else, and not after leaving it.
     // A space page with no space has no members to go by, so it stays the author's.
     and(eq(wikiPages.user_id, userId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))),
-    and(readThroughRoom(), orgId ? sql`exists (
-      select 1 from ${spaces}
-      inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}
-      where ${spaces.id} = ${wikiPages.space_id}
-        and ${spaces.org_id} = ${orgId}
-        and ${spaceMembers.user_id} = ${userId}
-    )` : sql`exists (
-      select 1 from ${spaceMembers}
-      where ${spaceMembers.space_id} = ${wikiPages.space_id}
-        and ${spaceMembers.user_id} = ${userId}
+    // A room grants readership only when the room belongs to the page's own workspace.
+    and(readThroughRoom(), sql`exists (
+      select 1 from ${spaces} page_room
+      inner join ${spaceMembers} page_room_member on page_room_member.space_id = page_room.id
+      where page_room.id = ${wikiPages.space_id}
+        and page_room.org_id = ${wikiPages.org_id}
+        ${orgId ? sql`and page_room.org_id = ${orgId}` : sql``}
+        and page_room_member.user_id = ${userId}
     )`),
   );
   // Routed Email copies belong to their destination audience. Retaining the

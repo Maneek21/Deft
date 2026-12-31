@@ -6,7 +6,7 @@
  *
  * message_post (write) is Phase 4 and gated by trust level.
  */
-import { isConversationMessageSql } from '../thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../thread-turns.js';
 import { and, eq, asc, or, desc, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
@@ -211,6 +211,7 @@ export async function fetchUnread(
       eq(messages.org_id, ctx.org_id),
       eq(messages.is_deleted, false),
       isConversationMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
       ne(messages.user_id, shadowUserId),
       // The room's read position moves with the employee. Its own replies
       // after that position still belong to it, up to the account change.

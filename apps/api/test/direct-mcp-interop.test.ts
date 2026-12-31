@@ -52,6 +52,52 @@ describe('direct Personal MCP interop and discovery', () => {
     });
   }
 
+  test('memory_write validates type, keeps validation order, and defaults absent type to fact', async (t) => {
+    const executed: unknown[] = [];
+    t.mock.method(db, 'execute', (async (query: unknown) => {
+      executed.push(query);
+      return { rows: [] };
+    }) as typeof db.execute);
+    const member = { org_id: 'workspace', user_id: 'person', role: 'member' as const, scopes: ['write:wiki'] };
+    const expectedTypeError = `type must be one of ${wikiPageTypeEnum.enumValues.join(', ')}`;
+
+    // Scope, guest, title and body checks run before type validation.
+    const noScope = await HUMAN_TOOLS.memory_write!({ title: 'Note', body: 'Body', type: 'memo' }, { ...member, scopes: [] });
+    assert.equal(noScope.isError, true);
+    assert.match(noScope.content[0]!.text, /Missing MCP scope/);
+
+    const guest = await HUMAN_TOOLS.memory_write!({ title: 'Note', body: 'Body', type: 'memo' }, { ...member, role: 'guest' });
+    assert.equal(guest.isError, true);
+    assert.doesNotMatch(guest.content[0]!.text, /type must be one of/);
+
+    const noTitle = await HUMAN_TOOLS.memory_write!({ body: 'Body', type: 'memo' }, member);
+    assert.equal(noTitle.isError, true);
+    assert.match(noTitle.content[0]!.text, /title/);
+
+    const noBody = await HUMAN_TOOLS.memory_write!({ title: 'Note', type: 'memo' }, member);
+    assert.equal(noBody.isError, true);
+    assert.match(noBody.content[0]!.text, /body/);
+
+    // Invalid types return the allowed values and never write to the database.
+    for (const badType of ['memo', '']) {
+      const invalid = await HUMAN_TOOLS.memory_write!({ title: 'Note', body: 'Body', type: badType }, member);
+      assert.equal(invalid.isError, true);
+      assert.equal(invalid.content[0]!.text, expectedTypeError);
+    }
+    assert.equal(executed.length, 0);
+
+    // Absent type defaults to 'fact'; valid types pass through.
+    const absent = await HUMAN_TOOLS.memory_write!({ title: 'Default fact', body: 'Body' }, member);
+    assert.notEqual(absent.isError, true);
+    assert.equal(executed.length, 1);
+    assert.ok(((executed[0] as { queryChunks?: unknown[] }).queryChunks ?? []).includes('fact'));
+
+    const valid = await HUMAN_TOOLS.memory_write!({ title: 'Explicit decision', body: 'Body', type: 'decision' }, member);
+    assert.notEqual(valid.isError, true);
+    assert.equal(executed.length, 2);
+    assert.ok(((executed[1] as { queryChunks?: unknown[] }).queryChunks ?? []).includes('decision'));
+  });
+
   test('GET and DELETE on /api/mcp/v1 return honest 405 Method Not Allowed with Allow: POST', async () => {
     const app = createApp();
 

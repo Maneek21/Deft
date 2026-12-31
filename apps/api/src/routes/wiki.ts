@@ -6,6 +6,7 @@ import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { alias } from 'drizzle-orm/pg-core';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
+import { parsePgTimestampUtc } from '../lib/pg-timestamp-utc.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, messages, users } from '@deft/db/schema';
@@ -817,39 +818,89 @@ wikiRoutes.get('/doctor', async (c) => {
         sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
       ));
 
-    // Reuse the readable pages for both ends. OFFSET 0 keeps the lookup on each page's own links.
-    const readable = db.$with('wiki_pages').as(db.select({
-      id: wikiPages.id,
-      slug: wikiPages.slug,
-      title: wikiPages.title,
-      type: wikiPages.type,
-      scope: wikiPages.scope,
-      confidence: wikiPages.confidence,
-      updated_at: wikiPages.updated_at,
-    }).from(wikiPages).where(visiblePageBase));
-
-    const noVisibleLinksOrCitations = and(
-      sql`NOT EXISTS (
-        SELECT 1 FROM wiki_links wl
-        WHERE wl.org_id = ${user.org_id}
+    // Read readable pages, visible links, and visible citations once (MATERIALIZED)
+    // and look up membership through IS TRUE / IS NOT TRUE sub-selects so Postgres
+    // keeps hashed SubPlans instead of linear array scans or nested-loop joins.
+    const orphanedRows = (await db.execute(sql`
+      WITH readable_pages AS MATERIALIZED (
+        SELECT
+          ${wikiPages.id} AS id,
+          ${wikiPages.slug} AS slug,
+          ${wikiPages.title} AS title,
+          ${wikiPages.type} AS type,
+          ${wikiPages.scope} AS scope,
+          ${wikiPages.confidence} AS confidence,
+          ${wikiPages.updated_at} AS updated_at
+        FROM ${wikiPages}
+        WHERE ${visiblePageBase}
+      ),
+      linked_pages AS MATERIALIZED (
+        SELECT DISTINCT ends.page_id
+        FROM (
+          SELECT wl.source_page_id, wl.target_page_id
+          FROM ${wikiLinks} wl
+          WHERE wl.org_id = ${user.org_id}
+            AND (wl.source_page_id IN (SELECT id FROM readable_pages)) IS TRUE
+            AND (wl.target_page_id IN (SELECT id FROM readable_pages)) IS TRUE
+        ) visible_links
+        CROSS JOIN LATERAL (VALUES (visible_links.source_page_id), (visible_links.target_page_id)) AS ends(page_id)
+        WHERE ends.page_id IS NOT NULL
+      ),
+      cited_pages AS MATERIALIZED (
+        SELECT DISTINCT wc.page_id
+        FROM ${wikiCitations} wc
+        LEFT JOIN LATERAL (
+          SELECT m.id, m.space_id
+          FROM ${messages} m
+          WHERE wc.source_type = 'message'
+            AND m.id = wc.source_id
+            AND m.org_id = ${user.org_id}
+          LIMIT 1
+        ) wc_msg ON true
+        WHERE wc.page_id IS NOT NULL
+          AND (wc.page_id IN (SELECT id FROM readable_pages)) IS TRUE
+          AND (wc.org_id = ${user.org_id} OR wc.org_id IS NULL)
           AND (
-            (wl.source_page_id = ${readable.id} AND wl.target_page_id IN (SELECT id FROM ${readable}))
-            OR (wl.target_page_id = ${readable.id} AND wl.source_page_id IN (SELECT id FROM ${readable}))
+            wc.source_type != 'message'
+            OR ${visibleMessageCitationPredicateSql(
+              user.id,
+              user.org_id,
+              sql`wc.source_id`,
+              sql`wc.source_space_id`,
+              sql`wc_msg.id`,
+              sql`wc_msg.space_id`,
+            )}
           )
-        OFFSET 0
-      )`,
-      sql`${visibleWikiCitationCountSql(user.id, user.org_id)} = 0`,
-    );
-
-    const orphaned = await db.with(readable).select()
-      .from(readable)
-      .where(noVisibleLinksOrCitations)
-      .orderBy(desc(readable.updated_at))
-      .limit(20);
-
-    const [orphanedCount] = await db.with(readable).select({ count: sql<number>`count(*)` })
-      .from(readable)
-      .where(noVisibleLinksOrCitations);
+      )
+      SELECT
+        rp.id,
+        rp.slug,
+        rp.title,
+        rp.type,
+        rp.scope,
+        rp.confidence,
+        rp.updated_at,
+        count(*) OVER ()::int AS total_count
+      FROM readable_pages rp
+      WHERE (rp.id IN (SELECT page_id FROM linked_pages)) IS NOT TRUE
+        AND (rp.id IN (SELECT page_id FROM cited_pages)) IS NOT TRUE
+      ORDER BY rp.updated_at DESC
+      LIMIT 20
+    `)).rows as Array<{
+      id: string;
+      slug: string;
+      title: string;
+      type: string;
+      scope: string;
+      confidence: number | null;
+      updated_at: unknown;
+      total_count: number;
+    }>;
+    const orphanedTotal = Number(orphanedRows[0]?.total_count ?? 0);
+    const orphaned = orphanedRows.map(({ total_count: _totalCount, updated_at, ...page }) => ({
+      ...page,
+      updated_at: parsePgTimestampUtc(updated_at) ?? updated_at,
+    }));
 
     const rawContradictions = await db.select({
       id: wikiOpsLog.id,
@@ -885,7 +936,7 @@ wikiRoutes.get('/doctor', async (c) => {
       summary: {
         low_confidence: Number(lowConfidenceCount?.count ?? lowConfidence.length),
         stale: Number(staleCount?.count ?? stale.length),
-        orphaned: Number(orphanedCount?.count ?? orphaned.length),
+        orphaned: orphanedTotal,
         contradictions: Number(contradictionsCount?.count ?? contradictions.length),
       },
       issues: {

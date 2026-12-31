@@ -17,6 +17,7 @@
 import { nativeMentionChipsToTokens } from '@deft/shared';
 import type { MentionLabelResolver, MentionPreviewReader } from './mention-preview-text.js';
 import { toPlainText } from './plain-text.js';
+import { isVoiceMessageText, VOICE_MESSAGE_PREVIEW } from './preview-cut.js';
 
 /** `text` without common Markdown marks, on one line. */
 export function withoutMarkdown(text: string): string {
@@ -28,8 +29,9 @@ export function withoutMarkdown(text: string): string {
     .replace(/^(#{1,6}|>)\s+/, '');
 }
 
-/** A chat message as plain text, its mentions still tokens: chips to tokens, HTML read once, Markdown marks out. */
+/** A chat message as plain text, its mentions still tokens: chips to tokens, HTML read once, Markdown marks out. A voice message is named as one. */
 export function plainMessageText(content: string): string {
+  if (isVoiceMessageText(content)) return VOICE_MESSAGE_PREVIEW;
   return withoutMarkdown(toPlainText(nativeMentionChipsToTokens(content)));
 }
 

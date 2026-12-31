@@ -9,6 +9,14 @@ import { toPlainText } from './plain-text.js';
 
 // Bounded (an id is at most 256 characters), so a long run of openings is read in linear time.
 const MENTION_TOKEN = /\[\[deft:[a-z_]{1,20}:[^\]]{0,300}\]\]/g;
+// A voice clip message's content is wholly one server marker `[[clip:<id>:<status>]]`.
+const VOICE_CLIP_MARKER = /^\s*\[\[clip:[A-Za-z0-9_-]{1,128}(?::(?:uploading|processing|transcribing|summarizing|ready|failed))?\]\]\s*$/;
+
+/** The preview of a voice message, whose stored text is only its clip's marker. */
+export const VOICE_MESSAGE_PREVIEW = 'Voice message';
+
+/** Whether a message's stored text is only a voice clip's marker. */
+export const isVoiceMessageText = (content: string) => VOICE_CLIP_MARKER.test(content);
 
 /**
  * `end`, or, when `end` falls inside a mention token of `text`, where that
@@ -49,5 +57,6 @@ export function cutStoredPreview(text: string, max: number): string {
  *   typed.
  */
 export function storedMessagePreview(content: string): string {
+  if (isVoiceMessageText(content)) return VOICE_MESSAGE_PREVIEW;
   return escapeHtmlText(cutStoredPreview(toPlainText(nativeMentionChipsToTokens(content)), 200));
 }

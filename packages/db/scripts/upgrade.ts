@@ -398,6 +398,10 @@ export async function runLedgeredUpgrade(
     if (!isPastHead(await readApplied(client))) {
       await convergeReviewedRelease(client);
     }
+    const waiting = pendingTail(await readApplied(client)).length;
+    if (waiting > 0) {
+      console.log(`${waiting} to apply. Each is applied as a whole: if this is stopped, nothing of the unfinished one is kept. Run pnpm db:upgrade again to go on.`);
+    }
     await applyManifestTailMigrations(client);
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [LOCK_ID]);
