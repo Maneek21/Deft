@@ -268,23 +268,29 @@ test('counting unread messages opens the details of none of them', { skip }, asy
     FROM generate_series(1, 300) n`, [room, org, bot]);
   await freshIndex();
   await client.query('ANALYZE messages');
-  const counts: Array<[string, string, (text: string) => boolean]> = [
-    ['the sidebar', '/api/spaces/unread', (text) => text.includes('unread_count')],
-    ['Home', '/api/dashboard?tz=UTC', (text) => text.includes('unread_count')],
-    ['the Inbox', '/api/inbox?kinds=dm_unread', (text) => text.includes('MAX(') && text.includes('"messages"')],
+  const counts: Array<[string, string, (text: string) => boolean, (answer: any) => number | undefined]> = [
+    ['the sidebar', '/api/spaces/unread', (text) => text.includes('unread_count'), (answer) => answer.find((row: any) => row.space_id === room)?.unread],
+    ['Home', '/api/dashboard?tz=UTC', (text) => text.includes('unread_count'), (answer) => answer.unread_spaces.find((row: any) => row.space_id === room)?.unread_count],
+    ['the Inbox', '/api/inbox?kinds=dm_unread', (text) => text.includes('MAX(') && text.includes('"messages"'), (answer) => answer.items.find((item: any) => item.dm.space_id === room)?.dm.unread_count],
   ];
-  for (const [place, path, isCount] of counts) {
-    await get(alice, path);
+  // As a statement is planned that has been used often: without the values it is called with.
+  const literal = (value: unknown) => client.escapeLiteral(Array.isArray(value) ? `{${value.map((item) => JSON.stringify(item)).join(',')}}` : String(value));
+  await client.query('SET plan_cache_mode = force_generic_plan');
+  for (const [place, path, isCount, counted] of counts) {
+    assert.equal(counted(await get(alice, path)), 300, `${place} counts the 300 answers`);
     const statements = seen.filter(({ text }) => isCount(text));
     assert.ok(statements.length > 0, `${place} counts`);
     let pages = 0;
     for (const { text, values } of statements) {
-      const { rows } = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`, values);
+      await client.query({ text: `PREPARE counting AS ${text}` });
+      const { rows } = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE counting(${values.map(literal).join(', ')})`);
+      await client.query('DEALLOCATE counting');
       const plan = rows[0]['QUERY PLAN'][0].Plan;
       pages += plan['Shared Hit Blocks'] + plan['Shared Read Blocks'];
     }
     t.diagnostic(`${place}: ${pages} pages`);
-    // Opening one answer's details takes at least three pages.
-    assert.ok(pages < 300, `${place} read ${pages} pages to count 300 messages`);
+    // A page for each message at the worst, and some for the way there; opening one answer's details takes three more.
+    assert.ok(pages < 600, `${place} read ${pages} pages to count 300 messages`);
   }
+  await client.query('RESET plan_cache_mode');
 });

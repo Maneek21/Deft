@@ -44,10 +44,11 @@ export const isNotHiddenMessageSql = (metadata: SQLWrapper): SQL => sql`${metada
  * Messages of a chat that count as unread or stand as its last one: top-level,
  * not deleted, no delivery line of Deft and no work step. These are, word for
  * word, the conditions of message_counted_org_space_created_idx, so a count
- * reads no message's metadata; another way to say one of them would.
+ * reads no message's metadata; another way to say one of them, or a parameter
+ * for `false`, would.
  */
 export const countedMessageSql = (): SQL => and(
-  isNull(messages.parent_id), eq(messages.is_deleted, false),
+  isNull(messages.parent_id), sql`${messages.is_deleted} = false`,
   isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata),
 )!;
 

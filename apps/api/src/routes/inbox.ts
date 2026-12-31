@@ -230,7 +230,7 @@ inboxRoutes.get('/', async (c) => {
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
-        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND ${countedMessageSql()} ORDER BY created_at DESC LIMIT 1)`,
+        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND ${countedMessageSql()} ORDER BY created_at DESC, id DESC LIMIT 1)`,
       })
         .from(messages)
         .where(and(

@@ -248,6 +248,7 @@ async function applyMigration(
   checksum: string,
 ) {
   const sql = readFileSync(resolve(migrationDirectory(), migration.file), 'utf8');
+  console.log(`Applying ${migration.version}. If it is stopped before it is done, nothing of it is kept: run pnpm db:upgrade again.`);
   await client.query('BEGIN');
   try {
     await client.query(sql);
