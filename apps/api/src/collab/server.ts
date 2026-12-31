@@ -141,10 +141,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import crossws from 'crossws/adapters/node';
+import crossws, { type NodeOptions } from 'crossws/adapters/node';
 import type { Peer } from 'crossws';
 import { Hocuspocus, type Connection, type Document as HocuspocusDocument } from '@hocuspocus/server';
 import { and, eq } from 'drizzle-orm';
+import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
@@ -1520,7 +1521,9 @@ function createCollabServer(): CollabServer {
   }
 
   const adapter = crossws({
-    serverOptions: { maxPayload: MAX_FRAME_BYTES },
+    // Live documents use the ws package of the API. The first two options are the ones
+    // crossws sets itself; the cast is for `address()`, typed differently and not used here.
+    wss: new WebSocketServer({ noServer: true, handleProtocols: () => false, maxPayload: MAX_FRAME_BYTES }) as NodeOptions['wss'],
     hooks: {
       upgrade: () => ({ context: { refusal: isPausedStart() ? 'paused' : liveEditingEnabled() ? null : 'live_off' } }),
       open(peer) {
