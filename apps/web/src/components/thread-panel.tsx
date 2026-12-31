@@ -46,6 +46,13 @@ import { parseCustomEmojiToken, useCustomEmoji } from '@/hooks/use-custom-emoji'
 import { CustomEmojiReaction } from './custom-emoji';
 import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
+import {
+  buildCustomEmojiByName,
+  hasCustomShortcodeCandidate,
+  isEligibleCustomEmojiMessage,
+  isNonForwardedMessageMetadata,
+  type ChatCustomEmojiContext,
+} from './chat-emoji-text';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { deleteMessage, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
@@ -311,7 +318,15 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata: Message['metadata'] | undefined, ownPicturesOnly: boolean, resolveHref?: (href: string) => string | null) {
+function renderContent(
+  content: string,
+  broadcasts: boolean,
+  asTyped: boolean,
+  metadata: Message['metadata'] | undefined,
+  ownPicturesOnly: boolean,
+  resolveHref?: (href: string) => string | null,
+  customEmoji?: ChatCustomEmojiContext | null,
+) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
@@ -322,25 +337,81 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
       {renderContent(forwarded.answer, broadcasts, false, metadata, true)}
     </ForwardedAnswer>;
   }
-  if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+  const emojiCtx =
+    customEmoji &&
+    isNonForwardedMessageMetadata(metadata) &&
+    !(isHtml && forwardedMarkdown(content))
+      ? customEmoji
+      : null;
+  if (
+    isHtml &&
+    (content.includes('data-deft-ref-kind') ||
+      content.includes('[[deft:') ||
+      (emojiCtx && hasCustomShortcodeCandidate(content)))
+  ) {
+    return (
+      <span key="nmc" className="message-content">
+        <NativeMentionContent
+          html={decorateSpaceChatHtml(
+            isHtml ? content : renderSimpleMarkdown(content),
+            broadcasts,
+          )}
+          mode={ownPicturesOnly ? 'own-pictures' : undefined}
+          customEmoji={emojiCtx}
+        />
+      </span>
+    );
   }
 
   if (isHtml) {
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(content, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return (
+      <span
+        key="html"
+        className="message-content"
+        dangerouslySetInnerHTML={{
+          __html: sanitizeHtml(
+            decorateSpaceChatHtml(content, broadcasts),
+            undefined,
+            ownPicturesOnly ? 'own-pictures' : undefined,
+          ),
+        }}
+      />
+    );
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
-    linkifyTasks={shouldLinkifyTaskReferences(metadata)}
-    resolveHref={resolveHref} />
-  </div>;
+  return (
+    <div className="message-content">
+      <NativeMentionMarkdown
+        content={content}
+        chat
+        broadcasts={broadcasts}
+        asTyped={asTyped}
+        ownPicturesOnly={ownPicturesOnly}
+        customEmoji={emojiCtx}
+        linkifyTasks={shouldLinkifyTaskReferences(metadata)}
+        resolveHref={resolveHref}
+      />
+    </div>
+  );
 }
 
 export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boolean {
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false, fromDefty = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean; fromDefty?: boolean }) {
+export function ThreadMessageContent({
+  content,
+  metadata,
+  broadcasts = true,
+  asTyped = false,
+  fromDefty = false,
+  customEmoji,
+}: Pick<Message, 'content' | 'metadata'> & {
+  broadcasts?: boolean;
+  asTyped?: boolean;
+  fromDefty?: boolean;
+  customEmoji?: ChatCustomEmojiContext | null;
+}) {
   // The same function while the sources say the same, also when the thread was read again: with a new one every link
   // would be drawn anew and lose the focus.
   const sources = metadata?.is_agent_reply ? JSON.stringify([metadata.citations ?? [], Boolean(metadata.web_search)]) : null;
@@ -350,7 +421,15 @@ export function ThreadMessageContent({ content, metadata, broadcasts = true, asT
     return (href: string) => resolveAgentCitationLink(href, citations, searchedWeb);
   }, [sources]);
   return <>
-    {renderContent(content, broadcasts, asTyped, metadata, fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata), resolveHref)}
+    {renderContent(
+      content,
+      broadcasts,
+      asTyped,
+      metadata,
+      fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata),
+      resolveHref,
+      fromDefty ? null : customEmoji,
+    )}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -401,6 +480,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
   // A line about a request that Deft took away again leaves nothing behind.
+  const deftyUserId = org?.defty_user_id ?? null;
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
   const hasCustomReaction = useMemo(
     () =>
@@ -409,9 +489,35 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       ),
     [shownParent, shownReplies],
   );
-  const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
   const shownRepliesRef = useRef(shownReplies);
   shownRepliesRef.current = shownReplies;
+  const hasCustomShortcode = useMemo(
+    () =>
+      [shownParent, ...shownReplies].some(
+        (m) =>
+          isEligibleCustomEmojiMessage(m, messageSender(m, deftyUserId)) &&
+          hasCustomShortcodeCandidate(m.content),
+      ),
+    [shownParent, shownReplies, deftyUserId],
+  );
+  const {
+    byId: customEmojiById,
+    items: customEmojiItems,
+    canUse: canUseCustomEmoji,
+    sessionCacheScope: customEmojiScope,
+    role: customEmojiRole,
+  } = useCustomEmoji({ enabled: hasCustomReaction || hasCustomShortcode });
+  const customEmojiContext = useMemo<ChatCustomEmojiContext | null>(
+    () =>
+      canUseCustomEmoji && customEmojiScope && customEmojiItems.length > 0
+        ? {
+            byName: buildCustomEmojiByName(customEmojiItems),
+            sessionScope: customEmojiScope,
+            role: customEmojiRole,
+          }
+        : null,
+    [canUseCustomEmoji, customEmojiScope, customEmojiItems, customEmojiRole],
+  );
   // A deleted reply keeps its place and is not counted, as under the message in the room.
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
   // Voice clips are only offered on a writable live thread; switching session, space, or root unmounts the recorder.
@@ -496,7 +602,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // A message's "…" menu: Save to Knowledge, as in the channel.
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const deftyUserId = org?.defty_user_id ?? null;
   const connectedAgentShown = [shownParent, ...replies].some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
@@ -1336,7 +1441,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 {settledNote
                   // Settled: the agent answered. Its words, muted, in the note's own row.
                   ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
-                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} fromDefty={sender.isDefty} />}
+                  : (
+                    <ThreadMessageContent
+                      content={displayContent}
+                      metadata={msg.metadata}
+                      broadcasts={isParent && broadcasts}
+                      asTyped={sender.kind === 'human'}
+                      fromDefty={sender.isDefty}
+                      customEmoji={
+                        isEligibleCustomEmojiMessage(msg, sender) ? customEmojiContext : null
+                      }
+                    />
+                  )}
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
@@ -1579,6 +1695,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         {!clipRecording && (
         <RichComposer
           key={messageId}
+          enableCustomEmoji
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}

@@ -68,6 +68,13 @@ import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
 import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/hooks/use-custom-emoji';
 import { CustomEmojiReaction } from './custom-emoji';
+import {
+  buildCustomEmojiByName,
+  hasCustomShortcodeCandidate,
+  isEligibleCustomEmojiMessage,
+  isNonForwardedMessageMetadata,
+  type ChatCustomEmojiContext,
+} from './chat-emoji-text';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
@@ -446,7 +453,14 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false, answer?: Record<string, unknown>) {
+function renderContent(
+  content: string,
+  broadcasts: boolean,
+  asTyped: boolean,
+  ownPicturesOnly = false,
+  answer?: Record<string, unknown>,
+  customEmoji?: ChatCustomEmojiContext | null,
+) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -459,17 +473,72 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
       {renderContent(forwarded.answer, broadcasts, false, true)}
     </ForwardedAnswer>;
   }
-  if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? text : renderSimpleMarkdown(text), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+  const emojiCtx =
+    customEmoji &&
+    isNonForwardedMessageMetadata(answer) &&
+    !(isHtml && forwardedMarkdown(text))
+      ? customEmoji
+      : null;
+  if (
+    isHtml &&
+    (text.includes('data-deft-ref-kind') ||
+      text.includes('[[deft:') ||
+      (emojiCtx && hasCustomShortcodeCandidate(text)))
+  ) {
+    return (
+      <span key="nmc" className="message-content">
+        <NativeMentionContent
+          html={decorateSpaceChatHtml(
+            isHtml ? text : renderSimpleMarkdown(text),
+            broadcasts,
+          )}
+          mode={ownPicturesOnly ? 'own-pictures' : undefined}
+          customEmoji={emojiCtx}
+        />
+      </span>
+    );
   }
 
   if (isHtml) {
     const processed = decorateSpaceChatHtml(text, broadcasts);
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return (
+      <span
+        key="html"
+        className="message-content"
+        dangerouslySetInnerHTML={{
+          __html: sanitizeHtml(
+            processed,
+            undefined,
+            ownPicturesOnly ? 'own-pictures' : undefined,
+          ),
+        }}
+      />
+    );
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
-    resolvePicture={answer?.is_agent_reply === true ? (href) => resolveAgentCitationLink(href, answer.citations as AgentCitation[] | undefined, Boolean(answer.web_search)) : undefined} /></div>;
+  return (
+    <div className="message-content">
+      <NativeMentionMarkdown
+        content={text}
+        chat
+        linkifyTasks
+        broadcasts={broadcasts}
+        asTyped={asTyped}
+        ownPicturesOnly={ownPicturesOnly}
+        customEmoji={emojiCtx}
+        resolvePicture={
+          answer?.is_agent_reply === true
+            ? (href) =>
+                resolveAgentCitationLink(
+                  href,
+                  answer.citations as AgentCitation[] | undefined,
+                  Boolean(answer.web_search),
+                )
+            : undefined
+        }
+      />
+    </div>
+  );
 }
 
 /** Extract embedded files from message content markers */
@@ -568,12 +637,39 @@ export function SpaceChat({
   const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments } = outbox.read();
   const quotedMessage = outbox.read().quotes[0] ?? null;
   const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
+  const deftyUserId = org?.defty_user_id ?? null;
   const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
   const hasCustomReaction = useMemo(
     () => drawnMessages.some((m) => m.reactions?.some((r) => parseCustomEmojiToken(r.emoji) !== null)),
     [drawnMessages],
   );
-  const { byId: customEmojiById } = useCustomEmoji({ enabled: hasCustomReaction });
+  const hasCustomShortcode = useMemo(
+    () =>
+      drawnMessages.some(
+        (m) =>
+          isEligibleCustomEmojiMessage(m, messageSender(m, deftyUserId)) &&
+          hasCustomShortcodeCandidate(m.content),
+      ),
+    [drawnMessages, deftyUserId],
+  );
+  const {
+    byId: customEmojiById,
+    items: customEmojiItems,
+    canUse: canUseCustomEmoji,
+    sessionCacheScope: customEmojiScope,
+    role: customEmojiRole,
+  } = useCustomEmoji({ enabled: hasCustomReaction || hasCustomShortcode });
+  const customEmojiContext = useMemo<ChatCustomEmojiContext | null>(
+    () =>
+      canUseCustomEmoji && customEmojiScope && customEmojiItems.length > 0
+        ? {
+            byName: buildCustomEmojiByName(customEmojiItems),
+            sessionScope: customEmojiScope,
+            role: customEmojiRole,
+          }
+        : null,
+    [canUseCustomEmoji, customEmojiScope, customEmojiItems, customEmojiRole],
+  );
   // A saved message goes on in the row it was sent in: the id it was sent under, by the saved message's.
   const rowKeys = useRef(new Map<string, string>());
   const shownRowIds = useRef<ReadonlySet<string>>(new Set());
@@ -585,7 +681,6 @@ export function SpaceChat({
       rowKeys.current.set(savedId, send.message.id);
     }
   }, [drawnMessages, messages, sendsHere]);
-  const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused or stopped.
   const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
@@ -2029,6 +2124,7 @@ export function SpaceChat({
                 placed={placedActions.get(msg.id)}
                 orgMembers={orgMembers.length > 0 ? orgMembers : NO_MEMBERS}
                 customEmojiById={customEmojiById}
+                customEmojiContext={customEmojiContext}
                 userId={user?.id}
                 userRole={user?.role}
                 sessionScope={sessionCacheScope}
@@ -2110,6 +2206,7 @@ export function SpaceChat({
         {!clipRecording && (
         <RichComposer
           key={spaceId}
+          enableCustomEmoji
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={(...message) => { typing.stop(); return handleRichSend(...message); }}
@@ -2524,6 +2621,7 @@ type MessageRowProps = {
   placed: ReadonlyArray<{ sourceId: string; action: RowAction }> | undefined;
   orgMembers: RowMembers;
   customEmojiById: ReadonlyMap<string, CustomEmojiItem>;
+  customEmojiContext: ChatCustomEmojiContext | null;
   userId: string | undefined;
   userRole: string | undefined;
   sessionScope: string | null;
@@ -2555,8 +2653,8 @@ const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
-  orgMembers, customEmojiById, userId, userRole, sessionScope, spaceId, spaceName, isDm,
-  broadcasts, moreButtonRef, scrollContainerRef,
+  orgMembers, customEmojiById, customEmojiContext, userId, userRole, sessionScope, spaceId,
+  spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2567,6 +2665,7 @@ const MessageRow = memo(function MessageRow({
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
   const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
+  const rowCustomEmoji = isEligibleCustomEmojiMessage(msg, sender) ? customEmojiContext : null;
   return (
     <div data-message-id={msg.id}>
       {/* Day separator */}
@@ -2879,7 +2978,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta, rowCustomEmoji)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -3055,7 +3154,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta, rowCustomEmoji)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}

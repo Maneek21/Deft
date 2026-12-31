@@ -21,11 +21,14 @@ const FREQUENT_KEY = 'deft-frequent-emoji';
 const MAX_FREQUENT = 16;
 const WORKSPACE = 'Workspace';
 
+const isCustomFrequentKey = (emoji: string) =>
+  emoji.startsWith('custom:') || /^:[a-zA-Z0-9_]+:$/.test(emoji);
+
 function getFrequentEmoji(): string[] {
   try {
     const data = JSON.parse(localStorage.getItem(FREQUENT_KEY) || '{}');
     return Object.entries(data)
-      .filter(([emoji]) => !emoji.startsWith('custom:'))
+      .filter(([emoji]) => !isCustomFrequentKey(emoji))
       .sort(([, a], [, b]) => (b as number) - (a as number))
       .slice(0, MAX_FREQUENT)
       .map(([emoji]) => emoji);
@@ -33,7 +36,7 @@ function getFrequentEmoji(): string[] {
 }
 
 function recordEmojiUse(emoji: string) {
-  if (emoji.startsWith('custom:')) {
+  if (isCustomFrequentKey(emoji)) {
     return;
   }
   try {
@@ -48,6 +51,7 @@ type Props = {
   onClose: () => void;
   anchorRef?: React.RefObject<HTMLElement | null>;
   enableCustomEmoji?: boolean;
+  customSelectMode?: 'token' | 'shortcode';
 };
 
 export function EmojiPicker(props: Props) {
@@ -67,6 +71,7 @@ function EmojiPickerInner({
   onSelect,
   onClose,
   anchorRef,
+  customSelectMode = 'token',
   custom,
 }: Props & { custom: ReturnType<typeof useCustomEmoji> | null }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -156,7 +161,8 @@ function EmojiPickerInner({
     recordEmojiUse(emoji);
     onSelect(emoji);
   };
-  const handleSelectCustom = (item: CustomEmojiItem) => onSelect(`custom:${item.id}`);
+  const handleSelectCustom = (item: CustomEmojiItem) =>
+    onSelect(customSelectMode === 'shortcode' ? `:${item.name}:` : `custom:${item.id}`);
 
   const effectiveView = custom ? view : 'grid';
   const showingWorkspace = Boolean(custom) && activeCategory === WORKSPACE;

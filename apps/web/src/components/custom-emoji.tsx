@@ -206,7 +206,7 @@ function enqueueEntry(entry: LoaderEntry): void {
   if (!loadQueue.includes(entry)) {
     loadQueue.push(entry);
   }
-  drainQueue();
+  scheduleDrainQueue();
 }
 
 function drainQueue(): void {
@@ -246,6 +246,9 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
       transient &&
       subscribers.length > 0 &&
       getActiveSessionCacheScope() === entry.sessionScope;
+    if (entry.controller === controller) {
+      entry.controller = null;
+    }
     const freedInFlight = disposeEntry(entry);
     if (shouldRetry) {
       registerRetryWaiters(entry.key, entry.sessionScope, entry.imageUrl, subscribers);
@@ -278,6 +281,9 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
     if (!res.ok || !headerType) {
       const denied = !res.ok && (res.status === 401 || res.status === 403);
       const transient = !res.ok && (res.status === 429 || res.status >= 500);
+      if (entry.controller === controller) {
+        entry.controller = null;
+      }
       if (denied) {
         clearCustomEmojiImages(entry.sessionScope);
       } else {
