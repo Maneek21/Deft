@@ -293,7 +293,8 @@ for (const [what, change] of [
     const { owner, member } = fx.people;
     const caller = await fx.addPerson({ role: 'admin' });
     const taskId = await makeTask(owner, []);
-    const actionId = await runAssignTaskAction(taskId, member, caller);
+    // Somebody else asked for it: the caller may undo it only as an administrator.
+    const actionId = await runAssignTaskAction(taskId, member, owner);
     const holder = new pg.Client({ connectionString: dbUrl! });
     await holder.connect();
     try {
