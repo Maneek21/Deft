@@ -169,17 +169,17 @@ export function seriesDateOn(event: EventTimes, date: string, leftOutToo = false
 /**
  * Where a day of the series `before` lies in the series `after`, for what is
  * kept by day (the dates left out, meeting notes). With the same rhythm it is
- * the nearest date; otherwise only a day the new series has too.
+ * the nearest date when the new series has it; otherwise only a day the new series has too.
  */
 export function movedDate(before: EventTimes, after: EventTimes): (date: string) => string | null {
   const [old, next] = [rule(before), rule(after)];
   return (date) => {
-    if (!next) return null;
+    if (!next || !daySchema.safeParse(date).success) return null;
     if (!old || old.repeat.frequency !== next.repeat.frequency) return numberOn(next, date) === null ? null : date;
     const at = Date.parse(date);
     const n = next.near(at);
-    const near = [n - 1, n, n + 1].map(next.day).sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0]!;
-    return dayText(near);
+    const nearest = [n - 1, n, n + 1].sort((a, b) => Math.abs(next.day(a) - at) - Math.abs(next.day(b) - at))[0]!;
+    return next.within(nearest) ? dayText(next.day(nearest)) : null;
   };
 }
 

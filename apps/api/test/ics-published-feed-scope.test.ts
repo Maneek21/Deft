@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { db, events, orgMembers, orgs, projects, tasks, users } from '@deft/db';
 import { icsPublishTokens } from '@deft/db/ics-publish-tokens';
@@ -162,5 +162,123 @@ test('request log lines for a feed fetch never contain the token', async () => {
     assert.equal(logged[0], '<-- GET <redacted>');
   } finally {
     console.log = orig;
+  }
+});
+
+test('all-day single events export DATE start and exclusive end for both spellings, keeping timed events timed', async () => {
+  const DAY = 86_400_000;
+  const dayStart = new Date(Math.floor(Date.now() / DAY) * DAY + 3 * DAY);
+  const nextDay = new Date(dayStart.getTime() + DAY);
+  const twoDaysLater = new Date(dayStart.getTime() + 2 * DAY);
+  const timedStart = new Date(dayStart.getTime() + 9 * 3_600_000);
+  const timedEnd = new Date(timedStart.getTime() + 3_600_000);
+  const ymd = (d: Date) => d.toISOString().slice(0, 10).replaceAll('-', '');
+  const utc = (d: Date) => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const titles = ['NATIVE-ALLDAY', 'ICS-ALLDAY', 'TIMED-FLAGGED'];
+
+  try {
+    await db.insert(events).values([
+      {
+        org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'NATIVE-ALLDAY',
+        timestamp: dayStart, user_id: owner,
+        metadata: { allDay: true, start: dayStart.toISOString(), end: twoDaysLater.toISOString() },
+      },
+      {
+        org_id: orgA, source: 'ics', event_type: 'calendar_event', title: 'ICS-ALLDAY',
+        timestamp: dayStart, user_id: owner,
+        metadata: { all_day: true, start: dayStart.toISOString(), end: nextDay.toISOString() },
+      },
+      {
+        org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'TIMED-FLAGGED',
+        timestamp: timedStart, user_id: owner,
+        metadata: { allDay: true, start: timedStart.toISOString(), end: timedEnd.toISOString() },
+      },
+    ]);
+
+    const { status, body } = await fetchFeed(ownerToken);
+    assert.equal(status, 200);
+    const block = (title: string) => body.split('BEGIN:VEVENT').find((part) => part.includes(`SUMMARY:${title}\r\n`))!;
+    assert.ok(block('NATIVE-ALLDAY').includes(`DTSTART;VALUE=DATE:${ymd(dayStart)}\r\n`));
+    assert.ok(block('NATIVE-ALLDAY').includes(`DTEND;VALUE=DATE:${ymd(twoDaysLater)}\r\n`));
+    assert.ok(block('ICS-ALLDAY').includes(`DTSTART;VALUE=DATE:${ymd(dayStart)}\r\n`));
+    assert.ok(block('ICS-ALLDAY').includes(`DTEND;VALUE=DATE:${ymd(nextDay)}\r\n`));
+    assert.ok(block('TIMED-FLAGGED').includes(`DTSTART:${utc(timedStart)}\r\n`));
+    assert.ok(block('TIMED-FLAGGED').includes(`DTEND:${utc(timedEnd)}\r\n`));
+    assert.doesNotMatch(block('TIMED-FLAGGED'), /VALUE=DATE/);
+  } finally {
+    await db.delete(events).where(and(eq(events.org_id, orgA), inArray(events.title, titles)));
+  }
+});
+
+test('cancelled single and repeating events are omitted before limits while status-less events stay', async () => {
+  const DAY = 86_400_000;
+  const near = new Date(Date.now() + 60 * 60 * 1000);
+  const far = new Date(Date.now() + 10 * DAY);
+  const repeat = { frequency: 'weekly', timezone: 'UTC', until: null, count: null, skipped: [] };
+  const titles = [
+    'CANCELLED-US', 'CANCELLED-UK', 'STATUS-MISSING', 'STATUS-NULL', 'STATUS-CONFIRMED',
+    'SERIES-CANCELLED-US', 'SERIES-CANCELLED-UK', 'SERIES-NO-STATUS', 'SERIES-NULL-STATUS',
+    'BULK-CANCELLED-SINGLE', 'LIVE-PAST-SINGLE-LIMIT', 'BULK-CANCELLED-SERIES', 'LIVE-PAST-SERIES-LIMIT',
+  ];
+
+  try {
+    await db.insert(events).values([
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'CANCELLED-US', timestamp: near, user_id: owner, metadata: { status: 'canceled' } },
+      { org_id: orgA, source: 'ics', event_type: 'calendar_event', title: 'CANCELLED-UK', timestamp: near, user_id: owner, metadata: { status: 'CANCELLED' } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'STATUS-MISSING', timestamp: near, user_id: owner, metadata: {} },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'STATUS-NULL', timestamp: near, user_id: owner, metadata: { status: null } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'STATUS-CONFIRMED', timestamp: near, user_id: owner, metadata: { status: 'confirmed' } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'SERIES-CANCELLED-US', timestamp: near, user_id: owner, metadata: { status: 'canceled', repeat } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'SERIES-CANCELLED-UK', timestamp: near, user_id: owner, metadata: { status: 'Cancelled', repeat } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'SERIES-NO-STATUS', timestamp: near, user_id: owner, metadata: { repeat } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'SERIES-NULL-STATUS', timestamp: near, user_id: owner, metadata: { status: null, repeat } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'LIVE-PAST-SINGLE-LIMIT', timestamp: far, user_id: owner, metadata: { status: 'confirmed' } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'LIVE-PAST-SERIES-LIMIT', timestamp: far, user_id: owner, metadata: { repeat } },
+    ]);
+    await db.execute(sql`
+      INSERT INTO events (id, org_id, user_id, source, event_type, title, timestamp, metadata)
+      SELECT gen_random_uuid()::text, ${orgA}, ${owner}, 'native', 'calendar_event', 'BULK-CANCELLED-SINGLE', ${near.toISOString()}::timestamp, '{"status":"canceled"}'::jsonb
+      FROM generate_series(1, 1001)
+    `);
+    await db.execute(sql`
+      INSERT INTO events (id, org_id, user_id, source, event_type, title, timestamp, metadata)
+      SELECT gen_random_uuid()::text, ${orgA}, ${owner}, 'native', 'calendar_event', 'BULK-CANCELLED-SERIES', ${near.toISOString()}::timestamp,
+        jsonb_build_object('status', 'cancelled', 'repeat', jsonb_build_object('frequency', 'weekly', 'timezone', 'UTC', 'until', null, 'count', null, 'skipped', '[]'::jsonb))
+      FROM generate_series(1, 1001)
+    `);
+
+    const { status, body } = await fetchFeed(ownerToken);
+    assert.equal(status, 200);
+    for (const present of ['STATUS-MISSING', 'STATUS-NULL', 'STATUS-CONFIRMED', 'SERIES-NO-STATUS', 'SERIES-NULL-STATUS', 'LIVE-PAST-SINGLE-LIMIT', 'LIVE-PAST-SERIES-LIMIT']) {
+      assert.ok(body.includes(`SUMMARY:${present}\r\n`), `expected present: ${present}`);
+    }
+    for (const absent of ['CANCELLED-US', 'CANCELLED-UK', 'SERIES-CANCELLED-US', 'SERIES-CANCELLED-UK', 'BULK-CANCELLED-SINGLE', 'BULK-CANCELLED-SERIES']) {
+      assert.ok(!body.includes(`SUMMARY:${absent}\r\n`), `expected absent: ${absent}`);
+    }
+  } finally {
+    await db.delete(events).where(and(eq(events.org_id, orgA), inArray(events.title, titles)));
+  }
+});
+
+test('repeating feed rows are restricted to native and ics calendar events', async () => {
+  const repeat = { frequency: 'weekly', timezone: 'UTC', until: null, count: null, skipped: [] };
+  const titles = ['REPEAT-BAD-SOURCE', 'REPEAT-BAD-TYPE', 'REPEAT-NATIVE-OK', 'REPEAT-ICS-OK'];
+
+  try {
+    await db.insert(events).values([
+      { org_id: orgA, source: 'github', event_type: 'calendar_event', title: 'REPEAT-BAD-SOURCE', timestamp: due, user_id: owner, metadata: { repeat } },
+      { org_id: orgA, source: 'native', event_type: 'pr_opened', title: 'REPEAT-BAD-TYPE', timestamp: due, user_id: owner, metadata: { repeat } },
+      { org_id: orgA, source: 'native', event_type: 'calendar_event', title: 'REPEAT-NATIVE-OK', timestamp: due, user_id: owner, metadata: { repeat } },
+      { org_id: orgA, source: 'ics', event_type: 'calendar_event', title: 'REPEAT-ICS-OK', timestamp: due, user_id: owner, metadata: { repeat } },
+    ]);
+
+    const { status, body } = await fetchFeed(ownerToken);
+    assert.equal(status, 200);
+    assert.ok(body.includes('SUMMARY:REPEAT-NATIVE-OK\r\n'));
+    assert.ok(body.includes('SUMMARY:REPEAT-ICS-OK\r\n'));
+    assert.ok(!body.includes('SUMMARY:REPEAT-BAD-SOURCE\r\n'));
+    assert.ok(!body.includes('SUMMARY:REPEAT-BAD-TYPE\r\n'));
+  } finally {
+    await db.delete(events).where(and(eq(events.org_id, orgA), inArray(events.title, titles)));
   }
 });

@@ -90,6 +90,33 @@ test('when a series changes, a date goes to the date nearest to it, or stays onl
   assert.equal(movedDate(series('2026-01-31T09:00:00Z', { frequency: 'monthly' }), series('2026-02-01T09:00:00Z', { frequency: 'monthly' }))('2026-03-31'), '2026-04-01');
 });
 
+test('movedDate returns null outside the new series bounds and for malformed dates', () => {
+  const dec = series('2026-12-07T09:00:00Z', { timezone: 'UTC' });
+  const byCount = movedDate(dec, series('2026-12-08T09:00:00Z', { timezone: 'UTC', count: 2 }));
+  assert.equal(byCount('2026-12-07'), '2026-12-08');
+  assert.equal(byCount('2026-12-14'), '2026-12-15');
+  assert.equal(byCount('2026-12-21'), null);
+
+  const byUntil = movedDate(dec, series('2026-12-08T09:00:00Z', { timezone: 'UTC', until: '2026-12-15' }));
+  assert.equal(byUntil('2026-12-14'), '2026-12-15');
+  assert.equal(byUntil('2026-12-21'), null);
+
+  const laterStart = movedDate(series('2026-03-02T09:00:00Z', { timezone: 'UTC' }), series('2026-03-23T09:00:00Z', { timezone: 'UTC' }));
+  assert.equal(laterStart('2026-03-09'), null);
+  const shiftedPastMid = movedDate(series('2026-03-02T09:00:00Z', { timezone: 'UTC' }), series('2026-03-07T09:00:00Z', { timezone: 'UTC' }));
+  assert.equal(shiftedPastMid('2026-03-02'), null);
+
+  const monthlyShort = movedDate(
+    series('2026-01-31T09:00:00Z', { frequency: 'monthly', timezone: 'UTC' }),
+    series('2026-02-01T09:00:00Z', { frequency: 'monthly', timezone: 'UTC', count: 2 }),
+  );
+  assert.equal(monthlyShort('2026-03-31'), null);
+
+  for (const bad of ['not-a-date', '', '2026-02-30', '2026-3-2']) {
+    assert.equal(byCount(bad), null, bad);
+  }
+});
+
 test('stored text that is not a repeat rule is not one, and what is sent is checked', () => {
   for (const repeat of [null, 'daily', {}, { frequency: 'yearly', timezone: 'UTC' }, { frequency: 'daily', timezone: 'Mars/Base' }]) {
     assert.equal(eventRepeat({ repeat }), null, JSON.stringify(repeat));
