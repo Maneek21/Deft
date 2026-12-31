@@ -18,12 +18,12 @@ This is a core release with no Hermes compatibility claim.
 ### Before you upgrade
 
 - **No database upgrade from 179 or 180.** From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, `0.3.0-preview.179`). From 173 or older, read **Before you upgrade** of 174 below too.
-- **To go back to 180,** start it again with the same database.
+- **To go back to 180,** start it again with the same database. A reaction with one of your team's own emoji shows as a code on 180, and as the emoji again on 181.
 - **Reload open pages** after the update.
 
 ### Added
 
-- **Your team's own emoji are in the emoji picker,** and you can react with them. New ones can be up to 256 KB and 1024 pixels wide or high.
+- **Your team's own emoji are in the emoji picker,** and you can react with them. New ones can be up to 256 KB and 1024 pixels wide or high. Guests can't add them, and see a sign in place of one.
 - **Move a document to its exact place:** choose the drive, and then the top of it, a folder or a page.
 - The move dialog tells you when a chat has a folder in that drive, because the place then changes who can open the document.
 - **Slides show names:** people, tasks and pages that a document mentions are named on its slides too, for each reader by what they may see.
