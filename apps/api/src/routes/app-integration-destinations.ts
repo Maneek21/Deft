@@ -8,7 +8,7 @@ import {AppIntegrationSourcePendingError} from '../lib/app-integration-source-pr
 import {AppIntegrationDestinationReviewChangedError} from '../lib/app-integration-destination.js';
 export function appIntegrationDestinationFailure(error:unknown){
  if(error instanceof AppIntegrationSourcePendingError)return {status:409 as const,body:{error:'This source is still syncing. Wait a moment, then check source availability again.',code:'APP_INTEGRATION_SOURCE_PENDING'}};
- if(error instanceof AppIntegrationDestinationReviewChangedError)return {status:409 as const,body:{error:'Who can see this has changed. Please look again.',code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED'}};
+ if(error instanceof AppIntegrationDestinationReviewChangedError)return {status:409 as const,body:{error:'Something has changed since you looked. Please check again.',code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED'}};
  return {status:error instanceof z.ZodError?400 as const:403 as const,body:{error:'Source or destination changed or is unavailable',code:error instanceof z.ZodError?'APP_INTEGRATION_DESTINATION_INVALID':'APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED'}};
 }
 /** Mounted by root behind ordinary authMiddleware. Public bodies never supply

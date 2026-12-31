@@ -57,7 +57,7 @@ test('review-changed refusal clears journal, re-reads audience, allows Close, an
  const journal={read:()=>saved,save:id=>{assert.equal(saved,undefined);saved=id;},clear:()=>{cleared++;saved=undefined;}};
  const refreshed={ok:true,status:200,value:{schema_version:'deft.app_integration_destination_review.v1',review_digest:'sha256:'+'d'.repeat(64),audience:{label:'Project members',member_count:6},observed_at:'2026-10-18T12:28:00Z',partial:true,expires_at:'2099-10-18T12:29:00Z'}};
  const created={ok:true,status:200,value:{destination_url:'/tasks?task=created-second',destination_id:'created-second',replayed:false}};
- const f=fixture([ready,{ok:false,status:409,value:{code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED',error:'Who can see this has changed. Please look again.'}},refreshed,created],{journal,uuid:()=>uuids.shift(),onClose:()=>{closed++;}});
+ const f=fixture([ready,{ok:false,status:409,value:{code:'APP_INTEGRATION_DESTINATION_REVIEW_CHANGED',error:'Something has changed since you looked. Please check again.'}},refreshed,created],{journal,uuid:()=>uuids.shift(),onClose:()=>{closed++;}});
  f.render();await new Promise(setImmediate);
  let nodes=f.render();
  nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Create task').props.onClick();
@@ -66,7 +66,7 @@ test('review-changed refusal clears journal, re-reads audience, allows Close, an
  nodes=f.render();
  assert.equal(saved,undefined,'journal must be cleared after definite review-changed refusal');
  assert.equal(cleared,1);
- assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('')==='Who can see this has changed. Please look again.'));
+ assert.ok(nodes.some(n=>n.props.role==='status'&&n.props.children.join('')==='Something has changed since you looked. Please check again.'));
  assert.ok(nodes.some(n=>n.type==='p'&&n.props.children.join('')==='Visible to: Project members (6)'));
  const closeButton=nodes.find(n=>n.type==='button'&&n.props.children.join('')==='Close');
  assert.equal(closeButton.props.disabled,false,'Close must stay available after review-changed refusal');
