@@ -2520,6 +2520,14 @@ async function selectNodeContents(page: any, selector: string): Promise<void> {
   await evalBounded(page, (sel: string) => {
     const el = document.querySelector(sel);
     if (!el) throw new Error(`Missing element for selection: ${sel}`);
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active.closest('.deft-composer-editor') &&
+      !el.closest('.deft-composer-editor')
+    ) {
+      active.blur();
+    }
     const range = document.createRange();
     range.selectNodeContents(el);
     const selection = window.getSelection()!;
@@ -3467,6 +3475,7 @@ test('copy preserves empty table cells, prunes empty partial-cell list items, pr
     const sel = window.getSelection()!;
     sel.removeAllRanges();
     sel.addRange(range);
+    document.querySelector<HTMLElement>('.deft-composer-editor')?.blur();
   });
   const outsideCrossClip = await copyAndPasteIntoComposer(page);
   assert.equal(outsideCrossClip.defaultPrevented, true, 'document copy handler rewrites selections extending outside message list');
@@ -3655,13 +3664,15 @@ test('document copy handles message-to-composer and composer-to-message selectio
   await resetComposerText('draft words');
   await evalBounded(page, () => {
     const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
-    const composerP = document.querySelector('.deft-composer-editor p')!;
+    const composer = document.querySelector<HTMLElement>('.deft-composer-editor')!;
+    const composerP = composer.querySelector('p')!;
     const range = document.createRange();
     range.setStart(msgP.firstChild!, 0);
     range.setEnd(composerP.firstChild!, 5);
     const sel = window.getSelection()!;
     sel.removeAllRanges();
     sel.addRange(range);
+    composer.blur();
   });
   const forwardClip = await copyAndPasteIntoComposer(page);
   assert.equal(forwardClip.defaultPrevented, true, 'message-to-composer copy handles custom emoji');
@@ -5590,5 +5601,408 @@ test('copy excludes content-visibility: hidden, selections ending inside exclude
   }
   assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(multiClip.html), 'multi-range html has no visibility: hidden');
   assertCleanClipboardHtml(multiClip.html, 'multi-range selection copy');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('copy drops rows of all-hidden cells, validates neutral cell spans, and preserves neutral list shells', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-r12-seed', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Seed :party_fox: ready</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-r12-seed"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  await evalBounded(page, () => {
+    const host = document.querySelector('[data-testid="messages"]')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-r12-seed"] img[alt=":party_fox:"]')?.getAttribute('src') ?? '';
+
+    const makeEmoji = (name = 'party_fox') => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', name);
+      const img = document.createElement('img');
+      img.src = blobSrc;
+      img.alt = `:${name}:`;
+      span.appendChild(img);
+      return span;
+    };
+
+    // 1a. Visible :party_fox: + table whose visible <tr> has ONLY visibility: hidden <td>/<th> cells (with inter-cell whitespace).
+    const allHiddenOnlyWrap = document.createElement('div');
+    allHiddenOnlyWrap.setAttribute('data-testid', 'r12-all-hidden-only-wrap');
+    const allHiddenLead = document.createElement('p');
+    allHiddenLead.append('Lead ', makeEmoji(), ' outside');
+    const allHiddenTable = document.createElement('table');
+    const allHiddenTbody = document.createElement('tbody');
+    const allHiddenVisibleTr = document.createElement('tr');
+    allHiddenVisibleTr.setAttribute('data-testid', 'r12-all-hidden-visible-tr');
+    const ahTd = document.createElement('td');
+    ahTd.style.visibility = 'hidden';
+    ahTd.textContent = 'secret td';
+    const ahTh = document.createElement('th');
+    ahTh.style.visibility = 'hidden';
+    ahTh.append('secret th ', makeEmoji());
+    allHiddenVisibleTr.append('\n  ', ahTd, '\n  ', ahTh, '\n');
+    allHiddenTbody.append('\n  ', allHiddenVisibleTr, '\n');
+    allHiddenTable.append('\n', allHiddenTbody, '\n');
+    allHiddenOnlyWrap.append(allHiddenLead, allHiddenTable);
+    host.appendChild(allHiddenOnlyWrap);
+
+    // 1b. Mixed selection with visible :party_fox:, visible <tr> of all-hidden cells, AND visible row with genuinely empty visible <td></td>.
+    const mixedTableWrap = document.createElement('div');
+    mixedTableWrap.setAttribute('data-testid', 'r12-mixed-rows-wrap');
+    const mixedLead = document.createElement('p');
+    mixedLead.append('Mixed ', makeEmoji(), ' note');
+    const mixedTable = document.createElement('table');
+    const mixedTbody = document.createElement('tbody');
+    const droppedRow = document.createElement('tr');
+    const drTd = document.createElement('td');
+    drTd.style.visibility = 'hidden';
+    drTd.textContent = 'hidden row td';
+    const drTh = document.createElement('th');
+    drTh.style.visibility = 'hidden';
+    drTh.textContent = 'hidden row th';
+    droppedRow.append(drTd, drTh);
+
+    const keptRow = document.createElement('tr');
+    const krA = document.createElement('td');
+    krA.textContent = 'A';
+    const krEmpty = document.createElement('td');
+    const krB = document.createElement('td');
+    krB.textContent = 'B';
+    keptRow.append(krA, krEmpty, krB);
+
+    mixedTbody.append(droppedRow, keptRow);
+    mixedTable.appendChild(mixedTbody);
+    mixedTableWrap.append(mixedLead, mixedTable);
+    host.appendChild(mixedTableWrap);
+
+    // 2. Hidden <th> with visible descendant + hidden <td>s with empty/invalid vs valid colspan/rowspan.
+    const spanTable = document.createElement('table');
+    spanTable.setAttribute('data-testid', 'r12-span-validation-table');
+    const spanTbody = document.createElement('tbody');
+    const spanTr = document.createElement('tr');
+
+    const hiddenTh = document.createElement('th');
+    hiddenTh.style.visibility = 'hidden';
+    hiddenTh.className = 'hidden-th-cls';
+    hiddenTh.setAttribute('colspan', '2');
+    hiddenTh.setAttribute('rowspan', 'abc');
+    const visibleThChild = document.createElement('span');
+    visibleThChild.style.visibility = 'visible';
+    visibleThChild.textContent = 'Header keep';
+    hiddenTh.append('secret header ', visibleThChild);
+
+    const hiddenBadTd = document.createElement('td');
+    hiddenBadTd.style.visibility = 'hidden';
+    hiddenBadTd.className = 'hidden-bad-td';
+    hiddenBadTd.setAttribute('colspan', '');
+    hiddenBadTd.setAttribute('rowspan', 'abc');
+    hiddenBadTd.textContent = 'secret bad spans';
+
+    const hiddenGoodTd = document.createElement('td');
+    hiddenGoodTd.style.visibility = 'hidden';
+    hiddenGoodTd.className = 'hidden-good-td';
+    hiddenGoodTd.setAttribute('colspan', '2');
+    hiddenGoodTd.setAttribute('rowspan', '0');
+    hiddenGoodTd.textContent = 'secret good colspan';
+
+    const visibleEndTd = document.createElement('td');
+    visibleEndTd.append('Done ', makeEmoji());
+
+    spanTr.append(hiddenTh, hiddenBadTd, hiddenGoodTd, visibleEndTd);
+    spanTbody.appendChild(spanTr);
+    spanTable.appendChild(spanTbody);
+    host.appendChild(spanTable);
+
+    // 3. Outer container with visibility: hidden <ul> and <ol start="3"> containing visible <li> / nested visible spans + wholly hidden lists.
+    const listOuter = document.createElement('div');
+    listOuter.setAttribute('data-testid', 'r12-list-outer');
+
+    const listLead = document.createElement('p');
+    listLead.append('List intro ', makeEmoji());
+
+    const hiddenUl = document.createElement('ul');
+    hiddenUl.style.visibility = 'hidden';
+    hiddenUl.className = 'hidden-ul-cls';
+    const ulVisLi = document.createElement('li');
+    ulVisLi.style.visibility = 'visible';
+    ulVisLi.textContent = 'Alpha bullet';
+    const ulHiddenLi = document.createElement('li');
+    ulHiddenLi.textContent = 'Secret bullet';
+    const ulNestedLi = document.createElement('li');
+    ulNestedLi.className = 'hidden-li-cls';
+    const ulNestedSpan = document.createElement('span');
+    ulNestedSpan.style.visibility = 'visible';
+    ulNestedSpan.append('Beta ', makeEmoji(), ' nested');
+    ulNestedLi.append('Secret prefix ', ulNestedSpan);
+    hiddenUl.append(ulVisLi, ulHiddenLi, ulNestedLi);
+
+    const hiddenOl = document.createElement('ol');
+    hiddenOl.setAttribute('data-testid', 'r12-hidden-ol-start');
+    hiddenOl.style.visibility = 'hidden';
+    hiddenOl.className = 'hidden-ol-cls';
+    hiddenOl.setAttribute('start', '3');
+    const olVisLi = document.createElement('li');
+    olVisLi.style.visibility = 'visible';
+    olVisLi.textContent = 'Step three';
+    const olValLi = document.createElement('li');
+    olValLi.className = 'hidden-ol-li-cls';
+    olValLi.setAttribute('value', '7');
+    const olValSpan = document.createElement('span');
+    olValSpan.style.visibility = 'visible';
+    olValSpan.textContent = 'Step seven';
+    olValLi.append('Secret step ', olValSpan);
+    const olBadValLi = document.createElement('li');
+    olBadValLi.setAttribute('value', 'bad');
+    const olBadValSpan = document.createElement('span');
+    olBadValSpan.style.visibility = 'visible';
+    olBadValSpan.append('Step ', makeEmoji(), ' end');
+    olBadValLi.append('Secret bad ', olBadValSpan);
+    const olHiddenLi = document.createElement('li');
+    olHiddenLi.textContent = 'Secret ordered item';
+    hiddenOl.append(olVisLi, olValLi, olBadValLi, olHiddenLi);
+
+    const whollyHiddenUl = document.createElement('ul');
+    whollyHiddenUl.style.visibility = 'hidden';
+    const whUlLi = document.createElement('li');
+    whUlLi.append('Wholly hidden ul ', makeEmoji());
+    whollyHiddenUl.appendChild(whUlLi);
+
+    const whollyHiddenOl = document.createElement('ol');
+    whollyHiddenOl.style.visibility = 'hidden';
+    whollyHiddenOl.setAttribute('start', '9');
+    const whOlLi = document.createElement('li');
+    whOlLi.textContent = 'Wholly hidden ol item';
+    whollyHiddenOl.appendChild(whOlLi);
+
+    listOuter.append(listLead, hiddenUl, hiddenOl, whollyHiddenUl, whollyHiddenOl);
+    host.appendChild(listOuter);
+  });
+
+  // 1a-direct: Selecting just the visible <tr> whose cells are all visibility: hidden must not activate custom copy.
+  await selectNodeContents(page, '[data-testid="r12-all-hidden-visible-tr"]');
+  const beforeHiddenTrCopy = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+  await keyPress(page, 'ControlOrMeta+c');
+  await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, beforeHiddenTrCopy);
+  const hiddenTrPrevented = await evalBounded(page, () => {
+    const events = (window as any).__spies.copyEvents;
+    return Boolean(events[events.length - 1].defaultPrevented);
+  });
+  assert.equal(hiddenTrPrevented, false, 'visible <tr> with all-hidden cells must not trigger custom copy');
+
+  // 1a: Mixed selection of visible :party_fox: + table whose visible <tr> has all-hidden cells emits zero table/row/cell markup.
+  await selectNodeContents(page, '[data-testid="r12-all-hidden-only-wrap"]');
+  const allHiddenClip = await copyAndPasteIntoComposer(page);
+  assert.equal(allHiddenClip.defaultPrevented, true);
+  assert.equal(allHiddenClip.plain, 'Lead :party_fox: outside', 'no tab-only line from all-hidden visible row');
+  assert.ok(!allHiddenClip.plain.includes('\t'), `text/plain must not contain stray tab (got: ${JSON.stringify(allHiddenClip.plain)})`);
+  assert.ok(!allHiddenClip.plain.includes('secret') && !allHiddenClip.html.includes('secret'));
+  const allHiddenTableNodes = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    return holder.querySelectorAll('table, thead, tbody, tfoot, tr, td, th').length;
+  }, allHiddenClip.html);
+  assert.equal(allHiddenTableNodes, 0, `all-hidden visible row table emits zero table markup (got: ${allHiddenClip.html})`);
+  assertCleanClipboardHtml(allHiddenClip.html, 'visible :party_fox: + visible <tr> of all-hidden cells');
+
+  // 1b: Mixed selection drops the all-hidden visible row while preserving another visible row with genuinely empty visible <td></td>.
+  await selectNodeContents(page, '[data-testid="r12-mixed-rows-wrap"]');
+  const mixedClip = await copyAndPasteIntoComposer(page);
+  assert.equal(mixedClip.defaultPrevented, true);
+  assert.equal(
+    mixedClip.plain,
+    'Mixed :party_fox: note\n\nA\t\tB',
+    `drops all-hidden row and preserves empty visible cell alignment (got: ${JSON.stringify(mixedClip.plain)})`,
+  );
+  assert.ok(
+    !mixedClip.plain.split('\n').some((line) => /^\t+$/.test(line)),
+    `text/plain has zero tab-only lines (got: ${JSON.stringify(mixedClip.plain)})`,
+  );
+  assert.ok(!mixedClip.plain.includes('hidden row') && !mixedClip.html.includes('hidden row'));
+  const mixedDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    return {
+      trCount: holder.querySelectorAll('tr').length,
+      thCount: holder.querySelectorAll('th').length,
+      tdTexts: [...holder.querySelectorAll('td')].map((td) => td.textContent ?? ''),
+    };
+  }, mixedClip.html);
+  assert.deepEqual(mixedDom, {
+    trCount: 1,
+    thCount: 0,
+    tdTexts: ['A', '', 'B'],
+  });
+  assertCleanClipboardHtml(mixedClip.html, 'mixed table with dropped all-hidden row and kept empty-cell row');
+
+  // 2: Hidden <th> with visible descendant + hidden <td>s with valid vs empty/invalid colspan/rowspan.
+  await selectNodeContents(page, '[data-testid="r12-span-validation-table"]');
+  const spanValidClip = await copyAndPasteIntoComposer(page);
+  assert.equal(spanValidClip.defaultPrevented, true);
+  assert.equal(
+    spanValidClip.plain,
+    'Header keep\t\t\tDone :party_fox:',
+    `preserves visible descendant of hidden <th> and hidden cell columns (got: ${JSON.stringify(spanValidClip.plain)})`,
+  );
+  assert.ok(!spanValidClip.plain.includes('secret') && !spanValidClip.html.includes('secret'));
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(spanValidClip.html), `no visibility: hidden in HTML (got: ${spanValidClip.html})`);
+  const spanValidDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const th = holder.querySelector('th');
+    const tds = [...holder.querySelectorAll('td')];
+    return {
+      th: th
+        ? {
+            text: th.textContent ?? '',
+            colspan: th.getAttribute('colspan'),
+            rowspan: th.getAttribute('rowspan'),
+            style: th.getAttribute('style'),
+            cls: th.getAttribute('class'),
+          }
+        : null,
+      tds: tds.map((td) => ({
+        text: td.textContent ?? '',
+        colspan: td.getAttribute('colspan'),
+        rowspan: td.getAttribute('rowspan'),
+        style: td.getAttribute('style'),
+        cls: td.getAttribute('class'),
+      })),
+    };
+  }, spanValidClip.html);
+  assert.deepEqual(spanValidDom, {
+    th: {
+      text: 'Header keep',
+      colspan: '2',
+      rowspan: null,
+      style: null,
+      cls: null,
+    },
+    tds: [
+      { text: '', colspan: null, rowspan: null, style: null, cls: null },
+      { text: '', colspan: '2', rowspan: null, style: null, cls: null },
+      { text: 'Done :party_fox:', colspan: null, rowspan: null, style: null, cls: null },
+    ],
+  });
+  assertCleanClipboardHtml(spanValidClip.html, 'hidden th with visible descendant and span validation');
+
+  // 3a: Outer-container selection preserves neutral <ul> and <ol start="3"> shells and drops wholly hidden lists.
+  await selectNodeContents(page, '[data-testid="r12-list-outer"]');
+  const listOuterClip = await copyAndPasteIntoComposer(page);
+  assert.equal(listOuterClip.defaultPrevented, true);
+  assert.equal(
+    listOuterClip.plain,
+    'List intro :party_fox:\n\nAlpha bullet\nBeta :party_fox: nested\n\nStep three\nStep seven\nStep :party_fox: end',
+    `text/plain preserves all visible list items cleanly (got: ${JSON.stringify(listOuterClip.plain)})`,
+  );
+  assert.equal((listOuterClip.html.match(/:party_fox:/g) ?? []).length, 3, 'keeps only the 3 visible :party_fox: occurrences');
+  for (const secret of ['Secret bullet', 'Secret prefix', 'Secret step', 'Secret bad', 'Secret ordered item', 'Wholly hidden']) {
+    assert.ok(!listOuterClip.plain.includes(secret), `text/plain excludes "${secret}"`);
+    assert.ok(!listOuterClip.html.includes(secret), `text/html excludes "${secret}"`);
+  }
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(listOuterClip.html), `no visibility: hidden in HTML (got: ${listOuterClip.html})`);
+  const listOuterDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const uls = [...holder.querySelectorAll('ul')];
+    const ols = [...holder.querySelectorAll('ol')];
+    const ulLis = uls[0] ? [...uls[0].children] : [];
+    const olLis = ols[0] ? [...ols[0].children] : [];
+    return {
+      ulCount: uls.length,
+      olCount: ols.length,
+      ulStyle: uls[0]?.getAttribute('style') ?? null,
+      ulClass: uls[0]?.getAttribute('class') ?? null,
+      ulItems: ulLis.map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        text: el.textContent ?? '',
+        cls: el.getAttribute('class'),
+      })),
+      olStart: ols[0]?.getAttribute('start') ?? null,
+      olStyle: ols[0]?.getAttribute('style') ?? null,
+      olClass: ols[0]?.getAttribute('class') ?? null,
+      olItems: olLis.map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        text: el.textContent ?? '',
+        value: el.getAttribute('value'),
+        cls: el.getAttribute('class'),
+      })),
+    };
+  }, listOuterClip.html);
+  assert.deepEqual(listOuterDom, {
+    ulCount: 1,
+    olCount: 1,
+    ulStyle: null,
+    ulClass: null,
+    ulItems: [
+      { tag: 'li', text: 'Alpha bullet', cls: null },
+      { tag: 'li', text: 'Beta :party_fox: nested', cls: null },
+    ],
+    olStart: '3',
+    olStyle: null,
+    olClass: null,
+    olItems: [
+      { tag: 'li', text: 'Step three', value: null, cls: null },
+      { tag: 'li', text: 'Step seven', value: '7', cls: null },
+      { tag: 'li', text: 'Step :party_fox: end', value: null, cls: null },
+    ],
+  });
+  assertCleanClipboardHtml(listOuterClip.html, 'outer container with hidden ul/ol shells and wholly hidden lists');
+
+  // 3b: Selecting directly inside the hidden <ol start="3"> preserves <ol start="3"> via wrapFragmentWithContext.
+  await selectNodeContents(page, '[data-testid="r12-hidden-ol-start"]');
+  const olAncestorClip = await copyAndPasteIntoComposer(page);
+  assert.equal(olAncestorClip.defaultPrevented, true);
+  assert.equal(olAncestorClip.plain, 'Step three\nStep seven\nStep :party_fox: end');
+  assert.ok(!/visibility\s*:\s*(?:hidden|collapse)/i.test(olAncestorClip.html));
+  const olAncestorDom = await evalBounded(page, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const ol = holder.querySelector('ol');
+    return ol
+      ? {
+          start: ol.getAttribute('start'),
+          style: ol.getAttribute('style'),
+          cls: ol.getAttribute('class'),
+          items: [...ol.children].map((li) => ({
+            text: li.textContent ?? '',
+            value: li.getAttribute('value'),
+          })),
+        }
+      : null;
+  }, olAncestorClip.html);
+  assert.deepEqual(olAncestorDom, {
+    start: '3',
+    style: null,
+    cls: null,
+    items: [
+      { text: 'Step three', value: null },
+      { text: 'Step seven', value: '7' },
+      { text: 'Step :party_fox: end', value: null },
+    ],
+  });
+  assertCleanClipboardHtml(olAncestorClip.html, 'commonAncestor hidden ol with start attribute');
   assert.deepEqual(pageErrors, []);
 });

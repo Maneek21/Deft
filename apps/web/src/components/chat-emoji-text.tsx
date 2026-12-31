@@ -128,7 +128,10 @@ const INLINE_FORMAT_TAGS = new Set([
   'sub',
   'sup',
 ]);
+const LIST_SHELL_TAGS = new Set(['ul', 'ol', 'li']);
 const TABLE_SHELL_TAGS = new Set(['tr', 'tbody', 'thead', 'tfoot', 'table']);
+const POSITIVE_INT_ATTR_RE = /^[1-9]\d*$/;
+const SIGNED_INT_ATTR_RE = /^-?\d+$/;
 
 export function findPlainUrlRanges(text: string): Array<[number, number]> {
   if (!text.includes('://')) {
@@ -499,27 +502,32 @@ function isSubtreeExcluded(el: Element, view: Window | null): boolean {
 function createNeutralTableElement(el: Element, tag: string, doc: Document): Element {
   const neutral = doc.createElement(tag);
   if (tag === 'td' || tag === 'th') {
-    const colspan = el.getAttribute('colspan');
-    if (colspan !== null) {
+    const colspan = el.getAttribute('colspan')?.trim() ?? '';
+    if (POSITIVE_INT_ATTR_RE.test(colspan)) {
       neutral.setAttribute('colspan', colspan);
     }
-    const rowspan = el.getAttribute('rowspan');
-    if (rowspan !== null) {
+    const rowspan = el.getAttribute('rowspan')?.trim() ?? '';
+    if (POSITIVE_INT_ATTR_RE.test(rowspan)) {
       neutral.setAttribute('rowspan', rowspan);
     }
   }
   return neutral;
 }
 
-function hasNonEmptyChild(node: Node): boolean {
-  let child = node.firstChild;
-  while (child) {
-    if (child.firstChild !== null) {
-      return true;
+function createNeutralListElement(el: Element, tag: string, doc: Document): Element {
+  const neutral = doc.createElement(tag);
+  if (tag === 'ol') {
+    const start = el.getAttribute('start')?.trim() ?? '';
+    if (SIGNED_INT_ATTR_RE.test(start)) {
+      neutral.setAttribute('start', start);
     }
-    child = child.nextSibling;
+  } else if (tag === 'li') {
+    const value = el.getAttribute('value')?.trim() ?? '';
+    if (SIGNED_INT_ATTR_RE.test(value)) {
+      neutral.setAttribute('value', value);
+    }
   }
-  return false;
+  return neutral;
 }
 
 function isVisibilityHidden(el: Element, view: Window | null): boolean {
@@ -633,6 +641,39 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
     return result;
   }
 
+  const hiddenPlaceholderCells = new WeakSet<Element>();
+  const hasKeptRowContent = (fragment: DocumentFragment): boolean => {
+    let child = fragment.firstChild;
+    while (child) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (/\S/.test(child.nodeValue ?? '')) {
+          return true;
+        }
+      } else if (
+        child.nodeType !== Node.ELEMENT_NODE ||
+        !hiddenPlaceholderCells.has(child as Element)
+      ) {
+        return true;
+      }
+      child = child.nextSibling;
+    }
+    return false;
+  };
+  const hasStructuralContent = (fragment: DocumentFragment): boolean => {
+    let child = fragment.firstChild;
+    while (child) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (/\S/.test(child.nodeValue ?? '')) {
+          return true;
+        }
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        return true;
+      }
+      child = child.nextSibling;
+    }
+    return false;
+  };
+
   const cloneChildren = (
     parent: Node,
     depth: number,
@@ -718,10 +759,13 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
       if (hidden) {
         if (isTableCell(el)) {
           const neutral = createNeutralTableElement(el, tag, doc);
+          if (inner.firstChild === null) {
+            hiddenPlaceholderCells.add(neutral);
+          }
           neutral.appendChild(inner);
           out.appendChild(neutral);
         } else if (tag === 'tr') {
-          if (hasNonEmptyChild(inner)) {
+          if (hasKeptRowContent(inner)) {
             const neutral = createNeutralTableElement(el, 'tr', doc);
             neutral.appendChild(inner);
             out.appendChild(neutral);
@@ -732,8 +776,26 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
             neutral.appendChild(inner);
             out.appendChild(neutral);
           }
+        } else if (LIST_SHELL_TAGS.has(tag)) {
+          if (inner.firstChild !== null) {
+            const neutral = createNeutralListElement(el, tag, doc);
+            neutral.appendChild(inner);
+            out.appendChild(neutral);
+          }
         } else if (inner.firstChild !== null) {
           out.appendChild(inner);
+        }
+      } else if (tag === 'tr') {
+        if (hasKeptRowContent(inner)) {
+          const clone = doc.importNode(el, false);
+          clone.appendChild(inner);
+          out.appendChild(clone);
+        }
+      } else if (STRUCTURAL_CONTAINER_TAGS.has(tag)) {
+        if (hasStructuralContent(inner)) {
+          const clone = doc.importNode(el, false);
+          clone.appendChild(inner);
+          out.appendChild(clone);
         }
       } else if (inner.firstChild !== null || isTableCell(el)) {
         const clone = doc.importNode(el, false);
@@ -746,13 +808,18 @@ function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragmen
   };
 
   const cloned = cloneChildren(common, 0, startPath, endPath);
-  if (
-    common.nodeType === Node.ELEMENT_NODE &&
-    (common as Element).tagName.toLowerCase() === 'tr' &&
-    isVisibilityHidden(common as Element, view) &&
-    !hasNonEmptyChild(cloned)
-  ) {
-    return doc.createDocumentFragment();
+  if (common.nodeType === Node.ELEMENT_NODE) {
+    const commonTag = (common as Element).tagName.toLowerCase();
+    if (commonTag === 'tr' && !hasKeptRowContent(cloned)) {
+      return doc.createDocumentFragment();
+    }
+    if (
+      commonTag !== 'tr' &&
+      STRUCTURAL_CONTAINER_TAGS.has(commonTag) &&
+      !hasStructuralContent(cloned)
+    ) {
+      return doc.createDocumentFragment();
+    }
   }
   return cloned;
 }
@@ -815,7 +882,7 @@ function wrapFragmentWithContext(
     const tag = ancestor.tagName.toLowerCase();
     if (tag === 'ul' || tag === 'ol') {
       const listClone = isVisibilityHidden(ancestor, view)
-        ? doc.createElement(tag)
+        ? createNeutralListElement(ancestor, tag, doc)
         : (doc.importNode(ancestor, false) as Element);
       listClone.appendChild(current);
       current = listClone;
