@@ -25,7 +25,7 @@ import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel, type KnowledgeMark } from '@/lib/knowledge-dot';
-import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice, savingToKnowledge } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { openingJoinHandled, spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -817,23 +817,26 @@ export function SpaceChat({
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
-    if (res.ok) {
+    if (savingToKnowledge.has(msg.id)) return;
+    savingToKnowledge.add(msg.id);
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg)));
+    savingToKnowledge.delete(msg.id);
+    if (done) {
       refreshKnowledgeDots();
       say(knowledgeSavedNotice(messageHasAttachments(msg)));
     }
-    ended(res.ok, `message-knowledge:${msg.id}`, 'Failed to save knowledge');
+    ended(done, `message-knowledge:${msg.id}`, paused && said ? said : 'Failed to save knowledge');
   };
 
   const captureRecentDiscussion = async () => {
     if (capturingDiscussion) return;
     setCapturingDiscussion(true);
     try {
-      const res = await api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
+      const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
         lookback_minutes: 120,
-      });
-      if (res.ok) say('Discussion capture queued');
-      ended(res.ok, `discussion-capture:${spaceId}`, 'Failed to queue discussion capture');
+      }));
+      if (done) say('Discussion capture queued');
+      ended(done, `discussion-capture:${spaceId}`, paused && said ? said : 'Failed to queue discussion capture');
     } finally {
       setCapturingDiscussion(false);
     }
