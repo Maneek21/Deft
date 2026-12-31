@@ -81,17 +81,18 @@ async function heard<T>(t: TestContext, work: () => Promise<T>): Promise<{ answe
 }
 
 /** The rows a statement looks at with the planner at its worst: a list it takes for one row is joined row by row. */
-async function atWorst(t: TestContext, { text, values }: Said): Promise<{ held: number; links: number; tasks: number }> {
+async function atWorst(t: TestContext, { text, values }: Said): Promise<{ held: number; links: number; all: number; tasks: number }> {
   // One snapshot: other tests write links too.
   await fx.client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
   try {
     for (const setting of ['enable_hashjoin', 'enable_mergejoin', 'enable_material', 'enable_memoize']) await fx.client.query(`SET LOCAL ${setting} = off`);
-    const held = Number((await fx.client.query('SELECT count(*) AS n FROM task_relationships')).rows[0].n);
+    const count = (await fx.client.query('SELECT (SELECT count(*) FROM task_relationships) AS links, (SELECT count(*) FROM tasks) AS tasks')).rows[0];
+    const [held, all] = [Number(count.links), Number(count.tasks)];
     const plan = await fx.client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${text}`, values);
     const root = plan.rows[0]['QUERY PLAN'][0].Plan as Plan;
     const [links, tasks] = [rowsRead(root, 'task_relationships'), rowsRead(root, 'tasks')];
     t.diagnostic(`${links} of ${held} links looked at, and ${tasks} tasks`);
-    return { held, links, tasks };
+    return { held, links, all, tasks };
   } finally {
     await fx.client.query('ROLLBACK');
   }
@@ -134,10 +135,9 @@ test('the undo of an import reads links and subtasks once, and keeps the tasks t
   assert.equal(left.length, TASKS + 1);
   assert.ok(!left.some((task) => task.id === alone));
   assert.equal(said.length, 1, 'one statement asks for the links');
-  const { held, links, tasks } = await atWorst(t, said[0]!);
+  const { held, links, all, tasks } = await atWorst(t, said[0]!);
   // Once for each end of a link.
   assert.ok(links <= 4 * held, `${links} links looked at, the table has ${held}`);
-  const all = Number((await client.query('SELECT count(*) AS n FROM tasks')).rows[0].n);
   assert.ok(tasks <= 4 * all, `${tasks} tasks looked at, the table has ${all}`);
 });
 
