@@ -648,7 +648,6 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
         eq(wikiPages.org_id, user.org_id),
         wikiPageRelevantToSpaceCondition(spaceId, user.org_id)!,
         writableWikiPageCondition(user.id, user.org_id),
-        eq(wikiPages.is_deleted, false),
         // W2-AI-001: a guest never writes team-wide (org) memory.
         ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
       ))

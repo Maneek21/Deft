@@ -185,9 +185,11 @@ test('H-18: PATCH and DELETE succeed for org-scoped entries originated or cited 
 
   const delOrigin = await call(memberAOnlyId, 'DELETE', `/api/spaces/${spaceAId}/knowledge/${originOrgPageId}`);
   assert.equal(delOrigin.status, 200);
-  // Deleting again returns 404
-  const delOriginAgain = await call(memberAOnlyId, 'DELETE', `/api/spaces/${spaceAId}/knowledge/${originOrgPageId}`);
-  assert.equal(delOriginAgain.status, 404);
+  // Subsequent PATCH on the soft-deleted entry returns 404
+  const patchDeleted = await call(memberAOnlyId, 'PATCH', `/api/spaces/${spaceAId}/knowledge/${originOrgPageId}`, {
+    title: 'Should fail after delete',
+  });
+  assert.equal(patchDeleted.status, 404);
 
   // Member can PATCH and DELETE org-scoped entry cited from spaceA
   const patchCited = await call(ownerId, 'PATCH', `/api/spaces/${spaceAId}/knowledge/${citedOrgPageId}`, {
