@@ -33,7 +33,17 @@ import {
 } from '@/lib/drive-actions';
 import { ROLE_LABEL } from '@/lib/document-copy';
 import { namesWithDefty } from '@/lib/collab-people';
-import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveListItem, type DriveSort, type DriveTab } from '@/lib/drive-tree';
+import {
+  allowedDriveTab,
+  buildDriveTree,
+  driveAccessLine,
+  driveLabel,
+  searchDriveTree,
+  type DocumentDto,
+  type DriveListItem,
+  type DriveSort,
+  type DriveTab,
+} from '@/lib/drive-tree';
 import { EmptyState } from '@/components/empty-state';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -155,11 +165,11 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
   /** The document whose Move or Delete dialog is open, from its row menu. */
-  const [moving, setMoving] = useState<string | null>(null);
+  const [moving, setMoving] = useState<DocumentDto | null>(null);
   const treeRevoked = tree.error instanceof HttpError
     && (tree.error.status === 401 || tree.error.status === 403 || tree.error.status === 404);
   const movingDoc = moving !== null && !treeRevoked
-    ? tree.data?.documents.find((doc) => doc.id === moving) ?? null
+    ? tree.data?.documents.find((doc) => doc.id === moving.id) ?? moving
     : null;
   const [deleting, setDeleting] = useState<string | null>(null);
   /** The folder whose Rename, Move or Delete dialog is open, from its row menu. */
@@ -445,7 +455,15 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                 </form>
               )}
               {tree.error || (filesOn && driveFiles.error) ? (
-                <LoadError onRetry={() => { void tree.mutate(); if (filesOn) void driveFiles.mutate(); }} />
+                <LoadError
+                  onRetry={() => {
+                    setMoving(null);
+                    void tree.mutate();
+                    if (filesOn) {
+                      void driveFiles.mutate();
+                    }
+                  }}
+                />
               ) : !tree.data || (filesOn && !driveFiles.data) ? (
                 <DriveTableSkeleton />
               ) : nodes.length === 0 ? (
@@ -485,7 +503,12 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                   ) : (
                     <DriveTable
                       title={title} nodes={nodes} names={names} kinds={kinds} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
-                      onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
+                      onMove={canEdit
+                        ? (id) => {
+                          setMoving(tree.data?.documents.find((doc) => doc.id === id) ?? null);
+                        }
+                        : undefined}
+                      onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
                       onFileMove={canEdit ? (id) => { setMessage(null); setMovingFile(fileById(id)); } : undefined}
                       onFileShare={canEdit && fileCaps.linksOutside && user && user.role !== 'guest' ? (id) => setSharingFile(fileById(id)) : undefined}

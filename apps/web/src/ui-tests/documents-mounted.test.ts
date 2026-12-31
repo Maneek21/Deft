@@ -21,7 +21,18 @@ const { build } = require('esbuild');
 
 const ORIGIN = 'http://127.0.0.1';
 const NEXT_LINK = "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }";
-const NEXT_DYNAMIC = "import { createElement, lazy, Suspense } from 'react'; export default function dynamic(load, options = {}) { const Lazy = lazy(() => load().then((m) => ({ default: m && m.default ? m.default : m }))); return function Dynamic(props) { return createElement(Suspense, { fallback: options.loading ? createElement(options.loading) : null }, createElement(Lazy, props)); }; }";
+const NEXT_DYNAMIC = [
+  "import { createElement, lazy, Suspense } from 'react';",
+  'export default function dynamic(load, options = {}) {',
+  '  const Lazy = lazy(() => load().then((mod) => ({',
+  '    default: mod && mod.default ? mod.default : mod,',
+  '  })));',
+  '  return function Dynamic(props) {',
+  '    const fallback = options.loading ? createElement(options.loading) : null;',
+  '    return createElement(Suspense, { fallback }, createElement(Lazy, props));',
+  '  };',
+  '}',
+].join('\n');
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 
 async function bundleOf(contents: string): Promise<string> {
@@ -548,8 +559,11 @@ function DriveWatcher({ scope, driveId }) {
 }
 
 function Harness() {
-  const cfg = window.__moveCfg;
+  const [cfg, setCfg] = useState(() => window.__moveCfg);
   const [open, setOpen] = useState(true);
+  window.__updateMoveCfg = (patch) => {
+    setCfg((prev) => ({ ...prev, ...patch }));
+  };
   window.__moveEvents = window.__moveEvents || { moved: [], closed: 0 };
   return (
     <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false, revalidateOnFocus: false }}>
@@ -872,13 +886,15 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       await context.close();
     }
 
-    // 2. Destination tree 401/403/404 clears Place (and Drive on 401).
+    // 2. Destination tree 401/403/404 clears BOTH Drive and Place pickers and revalidates drives on 403/404.
     for (const status of [401, 403, 404]) {
+      let drivesRequests = 0;
       const { context, tab, errors } = await mountMoveDialog(browser, {
         cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch' },
         onRoute: async (url, method, _request, send) => {
           if (url.pathname === '/api/drives' && method === 'GET') {
-            await send(200, { drives: MOVE_DRIVES });
+            drivesRequests += 1;
+            await send(200, { drives: drivesRequests > 1 && status !== 401 ? [MOVE_DRIVES[1]] : MOVE_DRIVES });
             return true;
           }
           if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
@@ -894,21 +910,28 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       const alertText = await alert.innerText();
       assert.match(alertText, status === 401 ? /session expired/i : /don’t have access to this drive/i);
       assert.equal(alertText.includes(`tree-${status}`), false);
-      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0);
-      if (status === 401) {
-        assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0);
-      }
+      assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0, `${status}: Drive cleared`);
+      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, `${status}: Place cleared`);
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      if (status !== 401) {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && drivesRequests < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.ok(drivesRequests >= 2, `${status}: revalidates drives list`);
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }
 
-    // 3. POST /move 401/403/404 clears Drive and Place choices and disables Move.
+    // 3. POST /move 401/403/404 clears Drive and Place choices, disables Move, and revalidates drives on 403/404.
     for (const status of [401, 403, 404]) {
+      let drivesRequests = 0;
       const { context, tab, errors } = await mountMoveDialog(browser, {
         cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch' },
         onRoute: async (url, method, _request, send) => {
           if (url.pathname === '/api/drives' && method === 'GET') {
+            drivesRequests += 1;
             await send(200, { drives: MOVE_DRIVES });
             return true;
           }
@@ -940,6 +963,13 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      if (status !== 401) {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && drivesRequests < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.ok(drivesRequests >= 2, `${status}: revalidates drives list`);
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }
@@ -1102,6 +1132,98 @@ test('Move dialog: paused workspaces block writes and 503 PAUSED shows the calme
       await dialog.getByRole('button', { name: 'Place: Specs / Roadmap' }).click();
       await tab.getByRole('menuitemradio', { name: 'Top of the drive' }).click();
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false, 'stays disabled after PAUSED');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 3. Tree GET 503 PAUSED shows the paused sentence, never offers explicit root or Retry, and keeps Move disabled.
+    {
+      let movePosts = 0;
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch', paused: false },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: MOVE_DRIVES });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            await send(503, { error: 'Operator maintenance on tree', code: 'PAUSED' });
+            return true;
+          }
+          if (url.pathname === '/api/documents/doc-budget/move' && method === 'POST') {
+            movePosts += 1;
+            await send(200, {});
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      const text = await alert.innerText();
+      assert.match(text, /this workspace is paused/i);
+      assert.equal(text.includes('Operator maintenance'), false);
+      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, 'no explicit-root Place picker on tree 503 PAUSED');
+      assert.equal(await dialog.getByRole('button', { name: 'Retry' }).count(), 0, 'no Retry button on tree 503 PAUSED');
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      assert.equal(movePosts, 0);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 4. Non-PAUSED 503 (DATABASE_UNAVAILABLE) on tree GET stays transient with Retry + explicit root, and on POST stays retryable.
+    {
+      let treeFail = true;
+      let moveAttempt = 0;
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch', paused: false },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: MOVE_DRIVES });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            if (treeFail) {
+              await send(503, { error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' });
+            } else {
+              await send(200, MOVE_D1_TREE);
+            }
+            return true;
+          }
+          if (url.pathname === '/api/documents/doc-budget/move' && method === 'POST') {
+            moveAttempt += 1;
+            if (moveAttempt === 1) {
+              await send(503, { error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' });
+            } else {
+              await send(200, { moved_ids: ['doc-budget'], links_work_again: false });
+            }
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      assert.match(await alert.innerText(), /folders and pages of this drive/i, 'non-PAUSED 503 tree stays transient');
+      const retryBtn = alert.getByRole('button', { name: 'Retry' });
+      await retryBtn.waitFor();
+      treeFail = false;
+      await retryBtn.click();
+      await alert.waitFor({ state: 'detached' });
+
+      await dialog.getByRole('button', { name: 'Place: Specs / Launch' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Roadmap' }).click();
+      const moveBtn = dialog.getByRole('button', { name: 'Move', exact: true });
+      await moveBtn.click();
+      const postAlert = dialog.getByRole('alert');
+      await postAlert.waitFor();
+      assert.match(await postAlert.innerText(), /Database unavailable/);
+      assert.equal(await moveBtn.isEnabled(), true, 'non-PAUSED 503 POST does not lock Move as paused');
+      await moveBtn.click();
+      await tab.getByTestId('closed').waitFor();
+      assert.equal(moveAttempt, 2);
       assert.deepEqual(errors, []);
       await context.close();
     }
@@ -1332,6 +1454,177 @@ test('DocumentPage caller: passes place + kind + paused to Move dialog, refreshe
     await tab.getByText(/Moved\. Its links for people outside work again\./).waitFor();
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Move dialog: disables Move during pending Retry, follows live placement updates, and resets cleanly on session scope switch', async () => {
+  const browser = await launch();
+  try {
+    // 1. Clicking Retry after choosing explicit Top of the drive disables Move while Retry is in flight.
+    {
+      let treeCalls = 0;
+      let notifyRetryStarted!: () => void;
+      let releaseRetry!: () => void;
+      const retryStarted = new Promise<void>((resolve) => {
+        notifyRetryStarted = resolve;
+      });
+      const retryGate = new Promise<void>((resolve) => {
+        releaseRetry = resolve;
+      });
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentFolderId: 'f-specs' },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: MOVE_DRIVES });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            treeCalls += 1;
+            if (treeCalls === 1) {
+              await send(500, { error: 'Temporary failure', code: 'INTERNAL' });
+              return true;
+            }
+            notifyRetryStarted();
+            await retryGate;
+            await send(200, MOVE_D1_TREE);
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      const moveBtn = dialog.getByRole('button', { name: 'Move', exact: true });
+      assert.equal(await moveBtn.isEnabled(), false);
+
+      await dialog.getByRole('button', { name: 'Place', exact: true }).click();
+      await tab.getByRole('menuitemradio', { name: 'Top of the drive' }).click();
+      assert.equal(await moveBtn.isEnabled(), true, 'explicit root enables Move before Retry');
+
+      await alert.getByRole('button', { name: 'Retry' }).click();
+      await retryStarted;
+      assert.equal(await moveBtn.isEnabled(), false, 'Move is disabled while Retry reload is in flight');
+      assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).isEnabled(), false);
+      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).isEnabled(), false);
+
+      releaseRetry();
+      await alert.waitFor({ state: 'detached' });
+      assert.equal(await moveBtn.isEnabled(), true, 'Move re-enables once Retry settles');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 2. Live placement prop update while untouched follows live origin and never silently enables moving back to root.
+    {
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: {
+          documentId: 'doc-budget',
+          currentDriveId: 'd1',
+          currentFolderId: null,
+          currentParentDocumentId: null,
+        },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: MOVE_DRIVES });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            await send(200, MOVE_D1_TREE);
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+      const moveBtn = dialog.getByRole('button', { name: 'Move', exact: true });
+      assert.equal(await moveBtn.isEnabled(), false);
+
+      // Another editor moves doc-budget into Specs while this dialog is open.
+      await tab.evaluate(() => {
+        (window as any).__updateMoveCfg({ currentFolderId: 'f-specs', currentParentDocumentId: null });
+      });
+      await dialog.getByRole('button', { name: 'Place: Specs' }).waitFor();
+      assert.equal(await moveBtn.isEnabled(), false, 'live prop update keeps Move disabled instead of silently targeting root');
+
+      // Explicit choice of Top of the drive now enables Move.
+      await dialog.getByRole('button', { name: 'Place: Specs' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Top of the drive' }).click();
+      assert.equal(await moveBtn.isEnabled(), true);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 3. Session scope change clears/resets choices immediately with zero stale data from prior session.
+    {
+      let activeSession: 'alice' | 'bob' = 'alice';
+      const aliceDrive = { ...MOVE_DRIVES[0], id: 'd-alice', name: 'Alice Drive' };
+      const bobDrive = { ...MOVE_DRIVES[0], id: 'd-bob', name: 'Bob Drive' };
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: {
+          scope: 'org:alice:s1:0',
+          documentId: 'doc-budget',
+          currentDriveId: 'd-alice',
+          currentFolderId: null,
+        },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(200, { drives: activeSession === 'alice' ? [aliceDrive] : [bobDrive] });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d-alice/tree' && method === 'GET') {
+            await send(200, {
+              folders: [{ id: 'f-alice', parent_folder_id: null, name: 'Alice Folder', position: 0 }],
+              documents: [],
+            });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d-bob/tree' && method === 'GET') {
+            await send(200, {
+              folders: [{ id: 'f-bob', parent_folder_id: null, name: 'Bob Folder', position: 0 }],
+              documents: [],
+            });
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await dialog.getByRole('button', { name: 'Drive: Alice Drive' }).waitFor();
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Alice Folder' }).click();
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), true);
+
+      // Switch to Bob's session scope.
+      activeSession = 'bob';
+      await tab.evaluate(() => {
+        (window as any).__updateMoveCfg({
+          scope: 'org:bob:s2:0',
+          currentDriveId: 'd-bob',
+          currentFolderId: 'f-bob',
+        });
+      });
+      await dialog.getByRole('button', { name: 'Drive: Bob Drive' }).waitFor();
+      await dialog.getByRole('button', { name: 'Place: Bob Folder' }).waitFor();
+      const bobText = await dialog.innerText();
+      assert.equal(bobText.includes('Alice Drive'), false, 'zero stale drive from prior session');
+      assert.equal(bobText.includes('Alice Folder'), false, 'zero stale folder from prior session');
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+
+      // Clear session scope (signed out): leaves nothing selectable.
+      await tab.evaluate(() => {
+        (window as any).__updateMoveCfg({ scope: null });
+      });
+      await dialog.getByRole('status', { name: 'Loading your drives' }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

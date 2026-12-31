@@ -145,6 +145,14 @@ type Mode = {
   paused?: boolean;
   /** Additional drive trees keyed by drive id (d2, etc.). */
   extraTrees?: Record<string, { folders: unknown[]; documents: unknown[] }>;
+  /** Optional custom handler for GET /api/drives/d1/tree. */
+  onTree?: () => { status: number; body: unknown } | null;
+  /** Optional custom async handler for POST /api/documents/:id/move. */
+  onMove?: (
+    id: string,
+    body: { drive_id: string; folder_id?: string | null; parent_document_id?: string | null },
+    store: { folders: unknown[]; documents: Array<Record<string, unknown>> },
+  ) => Promise<{ status: number; body: unknown } | null>;
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -166,8 +174,13 @@ type Options = {
   permissions?: string[];
   /** What to wait for once the page is mounted (the "Launch spec" row by default). */
   ready?: (tab: any) => Promise<unknown>;
-  /** SWR's error-retry timing for this tab (SWR's defaults when not given), e.g. a short errorRetryInterval. */
-  swr?: { errorRetryInterval?: number; errorRetryCount?: number };
+  /** SWR's error-retry / focus timing for this tab (SWR's defaults when not given). */
+  swr?: {
+    errorRetryInterval?: number;
+    errorRetryCount?: number;
+    focusThrottleInterval?: number;
+    dedupingInterval?: number;
+  };
 };
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
@@ -220,7 +233,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     trash: [...(mode.trash ?? [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }])],
   };
   const personal = mode.personal === true;
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -308,6 +321,12 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     const moveMatch = /^\/api\/documents\/([^/]+)\/move$/.exec(url.pathname);
     if (moveMatch && method === 'POST') {
       const body = request.postDataJSON() as { drive_id: string; folder_id?: string | null; parent_document_id?: string | null };
+      if (mode.onMove) {
+        const custom = await mode.onMove(moveMatch[1], body, store);
+        if (custom) {
+          return send(custom.status, custom.body);
+        }
+      }
       if (body.drive_id !== 'd1') {
         store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
       } else {
@@ -364,7 +383,13 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       if (url.pathname === '/api/drives/d1') {
         return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', role: mode.role() } });
       }
-      if (url.pathname === '/api/drives/d1/tree') return send(200, { folders: store.folders, documents: store.documents });
+      if (url.pathname === '/api/drives/d1/tree') {
+        const customTree = mode.onTree?.() ?? null;
+        if (customTree) {
+          return send(customTree.status, customTree.body);
+        }
+        return send(200, { folders: store.folders, documents: store.documents });
+      }
       if (url.pathname === '/api/drives/d1/trash') {
         const status = mode.trashStatus?.() ?? 200;
         if (status === 403) return send(403, { error: 'You need edit access to this drive', code: 'FORBIDDEN_ROLE' });
@@ -2209,6 +2234,128 @@ test('Drive page: Move passes kind, folder_id, parent_document_id, and paused ac
       await dialog.getByRole('button', { name: 'Move', exact: true }).click();
       assert.deepEqual((await movedPhone).postDataJSON(), { drive_id: 'd1', folder_id: null, parent_document_id: 'doc3' });
       await dialog.waitFor({ state: 'detached' });
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: mid-move tree refresh preserves links_work_again notice, and drive 403/404 access loss closes Move dialog', async () => {
+  const browser = await launch();
+  try {
+    const archive = {
+      id: 'd2',
+      name: 'Archive',
+      icon: null,
+      kind: 'open',
+      system_key: null,
+      role: 'edit',
+      default_role: 'edit',
+      frozen: false,
+      pinned: false,
+      admin_listed: false,
+      is_member: true,
+      is_mine: false,
+      owner_name: null,
+    };
+
+    // 1. Background tree refresh removes doc2 from d1 while POST /move is still in flight; dialog stays mounted and delivers links_work_again.
+    {
+      let notifyMoveInFlight!: () => void;
+      let releaseMove!: () => void;
+      const moveInFlight = new Promise<void>((resolve) => {
+        notifyMoveInFlight = resolve;
+      });
+      const moveGate = new Promise<void>((resolve) => {
+        releaseMove = resolve;
+      });
+      let removedFromD1 = false;
+      const { tab } = await open(browser, {
+        ...still('edit'),
+        extraDrives: [archive],
+        linksWorkAgain: true,
+        onTree: () => {
+          if (!removedFromD1) {
+            return null;
+          }
+          return {
+            status: 200,
+            body: {
+              folders: TREE.folders,
+              documents: TREE.documents.filter((d) => d.id !== 'doc2'),
+            },
+          };
+        },
+        onMove: async (id, _body, store) => {
+          removedFromD1 = true;
+          store.documents = store.documents.filter((d) => d.id !== id);
+          notifyMoveInFlight();
+          await moveGate;
+          return { status: 200, body: { moved_ids: [id], links_work_again: true } };
+        },
+      }, { swr: { focusThrottleInterval: 0, dedupingInterval: 0 } });
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+      await dialog.getByRole('button', picker('Drive')).click();
+      await tab.getByRole('menuitemradio', { name: 'Archive', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+
+      await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+      await moveInFlight;
+
+      // Trigger focus revalidation so d1's tree refreshes without doc2 BEFORE the POST /move reply arrives.
+      const treeRefreshed = tab.waitForResponse((res: any) => (
+        new URL(res.url()).pathname === '/api/drives/d1/tree' && res.request().method() === 'GET'
+      ));
+      await tab.evaluate(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await treeRefreshed;
+      assert.equal(await dialog.count(), 1, 'dialog remains mounted while move is in flight');
+
+      releaseMove();
+      await dialog.waitFor({ state: 'detached' });
+      await tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
+      await tab.close();
+    }
+
+    // 2. Losing drive access (403 and 404) while the drive page's Move dialog is open closes the dialog with zero stale choices.
+    for (const status of [403, 404] as const) {
+      let revoked = false;
+      const { tab } = await open(browser, {
+        ...still('edit'),
+        extraDrives: [archive],
+        onTree: () => {
+          if (!revoked) {
+            return null;
+          }
+          return {
+            status,
+            body: {
+              error: status === 403 ? 'You don’t have access to this drive' : 'Drive not found',
+              code: status === 403 ? 'FORBIDDEN' : 'NOT_FOUND',
+            },
+          };
+        },
+      }, { swr: { focusThrottleInterval: 0, dedupingInterval: 0 } });
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
+
+      revoked = true;
+      const treeDenied = tab.waitForResponse((res: any) => (
+        new URL(res.url()).pathname === '/api/drives/d1/tree' && res.status() === status
+      ));
+      await tab.evaluate(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await treeDenied;
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await tab.getByRole('button', { name: 'Move', exact: true }).count(), 0);
       await tab.close();
     }
   } finally {

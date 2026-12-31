@@ -29,7 +29,7 @@ import {
   type PlaceKey,
   type PlaceOption,
 } from '@/lib/document-place';
-import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
+import { PAUSED_READ_MESSAGE, PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import { AppDialog } from '@/components/overlay-primitives';
 import { MenuSelect } from '@/components/controls/menu-select';
 import {
@@ -67,6 +67,7 @@ const UNSELECTED_PLACE = '' as const;
 const TOP_ONLY_OPTIONS: readonly PlaceOption[] = [
   { value: TOP_PLACE, label: 'Top of the drive' },
 ];
+const PAUSED_DIALOG_MESSAGE = 'This workspace is paused. Nothing can be moved right now.';
 
 function isAccessRefusalStatus(status: number | null | undefined): boolean {
   return status === 401 || status === 403 || status === 404;
@@ -76,6 +77,12 @@ function isAccessRefusalError(error: unknown): error is HttpError {
   return error instanceof HttpError && isAccessRefusalStatus(error.status);
 }
 
+function isPausedFetchError(error: unknown): boolean {
+  return error instanceof HttpError
+    && error.status === 503
+    && (error.message === PAUSED_READ_MESSAGE || error.message === PAUSED_WRITE_MESSAGE);
+}
+
 function isConflictRefusal(status: number | null, code: string | null): boolean {
   return status === 409
     || code === 'FOLDER_NOT_IN_DRIVE'
@@ -83,7 +90,7 @@ function isConflictRefusal(status: number | null, code: string | null): boolean 
 }
 
 function isPausedRefusalResult(status: number | null, code: string | null): boolean {
-  return status === 503 || code === 'PAUSED';
+  return status === 503 && code === 'PAUSED';
 }
 
 function accessRefusalMessage(
@@ -128,15 +135,15 @@ function DocumentMoveDialogContent({
     parentDocumentId: currentParentDocumentId,
   }), [currentDriveId, currentFolderId, currentParentDocumentId]);
 
-  const [driveId, setDriveId] = useState<string>(currentDriveId);
-  const [place, setPlace] = useState<PlaceKey | typeof UNSELECTED_PLACE>(
-    () => initialPlaceForDrive(currentDriveId, origin),
-  );
+  const [userSelection, setUserSelection] = useState<{
+    driveId: string;
+    place: PlaceKey | typeof UNSELECTED_PLACE;
+  } | null>(null);
   const [explicitTopDriveId, setExplicitTopDriveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadingTree, setReloadingTree] = useState(false);
   const [pausedRefused, setPausedRefused] = useState(false);
-  const [moveAccessError, setMoveAccessError] = useState<string | null>(null);
+  const [accessRefusal, setAccessRefusal] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const busyRef = useRef(false);
@@ -149,51 +156,88 @@ function DocumentMoveDialogContent({
     };
   }, []);
 
+  const driveId = userSelection ? userSelection.driveId : currentDriveId;
+  const place = userSelection
+    ? userSelection.place
+    : initialPlaceForDrive(currentDriveId, origin);
+
   const drivesKey = drivesListKey(scope);
   const drives = useSWR<{ drives: DriveListItem[] }>(
     drivesKey,
     fetchScopedJson,
-    { shouldRetryOnError: (err: unknown) => !isAccessRefusalError(err) },
+    {
+      shouldRetryOnError: (err: unknown) => !isAccessRefusalError(err) && !isPausedFetchError(err),
+      onError: (err: unknown) => {
+        if (isPausedFetchError(err)) {
+          setPausedRefused(true);
+          return;
+        }
+        if (isAccessRefusalError(err)) {
+          setUserSelection({ driveId, place: UNSELECTED_PLACE });
+          setExplicitTopDriveId(null);
+          setAccessRefusal(accessRefusalMessage(err.status, 'drives'));
+        }
+      },
+    },
   );
 
   const drivesAccessError = isAccessRefusalError(drives.error) ? drives.error : null;
+  const drivesPausedError = isPausedFetchError(drives.error);
   const drivesAccessDenied = drivesAccessError !== null;
-  const drivesTransientError = Boolean(drives.error && !drivesAccessDenied);
+  const drivesTransientError = Boolean(drives.error && !drivesAccessDenied && !drivesPausedError);
   const drivesReady = Boolean(drives.data) && !drives.error;
 
   const targets = useMemo(() => {
-    if (!drivesReady || !Array.isArray(drives.data?.drives)) {
+    if (!drivesReady || accessRefusal || !Array.isArray(drives.data?.drives)) {
       return [];
     }
     return moveTargets(drives.data.drives);
-  }, [drivesReady, drives.data]);
+  }, [drivesReady, accessRefusal, drives.data]);
 
   const chosen = useMemo(
     () => targets.find((drive) => drive.id === driveId) ?? null,
     [targets, driveId],
   );
 
-  const treeKey = chosen && !drivesAccessDenied && !moveAccessError
+  const treeKey = chosen && !drivesAccessDenied && !accessRefusal
     ? driveTreeListKey(scope, chosen.id)
     : null;
   const tree = useSWR<DriveTreeResponse>(
     treeKey,
     fetchScopedJson,
-    { shouldRetryOnError: (err: unknown) => !isAccessRefusalError(err) },
+    {
+      shouldRetryOnError: (err: unknown) => !isAccessRefusalError(err) && !isPausedFetchError(err),
+      onError: (err: unknown) => {
+        if (isPausedFetchError(err)) {
+          setPausedRefused(true);
+          return;
+        }
+        if (isAccessRefusalError(err)) {
+          setUserSelection({ driveId, place: UNSELECTED_PLACE });
+          setExplicitTopDriveId(null);
+          setAccessRefusal(accessRefusalMessage(err.status, 'tree'));
+          if (err.status !== 401) {
+            void drives.mutate();
+          }
+        }
+      },
+    },
   );
 
   const treeAccessError = isAccessRefusalError(tree.error) ? tree.error : null;
+  const treePausedError = isPausedFetchError(tree.error);
   const treeAccessDenied = treeAccessError !== null;
-  const treeSessionExpired = treeAccessError?.status === 401;
-  const treeTransientError = Boolean(tree.error && !treeAccessDenied);
+  const treeTransientError = Boolean(tree.error && !treeAccessDenied && !treePausedError);
   const treeReady = Boolean(tree.data) && !tree.error;
 
-  const allChoicesClearedMessage = moveAccessError
+  const allChoicesClearedMessage = accessRefusal
     ?? (drivesAccessError ? accessRefusalMessage(drivesAccessError.status, 'drives') : null)
-    ?? (treeSessionExpired ? accessRefusalMessage(401, 'tree') : null);
+    ?? (treeAccessError ? accessRefusalMessage(treeAccessError.status, 'tree') : null);
+
+  const effectivePaused = paused || pausedRefused || drivesPausedError || treePausedError;
 
   const placeOptions = useMemo<readonly PlaceOption[]>(() => {
-    if (!chosen || allChoicesClearedMessage || treeAccessDenied) {
+    if (!chosen || allChoicesClearedMessage || treeAccessDenied || treePausedError) {
       return [];
     }
     if (treeTransientError) {
@@ -214,6 +258,7 @@ function DocumentMoveDialogContent({
     chosen,
     allChoicesClearedMessage,
     treeAccessDenied,
+    treePausedError,
     treeTransientError,
     treeReady,
     tree.data,
@@ -235,10 +280,10 @@ function DocumentMoveDialogContent({
   const unchanged = Boolean(
     chosen && selectedPlace && isUnchangedPlacement(origin, chosen.id, selectedPlace),
   );
-  const effectivePaused = paused || pausedRefused;
   const canSelectPlace = Boolean(chosen)
     && !allChoicesClearedMessage
     && !treeAccessDenied
+    && !treePausedError
     && !busy
     && !reloadingTree
     && (treeReady || treeTransientError);
@@ -258,23 +303,49 @@ function DocumentMoveDialogContent({
     onClose();
   };
 
+  const reloadTree = async () => {
+    if (reloadingTree || busyRef.current) {
+      return;
+    }
+    setReloadingTree(true);
+    try {
+      await tree.mutate();
+    } catch {
+      // SWR records any revalidation error on tree.error.
+    } finally {
+      if (mountedRef.current) {
+        setReloadingTree(false);
+      }
+    }
+  };
+
   const handleDriveChange = (nextDriveId: string) => {
     if (busyRef.current || busy || reloadingTree) {
       return;
     }
-    setDriveId(nextDriveId);
-    setPlace(initialPlaceForDrive(nextDriveId, origin));
+    if (nextDriveId === origin.driveId) {
+      setUserSelection(null);
+    } else {
+      setUserSelection({
+        driveId: nextDriveId,
+        place: initialPlaceForDrive(nextDriveId, origin),
+      });
+    }
     setExplicitTopDriveId(null);
     setError(null);
   };
 
   const handlePlaceChange = (nextPlace: PlaceKey | typeof UNSELECTED_PLACE) => {
-    if (!nextPlace || busyRef.current || busy || reloadingTree) {
+    if (!nextPlace || !chosen || busyRef.current || busy || reloadingTree) {
       return;
     }
-    setPlace(nextPlace);
+    if (!treeTransientError && isUnchangedPlacement(origin, chosen.id, nextPlace)) {
+      setUserSelection(null);
+    } else {
+      setUserSelection({ driveId: chosen.id, place: nextPlace });
+    }
     setError(null);
-    if (chosen && treeTransientError && nextPlace === TOP_PLACE) {
+    if (treeTransientError && nextPlace === TOP_PLACE) {
       setExplicitTopDriveId(chosen.id);
     }
   };
@@ -313,29 +384,23 @@ function DocumentMoveDialogContent({
         return;
       }
       if (status !== null && isAccessRefusalStatus(status)) {
-        setPlace(UNSELECTED_PLACE);
+        setUserSelection({ driveId: targetDriveId, place: UNSELECTED_PLACE });
         setExplicitTopDriveId(null);
-        setMoveAccessError(accessRefusalMessage(status, 'move'));
+        setAccessRefusal(accessRefusalMessage(status, 'move'));
+        if (status !== 401) {
+          void drives.mutate();
+        }
         return;
       }
       if (isConflictRefusal(status, code)) {
-        setPlace(UNSELECTED_PLACE);
+        setUserSelection({ driveId: targetDriveId, place: UNSELECTED_PLACE });
         setExplicitTopDriveId(null);
         setError(
           code === 'MOVE_CYCLE'
             ? 'A page can’t move under itself or one of its sub-pages. Choose a new place.'
             : 'That place is no longer available. Choose a new place to move this document.',
         );
-        setReloadingTree(true);
-        try {
-          await tree.mutate();
-        } catch {
-          // SWR records any revalidation error on tree.error.
-        } finally {
-          if (mountedRef.current) {
-            setReloadingTree(false);
-          }
-        }
+        await reloadTree();
         return;
       }
       setError(message);
@@ -399,6 +464,14 @@ function DocumentMoveDialogContent({
           >
             {allChoicesClearedMessage}
           </p>
+        ) : drivesPausedError ? (
+          <p
+            role="alert"
+            className="break-words text-[13px]"
+            style={{ color: 'var(--on-surface-variant)' }}
+          >
+            {PAUSED_DIALOG_MESSAGE}
+          </p>
         ) : drivesTransientError ? (
           <div
             role="alert"
@@ -440,7 +513,7 @@ function DocumentMoveDialogContent({
                 renderValue={(option) => option?.label ?? 'Choose a drive'}
               />
             </div>
-            {chosen && !treeAccessDenied && (
+            {chosen && !treeAccessDenied && !treePausedError && (
               <div className={label} style={{ color: 'var(--on-surface-variant)' }}>
                 <span aria-hidden="true">Place</span>
                 <MenuSelect<PlaceKey | typeof UNSELECTED_PLACE>
@@ -466,13 +539,13 @@ function DocumentMoveDialogContent({
                 />
               </div>
             )}
-            {chosen && treeAccessError && (
+            {chosen && treePausedError && (
               <p
                 role="alert"
                 className="break-words text-[13px]"
                 style={{ color: 'var(--on-surface-variant)' }}
               >
-                {accessRefusalMessage(treeAccessError.status, 'tree')}
+                {PAUSED_DIALOG_MESSAGE}
               </p>
             )}
             {chosen && treeTransientError && (
@@ -487,12 +560,12 @@ function DocumentMoveDialogContent({
                 <button
                   type="button"
                   onClick={() => {
-                    void tree.mutate();
+                    void reloadTree();
                   }}
-                  disabled={tree.isValidating}
+                  disabled={reloadingTree || tree.isValidating}
                   className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
-                  {tree.isValidating ? 'Retrying…' : 'Retry'}
+                  {reloadingTree || tree.isValidating ? 'Retrying…' : 'Retry'}
                 </button>
               </div>
             )}
@@ -506,13 +579,13 @@ function DocumentMoveDialogContent({
             )}
           </>
         )}
-        {effectivePaused && !error && !allChoicesClearedMessage && (
+        {effectivePaused && !error && !allChoicesClearedMessage && !drivesPausedError && !treePausedError && (
           <p
             role="status"
             className="break-words text-[12px]"
             style={{ color: 'var(--on-surface-variant)' }}
           >
-            This workspace is paused. Nothing can be moved right now.
+            {PAUSED_DIALOG_MESSAGE}
           </p>
         )}
         {error && !allChoicesClearedMessage && !treeAccessDenied && (
