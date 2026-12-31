@@ -36,6 +36,7 @@ import { emitDocumentUpdated } from './document-access-events.js';
 import { endMemberFileLinksInTx, type StayingLink } from './drive-file-links.js';
 import { endMemberExportsInTx } from './member-exports.js';
 import { lockAccountInTx } from './drive-locks.js';
+import { isPausedStart } from './paused-start.js';
 
 /** The pool by default, or a caller's transaction. */
 type Executor = Pick<typeof db, 'select' | 'insert' | 'execute'>;
@@ -291,6 +292,12 @@ async function ensureSystemDrive(
 /** The workspace's Workspace drive: open, default role "can edit". */
 export async function ensureWorkspaceDrive(orgId: string, executor: Executor = db): Promise<DriveRow> {
   return ensureSystemDrive(executor, orgId, 'workspace', 'Workspace', 'edit', null);
+}
+
+/** Ensures the Workspace drive before a read; while paused, writes nothing and leaves existing drives as they are. */
+export async function ensureWorkspaceDriveOnRead(orgId: string, executor: Executor = db): Promise<DriveRow | null> {
+  if (isPausedStart()) return null;
+  return ensureWorkspaceDrive(orgId, executor);
 }
 
 /** The workspace's Shared notes drive (the notes move): open, default role "can view". */

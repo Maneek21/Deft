@@ -1486,7 +1486,7 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     });
   }
   const expected: Record<string, string[]> = {
-    // queues.ts: enqueue, re-arm, claim (makes nothing pending; an empty claim reports the queue's next
+    // queues.ts: enqueue / enqueueMany, re-arm, claim (makes nothing pending; an empty claim reports the queue's next
     // moment instead), renewal (makes nothing pending; the next empty claim reports the new end),
     // complete (due-now wake for a visible same-space waiter), fail (retry run time), defer, cron,
     // stale recovery; prune is a DELETE.

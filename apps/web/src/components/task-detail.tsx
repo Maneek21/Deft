@@ -22,17 +22,18 @@ import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEvent
 import { api } from '@/lib/api';
 import { copyFromMessage, copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
-import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { additionalAssigneeSummary, saveSubtaskStatus, SubtaskNotSaved, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
-import { changedMeanwhileText, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
+import { changedMeanwhileText, mayBeSaved, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { PAUSED_WRITE_MESSAGE, pausedRefusalMessage } from '@/lib/paused-notice';
+import { beginTaskCommentSend, COMMENT_POST_TIMEOUT_MS, fillTaskCommentBox, isTaskCommentSending, taskCommentDraftKey, waitForTaskCommentSend, writeTaskCommentDraft, type TaskCommentSend } from '@/lib/task-comment-draft';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent, type Editor, type EditorEvents } from '@tiptap/react';
 import { createDocument } from '@tiptap/core';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
-import { SentText } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
@@ -1052,8 +1053,15 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const commentIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const activeCommentSendRef = useRef<TaskCommentSend | null>(null);
   const panelOpen = useRef(true);
-  useEffect(() => { panelOpen.current = true; return () => { panelOpen.current = false; }; }, []);
+  useEffect(() => {
+    panelOpen.current = true;
+    return () => {
+      panelOpen.current = false;
+      activeCommentSendRef.current?.detach();
+    };
+  }, []);
   const commentIdentity = taskCommentIdentity(commentIdentityRef.current, taskId, sessionCacheScope);
   commentIdentityRef.current = commentIdentity;
   const [commentState, setCommentState] = useState<{ identity: TaskCommentIdentity | null; rows: Comment[]; status: 'loading' | 'loaded' | 'error' }>({ identity: null, rows: [], status: 'loading' });
@@ -1067,9 +1075,16 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   /** Why the last comment was not saved. Its words stay in the box. */
   const commentIntent = useMemo(() => createNativeCreateIntent(`task-comment:${taskId}`), [taskId]);
   const [commentProblem, setCommentProblem] = useState<{ text: string; retry: boolean } | null>(null);
+  const commentDraftKey = taskCommentDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, taskId);
+  const commentDraftKeyRef = useRef(commentDraftKey);
+  commentDraftKeyRef.current = commentDraftKey;
   const commentEditor = useEditor({
     immediatelyRender: false,
-    onUpdate: ({ editor }) => setNewComment(editor.getText()),
+    onUpdate: ({ editor }) => {
+      const text = editor.getText();
+      setNewComment(text);
+      writeTaskCommentDraft(commentDraftKeyRef.current, editor.getJSON(), text);
+    },
     extensions: [
       ...createBaseExtensions({
         surface: 'task-comment',
@@ -1247,7 +1262,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
-  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
+  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, onlyOrder, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription } = useTaskDescription({
     taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
     onGone: (response) => leaveIfGone.current(response),
@@ -1647,15 +1662,49 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (taskCommentsNeedRefresh(previous?.identity ?? null, previous?.tab ?? null, commentIdentity, activeTab)) loadComments();
   }, [activeTab, commentIdentity, loadComments]);
 
-  const commentDraftIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const loadCommentsRef = useRef(loadComments);
+  loadCommentsRef.current = loadComments;
+
+  const commentHydratedRef = useRef<{ identity: TaskCommentIdentity | null; key: string | null; editor: typeof commentEditor }>({
+    identity: null, key: null, editor: null,
+  });
   useEffect(() => {
-    if (commentDraftIdentityRef.current === commentIdentity) return;
-    commentDraftIdentityRef.current = commentIdentity;
-    setNewComment('');
-    setSubmittingComment(false);
-    setCommentProblem(null);
-    commentEditor?.commands.clearContent();
-  }, [commentIdentity, commentEditor]);
+    const prev = commentHydratedRef.current;
+    const identityChanged = prev.identity !== commentIdentity;
+    const keyChanged = prev.key !== commentDraftKey;
+    const editorReady = Boolean(commentEditor) && prev.editor !== commentEditor;
+    if (!identityChanged && !keyChanged && !editorReady) return;
+    commentHydratedRef.current = { identity: commentIdentity, key: commentDraftKey, editor: commentEditor };
+    const sending = isTaskCommentSending(commentDraftKey);
+    if (identityChanged) {
+      activeCommentSendRef.current?.detach();
+      activeCommentSendRef.current = null;
+      setSubmittingComment(sending);
+      setCommentProblem(null);
+    } else if (sending) {
+      setSubmittingComment(true);
+    }
+    if (!commentEditor || commentEditor.isDestroyed) {
+      if (identityChanged) setNewComment('');
+      return;
+    }
+    if (!identityChanged && activeCommentSendRef.current) return;
+    setNewComment(fillTaskCommentBox(commentEditor, commentDraftKey, { clearIfEmpty: identityChanged }));
+    commentEditor.setEditable(!sending, false);
+  }, [commentIdentity, commentDraftKey, commentEditor]);
+
+  useEffect(() => {
+    if (!commentDraftKey || activeCommentSendRef.current?.key === commentDraftKey) return;
+    return waitForTaskCommentSend(commentDraftKey, {
+      currentKey: () => (panelOpen.current ? commentDraftKeyRef.current : null),
+      editor: () => (commentEditor && !commentEditor.isDestroyed ? commentEditor : null),
+      onBusy: setSubmittingComment,
+      onSettled: (text, { ok }) => {
+        setNewComment(text);
+        if (ok) void loadCommentsRef.current();
+      },
+    });
+  }, [commentIdentity, commentDraftKey, commentEditor]);
 
   const commentWaits = commentProblem !== null && newComment.trim() !== '';
   useEffect(() => (commentWaits ? onUnsavedAsked(() => [{ kind: 'comment' }]) : undefined), [commentWaits]);
@@ -1713,7 +1762,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       let answer: Response | undefined;
       const status = await own.send(() => saveSubtaskStatus(async () => (answer = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus, expected: own.expected(), order: own.order }, { keepalive: true })), newStatus))
         .catch((error) => {
-          own.failed(!answer || answer.status >= 500);
+          own.failed(error instanceof SubtaskNotSaved ? error.unsure : !answer);
           // Somebody else changed it: the box shows how it is now.
           if (answer?.status === 409) void loadTaskRef.current(true).catch(() => {});
           throw error;
@@ -1834,7 +1883,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       return { refusal: null, took: false };
     }
     if (!answer.ok && !answer.unchanged) {
-      const told = own.failed(answer.status === 0 || answer.status >= 500);
+      const told = own.failed(mayBeSaved(answer));
       if (answer.outdated) {
         // What came after it was made in another tab: this page has yet to see it.
         if (told && isOpen(id)) void loadTaskRef.current(true).catch(() => {});
@@ -1893,7 +1942,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       withdrawToast(unsavedNotice(id, 'title'));
       const again = (replaces: ExpectedValues) => void changeTask(id, { title: words }, { replaces, again, session }).then(({ refusal }) => refusal && sayTitleUnsaved(id, words, refusal));
       const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, replaces, again, session });
-      return refusal && { reason: refusal.reason, code: refusal.code, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
+      return refusal && { reason: refusal.reason, code: refusal.code, unsure: mayBeSaved(refusal), expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
     onLeftUnsaved: (id, words, { reason, code, newer, expected }) => sayTitleUnsaved(id, words, { reason, code, expected, ...(newer !== undefined && { current: { title: newer } }) }),
   });
@@ -1973,12 +2022,21 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   const handleAddComment = async () => {
-    if (!commentEditor?.getText().trim() || submittingComment) return;
+    if (!commentEditor?.getText().trim() || submittingComment || isTaskCommentSending(commentDraftKeyRef.current)) return;
     const html = commentEditor.getHTML(), text = commentEditor.getText();
-    const sent = new SentText(commentEditor.state);
-    const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
-    commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;
+    const submittedDraftKey = commentDraftKeyRef.current;
+    const send = beginTaskCommentSend(submittedDraftKey, commentEditor.state);
+    activeCommentSendRef.current = send;
+    const follow = ({ editor, transaction, appendedTransactions }: EditorEvents['transaction']) => {
+      if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
+        send.detach();
+        commentEditor.off('transaction', follow);
+        return;
+      }
+      send.see(editor.state, transaction, ...appendedTransactions);
+    };
+    commentEditor.on('transaction', follow);
     const session = api.getAccessToken();
     // Also when the panel closes before the answer.
     const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'comment' }] : []));
@@ -1991,7 +2049,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const words = { content: html };
       // The same words sent again after an answer that never came are the same comment.
       const key = await commentIntent.keyFor(words);
-      const res = await api.post(`/api/tasks/${taskId}/comments`, words, { headers: { 'Idempotency-Key': key } });
+      const res = await api.post(`/api/tasks/${taskId}/comments`, words, { headers: { 'Idempotency-Key': key }, requestTimeoutMs: COMMENT_POST_TIMEOUT_MS });
       const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
       if (res.ok) {
         problem = null;
@@ -2000,7 +2058,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         if (line && isSignedInStill(session)) toastRef.current({ message: line, tone: 'error' });
       } else {
         // The server says what is wrong with it; sending the same words again would not help.
-        if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {
+        const paused = pausedRefusalMessage(body, res.status);
+        if (paused) {
+          problem = { text: paused, retry: false };
+        } else if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {
           gone = res;
           problem = { text: `Your comment was not saved. ${COMMENT_TASK_GONE} What you wrote is still here to copy.`, retry: false };
         } else if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
@@ -2010,7 +2071,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     } catch { /* no connection: not saved */ } finally {
       over();
       commentEditor.off('transaction', follow);
+      if (activeCommentSendRef.current === send) activeCommentSendRef.current = null;
     }
+    send.finish(!problem);
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
       if (problem && isSignedInStill(session)) {
         toastRef.current({
@@ -2023,7 +2086,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     }
     if (!problem) {
       // What was typed while it was on its way stays.
-      commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
+      commentEditor.view.dispatch(send.sent.remove(commentEditor.state.tr));
       void loadComments();
     }
     if (gone) leaveIfGone.current(gone);
@@ -2644,13 +2707,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
             {appSourceHref && <p className="mb-3 text-[13px] leading-5"><a href={appSourceHref} className="font-medium text-[var(--primary)] hover:underline">Open original source (requires access)</a></p>}
             {otherDescription && (
               <section aria-label="Another version of this description" className="mb-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-3 text-[13px] leading-5 text-[var(--on-surface)]">
-                <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
+                <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.{onlyOrder && ' Both have the same content, in a different order. Choose the order to keep.'}</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
                   {hasTaskDescription(otherDescription.description) ? <NativeMentionContent mode="task-description" html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
+                  {!onlyOrder && <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>}
                   <button type="button" onClick={() => chooseDescription('mine')} className="deft-btn deft-btn-secondary deft-btn-sm">Use mine</button>
                   <button type="button" onClick={() => chooseDescription('other')} className="deft-btn deft-btn-secondary deft-btn-sm">Use the other version</button>
                 </div>
@@ -2684,7 +2747,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice))
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.', PAUSED_WRITE_MESSAGE].includes(saveNotice))
               && (writing.preview === null || canRetryProtectedDescription()) && (
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
             )}
@@ -2819,7 +2882,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       type="button"
                       onClick={() => handleToggleSubtaskStatus(subtask)}
                       aria-label={subtask.status === 'done' ? `Reopen ${subtask.title}` : `Complete ${subtask.title}`}
-                      title={subtask.status === 'cancelled' ? 'A cancelled subtask goes back to Backlog first' : undefined}
+                      title={subtask.status === 'cancelled' ? 'Choose Backlog, To Do or In Progress before completing this subtask.' : undefined}
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
                       className="deft-control -mx-1 flex h-7 w-7 flex-shrink-0 items-center justify-center"
                     >
@@ -3188,7 +3251,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   const isAgentProgress = a.action === 'agent_progress';
                   // A change of many adds or removes one label, and says nothing of the others.
                   const oneLabel = a.action === 'label_added' ? `added the label ${newLabel}` : a.action === 'label_removed' ? `removed the label ${oldLabel}` : null;
-                  const summary = oneLabel ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field);
+                  const summary = oneLabel ?? additionalAssigneeSummary(a.action, a.old_value, a.new_value, namedIds)
+                    ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field);
                   const fieldName = FIELD_NAMES[a.field];
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
                   return (

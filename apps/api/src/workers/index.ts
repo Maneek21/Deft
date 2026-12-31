@@ -10,6 +10,7 @@ import {
   pruneFinishedJobs,
   queuesWithDueJobs,
   renewJobLease,
+  JobTimeoutError,
   RetryLaterJobError,
   QUEUE_NAMES,
   type DequeuedJob,
@@ -181,13 +182,6 @@ export type WorkerProcessOverrides = {
   renewIntervalMs?: number;
   recurrence?: { cronKey: string; delayMs: number } | null;
 };
-
-class JobTimeoutError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'JobTimeoutError';
-  }
-}
 
 const activeControllers = new Map<string, {
   controller: AbortController;

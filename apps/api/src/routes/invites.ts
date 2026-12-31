@@ -1,5 +1,6 @@
 import { logNumber } from '../lib/log-metadata.js';
 import { Hono } from 'hono';
+import { bodyLimit } from '../lib/request-body.js';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
@@ -19,6 +20,10 @@ import { startNewAccountLook } from '../lib/user-appearance.js';
 import { workspaceLogoResponse } from '../lib/workspace-identity.js';
 
 export const inviteRoutes = new Hono();
+inviteRoutes.use('*', bodyLimit({
+  maxSize: 64 * 1024,
+  onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413),
+}));
 
 type InvitePayload = {
   user_id: string;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { api } from '@/lib/api';
 import { CheckCircle2, X } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -52,6 +52,7 @@ const TRANSPORT_OPTIONS = isSelfHosted
 export default function McpConnectionForm({ connection, onClose, onSaved, prefill }: Props) {
   const isEdit = !!connection;
   const fieldId = useId();
+  const nameRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState(connection?.name || prefill?.name || '');
   const [transport, setTransport] = useState<'sse' | 'streamable-http' | 'stdio'>(
@@ -183,6 +184,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
       onClose={onClose}
       title={isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
       width={512}
+      initialFocusRef={nameRef}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -234,7 +236,8 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
               Name
             </label>
             <input
- id={`${fieldId}-name`}
+              ref={nameRef}
+              id={`${fieldId}-name`}
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { eq, and, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
-import { files, scheduledMessages, spaceMembers, spaces } from '@deft/db/schema';
+import { files, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { requireSpaceMembership } from '../lib/space-membership.js';
 import { extractLegacyAttachmentIds, MAX_MESSAGE_ATTACHMENTS } from '../lib/message-attachments.js';
@@ -50,18 +50,18 @@ scheduledRoutes.post('/', async (c) => {
   }
 
   const scheduled = await againAfterDeadlock(() => db.transaction(async (tx) => {
-    // Hold the caller's membership row until this transaction commits. A
-    // removal that is in flight either finishes first (no row: refused) or
-    // waits for this message and then cancels it (routes/spaces.ts). One that
-    // holds the caller's account already can end this one: it runs again.
-    const membership = await tx.execute(sql`
-      SELECT 1 FROM ${spaceMembers}
-      INNER JOIN ${spaces} ON ${spaces.id} = ${spaceMembers.space_id}
-      WHERE ${spaceMembers.space_id} = ${parsed.data.space_id} AND ${spaceMembers.user_id} = ${user.id}
-        AND ${spaces.org_id} = ${user.org_id}
-      FOR SHARE OF ${spaceMembers}`);
-    const held = (membership as { rows?: unknown[] }).rows ?? (Array.isArray(membership) ? membership : []);
-    if (held.length === 0) return null;
+    // Hold the account, seat and room until commit in that order, matching
+    // seat removal and workspace removal, so archiving or removal either ends
+    // first or waits for this write.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+    const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
+      .where(and(eq(spaceMembers.space_id, parsed.data.space_id), eq(spaceMembers.user_id, user.id)))
+      .limit(1).for('share');
+    if (!seat) return null;
+    const [room] = await tx.select({ is_archived: spaces.is_archived }).from(spaces)
+      .where(and(eq(spaces.id, parsed.data.space_id), eq(spaces.org_id, user.org_id)))
+      .limit(1).for('share');
+    if (!room) return null;
     const { value } = await nativeCreateWithExecutor(tx, {
     orgId: user.org_id, userId: user.id, operation: 'scheduled-message', key,
     payload: { space_id: parsed.data.space_id, content: parsed.data.content },
@@ -69,6 +69,7 @@ scheduledRoutes.post('/', async (c) => {
       eq(scheduledMessages.id, id), eq(scheduledMessages.org_id, user.org_id), eq(scheduledMessages.user_id, user.id), ne(scheduledMessages.status, 'cancelled'),
     )).limit(1))[0],
     create: async (tx) => {
+    if (room.is_archived) throw new NativeCreateError('This space is archived', 'SPACE_ARCHIVED', 409);
     if (scheduledFor <= new Date()) throw notAhead();
     if (attachmentIds.length > 0) {
       const availableFiles = await tx.select({ id: files.id })

@@ -94,7 +94,7 @@ function Focus() {
    footer={<button className="deft-btn deft-btn-primary">Save</button>}><label>Field<input className="deft-input"/></label></AppDialog></React.Fragment>)}
  <button onClick={() => setOpen('name')}>New name</button><button onClick={() => setOpen('note')}>New note</button>
  <AppDialog open={open === 'name'} onClose={close} title="Name"><input autoFocus className="deft-input" aria-label="Its name"/></AppDialog>
- {open === 'note' && <AppBottomSheet open onClose={close} title="Note"><input autoFocus className="deft-input" aria-label="Its note"/></AppBottomSheet>}
+ {open === 'note' && <AppBottomSheet open onClose={close} title="Note"><input autoFocus className="deft-input" aria-label="Its note"/><input className="deft-input" aria-label="Field"/></AppBottomSheet>}
  <button onClick={() => setOpen('outer')}>Open outer</button>
  <AppDialog open={open === 'outer'} onClose={close} title="Outer"><button>First</button>{part && <button onClick={() => setInner('part')}>Remove part</button>}
   <button ref={more} onClick={() => setExtra(true)}>More parts</button>
@@ -483,6 +483,24 @@ test('a dialog: Tab goes round only what it can reach, a menu inside closes on T
   await active(page, 'Last');
   await page.keyboard.press('Escape');
   await active(page, 'Open menu');
+});
+
+test('a dialog or a sheet takes the focus with its first frame, but not from a person who is in it by then', async (t) => {
+  for (const button of ['Open short', 'New note']) {
+    const { page } = await open(t, { part: 'focus' });
+    // On a busy computer that frame comes late.
+    await page.evaluate(() => {
+      (window as any).__held = [];
+      window.requestAnimationFrame = (done) => (window as any).__held.push(done);
+    });
+    await page.getByRole('button', { name: button }).click();
+    const field = page.getByRole('dialog').getByLabel('Field');
+    await field.click();
+    await page.keyboard.type('Pla');
+    assert.ok(await page.evaluate(() => (window as any).__held.splice(0).map((done: FrameRequestCallback) => done(performance.now())).length) > 0, button);
+    await page.keyboard.type('ns');
+    assert.equal(await field.inputValue(), 'Plans', button);
+  }
 });
 
 test('a dialog or a sheet whose own field takes the focus gives it back to what opened it', async (t) => {

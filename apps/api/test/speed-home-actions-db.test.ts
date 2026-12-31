@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { agentActions } from '@deft/db/schema';
@@ -18,12 +18,13 @@ import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { moduleActionCandidateSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { agentRoutes } from '../src/routes/agent.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
 const run = randomUUID().slice(0, 8);
-const org = `actions-${run}`, otherOrg = `actions-other-${run}`;
+const org = `actions-${run}`, otherOrg = `actions-other-${run}`, emptyOrg = `actions-empty-${run}`;
 const id = (name: string) => `${name}-${run}`;
 const members: Array<[string, string]> = [['owner', 'owner'], ['admin', 'admin'], ['ann', 'member'], ['bo', 'member'], ['cy', 'member'], ['gil', 'guest'], ['gus', 'guest']];
 const ROLES = ['owner', 'admin', 'member', 'guest', undefined] as const;
@@ -61,14 +62,17 @@ before(async () => {
   client = new pg.Client({ connectionString: url! });
   await client.connect();
   await q('SELECT setseed(0.77)');
-  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1),($2,$2,$2)', [org, otherOrg]);
-  const users = [...members.map(([name]) => [name, 'human']), ['left', 'human'], ['bot', 'agent'], ['paused', 'agent'], ['deft', 'agent']];
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1),($2,$2,$2),($3,$3,$3)', [org, otherOrg, emptyOrg]);
+  const users = [...members.map(([name]) => [name, 'human']), ['left', 'human'], ['empty', 'human'], ['bot', 'agent'], ['paused', 'agent'], ['deft', 'agent']];
   for (const [name, kind] of users) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1::text,$1::text||'@example.test',$1::text,$2::user_kind,$2::text='agent')", [id(name!), kind]);
   }
   for (const [name, role] of [...members, ['bot', 'member'], ['paused', 'member'], ['deft', 'member']]) {
     await q('INSERT INTO org_members(id,org_id,user_id,role) VALUES(gen_random_uuid()::text,$1,$2,$3)', [org, id(name!), role]);
   }
+  await q("INSERT INTO org_members(id,org_id,user_id,role) VALUES(gen_random_uuid()::text,$1,$2,'member')", [emptyOrg, id('empty')]);
+  await q("INSERT INTO spaces(id,org_id,name,type,is_archived) VALUES($1,$2,'empty room','public',false)", [`${emptyOrg}-room-1`, emptyOrg]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES(gen_random_uuid()::text,$1,$2)', [`${emptyOrg}-room-1`, id('empty')]);
   await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES(gen_random_uuid()::text,$1,$2,'member',false)", [org, id('left')]);
   // An ordinary agent, a paused one and the internal Defty envelope, which is hidden from lists (is_deleted) as
   // ensureDeftyEmployee makes it.
@@ -119,7 +123,7 @@ before(async () => {
 after(async () => {
   if (skip) return;
   try {
-    const orgs = [[org, otherOrg]];
+    const orgs = [[org, otherOrg, emptyOrg]];
     for (const table of ['agent_action_approvers', 'agent_actions', 'agent_plans', 'messages']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
     await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))', orgs);
     for (const table of ['spaces', 'agent_employees', 'org_members']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
@@ -139,6 +143,25 @@ const ruled = (role: string | undefined, userId: string) => db.select({ id: agen
   visibleCaptureActionSql({ id: userId, org_id: org }),
   visibleModuleActionSql(role, { userId, orgId: org }),
 )).orderBy(desc(agentActions.created_at), desc(agentActions.id));
+
+/** The rows the rules alone show for agent-activity (approved and pending), newest first. */
+const ruledActivity = (role: string | undefined, userId: string) => db.select({ id: agentActions.id }).from(agentActions).where(and(
+  eq(agentActions.org_id, org),
+  inArray(agentActions.approval_status, ['approved', 'pending']),
+  visibleCaptureActionSql({ id: userId, org_id: org }),
+  visibleModuleActionSql(role, { userId, orgId: org }),
+)).orderBy(desc(agentActions.created_at), desc(agentActions.id));
+
+function mountApp(user: { id: string; org_id: string; role?: string }) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user' as never, { ...user, email: `${user.id}@example.test` } as never);
+    await next();
+  });
+  app.route('/api/dashboard', dashboardRoutes);
+  app.route('/api/agent', agentRoutes);
+  return app;
+}
 
 /** The rows Home's statement shows: the rules, with the condition before them. */
 const narrowed = (role: string | undefined, userId: string) => db.select({ id: agentActions.id }).from(agentActions).where(and(
@@ -180,18 +203,137 @@ test('every action the rules show passes the condition, for every reader and rol
 
 test('Home shows the newest twelve the rules show', { skip }, async () => {
   for (const [name, role] of members) {
-    const app = new Hono();
-    app.use('*', async (c, next) => {
-      c.set('user' as never, { id: id(name), org_id: org, role, email: `${id(name)}@example.test` } as never);
-      await next();
-    });
-    app.route('/api/dashboard', dashboardRoutes);
+    const app = mountApp({ id: id(name), org_id: org, role });
     const response = await app.request('/api/dashboard?tz=UTC');
     assert.equal(response.status, 200);
     const body = await response.json() as { agent_activity: Array<{ id: string }> };
     const expected = (await ruled(role, id(name))).slice(0, 12);
     assert.ok(expected.length > 0, name);
     assert.deepEqual(body.agent_activity.map((row) => row.id), expected.map((row) => row.id), name);
+  }
+});
+
+test('Home and agent-activity match the rules for every person and role, using both narrowed and full paths', { skip }, async (t) => {
+  const query = pg.Client.prototype.query;
+  let captured: string[] = [];
+  let capturing = false;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (capturing && this !== client && typeof text === 'string') captured.push(text);
+    return Reflect.apply(query, this, args);
+  });
+
+  const isDashboardList = (text: string) => /from\s+"agent_actions"\s+left\s+join\s+"agent_employees"/i.test(text) && /source_space_id/i.test(text);
+  const isActivityList = (text: string) => /select\s+"id",\s*"user_id",\s*"action",\s*"source",\s*"params",\s*"result",\s*"approval_status",\s*"approval_tier"/i.test(text);
+  const isCandidateRead = (text: string) => /^\s*select\s+"id"\s+from\s+"agent_actions"\s+where/i.test(text) && /\blimit\s+\$/i.test(text);
+
+  const paths = {
+    dashboard: { narrowedOnly: 0, fullFallback: 0 },
+    activity: { narrowedOnly: 0, fullFallback: 0 },
+  };
+
+  for (const role of ROLES) {
+    for (const userId of readers) {
+      const app = mountApp({ id: userId, org_id: org, role });
+
+      captured = [];
+      capturing = true;
+      const dashRes = await app.request('/api/dashboard?tz=UTC');
+      capturing = false;
+      assert.equal(dashRes.status, 200);
+      const dashBody = await dashRes.json() as { agent_activity: Array<{ id: string }> };
+      const dashStmts = captured;
+      const dashExpected = (await ruled(role, userId)).slice(0, 12);
+      assert.deepEqual(dashBody.agent_activity.map((row) => row.id), dashExpected.map((row) => row.id), `dashboard ${role} ${userId}`);
+      assert.equal(dashStmts.filter(isCandidateRead).length, 1, `dashboard candidate read ${role} ${userId}`);
+      const dashListCount = dashStmts.filter(isDashboardList).length;
+      if (dashListCount === 1) paths.dashboard.narrowedOnly += 1;
+      else if (dashListCount === 2) paths.dashboard.fullFallback += 1;
+      else assert.fail(`unexpected dashboard list query count ${dashListCount} for ${role} ${userId}`);
+
+      captured = [];
+      capturing = true;
+      const actRes = await app.request('/api/dashboard/agent-activity');
+      capturing = false;
+      assert.equal(actRes.status, 200);
+      const actBody = await actRes.json() as Array<{ id: string }>;
+      const actStmts = captured;
+      const actExpected = (await ruledActivity(role, userId)).slice(0, 20);
+      assert.deepEqual(actBody.map((row) => row.id), actExpected.map((row) => row.id), `agent-activity ${role} ${userId}`);
+      assert.equal(actStmts.filter(isCandidateRead).length, 1, `agent-activity candidate read ${role} ${userId}`);
+      const actListCount = actStmts.filter(isActivityList).length;
+      if (actListCount === 1) paths.activity.narrowedOnly += 1;
+      else if (actListCount === 2) paths.activity.fullFallback += 1;
+      else assert.fail(`unexpected agent-activity list query count ${actListCount} for ${role} ${userId}`);
+    }
+  }
+
+  assert.ok(paths.dashboard.narrowedOnly > 0, `dashboard narrowed-only count: ${paths.dashboard.narrowedOnly}`);
+  assert.ok(paths.dashboard.fullFallback > 0, `dashboard full-fallback count: ${paths.dashboard.fullFallback}`);
+  assert.ok(paths.activity.narrowedOnly > 0, `agent-activity narrowed-only count: ${paths.activity.narrowedOnly}`);
+  assert.ok(paths.activity.fullFallback > 0, `agent-activity full-fallback count: ${paths.activity.fullFallback}`);
+});
+
+test('empty workspace sends no long statement for Home, agent-activity, or pending-by-space', { skip }, async (t) => {
+  const query = pg.Client.prototype.query;
+  let captured: string[] = [];
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (this !== client && typeof text === 'string') captured.push(text);
+    return Reflect.apply(query, this, args);
+  });
+
+  const app = mountApp({ id: id('empty'), org_id: emptyOrg, role: 'member' });
+
+  captured = [];
+  const dashRes = await app.request('/api/dashboard?tz=UTC');
+  assert.equal(dashRes.status, 200);
+  const dashBody = await dashRes.json() as { agent_activity: unknown[] };
+  assert.deepEqual(dashBody.agent_activity, []);
+  const dashMax = Math.max(0, ...captured.map((s) => s.length));
+  assert.ok(dashMax < 10_000, `dashboard max statement length was ${dashMax}`);
+
+  captured = [];
+  const actRes = await app.request('/api/dashboard/agent-activity');
+  assert.equal(actRes.status, 200);
+  assert.deepEqual(await actRes.json(), []);
+  const actMax = Math.max(0, ...captured.map((s) => s.length));
+  assert.ok(actMax < 10_000, `agent-activity max statement length was ${actMax}`);
+
+  captured = [];
+  const pendingRes = await app.request(`/api/agent/actions/pending-by-space?space_id=${emptyOrg}-room-1`);
+  assert.equal(pendingRes.status, 200);
+  assert.deepEqual(await pendingRes.json(), []);
+  const pendingMax = Math.max(0, ...captured.map((s) => s.length));
+  assert.ok(pendingMax < 10_000, `pending-by-space max statement length was ${pendingMax}`);
+  assert.equal(captured.filter((s) => /SELECT\s+a\.\*/i.test(s)).length, 0, 'pending-by-space skips the full list statement when empty');
+});
+
+test('an action that changes between the reads is listed as it was at the first one', { skip }, async (t) => {
+  const [action] = await db.select({ id: agentActions.id, status: agentActions.approval_status }).from(agentActions)
+    .where(eq(agentActions.id, (await ruledActivity('owner', id('owner')))[0]!.id));
+  const changed = action!.status === 'approved' ? 'rejected' : 'approved';
+  const setStatus = (status: string) => q('UPDATE agent_actions SET approval_status = $2 WHERE id = $1', [action!.id, status]);
+  const query = pg.Client.prototype.query;
+  let changes = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    const result = Reflect.apply(query, this, args);
+    if (this === client || typeof text !== 'string' || !/^\s*select\s+"id"\s+from\s+"agent_actions"\s+where/i.test(text) || !result?.then) return result;
+    return result.then(async (answer: unknown) => { changes += 1; await setStatus(changed); return answer; });
+  });
+
+  const app = mountApp({ id: id('owner'), org_id: org, role: 'owner' });
+  for (const path of ['/api/dashboard?tz=UTC', '/api/dashboard/agent-activity']) {
+    changes = 0;
+    try {
+      const body = await (await app.request(path)).json() as any;
+      assert.equal(changes, 1, path);
+      const listed = (body.agent_activity ?? body).find((row: { id: string }) => row.id === action!.id);
+      assert.equal(listed?.approval_status, action!.status, path);
+    } finally {
+      await setStatus(action!.status);
+    }
   }
 });
 

@@ -133,7 +133,7 @@ export function DeleteAppDialog({ id, name: shownName, unreadable = false, onClo
             <li>Links that people remove in the meantime do not come back.</li>
             <li>After you bring it back, agents have no access until an admin gives it again.</li>
             <li>What stays: words quoted in messages and documents, the app’s name in old requests of agents, and a record’s title in a task’s history.</li>
-            {!unreadable && <li>For a copy, {deletion?.app.enabled ? 'open each list first' : 'turn the app on first, open each list'} and choose “Export this list”, up to 10,000 rows each.</li>}
+            {!unreadable && <li>For a copy, {deletion?.app.enabled ? 'open each list first' : 'turn the app on first, open each list'} and choose “Export this list”, up to 10,000 rows each.{(deletion?.counts.archived_records ?? 0) > 0 && ' Archived records are not in it, unless you restore them first.'}</li>}
           </ul>
           <form id={formId} onSubmit={(event) => void submit(event)}>
             <label className="block font-medium">

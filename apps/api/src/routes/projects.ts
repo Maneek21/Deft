@@ -6,7 +6,7 @@ import { eq, and, desc, getTableColumns, gt, sql, inArray, isNull } from 'drizzl
 import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
-import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
+import { avatarInRows } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { orgMembers, projects, tasks, taskLabels, labels, users, taskActivity } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -23,6 +23,7 @@ import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { holdAndValidateTaskParentForCreate, normalizeTaskParentId } from '../lib/task-parent.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
@@ -44,6 +45,7 @@ import {
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
+import { additionalAssigneesByTask, hydrateTaskListAvatars } from '../lib/task-additional-assignees.js';
 
 export const projectRoutes = new Hono();
 
@@ -727,34 +729,48 @@ async function listProjectTasks(c: any) {
       // Tasks from before each had a place share one sort_order: those stay in the order they were made in.
       .orderBy(tasks.sort_order, tasks.number);
 
-    // Fetch labels
+    // Fetch labels alongside co-assignees, then subtask counts alongside avatar addresses (at most 2 reads in flight).
     const taskIds = result.map((t) => t.id);
-    const labelsMap = await getLabelsForTasks(taskIds);
+    if (taskIds.length === 0) {
+      return c.json([]);
+    }
+    const [labelsMap, additionalMap] = await Promise.all([
+      getLabelsForTasks(taskIds),
+      additionalAssigneesByTask(taskIds, {
+        orgId: user.org_id,
+        userId: user.id,
+        projectIds: [projectId],
+        context: c,
+        hydrateAvatars: false,
+      }),
+    ]);
 
-    // Fetch subtask counts for each task
-    const subtaskCounts = taskIds.length > 0
-      ? await db.select({
-          parent_task_id: tasks.parent_task_id,
-          total: sql<number>`count(*)::int`,
-          done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
-        })
-          .from(tasks)
-          .where(
-            and(
-              inArray(tasks.parent_task_id, taskIds), eq(tasks.org_id, user.org_id),
-              eq(tasks.is_deleted, false),
-              visibleTaskSql(user.id),
-            )
+    const [subtaskCounts, hydratedResult] = await Promise.all([
+      db.select({
+        parent_task_id: tasks.parent_task_id,
+        total: sql<number>`count(*)::int`,
+        done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+      })
+        .from(tasks)
+        .where(
+          and(
+            inArray(tasks.parent_task_id, taskIds),
+            eq(tasks.org_id, user.org_id),
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id),
           )
-          .groupBy(tasks.parent_task_id)
-      : [];
+        )
+        .groupBy(tasks.parent_task_id),
+      hydrateTaskListAvatars(c, result, additionalMap),
+    ]);
 
     const subtaskCountMap = new Map(
-      subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
+      subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }]),
     );
 
-    const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
+    const tasksWithExtras = hydratedResult.map((t) => ({
       ...t,
+      additional_assignees: additionalMap.get(t.id) ?? [],
       labels: labelsMap.get(t.id) ?? [],
       blockers: t.blockers ?? [],
       project_prefix: project.prefix,
@@ -813,8 +829,9 @@ projectRoutes.post('/:id/tasks', async (c) => {
     // A subtask's parent is a live task of this workspace that they may see
     // (lib/task-visibility.ts). A missing task, another
     // workspace's task and a hidden one all answer like an unknown task.
-    if (parsed.data.parent_task_id) {
-      const refusal = await taskLinkRefusal(parsed.data.parent_task_id, user.org_id, user.id);
+    const parentTaskId = normalizeTaskParentId(parsed.data.parent_task_id);
+    if (parentTaskId) {
+      const refusal = await taskLinkRefusal(parentTaskId, user.org_id, user.id);
       if (refusal) return c.json(refusal.body, refusal.status);
     }
 
@@ -830,6 +847,14 @@ projectRoutes.post('/:id/tasks', async (c) => {
       key: requestKey, payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
+      if (parentTaskId) {
+        await holdAndValidateTaskParentForCreate(tx, {
+          orgId: user.org_id,
+          userId: user.id,
+          parentTaskId,
+          assigneeId,
+        });
+      }
       const taskNumber = await reserveNextTaskNumber({
         projectId,
         orgId: user.org_id,
@@ -849,7 +874,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         due_date: parsed.data.due_date ? new Date(parsed.data.due_date) : undefined,
         sort_order: parsed.data.sort_order ?? newTaskPlaceSql(user.org_id, projectId),
         source_message_id: parsed.data.source_message_id || undefined,
-        parent_task_id: parsed.data.parent_task_id || undefined,
+        parent_task_id: parentTaskId ?? undefined,
         metadata: createMetadata ?? undefined,
       }).returning();
 

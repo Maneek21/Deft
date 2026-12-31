@@ -336,6 +336,39 @@ test('an old page gets each note once in 90 days and keeps its confidence and da
   });
 });
 
+test('Health check reads the pages once before the first link is made', { skip: !canRun }, async (t) => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    const sent = t.mock.method(pg.Client.prototype, 'query');
+    assert.equal((await f.app.request('/api/wiki/doctor')).status, 200);
+    sent.mock.restore();
+    const statements = sent.mock.calls.map(({ arguments: args }) => {
+      const [query, values] = args as unknown as [string | pg.QueryConfig, unknown[]];
+      return typeof query === 'string' ? { text: query, values } : { text: query.text, values: query.values ?? values };
+    }).filter(({ text }) => text.includes('wiki_links'));
+    assert.equal(statements.length, 2, 'orphaned pages and their count');
+
+    // Fresh tables have the usual indexes but no statistics. Only this connection sees them.
+    await f.client.query('SET jit = off');
+    await f.client.query('CREATE TEMP TABLE wiki_pages (LIKE public.wiki_pages INCLUDING ALL)');
+    await f.client.query('CREATE TEMP TABLE wiki_links (LIKE public.wiki_links INCLUDING ALL)');
+    const pages = 40;
+    await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content)
+      SELECT 'page-' || n, $1, 'org', 'fact', 'Page', 'page-' || n, 'Text' FROM generate_series(1, $2::int) n`, [f.orgId, pages]);
+
+    type Plan = { 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; Plans?: Plan[] };
+    const pageReads = (step: Plan): number =>
+      (step['Relation Name'] === 'wiki_pages' ? step['Actual Rows'] * step['Actual Loops'] : 0)
+      + (step.Plans ?? []).reduce((sum, child) => sum + pageReads(child), 0);
+    for (const { text, values } of statements) {
+      const result = await f.client.query(`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${text}`, values);
+      const reads = pageReads(result.rows[0]['QUERY PLAN'][0].Plan);
+      assert.equal(reads, pages, 'each page is read once');
+    }
+  });
+});
+
 test('Health check and Stats list what has a low confidence, not a decision that was reversed', { skip: !canRun, concurrency: false }, async () => {
   const { wikiRoutes } = await import('../src/routes/wiki.js');
   await withFixture(async (f) => {

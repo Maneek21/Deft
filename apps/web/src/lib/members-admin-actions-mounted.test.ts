@@ -430,8 +430,7 @@ test('Members page: a new link says the same, and its email starts again', async
     await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
     // The service was switched off since: nothing is said of an email for the newest link.
     await tab.getByRole('button', { name: 'Reissue' }).click();
-    await tab.waitForFunction((words: string) => !document.body.innerText.includes(words), emailing(INVITE.email));
-    assert.ok(!(await text(tab)).includes(ON_ITS_WAY));
+    await tab.waitForFunction((words: string[]) => words.every(w => !document.body.innerText.includes(w)), [emailing(INVITE.email), ON_ITS_WAY]);
   } finally { await page.close(); }
 });
 

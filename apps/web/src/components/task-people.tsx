@@ -15,7 +15,7 @@ type PeopleOfTask = {
   additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
 };
 
-const EDGE = { boxShadow: '0 0 0 2px var(--surface-container)' };
+const EDGE = { boxShadow: '0 0 0 1px var(--surface-container)' };
 
 export function TaskPeople({ task, size = 22, named = false }: { task: PeopleOfTask; size?: number; named?: boolean }) {
   const extras = task.additional_assignees ?? [];
@@ -25,13 +25,13 @@ export function TaskPeople({ task, size = 22, named = false }: { task: PeopleOfT
   const alone = extras.length === 0;
   const others = more.map((person) => person.user_name ?? 'Someone').join(', ');
   return (
-    <div className="flex flex-shrink-0 items-center -space-x-1.5">
+    <div className="flex flex-shrink-0 items-center -space-x-1">
       {shown.map((person) => (
         <PersonAvatar key={person.user_id} name={person.user_name} avatarUrl={person.user_avatar} kind={person.user_kind} isDefty={person.user_is_defty} size={size} title={person.user_name ?? 'Someone'} ariaLabel={person.user_name ?? 'Someone'} style={EDGE} />
       ))}
       {more.length > 0 && (
         <span
-          className="deft-num flex flex-shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-semibold leading-none"
+          className="deft-num flex flex-shrink-0 items-center justify-center rounded-full pl-0.5 pr-1.5 text-[11px] font-semibold leading-none"
           style={{ minWidth: size, height: size, background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)', ...EDGE }}
           role="img"
           aria-label={`${more.length} more: ${others}`}

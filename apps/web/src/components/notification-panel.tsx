@@ -15,7 +15,8 @@ import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
 import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
-import { isNoAccess } from '@/lib/load-error';
+import { isNoAccess, isPausedLoadError } from '@/lib/load-error';
+import { PAUSED_PANEL_MESSAGE } from '@/lib/paused-notice';
 import { approvalRowId, inListOrder } from '@/lib/notification-order';
 
 const HELP_ID = 'bell-row-help';
@@ -113,6 +114,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const [helpOpen, setHelpOpen] = useState(false);
   const [notSeen, setNotSeen] = useState(false);
   const noAccess = isNoAccess(error);
+  const paused = isPausedLoadError(error);
   // Once a first read has failed that stays on screen, with its Try again, while it is read again.
   const isLoading = reading && !error;
   if (notSeen && !error && !isLoading && counts.needs_you.unseen === 0) setNotSeen(false);
@@ -162,11 +164,11 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
           <p className="deft-section-title" style={{ color: 'var(--on-surface)' }}>Notifications</p>
           <p className="text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
             {/* While the list says "Loading…" the line only keeps its height. */}
-            {isLoading || noAccess ? '\u00a0' : error ? 'Could not load the count' : `Needs you: ${counts.needs_you.count} open`}
+            {isLoading || noAccess || paused ? '\u00a0' : error ? 'Could not load the count' : `Needs you: ${counts.needs_you.count} open`}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <button type="button" onClick={pressMarkSeen} disabled={noAccess || counts.needs_you.unseen === 0} className="deft-btn deft-btn-secondary deft-btn-sm">
+          <button type="button" onClick={pressMarkSeen} disabled={noAccess || paused || counts.needs_you.unseen === 0} className="deft-btn deft-btn-secondary deft-btn-sm">
             Mark seen
           </button>
           {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
@@ -174,15 +176,19 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       </div>
 
       {/* Above the part that scrolls, beside the button it is about. */}
-      {notSeen && !noAccess && <div className="shrink-0 px-3 pt-3"><Callout tone="error" urgent onClose={() => setNotSeen(false)}>These were not marked as seen. Try again.</Callout></div>}
+      {notSeen && !noAccess && !paused && <div className="shrink-0 px-3 pt-3"><Callout tone="error" urgent onClose={() => setNotSeen(false)}>These were not marked as seen. Try again.</Callout></div>}
       <div className="min-h-0 flex-1 overflow-y-auto px-3">
         {helpOpen && rowActions.length > 0 && <div className="pt-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
         {/* Older rows stay under it: they are still the reader's, and may only be late. */}
         {error && !noAccess && (
           <div className="py-3">
-            <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
-              Could not load your notifications.
-            </Callout>
+            {paused ? (
+              <Callout tone="info">{PAUSED_PANEL_MESSAGE}</Callout>
+            ) : (
+              <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
+                Could not load your notifications.
+              </Callout>
+            )}
           </div>
         )}
         {isLoading ? (

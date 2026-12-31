@@ -17,10 +17,10 @@ import { eventReminders, type EventReminderRow } from '@deft/db/event-reminders'
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { liveHumanCalendarEventCondition } from './calendar-event-visibility.js';
-import { eventRepeat, isDateOnly, LATEST, seriesDates, type EventRow } from './event-repeat.js';
+import { eventRepeat, isDateOnly, LATEST, lengthOf, seriesDates, type EventRow } from './event-repeat.js';
 import { instantOf } from './ics-series.js';
 import { enqueue, enqueueOrRearmFailed, QUEUE_NAMES } from './queues.js';
-import { isValidTimezone, resolveViewerTimezone } from './task-dates.js';
+import { dateOnlyLastsPastSql, eventEndSql, isValidTimezone, lastsPastSql, resolveViewerTimezone } from './task-dates.js';
 import { assertScheduleRoom } from './workspace-limits.js';
 
 type Tx = CoreDatabaseTransaction;
@@ -70,27 +70,34 @@ export type ReminderDate = { event: EventRow; stored: Date; start: Date; allDay:
  * The first date of the reminder's event that starts after `after`, of those
  * stored at `since` or later. Null when there is none, 'gone' when the event
  * is deleted, cancelled, repeats by a rule Deft does not read, or is not
- * theirs to see.
+ * theirs to see. With `over`, a date that has ended, it is the first one that
+ * starts later than that and has not ended at `after`: it can be on already.
  */
-async function nextDate(tx: Tx, reminder: EventReminderRow, after: Date, since = new Date(0)): Promise<ReminderDate | 'gone' | null> {
+async function nextDate(tx: Tx, reminder: EventReminderRow, after: Date, since = new Date(0), over?: ReminderDate): Promise<ReminderDate | 'gone' | null> {
   const seen = and(liveHumanCalendarEventCondition(reminder.org_id, reminder.user_id), eq(events.event_type, 'calendar_event'));
   const timezone = await resolveViewerTimezone({ userId: reminder.user_id, orgId: reminder.org_id, reader: tx });
   const found = (event: EventRow, stored = event.timestamp): ReminderDate => {
     const allDay = isDateOnly({ timestamp: stored, metadata: event.metadata });
     return { event, stored, start: allDay ? new Date(instantOf(stored.getTime(), timezone)) : stored, allDay, timezone };
   };
-  const first = (dates: ReminderDate[]) => dates.filter(({ stored, start }) => start > after && stored >= since)
+  const first = (dates: ReminderDate[]) => dates
+    .filter((date) => over ? date.start > over.start && reminderEnd(date) > after.getTime() : date.start > after && date.stored >= since)
     .sort((a, b) => a.start.getTime() - b.start.getTime())[0] ?? null;
-  const from = new Date(Math.max(after.getTime() - ZONE_ROOM, since.getTime()));
+  const length = over ? reminderEnd(over) - over.start.getTime() : 0;
+  const from = new Date(Math.max(after.getTime() - length - ZONE_ROOM, since.getTime()));
 
   if (reminder.event_id === null) {
     // Each date of a subscribed calendar's event is a row of its own.
     const ofEvent = and(seen, eq(events.source, 'ics'), sql`starts_with(${events.external_id}, ${`${reminder.ics_subscription_id}:`})`,
       sql`${events.metadata}->>'ics_uid' = ${reminder.ics_uid}`);
     const allDay = sql`(${events.metadata}->>'all_day' = 'true')`;
-    const rows = await tx.select().from(events)
-      .where(and(ofEvent, gte(events.timestamp, from), or(gt(events.timestamp, after), allDay)))
-      .orderBy(asc(events.timestamp)).limit(5);
+    // Each row has a length of its own. Those with times are asked for as `first` takes them, so that each of the five counts.
+    const wanted = !over ? and(gte(events.timestamp, from), or(gt(events.timestamp, after), allDay))
+      : and(gte(events.timestamp, new Date(over.stored.getTime() - ZONE_ROOM)), or(gt(events.timestamp, over.start), allDay), or(gt(events.timestamp, after), lastsPastSql(after),
+        and(sql`coalesce(${eventEndSql}, ${events.timestamp}) <= ${events.timestamp}`, gt(events.timestamp, new Date(after.getTime() - 60 * MINUTE))),
+        and(allDay, or(gt(events.timestamp, new Date(after.getTime() - DAY - ZONE_ROOM)),
+          dateOnlyLastsPastSql(new Date(after.getTime() - ZONE_ROOM).toISOString().slice(0, 10))))));
+    const rows = await tx.select().from(events).where(and(ofEvent, wanted)).orderBy(asc(events.timestamp)).limit(5);
     const next = first(rows.map((row) => found(row)));
     if (next) return next;
     return (await tx.select({ id: events.id }).from(events).where(ofEvent).limit(1)).length > 0 ? null : 'gone';
@@ -100,6 +107,15 @@ async function nextDate(tx: Tx, reminder: EventReminderRow, after: Date, since =
   if (!event || !canRemind(event)) return 'gone';
   if (eventRepeat(event.metadata)) return first(seriesDates(event, from, LATEST, 5 + Math.ceil(ZONE_ROOM / DAY)).map((day) => found(event, day.start)));
   return first([found(event)]);
+}
+
+/** The end belongs to this occurrence. For an all-day event the next midnight can be 23 or 25 hours away.
+ * An event without an end counts as an hour, or a reminder for the moment it starts would never come. */
+function reminderEnd(date: ReminderDate): number {
+  const length = lengthOf(date.event) ?? 0;
+  return date.allDay
+    ? instantOf(date.stored.getTime() + Math.max(DAY, length), date.timezone)
+    : date.start.getTime() + (length > 0 ? length : 60 * MINUTE);
 }
 
 /** The date a reminder waits for, or null when the event no longer has it. */
@@ -287,7 +303,8 @@ export async function setEventReminder(person: Person, eventId: string, minutes:
  * then the next one is planned, all in one transaction, so that a date is
  * reminded of once. Nothing is sent for a job that a later change replaced. A
  * reminder whose date starts at another moment by now takes the event's next
- * date, and waits for it when that is later.
+ * date, and waits for it when that is later. One whose date is over, because
+ * Deft was stopped, takes the first date after it that is on or still to come.
  */
 export async function takeDueReminder<T>(
   id: string, remindAt: string, send: (tx: Tx, reminder: EventReminderRow, date: ReminderDate) => Promise<T>,
@@ -295,7 +312,8 @@ export async function takeDueReminder<T>(
   return db.transaction(async (tx) => {
     const [reminder] = await tx.select().from(eventReminders).where(eq(eventReminders.id, id)).limit(1).for('update');
     if (!reminder?.remind_at || !reminder.event_start || reminder.remind_at.toISOString() !== remindAt) return null;
-    const date = await dueDate(tx, reminder) ?? await nextDate(tx, reminder, new Date());
+    let date = await dueDate(tx, reminder) ?? await nextDate(tx, reminder, new Date());
+    if (date && date !== 'gone' && Date.now() >= reminderEnd(date)) date = await nextDate(tx, reminder, new Date(), undefined, date);
     if (!date || date === 'gone') {
       await planNext(tx, reminder);
       return null;
@@ -305,7 +323,7 @@ export async function takeDueReminder<T>(
       await plan(tx, reminder, date);
       return null;
     }
-    const sent = await send(tx, reminder, date);
+    const sent = Date.now() < reminderEnd(date) ? await send(tx, reminder, date) : null;
     await planNext(tx, reminder, date.stored);
     return sent;
   });

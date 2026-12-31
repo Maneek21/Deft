@@ -6,7 +6,7 @@
  * Run: pnpm --filter @deft/api test test/invite-mail-db.test.ts
  */
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
@@ -14,6 +14,7 @@ import { invites, orgMembers, orgs, spaceMembers, users } from '@deft/db/schema'
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { db } from '../src/lib/db.js';
 import { forgetInviteMailPauseForTest, inviteMailDeps, inviteMailRequestId } from '../src/lib/invite-mail.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -68,6 +69,8 @@ beforeEach(() => {
   forgetInviteMailPauseForTest();
   Object.assign(inviteMailDeps, saved, { env: HOSTED_ENV, fetch: service.fetch, triesMs: [60, 40] });
 });
+
+afterEach(() => { _setPausedStartForTest(false); });
 
 after(async () => {
   Object.assign(inviteMailDeps, saved);
@@ -259,4 +262,17 @@ test('email status: pending invitations of this workspace only, by invitation, w
 
   service.statusAnswer = 500;
   assert.deepEqual(await emailStatus(), { status: 200, body: { states: {} } });
+
+  service.statusAnswer = 200;
+  service.statusRequests = [];
+  _setPausedStartForTest(true);
+  assert.deepEqual(await emailStatus(), { status: 200, body: { states: {} } });
+  assert.equal(service.statusRequests.length, 0);
+
+  _setPausedStartForTest(false);
+  assert.deepEqual(await emailStatus(), {
+    status: 200,
+    body: { states: { [sent.id]: 'sent', [refused.id]: 'not_sent', [old.id]: 'not_sent', [endless.id]: 'not_sent' } },
+  });
+  assert.equal(service.statusRequests.length, 1);
 });

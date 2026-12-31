@@ -121,7 +121,7 @@ async function join(f: Fixture, user: string, room = f.room) {
 
 // CI has canonical orgs. Scope only the worker's org discovery to these fixtures;
 // all recipient reads, digest generation and writes still execute against SQL.
-async function runWorker(f: Fixture) {
+async function runWorker(f: Fixture, id = randomUUID(), attempts = [1]) {
   const select = db.select.bind(db);
   const stub = mock.method(db, 'select', ((...args: any[]) => {
     const query = (select as any)(...args);
@@ -133,9 +133,45 @@ async function runWorker(f: Fixture) {
     return query;
   }) as typeof db.select);
   try {
-    await handleWeeklyDigest({ id: randomUUID(), name: 'weekly-digest', data: {}, attempts: 0 });
+    await Promise.all(attempts.map((attempt) => handleWeeklyDigest({ id, name: 'weekly-digest', data: {}, attempts: attempt })));
   } finally { stub.mock.restore(); }
 }
+
+test('overlapping retries deliver once per manager and workspace, including anyone missed the first time', async () => {
+  await withFixture(async (f) => {
+    const run = randomUUID();
+    await f.c.query("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'owner',true)",
+      [randomUUID(), f.otherOrg, f.owner]);
+    await f.c.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [f.org, f.admin]);
+    deliveries.length = 0;
+    await runWorker(f, run);
+    assert.equal(deliveries.length, 2);
+    await f.c.query('UPDATE org_members SET is_active=true WHERE org_id=$1 AND user_id=$2', [f.org, f.admin]);
+    await runWorker(f, run, [2, 3]);
+    const recipients = async () => (await f.c.query(
+      'SELECT org_id, user_id FROM notifications WHERE org_id = ANY($1::text[])', [[f.org, f.otherOrg]],
+    )).rows.map((row) => [row.org_id, row.user_id]).sort();
+    const expected = [[f.org, f.owner], [f.otherOrg, f.owner], [f.org, f.admin]].sort();
+    assert.deepEqual(await recipients(), expected);
+    assert.deepEqual(deliveries.map((d) => [d.orgId, d.userId]).sort(), expected);
+    await runWorker(f);
+    assert.deepEqual(await recipients(), [...expected, ...expected].sort());
+  });
+});
+
+test('a repeated run writes no digest again and only completes a missing Inbox entry', async () => {
+  await withFixture(async (f) => {
+    const run = randomUUID();
+    await runWorker(f, run);
+    const [written, told] = [calls.length, deliveries.length];
+    assert.ok(written > 0);
+    await f.c.query('DELETE FROM attention_items WHERE org_id=$1 AND user_id=$2', [f.org, f.owner]);
+    await runWorker(f, run, [2]);
+    assert.deepEqual([calls.length, deliveries.length], [written, told]);
+    const entries = await f.c.query('SELECT user_id FROM attention_items WHERE org_id=$1 ORDER BY user_id', [f.org]);
+    assert.deepEqual(entries.rows.map((row) => row.user_id), [f.owner, f.admin].sort());
+  });
+});
 
 async function digest(f: Fixture, recipient: string, expected: string[]) {
   const before = calls.length;

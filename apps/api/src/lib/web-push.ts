@@ -38,6 +38,8 @@ import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 export const PUSH_MAX_ATTEMPTS = 4;
+// Give a queued alert the same hour from its due time as an ordinary push gets at the service.
+const PUSH_TTL_SECONDS = 3600;
 
 export function webPushConfigured() {
   return Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.VAPID_SUBJECT);
@@ -368,8 +370,8 @@ function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id
 }
 
 /**
- * Whether the person has already read, in chat, the message this item is
- * about: for a message in a room (a channel or a direct message), the room's
+ * When the message was posted, or last edited since an edit can name another person, and whether the person has read it in chat.
+ * For a message in a room (a channel or a direct message), the room's
  * read marker is at or after it; for a thread reply, the thread's read marker
  * is. Reading a channel never counts for a reply in one of its threads, and
  * a message marked unread again is unread. An item about anything other than
@@ -378,21 +380,25 @@ function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id
  * Checked just before a delayed push leaves, so a message read on a computer
  * in the meantime does not reach the phone too. The Inbox item is untouched.
  */
-export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
+async function chatMessageState(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>) {
   let messageId: SQL;
   if (item.source_type === 'message') messageId = sql`${item.source_id}`;
   else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item, sql`${item.source_id}`);
-  else return false;
-  const [read] = await db.select({ id: messages.id }).from(messages).where(and(
-    eq(messages.org_id, item.org_id),
-    sql`${messages.id} = ${messageId}`,
-    sql`CASE WHEN ${messages.parent_id} IS NULL
-      THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${messages.space_id}
-        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= ${messages.created_at})
-      ELSE EXISTS (SELECT 1 FROM ${threadReads} WHERE ${threadReads.parent_message_id} = ${messages.parent_id}
-        AND ${threadReads.user_id} = ${item.user_id} AND ${threadReads.last_read_at} >= ${messages.created_at}) END`,
-  )).limit(1);
-  return Boolean(read);
+  else return;
+  const [message] = await db.select({
+    posted: messages.created_at, edited: messages.edited_at,
+    // Drizzle drops column qualifiers in a single-table select. Keep the outer message explicit.
+    read: sql<boolean>`CASE WHEN messages.parent_id IS NULL
+      THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = messages.space_id
+        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= messages.created_at)
+      ELSE EXISTS (SELECT 1 FROM ${threadReads} WHERE ${threadReads.parent_message_id} = messages.parent_id
+        AND ${threadReads.user_id} = ${item.user_id} AND ${threadReads.last_read_at} >= messages.created_at) END`,
+  }).from(messages).where(and(eq(messages.org_id, item.org_id), sql`${messages.id} = ${messageId}`)).limit(1);
+  return message;
+}
+
+export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
+  return (await chatMessageState(item))?.read ?? false;
 }
 
 /**
@@ -569,31 +575,37 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[], { room
   });
   if (deliveryValues.length === 0) return [];
 
-  const deliveries = await db
-    .insert(attentionDeliveries)
-    .values(deliveryValues.map(({ delay: _delay, ...value }) => value))
-    .onConflictDoNothing()
-    .returning();
-  if (deliveries.length === 0) return deliveries;
   const delayByItem = new Map(deliveryValues.map((value) => [value.attention_item_id, value.delay]));
-  // Single batched INSERT with org_id and one wake notification for the earliest run_at.
-  const jobValueRows = deliveries.map((delivery) => {
-    const delay = Math.max(0, delayByItem.get(delivery.attention_item_id) ?? 0);
-    return sql`(${crypto.randomUUID()}, ${delivery.org_id}, ${QUEUE_NAMES.SCHEDULED_JOBS}, 'attention-delivery', ${JSON.stringify({ delivery_id: delivery.id })}::jsonb, 'pending', ${PUSH_MAX_ATTEMPTS}, now() + (${delay} * interval '1 millisecond'), NULL)`;
+  // Saved together: a delivery without its job would never be sent, nor queued again.
+  return db.transaction(async (tx) => {
+    const deliveries = await tx
+      .insert(attentionDeliveries)
+      .values(deliveryValues.map(({ delay: _delay, ...value }) => value))
+      .onConflictDoNothing()
+      .returning();
+    if (deliveries.length === 0) return deliveries;
+    // Batched INSERT (<=500 rows per statement) with org_id and one wake notification for the earliest run_at.
+    for (let i = 0; i < deliveries.length; i += 500) {
+      const batch = deliveries.slice(i, i + 500);
+      const jobValueRows = batch.map((delivery) => {
+        const delay = Math.max(0, delayByItem.get(delivery.attention_item_id) ?? 0);
+        return sql`(${crypto.randomUUID()}, ${delivery.org_id}, ${QUEUE_NAMES.SCHEDULED_JOBS}, 'attention-delivery', ${JSON.stringify({ delivery_id: delivery.id })}::jsonb, 'pending', ${PUSH_MAX_ATTEMPTS}, now() + (${delay} * interval '1 millisecond'), NULL)`;
+      });
+      await tx.execute(sql`
+        WITH queued AS (
+          INSERT INTO job_queue (
+            id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
+          ) VALUES ${sql.join(jobValueRows, sql`, `)}
+          ON CONFLICT DO NOTHING
+          RETURNING queue, run_at
+        ), earliest AS (
+          SELECT queue, min(run_at) AS run_at FROM queued GROUP BY queue
+        )
+        SELECT ${queueWakeNotify(sql`earliest.queue`, sql`earliest.run_at`)} AS woke FROM earliest
+      `);
+    }
+    return deliveries;
   });
-  await db.execute(sql`
-    WITH queued AS (
-      INSERT INTO job_queue (
-        id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
-      ) VALUES ${sql.join(jobValueRows, sql`, `)}
-      ON CONFLICT DO NOTHING
-      RETURNING queue, run_at
-    ), earliest AS (
-      SELECT queue, min(run_at) AS run_at FROM queued GROUP BY queue
-    )
-    SELECT ${queueWakeNotify(sql`earliest.queue`, sql`earliest.run_at`)} AS woke FROM earliest
-  `);
-  return deliveries;
 }
 
 /** A room's entry as it was for one of its messages, with that message's own title and link; null once the message is gone. */
@@ -644,6 +656,12 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     await db.update(attentionDeliveries).set({ status: 'superseded', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'superseded' };
   }
+  const due = row.delivery.next_attempt_at ?? row.delivery.created_at;
+  const overdue = Math.max(0, Date.now() - due.getTime());
+  if (overdue > PUSH_TTL_SECONDS * 1000) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'too_old' };
+  }
   const { attentionItemStillVisible, filterVisibleAttentionItems } = await import('./attention.js');
   // Whether the person may still see it: for a room's message, the entry as it is now and the message itself.
   const stillVisible = async () => roomMessage
@@ -676,7 +694,13 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'shown_in_app' };
   }
-  if (await readInChat(row.item)) {
+  // Count time before queuing and after the push was due, leaving out the scheduled wait.
+  const message = await chatMessageState(row.item);
+  if (message && row.delivery.created_at.getTime() - (message.edited ?? message.posted).getTime() + overdue > PUSH_TTL_SECONDS * 1000) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'too_old' };
+  }
+  if (message?.read) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'read_in_chat' };
   }
@@ -739,7 +763,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const payload = await attentionPushPayload(row.item);
       if (await shownInApp(row.item)) { suppressedReason = 'shown_in_app'; break; }
       if (!(await stillSubscribed(subscription))) { ended = true; continue; }
-      await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : 3600, agent);
+      await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : PUSH_TTL_SECONDS, agent);
       sent += 1;
       await db.update(webPushSubscriptions).set({ failure_count: 0, last_used_at: new Date(), updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
     } catch (error) {

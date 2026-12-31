@@ -42,6 +42,16 @@ test('the drive sidebar says it is loading before the list arrives', () => {
   assert.match(markup, /Loading drives/);
 });
 
+test('without a My drive the sidebar says that it waits only while the workspace is paused', () => {
+  const show = (paused: boolean) => renderToStaticMarkup(createElement(
+    SWRConfig,
+    { value: { fallback: { [DRIVES_KEY]: { drives: [] } } } },
+    createElement(DriveSidebarContent, { role: 'member', pathname: '/drive', paused }),
+  ));
+  assert.match(show(true), /My drive will be here when Deft is open again\./);
+  assert.doesNotMatch(show(false), /My drive/);
+});
+
 test('the drive sidebar shows My drive, member and pinned drives, and hides + New drive for a guest', () => {
   const member = render('member');
   assert.match(member, /My drive/);

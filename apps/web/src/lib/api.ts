@@ -1,4 +1,4 @@
-import { calmPausedRefusal } from './paused-notice';
+import { calmPausedBody, calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
 import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, watchWrite } from './unsent-write';
@@ -676,7 +676,8 @@ export async function sendFile(path: string, file: Blob, options: {
     const finish = (aborted: boolean) => {
       let body: unknown = null;
       try { body = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { body = null; }
-      resolve({ status: aborted ? 0 : xhr.status, body, aborted });
+      const status = aborted ? 0 : xhr.status;
+      resolve({ status, body: aborted ? body : calmPausedBody(status, body, 'POST'), aborted });
     };
     xhr.onload = () => finish(false);
     xhr.onerror = () => finish(false);

@@ -76,7 +76,7 @@ type TaskEdited = { code: 'TASK_CHANGED'; message: string; task_change_mark: str
 
 const PRIORITY: Record<string, string> = { p0: 'Urgent', p1: 'High', p2: 'Medium', p3: 'Low' };
 
-/** The warning and a confirmation bound to this reviewer and the values they saw. */
+/** The warning, naming `fields`, and a confirmation bound to this reviewer and the task as it is. */
 export async function taskEditedRefusal(orgId: string, fields: Field[], task: TaskValues, patch: Record<string, unknown>, review: TaskReview): Promise<TaskEdited> {
   const words: string[] = [];
   for (const field of fields) {
@@ -98,9 +98,10 @@ export async function taskEditedRefusal(orgId: string, fields: Field[], task: Ta
     }
   }
   const list = words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0];
+  const named = list ? `: ${list}` : '';
   return {
     code: 'TASK_CHANGED',
-    message: `This task was edited after this was proposed: ${list}. Nothing was changed. Approve again to go ahead anyway.`,
+    message: `This task was edited after this was proposed${named}. Nothing was changed. Approve again to go ahead anyway.`,
     task_change_mark: reviewMark(review, task, patch),
   };
 }

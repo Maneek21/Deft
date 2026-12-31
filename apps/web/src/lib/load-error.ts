@@ -1,3 +1,5 @@
+import { PAUSED_READ_MESSAGE } from './paused-notice';
+
 /** A read the server refused. What the page says about it is the page's: the server's words are for developers. */
 export class LoadError extends Error {
   readonly status: number;
@@ -8,8 +10,19 @@ export class LoadError extends Error {
   }
 }
 
+/** A read refused because the workspace is paused. Trying again does not help until it opens. */
+export class PausedLoadError extends LoadError {
+  constructor() {
+    super(503, PAUSED_READ_MESSAGE);
+    this.name = 'PausedLoadError';
+  }
+}
+
 /** This person may not read it. Trying again does not help, and what was read before is no longer theirs to see. */
 export const isNoAccess = (error: unknown): boolean => error instanceof LoadError && error.status === 403;
+
+/** Refused because the workspace is paused. */
+export const isPausedLoadError = (error: unknown): boolean => error instanceof PausedLoadError;
 
 // What was refused, per feed (one thing a session reads as several lists), and what each of its lists last read. `clock`
 // gives every read its turn, so that an answer counts from when it was asked for.
