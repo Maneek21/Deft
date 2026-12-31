@@ -2397,6 +2397,8 @@ async function rejectActionOnce(
     };
   }
 
+  if (rejectedDocumentId) await emitDocumentUpdated(row.org_id, [rejectedDocumentId]);
+
   // Receipts and Attention are post-commit and independently idempotent. A
   // retry of a terminal module row repairs either artifact after a crash.
   if (isModuleMutation) {
@@ -2426,8 +2428,6 @@ async function rejectActionOnce(
       }),
     ]);
   }
-
-  if (rejectedDocumentId) await emitDocumentUpdated(row.org_id, [rejectedDocumentId]);
 
   return { status: 'rejected', message: reason };
 }

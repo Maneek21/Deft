@@ -812,9 +812,9 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
             await syncSuggestionWithAction(tx, i.actionId, 'approved', token);
           },
         });
+    await emitDocumentUpdated(i.orgId, [s.document_id]);
     const [done] = await db.select({ status: documentSuggestions.status, applied: documentSuggestions.applied_block_ids })
       .from(documentSuggestions).where(eq(documentSuggestions.id, s.id)).limit(1);
-    await emitDocumentUpdated(i.orgId, [s.document_id]);
     return {
       success: true,
       result: {

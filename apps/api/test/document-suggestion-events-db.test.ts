@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
+import { attentionItems } from '@deft/db/schema';
 import { jsonToText } from '@deft/doc-schema';
 import { closeDb, db } from '../src/lib/db.js';
 import type { DocumentEditOp } from '../src/lib/document-edit.js';
@@ -172,6 +173,65 @@ test('rejecting a suggestion sends one document:updated event to open readers, n
     assert.equal(sockets.updates(ctx.asker).length, 1);
     assert.equal(sockets.updates(ctx.reader).length, 1);
     assert.equal(sockets.updates(ctx.noAccess).length, 0);
+  } finally {
+    await sockets.close();
+  }
+});
+
+test('document:updated is sent once right after accept commits even if the post-commit status read fails', { skip: !url && SKIP }, async (t) => {
+  const ctx = await setupPrivateDocWithSuggestion();
+  const sockets = await socketHarness(fx!.orgId, [ctx.asker, ctx.reader, ctx.noAccess]);
+  const realSelect = db.select.bind(db);
+  t.mock.method(db, 'select', ((fields?: Record<string, unknown>) => {
+    if (fields && 'status' in fields && 'applied' in fields) {
+      throw new Error('post-commit status read failed');
+    }
+    return (realSelect as any)(fields);
+  }) as typeof db.select);
+  try {
+    const applied = await fx!.request(ctx.asker, 'POST', `/api/documents/${ctx.docId}/suggestions/${ctx.suggestionId}/apply`, {
+      block_ids: [ctx.blockId], revision: ctx.revision,
+    });
+    assert.notEqual(applied.status, 200, 'post-commit failure bubbles out of apply');
+
+    await waitFor(
+      () => sockets.updates(ctx.asker).length >= 1 && sockets.updates(ctx.reader).length >= 1,
+      'document:updated delivered before post-commit status read fails',
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(sockets.updates(ctx.asker), [{ id: ctx.docId, drive_id: ctx.driveId }]);
+    assert.deepEqual(sockets.updates(ctx.reader), [{ id: ctx.docId, drive_id: ctx.driveId }]);
+    assert.deepEqual(sockets.updates(ctx.noAccess), []);
+  } finally {
+    await sockets.close();
+  }
+});
+
+test('document:updated is sent once right after reject commits even if resolving attention fails', { skip: !url && SKIP }, async (t) => {
+  const ctx = await setupPrivateDocWithSuggestion();
+  const sockets = await socketHarness(fx!.orgId, [ctx.asker, ctx.reader, ctx.noAccess]);
+  const realSelect = db.select.bind(db);
+  t.mock.method(db, 'select', ((...args: unknown[]) => {
+    const builder = (realSelect as any)(...args);
+    const realFrom = builder.from.bind(builder);
+    builder.from = (table: unknown, ...rest: unknown[]) => {
+      if (table === attentionItems) throw new Error('post-commit attention read failed');
+      return realFrom(table, ...rest);
+    };
+    return builder;
+  }) as typeof db.select);
+  try {
+    const rejected = await fx!.request(ctx.asker, 'POST', `/api/documents/${ctx.docId}/suggestions/${ctx.suggestionId}/reject`);
+    assert.equal(rejected.status, 500, 'post-commit attention failure bubbles out of reject');
+
+    await waitFor(
+      () => sockets.updates(ctx.asker).length >= 1 && sockets.updates(ctx.reader).length >= 1,
+      'document:updated delivered before post-commit attention step fails',
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(sockets.updates(ctx.asker), [{ id: ctx.docId, drive_id: ctx.driveId }]);
+    assert.deepEqual(sockets.updates(ctx.reader), [{ id: ctx.docId, drive_id: ctx.driveId }]);
+    assert.deepEqual(sockets.updates(ctx.noAccess), []);
   } finally {
     await sockets.close();
   }
