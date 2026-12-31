@@ -402,6 +402,7 @@ async function runWikiQuery(
     )
     : wikiPages.origin_message_id;
 
+  const scoreAlias = sql<number>`${scoreExpr}`.as('raw_score');
   if (agent_employee_id) {
     const [tier1Rows, tier2Rows] = await Promise.all([
       db
@@ -422,7 +423,7 @@ async function runWikiQuery(
           updated_at: wikiPages.updated_at,
           matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
           agent_employee_id: wikiPages.agent_employee_id,
-          rawScore: scoreExpr,
+          rawScore: scoreAlias,
           permitted,
         })
         .from(wikiPages)
@@ -431,14 +432,14 @@ async function runWikiQuery(
             eq(wikiPages.org_id, org_id),
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
-            ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
             audience.companyPageHold,
             employeeWikiCondition(agent_employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
           ),
         )
-        .orderBy(sql`${orderExpr} DESC`)
+        .orderBy(sql`"raw_score" DESC`)
         .limit(2),
 
       db
@@ -459,7 +460,7 @@ async function runWikiQuery(
           updated_at: wikiPages.updated_at,
           matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
           agent_employee_id: wikiPages.agent_employee_id,
-          rawScore: scoreExpr,
+          rawScore: scoreAlias,
           permitted,
         })
         .from(wikiPages)
@@ -468,13 +469,13 @@ async function runWikiQuery(
             eq(wikiPages.org_id, org_id),
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
-            ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
             audience.companyPageHold,
             retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : [])),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
           ),
         )
-        .orderBy(sql`${orderExpr} DESC`)
+        .orderBy(sql`"raw_score" DESC`)
         .limit(3),
     ]);
     notePermitted(audience, tier1Rows);
@@ -500,7 +501,7 @@ async function runWikiQuery(
       updated_at: wikiPages.updated_at,
       matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
       agent_employee_id: wikiPages.agent_employee_id,
-      rawScore: scoreExpr,
+      rawScore: scoreAlias,
       permitted,
     })
     .from(wikiPages)
@@ -509,13 +510,13 @@ async function runWikiQuery(
         eq(wikiPages.org_id, org_id),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.type} != 'decision'`,
-        ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+        ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
         audience.companyPageHold,
         ...(retrievalScope ? [retrievalScope] : []),
         sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
       ),
     )
-    .orderBy(sql`${orderExpr} DESC`)
+    .orderBy(sql`"raw_score" DESC`)
     .limit(limit);
   notePermitted(audience, singleRows);
   return { tier1Rows: null, tier2Rows: null, singleRows };
@@ -745,7 +746,7 @@ async function fetchWikiIlike(
     eq(wikiPages.org_id, org_id),
     eq(wikiPages.is_deleted, false),
     sql`${wikiPages.type} != 'decision'`,
-    ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+    ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
     audience.companyPageHold,
     or(...matchClauses),
   ];
@@ -876,7 +877,7 @@ async function fetchDecisions(
         scope: wikiPages.scope,
         confidence: wikiWeightSql,
         tags: wikiPages.tags,
-        rawScore: scoreExpr,
+        rawScore: sql<number>`${scoreExpr}`.as('raw_score'),
         permitted: audienceColumn(audience),
       })
       .from(wikiPages)
@@ -885,13 +886,13 @@ async function fetchDecisions(
           eq(wikiPages.org_id, org_id),
           eq(wikiPages.is_deleted, false),
           eq(wikiPages.type, 'decision'),
-          ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+          ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
           audience.companyPageHold,
           scopeCondition,
           matchCondition,
         ),
       )
-      .orderBy(sql`${scoreExpr} DESC`)
+      .orderBy(sql`"raw_score" DESC`)
       .limit(resultLimit);
 
   const mapRows = (rows: Array<{ id: string; title: string; slug: string; summary: string | null; content: string; scope: string | null; confidence: number; tags: string[] | null; rawScore: number; permitted: boolean }>) => {
@@ -1052,47 +1053,73 @@ async function fetchMemory(
  * The notes branch (`types: ['notes']`), which reads documents since the
  * notes move (F15): the documents `user_id` can open (the one access check,
  * lib/document-access.ts: shares included, which the notes branch missed),
- * matched by ILIKE on title and text and scored by ilikeScore until H2 gives
- * documents hybrid ranking. Without a user (a system query) there is nobody
- * to check access for, so it returns nothing.
+ * matched via `documents.search_vector` (GIN-indexed FTS) with an ILIKE
+ * fallback for substring matches. Without a user (a system query) there is
+ * nobody to check access for, so it returns nothing.
  */
 async function fetchNotes(
   org_id: string,
   user_id: string | undefined,
+  forFTS: string,
   forIlike: string,
   words: string[],
   limit: number,
 ): Promise<ContextResult[]> {
   if (!user_id) return [];
   try {
-    const rows = await db
+    const baseWhere = and(
+      eq(documents.org_id, org_id),
+      eq(documents.is_deleted, false),
+      visibleDocumentCondition(user_id, org_id),
+      // With spreadsheets switched off (DEFT_SHEETS_ENABLED), a spreadsheet is in no list, this one included.
+      visibleDocumentKindCondition(),
+    );
+    const ftsQuery = sql`plainto_tsquery('english', ${forFTS})`;
+    let rows = await db
       .select({
         id: documents.id,
         title: documents.title,
         text: documents.content_text,
+        rank: sql<number>`ts_rank(${documents.search_vector}, ${ftsQuery})`.as('doc_rank'),
       })
       .from(documents)
-      .where(
-        and(
-          eq(documents.org_id, org_id),
-          eq(documents.is_deleted, false),
-          visibleDocumentCondition(user_id, org_id),
-          // With spreadsheets switched off (DEFT_SHEETS_ENABLED), a spreadsheet is in no list, this one included.
-          visibleDocumentKindCondition(),
-          or(
-            sql`${documents.title} ILIKE ${`%${forIlike}%`}`,
-            sql`${documents.content_text} ILIKE ${`%${forIlike}%`}`,
-          ),
-        ),
-      )
+      .where(and(baseWhere, sql`${documents.search_vector} @@ ${ftsQuery}`))
+      .orderBy(sql`"doc_rank" DESC`)
       .limit(limit);
+
+    if (rows.length === 0 && forIlike.length >= 2) {
+      const pattern = `%${forIlike}%`;
+      const fallbackRows = await db
+        .select({
+          id: documents.id,
+          title: documents.title,
+          text: documents.content_text,
+        })
+        .from(documents)
+        .where(and(
+          baseWhere,
+          or(
+            sql`${documents.title} ILIKE ${pattern}`,
+            sql`${documents.content_text} ILIKE ${pattern}`,
+          ),
+        ))
+        .limit(limit);
+      return fallbackRows.map((row) => ({
+        source_type: 'document' as ContextSource,
+        source_id: row.id,
+        title: row.title,
+        content: row.text,
+        score: ilikeScore(row.text, words),
+        metadata: { url: `/d/${row.id}` },
+      }));
+    }
 
     return rows.map((row) => ({
       source_type: 'document' as ContextSource,
       source_id: row.id,
       title: row.title,
       content: row.text,
-      score: ilikeScore(row.text, words),
+      score: Math.max(clampScore(row.rank ?? 0), ilikeScore(row.text, words)),
       metadata: { url: `/d/${row.id}` },
     }));
   } catch (err) {
@@ -1132,7 +1159,7 @@ async function fetchTasks(
         priority: tasks.priority,
         assignee_id: tasks.assignee_id,
         project_id: tasks.project_id,
-        rawScore: scoreExpr,
+        rawScore: sql<number>`${scoreExpr}`.as('raw_score'),
       })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -1140,11 +1167,11 @@ async function fetchTasks(
         and(
           eq(tasks.org_id, org_id),
           eq(tasks.is_deleted, false),
-          user_id ? visibleTaskCondition(user_id) : unrestrictedTaskCondition(),
+          user_id ? visibleTaskCondition(user_id, org_id) : unrestrictedTaskCondition(),
           sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
         ),
       )
-      .orderBy(sql`${scoreExpr} DESC`)
+      .orderBy(sql`"raw_score" DESC`)
       .limit(limit);
 
   const mapRows = (
@@ -1415,7 +1442,7 @@ export async function retrieveContextWithDiagnostics(
   // 5. Notes branch, which reads documents (F15): with user_id, the
   //    documents that user can open; without, none.
   const notesBranch = types.includes('notes')
-    ? read(() => fetchNotes(org_id, user_id, forIlike, words, limit))
+    ? read(() => fetchNotes(org_id, user_id, forFTS, forIlike, words, limit))
     : Promise.resolve([]);
 
   const moduleBranch = types.includes('modules')

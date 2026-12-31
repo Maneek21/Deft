@@ -26,10 +26,10 @@ export type Token = {
 };
 
 const ERROR_SET = new Set<string>(SHEET_ERROR_CODES);
-const STABLE_REF_RE = /^#\{(!?r[0-9A-Za-z]{1,12}):(!?c[0-9A-Za-z]{1,12})\}/;
-const A1_TOKEN_RE = /^\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,5}(?![A-Za-z0-9_(])/;
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.]*/;
-const NUMBER_RE = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/;
+const STABLE_REF_RE = /#\{(!?r[0-9A-Za-z]{1,12}):(!?c[0-9A-Za-z]{1,12})\}/y;
+const A1_TOKEN_RE = /\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,5}(?![A-Za-z0-9_(])/y;
+const IDENT_RE = /[A-Za-z_][A-Za-z0-9_.]*/y;
+const NUMBER_RE = /(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/y;
 
 export class FormulaSyntaxError extends Error {
   constructor(readonly code: '#PARSE!' | '#LIMIT!', message: string) {
@@ -46,26 +46,28 @@ export function tokenizeFormula(input: string): Token[] {
   if (input.length > SHEET_LIMITS.maxFormulaChars) {
     throw new FormulaSyntaxError('#LIMIT!', `Formula exceeds ${SHEET_LIMITS.maxFormulaChars} characters`);
   }
-  const src = input.startsWith('=') ? input.slice(1) : input;
-  const offset = input.startsWith('=') ? 1 : 0;
+  const hasEq = input.charCodeAt(0) === 61; /* '=' */
+  const src = hasEq ? input.slice(1) : input;
+  const offset = hasEq ? 1 : 0;
+  const len = src.length;
   const tokens: Token[] = [];
   let i = 0;
 
-  while (i < src.length) {
-    const ch = src[i]!;
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+  while (i < len) {
+    const code = src.charCodeAt(i);
+    if (code === 32 || code === 9 || code === 13 || code === 10) {
       i += 1;
       continue;
     }
 
     // String literal with "" escape
-    if (ch === '"') {
+    if (code === 34 /* '"' */) {
       const start = i;
       i += 1;
       let closed = false;
-      while (i < src.length) {
-        if (src[i] === '"') {
-          if (src[i + 1] === '"') {
+      while (i < len) {
+        if (src.charCodeAt(i) === 34) {
+          if (i + 1 < len && src.charCodeAt(i + 1) === 34) {
             i += 2;
             continue;
           }
@@ -81,9 +83,9 @@ export function tokenizeFormula(input: string): Token[] {
     }
 
     // Stable cell ref #{r...:c...} or error literal #DIV/0!, #REF!, etc.
-    if (ch === '#') {
-      const rest = src.slice(i);
-      const stable = STABLE_REF_RE.exec(rest);
+    if (code === 35 /* '#' */) {
+      STABLE_REF_RE.lastIndex = i;
+      const stable = STABLE_REF_RE.exec(src);
       if (stable) {
         tokens.push({ kind: 'stable_ref', text: stable[0], start: i + offset, end: i + stable[0].length + offset });
         i += stable[0].length;
@@ -91,7 +93,7 @@ export function tokenizeFormula(input: string): Token[] {
       }
       let matchedErr: SheetErrorCode | null = null;
       for (const err of ERROR_SET) {
-        if (rest.toUpperCase().startsWith(err)) {
+        if (i + err.length <= len && src.slice(i, i + err.length).toUpperCase() === err) {
           matchedErr = err as SheetErrorCode;
           break;
         }
@@ -105,8 +107,9 @@ export function tokenizeFormula(input: string): Token[] {
     }
 
     // Numbers
-    if ((ch >= '0' && ch <= '9') || (ch === '.' && i + 1 < src.length && src[i + 1]! >= '0' && src[i + 1]! <= '9')) {
-      const m = NUMBER_RE.exec(src.slice(i));
+    if ((code >= 48 && code <= 57) || (code === 46 /* '.' */ && i + 1 < len && src.charCodeAt(i + 1) >= 48 && src.charCodeAt(i + 1) <= 57)) {
+      NUMBER_RE.lastIndex = i;
+      const m = NUMBER_RE.exec(src);
       if (!m) throw new FormulaSyntaxError('#PARSE!', `Invalid number at position ${i + offset}`);
       tokens.push({ kind: 'number', text: m[0], start: i + offset, end: i + m[0].length + offset });
       i += m[0].length;
@@ -114,43 +117,50 @@ export function tokenizeFormula(input: string): Token[] {
     }
 
     // Two-character comparison operators
-    const two = src.slice(i, i + 2);
-    if (two === '<>' || two === '<=' || two === '>=') {
-      tokens.push({ kind: 'op', text: two, start: i + offset, end: i + 2 + offset });
-      i += 2;
-      continue;
+    if ((code === 60 /* '<' */ || code === 62 /* '>' */) && i + 1 < len) {
+      const next = src.charCodeAt(i + 1);
+      if (next === 61 /* '=' */ || (code === 60 && next === 62 /* '>' */)) {
+        tokens.push({ kind: 'op', text: src.slice(i, i + 2), start: i + offset, end: i + 2 + offset });
+        i += 2;
+        continue;
+      }
     }
 
     // Single-character punctuation & operators
-    if (ch === '(') { tokens.push({ kind: 'lparen', text: ch, start: i + offset, end: i + 1 + offset }); i += 1; continue; }
-    if (ch === ')') { tokens.push({ kind: 'rparen', text: ch, start: i + offset, end: i + 1 + offset }); i += 1; continue; }
-    if (ch === ',') { tokens.push({ kind: 'comma', text: ch, start: i + offset, end: i + 1 + offset }); i += 1; continue; }
-    if (ch === ':') { tokens.push({ kind: 'colon', text: ch, start: i + offset, end: i + 1 + offset }); i += 1; continue; }
-    if (ch === '%') { tokens.push({ kind: 'percent', text: ch, start: i + offset, end: i + 1 + offset }); i += 1; continue; }
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '^' || ch === '&' || ch === '=' || ch === '<' || ch === '>') {
-      tokens.push({ kind: 'op', text: ch, start: i + offset, end: i + 1 + offset });
+    if (code === 40 /* '(' */) { tokens.push({ kind: 'lparen', text: '(', start: i + offset, end: i + 1 + offset }); i += 1; continue; }
+    if (code === 41 /* ')' */) { tokens.push({ kind: 'rparen', text: ')', start: i + offset, end: i + 1 + offset }); i += 1; continue; }
+    if (code === 44 /* ',' */) { tokens.push({ kind: 'comma', text: ',', start: i + offset, end: i + 1 + offset }); i += 1; continue; }
+    if (code === 58 /* ':' */) { tokens.push({ kind: 'colon', text: ':', start: i + offset, end: i + 1 + offset }); i += 1; continue; }
+    if (code === 37 /* '%' */) { tokens.push({ kind: 'percent', text: '%', start: i + offset, end: i + 1 + offset }); i += 1; continue; }
+    if (
+      code === 43 /* '+' */ || code === 45 /* '-' */ || code === 42 /* '*' */
+      || code === 47 /* '/' */ || code === 94 /* '^' */ || code === 38 /* '&' */
+      || code === 61 /* '=' */ || code === 60 /* '<' */ || code === 62 /* '>' */
+    ) {
+      tokens.push({ kind: 'op', text: src[i]!, start: i + offset, end: i + 1 + offset });
       i += 1;
       continue;
     }
 
     // A1 reference (must come before ident; excludes function calls followed by `(`)
-    if (ch === '$' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-      const rest = src.slice(i);
-      const a1 = A1_TOKEN_RE.exec(rest);
+    if (code === 36 /* '$' */ || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      A1_TOKEN_RE.lastIndex = i;
+      const a1 = A1_TOKEN_RE.exec(src);
       if (a1) {
         tokens.push({ kind: 'a1_ref', text: a1[0], start: i + offset, end: i + a1[0].length + offset });
         i += a1[0].length;
         continue;
       }
-      if (ch === '$') throw new FormulaSyntaxError('#PARSE!', `Invalid '$' reference at position ${i + offset}`);
+      if (code === 36) throw new FormulaSyntaxError('#PARSE!', `Invalid '$' reference at position ${i + offset}`);
     }
 
     // Identifier or boolean literal
-    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
-      const m = IDENT_RE.exec(src.slice(i));
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 /* '_' */) {
+      IDENT_RE.lastIndex = i;
+      const m = IDENT_RE.exec(src);
       if (!m) throw new FormulaSyntaxError('#PARSE!', `Invalid identifier at position ${i + offset}`);
       const upper = m[0].toUpperCase();
-      if ((upper === 'TRUE' || upper === 'FALSE') && src[i + m[0].length] !== '(') {
+      if ((upper === 'TRUE' || upper === 'FALSE') && src.charCodeAt(i + m[0].length) !== 40 /* '(' */) {
         tokens.push({ kind: 'boolean', text: upper, start: i + offset, end: i + m[0].length + offset });
       } else {
         tokens.push({ kind: 'ident', text: upper, start: i + offset, end: i + m[0].length + offset });
@@ -159,7 +169,7 @@ export function tokenizeFormula(input: string): Token[] {
       continue;
     }
 
-    throw new FormulaSyntaxError('#PARSE!', `Unexpected character '${ch}' at position ${i + offset}`);
+    throw new FormulaSyntaxError('#PARSE!', `Unexpected character '${src[i]!}' at position ${i + offset}`);
   }
 
   tokens.push({ kind: 'eof', text: '', start: input.length, end: input.length });

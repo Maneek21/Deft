@@ -5,11 +5,13 @@ import {
   columnIndexToLetter,
   escapeLiteralCell,
   evaluateSheet,
+  formatComputedValue,
   generateColId,
   generateRowId,
   parseUserInputToRaw,
   SHEET_LIMITS,
   snapshotToYDoc,
+  unescapeLiteralCell,
   type CellRawValue,
   type ColumnMeta,
   type SheetSnapshotV1,
@@ -128,18 +130,54 @@ export type XlsxPreview = {
 
 function firstRows(snapshot: SheetSnapshotV1): XlsxLayoutPreview {
   const rows = snapshot.rows.slice(0, PREVIEW_ROWS);
-  const cells: SheetSnapshotV1['cells'] = {};
+  const short = (text: string) => (text.length > PREVIEW_CELL_CHARS ? `${wellFormed(text.slice(0, PREVIEW_CELL_CHARS))}…` : text);
+  let hasFormula = false;
   for (const r of rows) {
     for (const c of snapshot.cols) {
-      const key = cellKey(r, c);
-      if (snapshot.cells[key] !== undefined) cells[key] = snapshot.cells[key]!;
+      const raw = snapshot.cells[cellKey(r, c)];
+      if (typeof raw === 'string' && raw.startsWith('=')) {
+        hasFormula = true;
+        break;
+      }
     }
+    if (hasFormula) break;
   }
-  const { values } = evaluateSheet({ ...snapshot, rows, cells });
-  const short = (text: string) => (text.length > PREVIEW_CELL_CHARS ? `${wellFormed(text.slice(0, PREVIEW_CELL_CHARS))}…` : text);
+
+  let formattedRows: string[][];
+  if (!hasFormula) {
+    formattedRows = rows.map((r) => snapshot.cols.map((c) => {
+      const raw = snapshot.cells[cellKey(r, c)];
+      if (raw === undefined) return '';
+      const meta = snapshot.colMeta[c];
+      if (typeof raw === 'number') {
+        const type = meta?.type ?? 'auto';
+        if (type === 'auto') {
+          const n = Object.is(raw, -0) ? 0 : raw;
+          return short(Number.isInteger(n) && Math.abs(n) < 1e12 ? String(n) : String(Number(n.toPrecision(12))));
+        }
+        return short(formatComputedValue({ t: 'number', v: raw, d: '' }, meta));
+      }
+      if (typeof raw === 'boolean') return raw ? 'TRUE' : 'FALSE';
+      const unesc = unescapeLiteralCell(raw);
+      const type = meta?.type ?? 'auto';
+      if (type === 'auto' || type === 'text' || type === 'number' || type === 'currency') return short(unesc);
+      return short(formatComputedValue({ t: 'string', v: unesc, d: '' }, meta));
+    }));
+  } else {
+    const cells: SheetSnapshotV1['cells'] = {};
+    for (const r of rows) {
+      for (const c of snapshot.cols) {
+        const key = cellKey(r, c);
+        if (snapshot.cells[key] !== undefined) cells[key] = snapshot.cells[key]!;
+      }
+    }
+    const { values } = evaluateSheet({ ...snapshot, rows, cells });
+    formattedRows = rows.map((r) => snapshot.cols.map((c) => short(values[cellKey(r, c)]?.d ?? '')));
+  }
+
   return {
     columns: snapshot.cols.map((c) => snapshot.colMeta[c]!.name),
-    rows: rows.map((r) => snapshot.cols.map((c) => short(values[cellKey(r, c)]?.d ?? ''))),
+    rows: formattedRows,
     row_count: snapshot.rows.length,
     col_count: snapshot.cols.length,
     cell_count: Object.keys(snapshot.cells).length,

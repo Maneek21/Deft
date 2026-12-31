@@ -449,7 +449,11 @@ export function removeNullCharacters(doc: Y.Doc, origin?: unknown): void {
   }, origin);
 }
 
-export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {
+function validateAndExtractSheetInternal<Extract extends boolean>(
+  doc: Y.Doc,
+  options: { allowOverCellCap?: boolean },
+  extract: Extract,
+): Extract extends true ? { snapshot: SheetSnapshotV1; populatedCells: number } : { populatedCells: number } {
   for (const [rootKey, sharedType] of doc.share.entries()) {
     if (ALLOWED_SHEET_ROOT_KEYS.has(rootKey)) continue;
     // Reject any non-allowlisted shared type that holds content (e.g. TipTap XmlFragment or rogue map).
@@ -471,12 +475,12 @@ export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: bool
   if (formatVersion !== 1) {
     throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.formatVersion must be 1');
   }
-  const frozenRows = yMeta.get('frozenRows');
-  if (typeof frozenRows !== 'number' || !Number.isInteger(frozenRows) || frozenRows < 0 || frozenRows > 20) {
+  const rawFrozenRows = yMeta.get('frozenRows');
+  if (typeof rawFrozenRows !== 'number' || !Number.isInteger(rawFrozenRows) || rawFrozenRows < 0 || rawFrozenRows > 20) {
     throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.frozenRows must be an integer between 0 and 20');
   }
-  const frozenCols = yMeta.get('frozenCols');
-  if (typeof frozenCols !== 'number' || !Number.isInteger(frozenCols) || frozenCols < 0 || frozenCols > 10) {
+  const rawFrozenCols = yMeta.get('frozenCols');
+  if (typeof rawFrozenCols !== 'number' || !Number.isInteger(rawFrozenCols) || rawFrozenCols < 0 || rawFrozenCols > 10) {
     throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.frozenCols must be an integer between 0 and 10');
   }
 
@@ -500,24 +504,76 @@ export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: bool
     assertStrictColumnMeta(key, val);
   });
 
-  // Validate every stored cell key & primitive even if its row/col is tombstoned or orphaned.
+  const { rows, cols } = yDocSheetAxes(doc);
+  const rowSet = new Set(rows);
+  const colSet = new Set(cols);
+
+  const allowOverCellCap = options.allowOverCellCap === true;
+  const cells: Record<string, CellRawValue> | null = extract ? {} : null;
+  let populated = 0;
+
+  // Validate every stored cell key & primitive even if its row/col is tombstoned or orphaned,
+  // and extract live cells in the exact same single pass.
   const yCells = doc.getMap<unknown>(SHEET_CELLS_KEY);
   yCells.forEach((val, key) => {
-    if (!parseCellKey(key)) {
+    const parsed = parseCellKey(key);
+    if (!parsed) {
       throw new SheetValidationError('INVALID_SHEET', 'Invalid cell key in sheet_cells');
     }
-    normalizeCellRawValue(val);
+    const normalized = normalizeCellRawValue(val);
+    if (normalized === null) return;
+    if (!rowSet.has(parsed.rowId) || !colSet.has(parsed.colId)) return;
+    populated += 1;
+    if (!allowOverCellCap && populated > SHEET_LIMITS.maxPopulatedCells) {
+      throw new SheetValidationError(
+        'CELL_LIMIT_EXCEEDED',
+        `Spreadsheet cannot exceed ${SHEET_LIMITS.maxPopulatedCells} populated cells`,
+      );
+    }
+    if (cells) cells[key] = normalized;
   });
 
-  const snap = yDocToSheet(doc, options);
-  return { populatedCells: Object.keys(snap.cells).length };
+  if (!extract) {
+    return { populatedCells: populated } as Extract extends true
+      ? { snapshot: SheetSnapshotV1; populatedCells: number }
+      : { populatedCells: number };
+  }
+
+  const colMeta: Record<string, ColumnMeta> = {};
+  for (let i = 0; i < cols.length; i += 1) {
+    const colId = cols[i]!;
+    colMeta[colId] = normalizeColumnMeta(yColMeta.has(colId) ? yColMeta.get(colId) : undefined, i);
+  }
+  const meta: SheetMeta = {
+    formatVersion: 1,
+    frozenRows: Math.max(0, Math.min(rows.length, rawFrozenRows)),
+    frozenCols: Math.max(0, Math.min(cols.length, rawFrozenCols)),
+  };
+  return {
+    snapshot: { meta, rows, cols, colMeta, cells: cells! },
+    populatedCells: populated,
+  } as Extract extends true
+    ? { snapshot: SheetSnapshotV1; populatedCells: number }
+    : { populatedCells: number };
+}
+
+/** Validates a spreadsheet Y.Doc and extracts a normalized `SheetSnapshotV1` in a single pass. */
+export function validateAndExtractSheet(
+  doc: Y.Doc,
+  options: { allowOverCellCap?: boolean } = {},
+): { snapshot: SheetSnapshotV1; populatedCells: number } {
+  return validateAndExtractSheetInternal(doc, options, true);
+}
+
+export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {
+  return validateAndExtractSheetInternal(doc, options, false);
 }
 
 /** Builds a fresh Y.Doc from a validated `SheetSnapshotV1`. */
 export function sheetToYDoc(snapshot: SheetSnapshotV1): Y.Doc {
   const valid = validateSheetSnapshot(snapshot);
   const doc = new Y.Doc();
-  applySheetSnapshotToYDoc(doc, valid);
+  applyValidatedSnapshotToYDoc(doc, valid);
   return doc;
 }
 
@@ -570,46 +626,51 @@ export function yDocSheetAxes(doc: Y.Doc): { rows: string[]; cols: string[] } {
 /** Extracts and validates a `SheetSnapshotV1` from a live `Y.Doc`, excluding tombstoned rows/cols. */
 export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): SheetSnapshotV1 {
   const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
-  const yColMeta = doc.getMap<ColumnMeta>(SHEET_COL_META_KEY);
-  const yCells = doc.getMap<CellRawValue>(SHEET_CELLS_KEY);
+  const yColMeta = doc.getMap<unknown>(SHEET_COL_META_KEY);
+  const yCells = doc.getMap<unknown>(SHEET_CELLS_KEY);
   const { rows, cols } = yDocSheetAxes(doc);
   const rowSet = new Set(rows);
   const colSet = new Set(cols);
 
-  const colMeta: Record<string, unknown> = {};
-  yColMeta.forEach((val, key) => {
-    if (colSet.has(key)) colMeta[key] = val;
-  });
+  const rawFrozenRows = yMeta.get('frozenRows');
+  const rawFrozenCols = yMeta.get('frozenCols');
+  const frozenRows = typeof rawFrozenRows === 'number' && Number.isInteger(rawFrozenRows)
+    ? Math.max(0, Math.min(rows.length, Math.min(20, rawFrozenRows)))
+    : 1;
+  const frozenCols = typeof rawFrozenCols === 'number' && Number.isInteger(rawFrozenCols)
+    ? Math.max(0, Math.min(cols.length, Math.min(10, rawFrozenCols)))
+    : 0;
+  const meta: SheetMeta = { formatVersion: 1, frozenRows, frozenCols };
 
-  const cells: Record<string, unknown> = {};
+  const colMeta: Record<string, ColumnMeta> = {};
+  for (let i = 0; i < cols.length; i += 1) {
+    const colId = cols[i]!;
+    colMeta[colId] = normalizeColumnMeta(yColMeta.has(colId) ? yColMeta.get(colId) : undefined, i);
+  }
+
+  const allowOverCellCap = options.allowOverCellCap === true;
+  const cells: Record<string, CellRawValue> = {};
+  let populated = 0;
   yCells.forEach((val, key) => {
     const parsed = parseCellKey(key);
     if (!parsed) throw new SheetValidationError('INVALID_SHEET', 'Invalid cell key in sheet_cells');
-    if (rowSet.has(parsed.rowId) && colSet.has(parsed.colId)) {
-      cells[key] = val;
+    if (!rowSet.has(parsed.rowId) || !colSet.has(parsed.colId)) return;
+    const normalized = normalizeCellRawValue(val);
+    if (normalized === null) return;
+    populated += 1;
+    if (!allowOverCellCap && populated > SHEET_LIMITS.maxPopulatedCells) {
+      throw new SheetValidationError(
+        'CELL_LIMIT_EXCEEDED',
+        `Spreadsheet cannot exceed ${SHEET_LIMITS.maxPopulatedCells} populated cells`,
+      );
     }
+    cells[key] = normalized;
   });
 
-  return validateSheetSnapshot(
-    {
-      meta: {
-        formatVersion: 1,
-        frozenRows: yMeta.get('frozenRows'),
-        frozenCols: yMeta.get('frozenCols'),
-      },
-      rows,
-      cols,
-      colMeta,
-      cells,
-    },
-    options,
-  );
+  return { meta, rows, cols, colMeta, cells };
 }
 
-/** Replaces the full contents of `doc` with `snapshot` in ONE atomic Yjs transaction,
- * clearing tombstones for any IDs restored by `snapshot`. */
-export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, origin?: unknown): void {
-  const valid = validateSheetSnapshot(snapshot);
+function applyValidatedSnapshotToYDoc(doc: Y.Doc, valid: SheetSnapshotV1, origin?: unknown): void {
   doc.transact(() => {
     const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
     yMeta.set('formatVersion', 1);
@@ -650,6 +711,13 @@ export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, 
       if (yCells.get(key) !== val) yCells.set(key, val);
     }
   }, origin);
+}
+
+/** Replaces the full contents of `doc` with `snapshot` in ONE atomic Yjs transaction,
+ * clearing tombstones for any IDs restored by `snapshot`. */
+export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, origin?: unknown): void {
+  const valid = validateSheetSnapshot(snapshot);
+  applyValidatedSnapshotToYDoc(doc, valid, origin);
 }
 
 /** Encodes a spreadsheet Y.Doc as a binary update. */

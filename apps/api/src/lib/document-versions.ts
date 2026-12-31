@@ -90,23 +90,24 @@
 import { and, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
-import { documentAttachments, documents, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
+import { documentAttachments, documents, documentSpreadsheets, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
 import { auditLog, orgMembers, users } from '@deft/db/schema';
 import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, withoutFileImageSources, yDocToJson } from '@deft/doc-schema';
 import {
   applySnapshotToYDoc,
   evaluateSheet,
+  removeNullCharacters,
   SHEET_LIMITS,
   yDocToSnapshot,
   type SheetComputedV1,
   type SheetSnapshotV1,
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
-import { readCurrentSheet } from './sheets.js';
 import { finishedValues } from './sheet-values.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { getOrgTimezone } from './task-dates.js';
 import { onDocumentStored, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
-import { readCurrentDocument } from '../collab/server.js';
+import { readCurrentDocument, readLiveDocument } from '../collab/server.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { emitDocumentUpdated } from './document-access-events.js';
@@ -221,13 +222,49 @@ function isSheetVersionEnvelope(value: unknown): value is SheetVersionEnvelopeV1
 }
 
 export async function currentDocumentJson(orgId: string, documentId: string, x: Executor = db): Promise<JSONContent> {
-  const [meta] = await x.select({ kind: documents.kind, content_json: documents.content_json }).from(documents)
+  const [meta] = await x.select({ kind: documents.kind, revision: documents.revision, content_json: documents.content_json }).from(documents)
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
   if (!meta) throw notFound();
   if (meta.kind === 'spreadsheet') {
-    const sheet = await readCurrentSheet(orgId, documentId, x);
-    if (!sheet) throw notFound();
-    const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: sheet.snapshot };
+    if (!sheetsEnabled()) throw notFound();
+    const [sheetRow] = await x.select({
+      ydoc_state: documentSpreadsheets.ydoc_state,
+      snapshot_json: documentSpreadsheets.snapshot_json,
+      computed_revision: documentSpreadsheets.computed_revision,
+    }).from(documentSpreadsheets)
+      .where(and(eq(documentSpreadsheets.org_id, orgId), eq(documentSpreadsheets.document_id, documentId)))
+      .limit(1);
+    if (!sheetRow) throw notFound();
+
+    const liveBytes = readLiveDocument(documentId, orgId);
+    if (liveBytes) {
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, liveBytes);
+        const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: yDocToSnapshot(doc) };
+        return envelope as unknown as JSONContent;
+      } catch {
+        // Fall through to persisted state if live doc is transiently invalid.
+      } finally {
+        doc.destroy();
+      }
+    }
+
+    if (Number(sheetRow.computed_revision) < Number(meta.revision) && sheetRow.ydoc_state) {
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, new Uint8Array(sheetRow.ydoc_state));
+        removeNullCharacters(doc);
+        const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: yDocToSnapshot(doc) };
+        return envelope as unknown as JSONContent;
+      } catch {
+        // Fall through to stored snapshot_json if ydoc_state fails to decode.
+      } finally {
+        doc.destroy();
+      }
+    }
+
+    const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: sheetRow.snapshot_json as SheetSnapshotV1 };
     return envelope as unknown as JSONContent;
   }
   const state = await readCurrentDocument(documentId, orgId, x);

@@ -2,9 +2,6 @@
 import { SHEET_LIMITS } from './limits.js';
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
-const ROW_ID_RE = /^r[0-9A-Za-z]{1,12}$/;
-const COL_ID_RE = /^c[0-9A-Za-z]{1,12}$/;
-const CELL_KEY_RE = /^(r[0-9A-Za-z]{1,12}):(c[0-9A-Za-z]{1,12})$/;
 const A1_CELL_RE = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]{0,5})$/;
 
 function randomBase62(length: number): string {
@@ -37,12 +34,28 @@ export function newColId(existing?: ReadonlySet<string>): string {
 }
 export const generateColId = newColId;
 
+function isBase62Code(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
 export function isValidRowId(id: unknown): id is string {
-  return typeof id === 'string' && ROW_ID_RE.test(id);
+  if (typeof id !== 'string') return false;
+  const len = id.length;
+  if (len < 2 || len > 13 || id.charCodeAt(0) !== 114 /* 'r' */) return false;
+  for (let i = 1; i < len; i += 1) {
+    if (!isBase62Code(id.charCodeAt(i))) return false;
+  }
+  return true;
 }
 
 export function isValidColId(id: unknown): id is string {
-  return typeof id === 'string' && COL_ID_RE.test(id);
+  if (typeof id !== 'string') return false;
+  const len = id.length;
+  if (len < 2 || len > 13 || id.charCodeAt(0) !== 99 /* 'c' */) return false;
+  for (let i = 1; i < len; i += 1) {
+    if (!isBase62Code(id.charCodeAt(i))) return false;
+  }
+  return true;
 }
 
 export function cellKey(rowId: string, colId: string): string {
@@ -50,8 +63,18 @@ export function cellKey(rowId: string, colId: string): string {
 }
 
 export function parseCellKey(key: string): { rowId: string; colId: string } | null {
-  const m = CELL_KEY_RE.exec(key);
-  return m ? { rowId: m[1]!, colId: m[2]! } : null;
+  const colon = key.indexOf(':');
+  if (colon < 2 || colon > 13) return null;
+  const restLen = key.length - colon - 1;
+  if (restLen < 2 || restLen > 13) return null;
+  if (key.charCodeAt(0) !== 114 /* 'r' */ || key.charCodeAt(colon + 1) !== 99 /* 'c' */) return null;
+  for (let i = 1; i < colon; i += 1) {
+    if (!isBase62Code(key.charCodeAt(i))) return null;
+  }
+  for (let i = colon + 2; i < key.length; i += 1) {
+    if (!isBase62Code(key.charCodeAt(i))) return null;
+  }
+  return { rowId: key.slice(0, colon), colId: key.slice(colon + 1) };
 }
 
 /** 0-based column index -> Excel column letters (`0 -> 'A'`, `25 -> 'Z'`, `26 -> 'AA'`, `49 -> 'AX'`). */

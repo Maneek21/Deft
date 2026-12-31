@@ -437,15 +437,34 @@ export function sheetToCsv(
     const meta = snapshot.colMeta[colId];
     return meta && (meta.csvHeader || meta.name !== columnIndexToLetter(index)) ? meta.name : '';
   });
-  let width = snapshot.cols.length;
-  while (width > 0 && !headers[width - 1]) {
-    const colId = snapshot.cols[width - 1]!;
-    if (snapshot.rows.some((rowId) => {
-      const value = computed.values[cellKey(rowId, colId)];
-      return value && value.t !== 'empty';
-    })) break;
-    width -= 1;
+  const rowIndex = new Map<string, number>();
+  for (let r = 0; r < snapshot.rows.length; r += 1) rowIndex.set(snapshot.rows[r]!, r);
+  const colIndex = new Map<string, number>();
+  for (let c = 0; c < snapshot.cols.length; c += 1) colIndex.set(snapshot.cols[c]!, c);
+
+  let width = 0;
+  for (let c = headers.length - 1; c >= 0; c -= 1) {
+    if (headers[c]) { width = c + 1; break; }
   }
+  let lastPopulatedRow = -1;
+  const rowsData = new Map<number, Map<number, SheetComputedV1['values'][string]>>();
+  for (const key in computed.values) {
+    if (!Object.hasOwn(computed.values, key)) continue;
+    const val = computed.values[key];
+    if (!val || val.t === 'empty') continue;
+    const colon = key.indexOf(':');
+    if (colon < 0) continue;
+    const rIdx = rowIndex.get(key.slice(0, colon));
+    if (rIdx === undefined) continue;
+    const cIdx = colIndex.get(key.slice(colon + 1));
+    if (cIdx === undefined) continue;
+    if (cIdx + 1 > width) width = cIdx + 1;
+    if (rIdx > lastPopulatedRow) lastPopulatedRow = rIdx;
+    let rowMap = rowsData.get(rIdx);
+    if (!rowMap) { rowMap = new Map(); rowsData.set(rIdx, rowMap); }
+    rowMap.set(cIdx, val);
+  }
+
   const cols = snapshot.cols.slice(0, width);
   if (width > 0 && (opts.includeHeaders ?? headers.some(Boolean))) {
     const headerFields = cols.map((_, idx) => {
@@ -455,25 +474,18 @@ export function sheetToCsv(
     lines.push(headerFields.join(','));
   }
 
-  // Omit trailing empty rows.
-  let lastPopulatedRow = -1;
-  for (let r = snapshot.rows.length - 1; r >= 0; r -= 1) {
-    const rowId = snapshot.rows[r]!;
-    for (const colId of cols) {
-      const val = computed.values[cellKey(rowId, colId)];
-      if (val && val.t !== 'empty') {
-        lastPopulatedRow = r;
-        break;
-      }
-    }
-    if (lastPopulatedRow >= 0) break;
-  }
-
+  const emptyRowLine = width > 0 ? ','.repeat(width - 1) : '';
   for (let r = 0; r <= lastPopulatedRow; r += 1) {
-    const rowId = snapshot.rows[r]!;
-    const fields = cols.map((colId) => {
-      const val = computed.values[cellKey(rowId, colId)];
-      if (!val || val.t === 'empty') return '';
+    const rowMap = rowsData.get(r);
+    if (!rowMap) {
+      lines.push(emptyRowLine);
+      continue;
+    }
+    const fields = new Array<string>(width);
+    for (let c = 0; c < width; c += 1) {
+      const val = rowMap.get(c);
+      if (!val) { fields[c] = ''; continue; }
+      const colId = cols[c]!;
       if (val.t === 'number' && !strict) {
         // Emit formatted number when safe; if it starts with a CWE-1236 trigger (e.g. -$50, -₹50, -12%)
         // emit the canonical finite numeric string (-50, -0.12) which Excel/Calc parse as a number, not a formula.
@@ -481,10 +493,11 @@ export function sheetToCsv(
         const safeNum = CWE_1236_DANGEROUS_START.test(formatted) && !PLAIN_FINITE_NUMBER_RE.test(formatted)
           ? String(Object.is(val.v, -0) ? 0 : val.v)
           : formatted;
-        return escapeCsvField(safeNum);
+        fields[c] = escapeCsvField(safeNum);
+      } else {
+        fields[c] = escapeCsvField(neutralizeCsvCell(val.d));
       }
-      return escapeCsvField(neutralizeCsvCell(val.d));
-    });
+    }
     lines.push(fields.join(','));
   }
 

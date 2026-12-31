@@ -357,7 +357,6 @@ type DocSlot = DeriveSchedule & {
   revision: number;
   stateDirty: boolean;
   lastDerivedJson: JSONContent | null;
-  lastDerivedSnapshot: SheetSnapshotV1 | null;
   editors: Map<string, number>;
   /** The top-level blocks live transactions changed since the last derived store, and who changed them (collab/block-credits.ts). */
   blockCredits: TrackedBlockCredits;
@@ -706,7 +705,7 @@ function createCollabServer(): CollabServer {
     return {
       documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes, scratchBytes: 0, size: new SizeAccount(0), sheetCells: null, revision: 0,
-      changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
+      changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null,
       editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
@@ -1318,9 +1317,8 @@ function createCollabServer(): CollabServer {
     }
     if (derived && derivedStored) {
       const previousJson = slot.lastDerivedJson ?? derived.json;
-      const previousSheetSnapshot = slot.lastDerivedSnapshot ?? derived.sheet?.snapshot ?? null;
+      const previousSheetSnapshot = derived.sheet?.snapshot ?? null;
       slot.lastDerivedJson = derived.json;
-      if (derived.sheet) slot.lastDerivedSnapshot = derived.sheet.snapshot;
       markDerived(slot, counter);
       const recorded = queueListeners(slot.documentId, {
         orgId: slot.orgId!, documentId: slot.documentId, kind: slot.kind,
@@ -1542,7 +1540,7 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null,
+        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null,
         retryAttempt: 0, pendingMentionAt: undefined,
       });
       let finish!: () => void;
@@ -1571,7 +1569,7 @@ function createCollabServer(): CollabServer {
         const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
           kind: row.kind, timeZone: row.timeZone, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
-          lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
+          lastDerivedJson: row.json, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
         });
         document.on('update', (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction));
@@ -1814,7 +1812,7 @@ function createCollabServer(): CollabServer {
     if (i.prepared && changeFits(i.prepared, row, live)) return storePrepared(tx, i, row, i.prepared.change, reserve, live);
     const doc = typeof working === 'function' ? working(row) : working;
     const vector = Y.encodeStateVector(doc);
-    const beforeBytes = normalizedBytes(doc, row.kind).bytes;
+    const beforeState = Y.encodeStateAsUpdate(doc);
     const beforeJson = i.inTransaction && row.kind !== 'spreadsheet' ? jsonOrNull(doc) : null;
     let beforeSheet: SheetSnapshotV1 | null = null;
     if (i.inTransaction && row.kind === 'spreadsheet') {
@@ -1853,6 +1851,16 @@ function createCollabServer(): CollabServer {
     // Resolved after the derive wrote block ids back, so a block the write made has its id.
     const writeBlockIds = row.kind === 'spreadsheet' ? [] : Object.keys(resolveBlockCredits(writerBlocks, fragment));
     const state = encodeStateWithSizeWarning(doc);
+    let beforeBytes = beforeState.byteLength;
+    if (state.byteLength > COLLAB_LIMITS.docMaxBytes) {
+      const beforeDoc = new Y.Doc();
+      try {
+        Y.applyUpdate(beforeDoc, beforeState);
+        beforeBytes = normalizedBytes(beforeDoc, row.kind).bytes;
+      } finally {
+        beforeDoc.destroy();
+      }
+    }
     if (!withinSizeCap(beforeBytes, state.byteLength)) throw new DocumentWriteRefused('TOO_LARGE');
     const delta = Y.encodeStateAsUpdate(doc, vector);
     const bound = heldBackNothing(doc) ? state.byteLength : boundFor(doc, state.byteLength);
@@ -1962,10 +1970,8 @@ function createCollabServer(): CollabServer {
           // something back (then boundFor), bounds the state covering the reservation.
           account.settle(reservation.seq);
           account.rebase(written.bound, reservation.covered);
-          const previousSheetSnapshot = slot.lastDerivedSnapshot;
           slot.revision = written.revision;
           slot.lastDerivedJson = written.derived.json;
-          if (written.derived.sheet) slot.lastDerivedSnapshot = written.derived.sheet.snapshot;
           markDerived(slot, counter);
           if (slot.changeCounter === counter) {
             slot.stateDirty = false;
@@ -1973,7 +1979,7 @@ function createCollabServer(): CollabServer {
           }
           const handed = {
             written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
-            previousSheetSnapshot: previousSheetSnapshot ?? written.row.sheetSnapshot,
+            previousSheetSnapshot: written.row.sheetSnapshot,
             // Resolved after the write applied live, so a block typed before the snapshot has the id the write gave it.
             accumulatedBlocks: slot.kind === 'spreadsheet'
               ? {}

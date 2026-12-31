@@ -185,21 +185,74 @@ export async function embed(
   return vec;
 }
 
+const QUERY_EMBED_CACHE_MAX = 256;
+const QUERY_EMBED_CACHE_TTL_MS = 60_000;
+const queryEmbedCache = new Map<string, { vec: number[]; expiresAt: number }>();
+const queryEmbedInFlight = new Map<string, Promise<number[] | null>>();
+
+/** Invalidates cached query embeddings for `orgId` (or all orgs when omitted). */
+export function invalidateEmbedConfigCache(orgId?: string): void {
+  if (orgId === undefined) {
+    queryEmbedCache.clear();
+    return;
+  }
+  const prefix = `${orgId}\0`;
+  for (const key of queryEmbedCache.keys()) {
+    if (key.startsWith(prefix)) queryEmbedCache.delete(key);
+  }
+}
+
+function getCachedQueryEmbedding(key: string): number[] | null {
+  const entry = queryEmbedCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    queryEmbedCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order.
+  queryEmbedCache.delete(key);
+  queryEmbedCache.set(key, entry);
+  return entry.vec;
+}
+
+function setCachedQueryEmbedding(key: string, vec: number[]): void {
+  if (queryEmbedCache.size >= QUERY_EMBED_CACHE_MAX && !queryEmbedCache.has(key)) {
+    const oldest = queryEmbedCache.keys().next().value;
+    if (oldest !== undefined) queryEmbedCache.delete(oldest);
+  }
+  queryEmbedCache.set(key, { vec, expiresAt: Date.now() + QUERY_EMBED_CACHE_TTL_MS });
+}
+
 /**
  * Quiet variant for query-time use, where a person waits. Returns null on any
  * failure, no answer in time included, so the caller
- * gracefully falls back to FTS-only ranking. Use this in retrieve-context.ts;
- * use `embed()` directly in workers where job-retry is desired.
+ * gracefully falls back to FTS-only ranking. Uses a bounded LRU cache and
+ * in-flight request deduplication so concurrent or repeated identical queries
+ * share a single provider round-trip.
  */
 export async function embedQuiet(text: string, orgId: string | null | undefined): Promise<number[] | null> {
   // A paused start sends nothing outward: search falls back to full-text only.
   if (isPausedStart()) return null;
-  try {
-    return await embed(text, orgId, { waiting: true });
-  } catch (err) {
-    console.warn('[embed] quiet failure — falling back:');
-    return null;
-  }
+  const trimmed = text.slice(0, 32_000);
+  const key = `${orgId ?? ''}\0${trimmed}`;
+  const cached = getCachedQueryEmbedding(key);
+  if (cached) return cached;
+  const existing = queryEmbedInFlight.get(key);
+  if (existing) return existing;
+  const promise = (async () => {
+    try {
+      const vec = await embed(trimmed, orgId, { waiting: true });
+      if (vec) setCachedQueryEmbedding(key, vec);
+      return vec;
+    } catch {
+      console.warn('[embed] quiet failure — falling back:');
+      return null;
+    } finally {
+      queryEmbedInFlight.delete(key);
+    }
+  })();
+  queryEmbedInFlight.set(key, promise);
+  return promise;
 }
 
 /**
@@ -238,4 +291,5 @@ export async function setEmbedConfig(
   else if (typeof partial.model === 'string' && partial.model.trim()) next.embed.model = partial.model.trim();
 
   await writeAiConfig(orgId, next, db);
+  invalidateEmbedConfigCache(orgId);
 }

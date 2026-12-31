@@ -117,13 +117,19 @@ test('a refusal, an unreadable sheet, a cancel and a time limit each end the wor
   await assert.rejects(runSheetWorker<'sort'>({ kind: 'sort', source, colId: s.cols[0]!, direction: 'asc', expectedState: 'AAAA' }), refusal('REVISION_CHANGED'));
   await assert.rejects(runSheetWorker<'preview'>({ kind: 'preview', bytes: new Uint8Array([1, 2, 3]) }), refusal('NOT_AN_EXCEL_FILE'));
   await assert.rejects(runSheetWorker<'export'>({ kind: 'export', source: { state: new Uint8Array([9, 9, 9]) }, format: 'CSV', title: '' }), SheetUnreadable);
-  const job = { kind: 'export' as const, source, format: 'CSV' as const, title: '' };
-  await assert.rejects(runSheetWorker<'export'>(job, { timeoutMs: 1 }), refusal('SHEET_TIMEOUT'));
+  const heavy = createEmptySnapshot(300, 2);
+  const [ha, hb] = heavy.cols as [string, string];
+  heavy.rows.forEach((id, index) => {
+    heavy.cells[cellKey(id, ha)] = index;
+    heavy.cells[cellKey(id, hb)] = `=SUM(#{${heavy.rows[0]}:${ha}}:#{${heavy.rows[299]}:${ha}})+#{${id}:${ha}}`;
+  });
+  const heavyJob = { kind: 'export' as const, source: { state: stateOf(heavy) }, format: 'CSV' as const, title: '' };
+  await assert.rejects(runSheetWorker<'export'>(heavyJob, { timeoutMs: 1 }), refusal('SHEET_TIMEOUT'));
   const stop = new AbortController();
-  const running = runSheetWorker<'export'>(job, { signal: stop.signal });
-  setTimeout(() => stop.abort(), 5);
+  const running = runSheetWorker<'export'>(heavyJob, { signal: stop.signal });
+  setTimeout(() => stop.abort(), 1);
   await assert.rejects(running, refusal('CANCELLED'));
-  await assert.rejects(runSheetWorker<'export'>(job, { signal: AbortSignal.abort() }), refusal('CANCELLED'));
+  await assert.rejects(runSheetWorker<'export'>(heavyJob, { signal: AbortSignal.abort() }), refusal('CANCELLED'));
 });
 
 test('a small sheet with many steps is finished in a worker; an unfinished one is never exported', async () => {

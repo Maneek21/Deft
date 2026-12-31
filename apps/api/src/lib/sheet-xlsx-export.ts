@@ -1,7 +1,6 @@
 // Writes a sheet as an Excel file (.xlsx) with one tab: values only, never a formula.
 import { strToU8, zipSync } from 'fflate';
 import {
-  cellKey,
   columnIndexToLetter,
   neutralizeCsvCell,
   parseIsoDateToSerial,
@@ -53,6 +52,7 @@ export function xlsxTabName(title: string): string {
 /** The cell styles used, each written once. */
 class Styles {
   private readonly formats: string[] = [];
+  private readonly formatIds = new Map<string, number>();
   private readonly list = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
   private readonly known = new Map<string, number>();
 
@@ -63,8 +63,13 @@ class Styles {
     let id = 0;
     if (format === '@') id = 49;
     else if (format) {
-      if (!this.formats.includes(format)) this.formats.push(format);
-      id = 164 + this.formats.indexOf(format);
+      const existing = this.formatIds.get(format);
+      if (existing !== undefined) id = existing;
+      else {
+        id = 164 + this.formats.length;
+        this.formats.push(format);
+        this.formatIds.set(format, id);
+      }
     }
     const index = this.list.length;
     this.list.push(`<xf numFmtId="${id}" fontId="${opts.bold ? 1 : 0}" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"${opts.bold ? ' applyFont="1"' : ''}`
@@ -100,23 +105,39 @@ function formatFor(meta: ColumnMeta | undefined): string {
 
 export function sheetToXlsx(title: string, snapshot: SheetSnapshotV1, computed: SheetComputedV1): Uint8Array {
   const styles = new Styles();
-  const valueAt = (r: string, c: string): ComputedCellValue | null => {
-    const value = computed.values[cellKey(r, c)];
-    return value && value.t !== 'empty' ? value : null;
-  };
 
   // The columns up to the last one with a name or a value, and the rows up to the last one with a value, as in the CSV export.
   const names = snapshot.cols.map((id, n) => {
     const meta = snapshot.colMeta[id];
     return meta && (meta.csvHeader || meta.name !== columnIndexToLetter(n)) ? meta.name : '';
   });
+  const rowIndex = new Map<string, number>();
+  for (let y = 0; y < snapshot.rows.length; y += 1) rowIndex.set(snapshot.rows[y]!, y);
+  const colIndex = new Map<string, number>();
+  for (let x = 0; x < snapshot.cols.length; x += 1) colIndex.set(snapshot.cols[x]!, x);
+
   let width = 0;
   let height = 0;
   names.forEach((name, n) => { if (name) width = n + 1; });
-  snapshot.rows.forEach((r, y) => snapshot.cols.forEach((c, x) => {
-    if (valueAt(r, c)) { width = Math.max(width, x + 1); height = y + 1; }
-  }));
+  const rowsData = new Map<number, Array<{ x: number; value: ComputedCellValue }>>();
+  for (const key in computed.values) {
+    if (!Object.hasOwn(computed.values, key)) continue;
+    const value = computed.values[key];
+    if (!value || value.t === 'empty') continue;
+    const colon = key.indexOf(':');
+    if (colon < 0) continue;
+    const y = rowIndex.get(key.slice(0, colon));
+    if (y === undefined) continue;
+    const x = colIndex.get(key.slice(colon + 1));
+    if (x === undefined) continue;
+    if (x + 1 > width) width = x + 1;
+    if (y + 1 > height) height = y + 1;
+    let list = rowsData.get(y);
+    if (!list) { list = []; rowsData.set(y, list); }
+    list.push({ x, value });
+  }
   const cols = snapshot.cols.slice(0, width);
+  const colLetters = cols.map((_, x) => columnIndexToLetter(x));
   const widths = cols.map(() => 0);
 
   const text = (ref: string, col: number, value: string, format: string, bold = false) => {
@@ -145,16 +166,22 @@ export function sheetToXlsx(title: string, snapshot: SheetSnapshotV1, computed: 
 
   const rows: string[] = [];
   if (names.some(Boolean)) {
-    rows.push(`<row r="1">${cols.map((_, x) => (names[x] ? text(`${columnIndexToLetter(x)}1`, x, names[x], '', true) : '')).join('')}</row>`);
+    rows.push(`<row r="1">${cols.map((_, x) => (names[x] ? text(`${colLetters[x]}1`, x, names[x], '', true) : '')).join('')}</row>`);
   }
   const offset = rows.length + 1;
   const formats = cols.map((c) => formatFor(snapshot.colMeta[c]));
+  const metas = cols.map((c) => snapshot.colMeta[c]);
   for (let y = 0; y < height; y += 1) {
-    const cells = cols.map((c, x) => {
-      const value = valueAt(snapshot.rows[y]!, c);
-      return value ? cell(`${columnIndexToLetter(x)}${y + offset}`, x, value, snapshot.colMeta[c], formats[x]!) : '';
-    }).join('');
-    if (cells) rows.push(`<row r="${y + offset}">${cells}</row>`);
+    const entries = rowsData.get(y);
+    if (!entries || entries.length === 0) continue;
+    entries.sort((a, b) => a.x - b.x);
+    const rowNum = y + offset;
+    const parts = new Array<string>(entries.length);
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      parts[i] = cell(`${colLetters[entry.x]}${rowNum}`, entry.x, entry.value, metas[entry.x], formats[entry.x]!);
+    }
+    rows.push(`<row r="${rowNum}">${parts.join('')}</row>`);
   }
 
   const colXml = widths.map((w, x) => `<col min="${x + 1}" max="${x + 1}" width="${Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w + 2))}" customWidth="1"/>`).join('');

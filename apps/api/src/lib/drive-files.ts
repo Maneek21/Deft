@@ -35,7 +35,7 @@ import { attachmentDerivatives, auditLog, files, orgMembers, users } from '@deft
 import type { AttachmentProcessingResult } from './attachment-processor.js';
 import { connectionGone } from './database-connection-errors.js';
 import { db } from './db.js';
-import { driveFileRoleFor, folderLinkRoleFor, roleAtLeast, visibleDriveCondition, visibleDriveFileCondition } from './document-access.js';
+import { driveFileRoleFor, folderIdLinkVisibleSql, roleAtLeast, visibleDriveCondition, visibleDriveFileCondition } from './document-access.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { localFileStore } from './file-store.js';
@@ -450,13 +450,14 @@ export async function driveFileForViewer(reader: Reader, actor: DriveActor, file
   const shape = shapeRow(row);
   const driveRole = roleAtLeast(access.role, 'view') ? access.role : null;
   let folders = shape.folder_id ? await folderPath(reader, actor.org_id, access.drive.id, shape.folder_id) : [];
-  if (!driveRole) {
+  if (!driveRole && folders.length > 0) {
     // From the outermost folder on the path a chat folder of theirs reaches.
-    let top = folders.length;
-    for (let i = 0; i < folders.length; i += 1) {
-      if (await folderLinkRoleFor(actor.id, actor.org_id, folders[i]!.id, reader)) { top = i; break; }
-    }
-    folders = folders.slice(top);
+    const { rows: linked } = await reader.execute<{ id: string }>(sql`SELECT f.id
+      FROM unnest(${sql.param(folders.map((folder) => folder.id))}::text[]) AS f(id)
+      WHERE ${folderIdLinkVisibleSql(actor.id, actor.org_id, sql.raw('f.id'), 'view')}`);
+    const linkedIds = new Set(linked.map((row) => row.id));
+    const top = folders.findIndex((folder) => linkedIds.has(folder.id));
+    folders = folders.slice(top >= 0 ? top : folders.length);
   }
   return {
     file: shape,

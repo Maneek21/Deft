@@ -40,37 +40,114 @@ async function chooseEntry(): Promise<SheetWorkerEntry> {
 const cancelled = () => new SheetJobRefusal(400, 'CANCELLED', 'This request was cancelled.');
 const failed = () => new Error('the sheet worker failed');
 
-/** Runs `job` in a worker. The caller holds a processing slot. */
+const IDLE_WORKER_TTL_MS = 30_000;
+
+type PooledWorker = {
+  urlHref: string;
+  worker: Worker;
+  idleTimer: NodeJS.Timeout | null;
+  busy: boolean;
+};
+
+let idlePool: PooledWorker | null = null;
+let nextJobId = 1;
+
+function discardPooled(slot: PooledWorker): void {
+  if (slot.idleTimer) {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = null;
+  }
+  if (idlePool === slot) idlePool = null;
+  void slot.worker.terminate().catch(() => undefined);
+}
+
+function releasePooled(slot: PooledWorker): void {
+  slot.busy = false;
+  if (idlePool !== null && idlePool !== slot) {
+    void slot.worker.terminate().catch(() => undefined);
+    return;
+  }
+  idlePool = slot;
+  slot.worker.unref();
+  slot.idleTimer = setTimeout(() => {
+    if (!slot.busy && idlePool === slot) discardPooled(slot);
+  }, IDLE_WORKER_TTL_MS);
+  slot.idleTimer.unref();
+}
+
+function acquirePooled(chosen: SheetWorkerEntry): PooledWorker {
+  if (idlePool && !idlePool.busy && idlePool.urlHref === chosen.url.href) {
+    const slot = idlePool;
+    idlePool = null;
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = null;
+    }
+    slot.busy = true;
+    slot.worker.ref();
+    return slot;
+  }
+  const worker = new Worker(chosen.url, {
+    workerData: null,
+    execArgv: chosen.execArgv,
+    resourceLimits: RESOURCE_LIMITS,
+  });
+  return { urlHref: chosen.url.href, worker, idleTimer: null, busy: true };
+}
+
+/** Runs `job` in a worker (reusing a single warm idle worker across jobs). The caller holds a processing slot. */
 export async function runSheetWorker<K extends SheetJob['kind']>(
   job: Extract<SheetJob, { kind: K }>,
   opts: { signal?: AbortSignal; timeoutMs?: number; entry?: SheetWorkerEntry } = {},
 ): Promise<SheetJobResults[K]> {
-  const { url, execArgv } = opts.entry ?? await (entry ??= chooseEntry());
+  const chosen = opts.entry ?? await (entry ??= chooseEntry());
   if (opts.signal?.aborted) throw cancelled();
+  const slot = acquirePooled(chosen);
+  const { worker } = slot;
+  const id = nextJobId++;
   return new Promise<SheetJobResults[K]>((resolve, reject) => {
-    const worker = new Worker(url, { workerData: job, execArgv, resourceLimits: RESOURCE_LIMITS });
     let settled = false;
-    // Its memory is given back before the caller goes on.
-    const settle = (finish: () => void) => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
-      void worker.terminate().catch(() => undefined).then(finish);
+      worker.removeListener('message', onMessage);
+      worker.removeListener('error', onError);
+      worker.removeListener('exit', onExit);
     };
-    const fail = (error: Error) => settle(() => reject(error));
-    const onAbort = () => fail(cancelled());
-    const timer = setTimeout(() => fail(new SheetJobRefusal(400, 'SHEET_TIMEOUT', 'This sheet took too long to work through. Try again with a smaller one.')), opts.timeoutMs ?? JOB_TIMEOUT_MS);
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-    worker.once('message', (response: SheetWorkerResponse) => {
-      if (response.ok) settle(() => resolve(response.result as SheetJobResults[K]));
-      else if (response.refusal) fail(new SheetJobRefusal(response.refusal.status, response.refusal.code, response.refusal.message));
-      else fail(new SheetUnreadable());
-    });
-    worker.once('error', (error: Error & { code?: string }) => fail(error?.code === 'ERR_WORKER_OUT_OF_MEMORY'
+    const settleKeep = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      releasePooled(slot);
+      finish();
+    };
+    const failKill = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void worker.terminate().catch(() => undefined).then(() => reject(error));
+    };
+    const onAbort = () => failKill(cancelled());
+    const timer = setTimeout(() => failKill(new SheetJobRefusal(400, 'SHEET_TIMEOUT', 'This sheet took too long to work through. Try again with a smaller one.')), opts.timeoutMs ?? JOB_TIMEOUT_MS);
+    const onMessage = (response: SheetWorkerResponse) => {
+      if (response.id !== id) return;
+      if (response.ok) settleKeep(() => resolve(response.result as SheetJobResults[K]));
+      else if (response.refusal) {
+        settleKeep(() => reject(new SheetJobRefusal(response.refusal!.status, response.refusal!.code, response.refusal!.message)));
+      } else {
+        settleKeep(() => reject(new SheetUnreadable()));
+      }
+    };
+    const onError = (error: Error & { code?: string }) => failKill(error?.code === 'ERR_WORKER_OUT_OF_MEMORY'
       ? new SheetJobRefusal(413, 'TOO_LARGE', 'This sheet needs too much memory to work through.')
-      : failed()));
-    worker.once('exit', () => fail(failed()));
+      : failed());
+    const onExit = () => failKill(failed());
+
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    worker.on('message', onMessage);
+    worker.once('error', onError);
+    worker.once('exit', onExit);
+    worker.postMessage({ id, job });
   });
 }
 

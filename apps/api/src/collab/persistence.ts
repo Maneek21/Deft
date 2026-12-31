@@ -382,7 +382,9 @@ export function deriveContentForKind(doc: Y.Doc, kind: DocumentKind, timeZone?: 
 /** Format-aware staleness check between a live Y.Doc and its persisted derived row. */
 export function derivedIsBehindForKind(doc: Y.Doc, row: DocumentStateRow): boolean {
   if (row.kind === 'spreadsheet') {
-    return row.computedRevision < row.revision || spreadsheetDerivedIsBehind(doc, row.sheetSnapshot);
+    if (row.computedRevision < row.revision || !row.sheetSnapshot) return true;
+    if (row.computedRevision === row.revision) return false;
+    return spreadsheetDerivedIsBehind(doc, row.sheetSnapshot);
   }
   return derivedIsBehind(doc, row.json);
 }
