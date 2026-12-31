@@ -1,5 +1,5 @@
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { countedMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -375,7 +375,7 @@ spaceRoutes.get('/unread', async (c) => {
 
     // One count per joined room, of the messages after its marker only. A
     // message carries its room's workspace, which leads the index this reads
-    // (message_top_level_org_space_created_idx).
+    // (message_counted_org_space_created_idx).
     const unread = db.select({ count: sql<number>`count(*)::int`.as('unread_count') })
       .from(messages)
       .where(and(
@@ -383,10 +383,8 @@ spaceRoutes.get('/unread', async (c) => {
         eq(messages.space_id, spaceMembers.space_id),
         // Compare the joined marker in PostgreSQL to preserve microseconds.
         sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
-        eq(messages.is_deleted, false),
-        isConversationMessageSql(messages.metadata),
+        countedMessageSql(),
         sql`${messages.user_id} != ${user.id}`,
-        isNull(messages.parent_id),
       ))
       .as('unread');
     const counts = await db.select({

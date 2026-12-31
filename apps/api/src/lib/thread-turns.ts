@@ -3,9 +3,9 @@
  * say who a reply without a mention is for: Defty (defty-thread-follow.ts) and
  * a connected agent (employee-thread-follow.ts).
  */
-import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { leadingNativeMentions } from '@deft/shared';
-import { agentEmployees, orgMembers, users } from '@deft/db/schema';
+import { agentEmployees, messages, orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
@@ -33,6 +33,23 @@ export const isDeftNoticeSql = (metadata: SQLWrapper): SQL => sql`(coalesce(${me
 /** Delivery states, including old sent/queued lines, belong in chat only.
  * Other notices (for example a private explanation about a document) remain readable. */
 export const isConversationMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'kind' IS DISTINCT FROM 'system_note'`;
+
+/** Work steps kept for an agent carry `metadata.hidden = true` and do not count for people. */
+export const isHiddenMessage = (metadata: unknown): boolean =>
+  Boolean(metadata && typeof metadata === 'object' && (metadata as { hidden?: unknown }).hidden === true);
+
+export const isNotHiddenMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->'hidden' IS DISTINCT FROM 'true'::jsonb`;
+
+/**
+ * Messages of a chat that count as unread or stand as its last one: top-level,
+ * not deleted, no delivery line of Deft and no work step. These are, word for
+ * word, the conditions of message_counted_org_space_created_idx, so a count
+ * reads no message's metadata; another way to say one of them would.
+ */
+export const countedMessageSql = (): SQL => and(
+  isNull(messages.parent_id), eq(messages.is_deleted, false),
+  isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata),
+)!;
 
 export const THREAD_TURN_LIMIT = 50;
 
