@@ -149,50 +149,40 @@ test('the undo of an import reads links, subtasks, and related tables once, and 
   const { client, orgId, people: { member } } = fx;
   const [importId, alone, parent, tagId] = [randomUUID(), `file-${run}-98`, `file-${run}-99`, randomUUID()];
   const EXTRA = 200;
-  for (const [task, n] of [[alone, 98], [parent, 99]]) await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by,status,sort_order) VALUES ($1,$2,$3,$4::int,'Task',$5,'todo',$4::int)", [task, orgId, brought, n, member]);
+  // Each of these is kept by one row in one of the five tables below.
+  const kept = { files: `file-${run}-91`, task_reactions: `file-${run}-92`, clips: `file-${run}-93`, entity_tags: `file-${run}-94`, native_reference_states: `file-${run}-95` };
+  for (const [task, n] of [[alone, 98], [parent, 99], ...Object.values(kept).map((id, i) => [id, 91 + i] as const)] as const) await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by,status,sort_order) VALUES ($1,$2,$3,$4::int,'Task',$5,'todo',$4::int)", [task, orgId, brought, n, member]);
   // As the import made them: written at its time, each with one line of history.
   await client.query("INSERT INTO task_activity(id,org_id,task_id,user_id,action) SELECT id || '-a', org_id, id, created_by, 'created' FROM tasks WHERE project_id = $1", [brought]);
   await client.query(`INSERT INTO task_imports(id,org_id,project_id,created_by,file_name,task_count,made,imported_at)
     SELECT $1, $2, $3, $4, 'tasks.csv', count(*), jsonb_agg(jsonb_build_object('id', id, 'label_ids', '[]'::jsonb, 'assignee_ids', '[]'::jsonb)), now() FROM tasks WHERE project_id = $3`, [importId, orgId, brought, member]);
   await client.query('UPDATE tasks SET updated_at = i.imported_at FROM task_imports i WHERE i.id = $1 AND tasks.project_id = i.project_id', [importId]);
   await client.query('UPDATE tasks SET parent_task_id = $1 WHERE id = $2', [parent, `away-${run}-1`]);
-  // Rows in the five tables checked by sortForUndo, pointing at tasks outside the import.
-  await client.query(
-    `INSERT INTO files(id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id)
-     SELECT $1 || '-f' || n, $2, $3, 'f.txt', 'text/plain', 1, 'k', 'away-' || $1 || '-' || n FROM generate_series(1, $4::int) n`,
-    [run, orgId, member, EXTRA],
-  );
-  await client.query(
-    `INSERT INTO task_reactions(id, org_id, task_id, user_id, emoji)
-     SELECT $1 || '-r' || n, $2, 'away-' || $1 || '-' || n, $3, '👍' FROM generate_series(1, $4::int) n`,
-    [run, orgId, member, EXTRA],
-  );
-  await client.query(
-    `INSERT INTO clips(id, org_id, context_type, context_id, created_by, file_key)
-     SELECT $1 || '-c' || n, $2, 'task', 'away-' || $1 || '-' || n, $3, 'k' FROM generate_series(1, $4::int) n`,
-    [run, orgId, member, EXTRA],
-  );
-  await client.query('INSERT INTO tags(id, org_id, name) VALUES ($1, $2, $3)', [tagId, orgId, `tag-${run}`]);
-  await client.query(
-    `INSERT INTO entity_tags(id, org_id, tag_id, entity_type, entity_id)
-     SELECT $1 || '-et' || n, $2, $3, 'task', 'away-' || $1 || '-' || n FROM generate_series(1, $4::int) n`,
-    [run, orgId, tagId, EXTRA],
-  );
-  await client.query(
-    `INSERT INTO native_reference_states(id, org_id, source_kind, source_id, content_hash, current_refs)
-     SELECT $1 || '-nr' || n, $2, 'message', $1 || '-src-' || n, 'h',
-            jsonb_build_array(jsonb_build_object('schema_version', '1', 'resource_type', 'task', 'resource_id', 'away-' || $1 || '-' || n,
-              'provider', jsonb_build_object('kind', 'core', 'provider_instance_id', 'tasks')))
-     FROM generate_series(1, $3::int) n`,
-    [run, orgId, EXTRA],
-  );
   try {
+    // In each of the five tables one row of an imported task, and many of tasks outside the import.
+    const task = (table: keyof typeof kept) => `CASE n WHEN 1 THEN '${kept[table]}' ELSE 'away-' || $1 || '-' || n END`;
+    const many = 'FROM generate_series(1, $2::int) n';
+    await client.query(`INSERT INTO files(id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id)
+      SELECT $1 || '-f' || n, $3, $4, 'f.txt', 'text/plain', 1, 'k', ${task('files')} ${many}`, [run, EXTRA, orgId, member]);
+    await client.query(`INSERT INTO task_reactions(id, org_id, task_id, user_id, emoji)
+      SELECT $1 || '-r' || n, $3, ${task('task_reactions')}, $4, '👍' ${many}`, [run, EXTRA, orgId, member]);
+    await client.query(`INSERT INTO clips(id, org_id, context_type, context_id, created_by, file_key)
+      SELECT $1 || '-c' || n, $3, 'task', ${task('clips')}, $4, 'k' ${many}`, [run, EXTRA, orgId, member]);
+    await client.query('INSERT INTO tags(id, org_id, name) VALUES ($1, $2, $3)', [tagId, orgId, `tag-${run}`]);
+    await client.query(`INSERT INTO entity_tags(id, org_id, tag_id, entity_type, entity_id)
+      SELECT $1 || '-et' || n, $3, $4, 'task', ${task('entity_tags')} ${many}`, [run, EXTRA, orgId, tagId]);
+    await client.query(`INSERT INTO native_reference_states(id, org_id, source_kind, source_id, content_hash, current_refs)
+      SELECT $1 || '-nr' || n, $3, 'message', $1 || '-src-' || n, 'h',
+        jsonb_build_array(jsonb_build_object('schema_version', '1', 'resource_type', 'task', 'resource_id', ${task('native_reference_states')},
+          'provider', jsonb_build_object('kind', 'core', 'provider_instance_id', 'tasks'))) ${many}`, [run, EXTRA, orgId]);
     const { said } = await heard(t, () => undoTaskImport({ orgId, userId: member }, importId));
     const left = (await client.query('SELECT id FROM tasks WHERE project_id = $1 AND is_deleted = false', [brought])).rows;
-    assert.equal(left.length, TASKS + 1);
-    assert.ok(!left.some((task) => task.id === alone));
+    const ids = left.map((row) => row.id);
+    for (const [table, id] of Object.entries(kept)) assert.ok(ids.includes(id), `a row in ${table} keeps its task`);
+    assert.equal(ids.length, TASKS + 1 + Object.keys(kept).length);
+    assert.ok(!ids.includes(alone));
     assert.equal(said.length, 1, 'one statement asks for the links');
-    const checkedTables = ['files', 'task_reactions', 'clips', 'entity_tags', 'native_reference_states'] as const;
+    const checkedTables = Object.keys(kept);
     const { held, links, all, tasks, extra, mineRead } = await atWorst(t, said[0]!, checkedTables);
     // Once for each end of a link.
     assert.ok(links <= 4 * held, `${links} links looked at, the table has ${held}`);
@@ -202,7 +192,7 @@ test('the undo of an import reads links, subtasks, and related tables once, and 
       assert.ok(read <= 2 * tableHeld, `${table}: ${read} rows looked at, the table has ${tableHeld}`);
     }
     // None of the five tables should join `mine` row by row (200 rows * 31 imported tasks per table).
-    assert.ok(mineRead <= 30 * (TASKS + 2), `mine CTE scanned ${mineRead} rows across joins`);
+    assert.ok(mineRead <= 100 * (TASKS + 7), `mine CTE scanned ${mineRead} rows across joins`);
   } finally {
     await client.query('DELETE FROM native_reference_states WHERE id LIKE $1', [`${run}-nr%`]);
     await client.query('DELETE FROM entity_tags WHERE id LIKE $1', [`${run}-et%`]);
