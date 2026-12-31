@@ -44,6 +44,7 @@ import {
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
+import { additionalAssigneesByTask } from '../lib/task-additional-assignees.js';
 
 export const projectRoutes = new Hono();
 
@@ -730,6 +731,7 @@ async function listProjectTasks(c: any) {
     // Fetch labels
     const taskIds = result.map((t) => t.id);
     const labelsMap = await getLabelsForTasks(taskIds);
+    const additionalMap = await additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c });
 
     // Fetch subtask counts for each task
     const subtaskCounts = taskIds.length > 0
@@ -755,6 +757,7 @@ async function listProjectTasks(c: any) {
 
     const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
+      additional_assignees: additionalMap.get(t.id) ?? [],
       labels: labelsMap.get(t.id) ?? [],
       blockers: t.blockers ?? [],
       project_prefix: project.prefix,

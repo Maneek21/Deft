@@ -26,6 +26,7 @@ import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
+import { additionalAssigneesByTask } from '../lib/task-additional-assignees.js';
 
 /** Full workspace members; guests and unresolved roles are excluded from org-wide standups. */
 function isWorkspaceMember(role: string | undefined): boolean {
@@ -122,14 +123,16 @@ dashboardRoutes.get('/', async (c) => {
         sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
       ))
       .orderBy(tasks.priority, tasks.due_date, tasks.id);
+    const visibleWorkRows = await withoutHiddenParents(workRows, user.org_id, user.id);
+    const workAdditional = await additionalAssigneesByTask(visibleWorkRows.map((row) => row.id), { orgId: user.org_id, userId: user.id, context: c });
     const myWork = [];
     const dueToday = [];
     const dueThisWeek = [];
     const inProgress = [];
     const overdue = [];
     // A parent that this person may not see is none to them.
-    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, parent_task_id: parent, ...row } of await withoutHiddenParents(workRows, user.org_id, user.id)) {
-      const task = { ...row, is_subtask: parent !== null };
+    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, parent_task_id: parent, ...row } of visibleWorkRows) {
+      const task = { ...row, is_subtask: parent !== null, additional_assignees: workAdditional.get(row.id) ?? [] };
       myWork.push(task);
       const { assignee_id, ...own } = task;
       if (started) inProgress.push(own);

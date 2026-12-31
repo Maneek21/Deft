@@ -2,6 +2,7 @@ import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
+import { withAdditionalAssignees } from '../task-additional-assignees.js';
 
 export type TaskQueryArgs = CompactTaskQuery & {
   caller_employee_slug: string;
@@ -17,6 +18,7 @@ export async function taskQuery(args: TaskQueryArgs, ctx: ToolContext): Promise<
     const projectAccess = await loadEmployeeProjectAccess(ctx);
     if (!projectAccess.resolved) return errorResult('task_query: caller employee not found');
     const legacy = args.filter ?? {};
+    const projectIds = projectAccess.unrestricted ? null : projectAccess.projectIds;
     const rows = await queryCompactTasks({
       ...args,
       project_id: args.project_id ?? legacy.project_id,
@@ -26,10 +28,10 @@ export async function taskQuery(args: TaskQueryArgs, ctx: ToolContext): Promise<
       orgId: ctx.org_id,
       userId: projectAccess.userId,
       employeeId: ctx.employee_id,
-      projectIds: projectAccess.unrestricted ? null : projectAccess.projectIds,
+      projectIds,
       audience: ctx.room?.audience,
     });
-    return textResult(rows);
+    return textResult(await withAdditionalAssignees(rows, { orgId: ctx.org_id, userId: projectAccess.userId, projectIds, audience: ctx.room?.audience }));
   } catch (err) {
     return errorResult(`task_query failed: ${err instanceof Error ? err.message : String(err)}`);
   }
