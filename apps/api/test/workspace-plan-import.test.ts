@@ -385,14 +385,32 @@ test('an agent makes no second project of a name, whoever reads along', async ()
     }
     assert.equal(said.size, 1);
     assert.match([...said][0]!, /can't be prepared in this conversation.*direct message/);
-    // The same beside another agent, and for a name that only an archived project has.
-    await withClient((client) => client.query('UPDATE projects SET is_archived = true WHERE id = $1', [existingProjectId]));
+    // The same for a name that only an archived or a deleted project has.
+    await content('Existing Plan,,First step,');
+    for (const state of ['is_archived', 'is_deleted']) {
+      await withClient((client) => client.query(`UPDATE projects SET ${state} = true WHERE id = $1`, [existingProjectId]));
+      try {
+        assert.deepEqual([(await withGuest()).refused], [...said], state);
+      } finally {
+        await withClient((client) => client.query(`UPDATE projects SET ${state} = false WHERE id = $1`, [existingProjectId]));
+      }
+    }
+    // And beside another agent, though it sees the project too.
+    const other = (await withClient((client) => client.query<{ id: string }>(`WITH person AS (
+        INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES (gen_random_uuid()::text, $1, 'Other Agent', 'agent', true, true) RETURNING id
+      ) INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, project_ids, trust_level, created_by, is_active, is_byoa)
+      SELECT gen_random_uuid()::text, $2, id, 'Other Agent', $3, 'project_manager', 'test', ARRAY[]::text[], 'standard', $4, true, true FROM person
+      RETURNING user_id AS id`, [`plan-other-${suffix}@test.local`, orgId, `plan-other-${suffix}`, humanUserId]))).rows[0]!.id;
     try {
-      await content('Existing Plan,,First step,');
-      assert.deepEqual([(await withGuest()).refused], [...said]);
-      assert.deepEqual([(await plan([agentUserId, 'another-agent', humanUserId], [agentUserId, 'another-agent'])).refused], [...said]);
+      const beside = () => plan([agentUserId, other, humanUserId], [agentUserId, other]);
+      assert.deepEqual((await beside()).projects?.map(({ prefix, create_project }) => [prefix, create_project]), [['EX', false]]);
+      await content('Existing Plan,OTH,First step,');
+      assert.deepEqual([(await beside()).refused], [...said]);
     } finally {
-      await withClient((client) => client.query('UPDATE projects SET is_archived = false WHERE id = $1', [existingProjectId]));
+      await withClient(async (client) => {
+        await client.query('DELETE FROM agent_employees WHERE user_id = $1', [other]);
+        await client.query('DELETE FROM users WHERE id = $1', [other]);
+      });
     }
     // A guest's own file makes no project, whether the name is taken or free, and they are not sent elsewhere for a reason.
     const from = (userId: string) => withClient((client) => client.query('UPDATE messages SET user_id = $2 WHERE id = $1', [messageId, userId]));
@@ -409,6 +427,8 @@ test('an agent makes no second project of a name, whoever reads along', async ()
     await content('Another Name,ANO,First step,');
     const prepared = await withGuest();
     assert.deepEqual(prepared.projects?.map(({ prefix, create_project }) => [prefix, create_project]), [['ANO', true]]);
+    assert.match(prepared.summary ?? '', /1 task across 1 project from .+ for full review\.$/);
+    assert.match((await members()).summary ?? '', /for full review, including 1 new project\.$/);
   });
 });
 
@@ -463,8 +483,10 @@ test('two plans for one new name, approved at the same moment, make one project'
       const running = Promise.all(plans.map((approve) => approve()));
       for (const end = Date.now() + 20_000; ;) {
         await client.query('SELECT pg_stat_clear_snapshot()');
-        const { rows: [waiting] } = await client.query<{ count: number }>(`SELECT count(DISTINCT pid)::int AS count FROM pg_locks
-          WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())`);
+        // Those that wait for this connection, or for one that does.
+        const { rows: [waiting] } = await client.query<{ count: number }>(`WITH RECURSIVE held(pid) AS (
+            SELECT pg_backend_pid() UNION SELECT behind.pid FROM held JOIN pg_stat_activity behind ON held.pid = ANY(pg_blocking_pids(behind.pid))
+          ) SELECT count(*)::int - 1 AS count FROM held`);
         if (waiting!.count >= plans.length) break;
         assert.ok(Date.now() < end, 'both approvals wait');
         await new Promise((resolve) => setTimeout(resolve, 25));
