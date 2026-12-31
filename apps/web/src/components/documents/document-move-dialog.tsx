@@ -29,7 +29,7 @@ import {
   type PlaceKey,
   type PlaceOption,
 } from '@/lib/document-place';
-import { PAUSED_READ_MESSAGE, PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
+import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
 import { AppDialog } from '@/components/overlay-primitives';
 import { MenuSelect } from '@/components/controls/menu-select';
 import {
@@ -78,9 +78,7 @@ function isAccessRefusalError(error: unknown): error is HttpError {
 }
 
 function isPausedFetchError(error: unknown): boolean {
-  return error instanceof HttpError
-    && error.status === 503
-    && (error.message === PAUSED_READ_MESSAGE || error.message === PAUSED_WRITE_MESSAGE);
+  return error instanceof HttpError && error.status === 503 && error.code === 'PAUSED';
 }
 
 function isConflictRefusal(status: number | null, code: string | null): boolean {
@@ -176,6 +174,9 @@ function DocumentMoveDialogContent({
           setUserSelection({ driveId, place: UNSELECTED_PLACE });
           setExplicitTopDriveId(null);
           setAccessRefusal(accessRefusalMessage(err.status, 'drives'));
+          if (err.status === 401 && drivesKey) {
+            void mutateCache(drivesKey, undefined, { revalidate: false });
+          }
         }
       },
     },
@@ -216,7 +217,9 @@ function DocumentMoveDialogContent({
           setUserSelection({ driveId, place: UNSELECTED_PLACE });
           setExplicitTopDriveId(null);
           setAccessRefusal(accessRefusalMessage(err.status, 'tree'));
-          if (err.status !== 401) {
+          if (err.status === 401) {
+            void drives.mutate(undefined, { revalidate: false });
+          } else {
             void drives.mutate();
           }
         }
@@ -387,7 +390,9 @@ function DocumentMoveDialogContent({
         setUserSelection({ driveId: targetDriveId, place: UNSELECTED_PLACE });
         setExplicitTopDriveId(null);
         setAccessRefusal(accessRefusalMessage(status, 'move'));
-        if (status !== 401) {
+        if (status === 401) {
+          void drives.mutate(undefined, { revalidate: false });
+        } else {
           void drives.mutate();
         }
         return;

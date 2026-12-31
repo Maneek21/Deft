@@ -171,6 +171,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   const movingDoc = moving !== null && !treeRevoked
     ? tree.data?.documents.find((doc) => doc.id === moving.id) ?? moving
     : null;
+  useEffect(() => {
+    if (treeRevoked) setMoving(null);
+  }, [treeRevoked]);
   const [deleting, setDeleting] = useState<string | null>(null);
   /** The folder whose Rename, Move or Delete dialog is open, from its row menu. */
   const [folderDialog, setFolderDialog] = useState<{ kind: 'rename' | 'move' | 'delete'; id: string } | null>(null);

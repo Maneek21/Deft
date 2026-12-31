@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { PAUSED_READ_MESSAGE } from '../lib/paused-notice';
 
 // Documents in the 170 look, in a real browser:
 // - the text is 16 on 26 and a table cell 13 on 18 with a gutter, on a laptop and a phone; the column is 560 px at most;
@@ -539,7 +540,7 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import useSWR, { SWRConfig } from 'swr';
 import { DocumentMoveDialog } from './src/components/documents/document-move-dialog';
-import { driveTreeListKey, fetchScopedJson } from './src/components/documents/document-keys';
+import { driveTreeListKey, drivesListKey, fetchScopedJson } from './src/components/documents/document-keys';
 import { driveTreeKey, fetchJson } from './src/lib/drive-actions';
 
 function TreeListeners({ scope, driveIds }) {
@@ -561,12 +562,23 @@ function DriveWatcher({ scope, driveId }) {
 function Harness() {
   const [cfg, setCfg] = useState(() => window.__moveCfg);
   const [open, setOpen] = useState(true);
+  const [cache] = useState(() => new Map());
+  window.__swrCache = cache;
+  window.__drivesCacheKey = (scope) => drivesListKey(scope);
+  window.__setMoveOpen = setOpen;
   window.__updateMoveCfg = (patch) => {
     setCfg((prev) => ({ ...prev, ...patch }));
   };
   window.__moveEvents = window.__moveEvents || { moved: [], closed: 0 };
   return (
-    <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false, revalidateOnFocus: false }}>
+    <SWRConfig
+      value={{
+        provider: () => cache,
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+        ...(cfg.dedupingInterval !== undefined ? { dedupingInterval: cfg.dedupingInterval } : {}),
+      }}
+    >
       {cfg.watchDrives ? <TreeListeners scope={cfg.scope} driveIds={cfg.watchDrives} /> : null}
       {open ? (
         <DocumentMoveDialog
@@ -882,18 +894,44 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      if (status === 401) {
+        await tab.waitForFunction((scope: string) => {
+          const key = (window as any).__drivesCacheKey(scope);
+          return (window as any).__swrCache.get(key)?.data === undefined;
+        }, MOVE_SCOPE);
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }
 
-    // 2. Destination tree 401/403/404 clears BOTH Drive and Place pickers and revalidates drives on 403/404.
+    // 2. Destination tree 401/403/404 clears BOTH Drive and Place pickers, clears cached drives on 401 without refetching, and revalidates drives on 403/404.
     for (const status of [401, 403, 404]) {
       let drivesRequests = 0;
+      let holdNextDrives = false;
+      let notifyNextDrivesStarted!: () => void;
+      let releaseNextDrives!: () => void;
+      const nextDrivesStarted = new Promise<void>((resolve) => {
+        notifyNextDrivesStarted = resolve;
+      });
+      const nextDrivesGate = new Promise<void>((resolve) => {
+        releaseNextDrives = resolve;
+      });
       const { context, tab, errors } = await mountMoveDialog(browser, {
-        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch' },
+        cfg: {
+          documentId: 'doc-budget',
+          currentDriveId: 'd1',
+          currentParentDocumentId: 'doc-launch',
+          dedupingInterval: 0,
+        },
         onRoute: async (url, method, _request, send) => {
           if (url.pathname === '/api/drives' && method === 'GET') {
             drivesRequests += 1;
+            if (holdNextDrives) {
+              notifyNextDrivesStarted();
+              await nextDrivesGate;
+              await send(401, { error: 'Session expired', code: 'UNAUTHORIZED' });
+              return true;
+            }
             await send(200, { drives: drivesRequests > 1 && status !== 401 ? [MOVE_DRIVES[1]] : MOVE_DRIVES });
             return true;
           }
@@ -913,7 +951,33 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0, `${status}: Drive cleared`);
       assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, `${status}: Place cleared`);
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
-      if (status !== 401) {
+      if (status === 401) {
+        await tab.waitForFunction((scope: string) => {
+          const key = (window as any).__drivesCacheKey(scope);
+          return (window as any).__swrCache.get(key)?.data === undefined;
+        }, MOVE_SCOPE);
+        assert.equal(drivesRequests, 1, '401 clears cached drives without firing a redundant refetch');
+
+        // Re-opening in the same session scope must not resurface stale cached drives while /api/drives is pending.
+        holdNextDrives = true;
+        await tab.evaluate(() => {
+          (window as any).__setMoveOpen(false);
+        });
+        await tab.getByTestId('closed').waitFor();
+        await tab.evaluate(() => {
+          (window as any).__setMoveOpen(true);
+        });
+        await nextDrivesStarted;
+        await dialog.getByRole('status', { name: 'Loading your drives' }).waitFor();
+        assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0, '401 reopen has no stale Drive picker');
+        assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, '401 reopen has no stale Place picker');
+        assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+        const reopenText = await dialog.innerText();
+        assert.equal(reopenText.includes('Engineering'), false, '401 reopen never resurfaces stale cached drives');
+        assert.equal(reopenText.includes('Archive'), false, '401 reopen never resurfaces stale cached drives');
+        releaseNextDrives();
+        await dialog.getByRole('alert').waitFor();
+      } else {
         const deadline = Date.now() + 3000;
         while (Date.now() < deadline && drivesRequests < 2) {
           await new Promise((resolve) => setTimeout(resolve, 25));
@@ -924,14 +988,34 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       await context.close();
     }
 
-    // 3. POST /move 401/403/404 clears Drive and Place choices, disables Move, and revalidates drives on 403/404.
+    // 3. POST /move 401/403/404 clears Drive and Place choices, disables Move, clears cached drives on 401 without refetching, and revalidates drives on 403/404.
     for (const status of [401, 403, 404]) {
       let drivesRequests = 0;
+      let holdNextDrives = false;
+      let notifyNextDrivesStarted!: () => void;
+      let releaseNextDrives!: () => void;
+      const nextDrivesStarted = new Promise<void>((resolve) => {
+        notifyNextDrivesStarted = resolve;
+      });
+      const nextDrivesGate = new Promise<void>((resolve) => {
+        releaseNextDrives = resolve;
+      });
       const { context, tab, errors } = await mountMoveDialog(browser, {
-        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch' },
+        cfg: {
+          documentId: 'doc-budget',
+          currentDriveId: 'd1',
+          currentParentDocumentId: 'doc-launch',
+          dedupingInterval: 0,
+        },
         onRoute: async (url, method, _request, send) => {
           if (url.pathname === '/api/drives' && method === 'GET') {
             drivesRequests += 1;
+            if (holdNextDrives) {
+              notifyNextDrivesStarted();
+              await nextDrivesGate;
+              await send(401, { error: 'Session expired', code: 'UNAUTHORIZED' });
+              return true;
+            }
             await send(200, { drives: MOVE_DRIVES });
             return true;
           }
@@ -963,7 +1047,32 @@ test('Move dialog: 401/403/404 refusals show clear inline sentences and leave no
       assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
-      if (status !== 401) {
+      if (status === 401) {
+        await tab.waitForFunction((scope: string) => {
+          const key = (window as any).__drivesCacheKey(scope);
+          return (window as any).__swrCache.get(key)?.data === undefined;
+        }, MOVE_SCOPE);
+        assert.equal(drivesRequests, 1, '401 on move clears cached drives without firing a redundant refetch');
+
+        holdNextDrives = true;
+        await tab.evaluate(() => {
+          (window as any).__setMoveOpen(false);
+        });
+        await tab.getByTestId('closed').waitFor();
+        await tab.evaluate(() => {
+          (window as any).__setMoveOpen(true);
+        });
+        await nextDrivesStarted;
+        await dialog.getByRole('status', { name: 'Loading your drives' }).waitFor();
+        assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0, '401 reopen has no stale Drive picker');
+        assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, '401 reopen has no stale Place picker');
+        assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+        const reopenText = await dialog.innerText();
+        assert.equal(reopenText.includes('Engineering'), false, '401 reopen never resurfaces stale cached drives');
+        assert.equal(reopenText.includes('Archive'), false, '401 reopen never resurfaces stale cached drives');
+        releaseNextDrives();
+        await dialog.getByRole('alert').waitFor();
+      } else {
         const deadline = Date.now() + 3000;
         while (Date.now() < deadline && drivesRequests < 2) {
           await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1224,6 +1333,99 @@ test('Move dialog: paused workspaces block writes and 503 PAUSED shows the calme
       await moveBtn.click();
       await tab.getByTestId('closed').waitFor();
       assert.equal(moveAttempt, 2);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 5. GET /api/drives 503 PAUSED shows the paused dialog, hides Drive/Place choices, omits Retry, and disables Move.
+    {
+      let treeGets = 0;
+      let movePosts = 0;
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch', paused: false },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            await send(503, { error: 'Operator maintenance on drives', code: 'PAUSED' });
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            treeGets += 1;
+            await send(200, MOVE_D1_TREE);
+            return true;
+          }
+          if (url.pathname === '/api/documents/doc-budget/move' && method === 'POST') {
+            movePosts += 1;
+            await send(200, {});
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      const text = await alert.innerText();
+      assert.match(text, /this workspace is paused/i);
+      assert.equal(text.includes('Operator maintenance'), false);
+      assert.equal(await dialog.getByRole('button', { name: /^Drive(?:: |$)/ }).count(), 0, 'hides Drive picker on drives 503 PAUSED');
+      assert.equal(await dialog.getByRole('button', { name: /^Place(?:: |$)/ }).count(), 0, 'hides Place picker on drives 503 PAUSED');
+      assert.equal(await dialog.getByRole('button', { name: 'Retry' }).count(), 0, 'no Retry button on drives 503 PAUSED');
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+      assert.equal(treeGets, 0);
+      assert.equal(movePosts, 0);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 6. GET /api/drives 503 carrying PAUSED_READ_MESSAGE without code PAUSED stays transient and retryable.
+    {
+      let drivesFail = true;
+      let movePosts = 0;
+      const { context, tab, errors } = await mountMoveDialog(browser, {
+        cfg: { documentId: 'doc-budget', currentDriveId: 'd1', currentParentDocumentId: 'doc-launch', paused: false },
+        onRoute: async (url, method, _request, send) => {
+          if (url.pathname === '/api/drives' && method === 'GET') {
+            if (drivesFail) {
+              await send(503, { error: PAUSED_READ_MESSAGE, code: 'DATABASE_UNAVAILABLE' });
+            } else {
+              await send(200, { drives: MOVE_DRIVES });
+            }
+            return true;
+          }
+          if (url.pathname === '/api/drives/d1/tree' && method === 'GET') {
+            await send(200, MOVE_D1_TREE);
+            return true;
+          }
+          if (url.pathname === '/api/documents/doc-budget/move' && method === 'POST') {
+            movePosts += 1;
+            await send(200, { moved_ids: ['doc-budget'], links_work_again: false });
+            return true;
+          }
+          return false;
+        },
+      });
+      const dialog = tab.getByRole('dialog', { name: 'Move document' });
+      const alert = dialog.getByRole('alert');
+      await alert.waitFor();
+      const text = await alert.innerText();
+      assert.match(text, /could not load your drives/i, 'message text alone without code PAUSED stays transient');
+      assert.doesNotMatch(text, /this workspace is paused/i);
+      const retryBtn = alert.getByRole('button', { name: 'Retry' });
+      await retryBtn.waitFor();
+      assert.equal(await dialog.getByRole('button', { name: 'Move', exact: true }).isEnabled(), false);
+
+      drivesFail = false;
+      await retryBtn.click();
+      await alert.waitFor({ state: 'detached' });
+      const placeBtn = dialog.getByRole('button', { name: 'Place: Specs / Launch' });
+      await placeBtn.waitFor();
+      await placeBtn.click();
+      await tab.getByRole('menuitemradio', { name: 'Specs / Roadmap' }).click();
+      const moveBtn = dialog.getByRole('button', { name: 'Move', exact: true });
+      assert.equal(await moveBtn.isEnabled(), true, 'recovered drives list does not stay locked as paused');
+      await moveBtn.click();
+      await tab.getByTestId('closed').waitFor();
+      assert.equal(movePosts, 1);
       assert.deepEqual(errors, []);
       await context.close();
     }

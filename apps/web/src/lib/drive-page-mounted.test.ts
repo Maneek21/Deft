@@ -233,12 +233,16 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     trash: [...(mode.trash ?? [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }])],
   };
   const personal = mode.personal === true;
+  const accessToken = token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' });
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/drive/d1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/api/auth/refresh' && request.method() === 'POST') {
+      return send(200, { accessToken, refreshToken: accessToken });
+    }
     if (url.pathname === '/api/auth/me') {
       return send(200, {
         user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' },
@@ -404,7 +408,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
   await tab.evaluate((access: string) => {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
-  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  }, accessToken);
   if (options.swr) await tab.evaluate((swr: unknown) => { (window as any).__deftTestSwr = swr; }, options.swr);
   await tab.addScriptTag({ content: js });
   await (options.ready ? options.ready(tab) : tab.getByRole('link', { name: 'Launch spec' }).waitFor());
@@ -2241,7 +2245,7 @@ test('Drive page: Move passes kind, folder_id, parent_document_id, and paused ac
   }
 });
 
-test('Drive page: mid-move tree refresh preserves links_work_again notice, and drive 403/404 access loss closes Move dialog', async () => {
+test('Drive page: mid-move tree refresh preserves links_work_again notice, and drive 401/403/404 access loss closes Move dialog without reopening on recovery', async () => {
   const browser = await launch();
   try {
     const archive = {
@@ -2322,8 +2326,8 @@ test('Drive page: mid-move tree refresh preserves links_work_again notice, and d
       await tab.close();
     }
 
-    // 2. Losing drive access (403 and 404) while the drive page's Move dialog is open closes the dialog with zero stale choices.
-    for (const status of [403, 404] as const) {
+    // 2. Losing drive access (401, 403, and 404) while the drive page's Move dialog is open closes it and keeps it closed if the tree later recovers on background revalidation.
+    for (const status of [401, 403, 404] as const) {
       let revoked = false;
       const { tab } = await open(browser, {
         ...still('edit'),
@@ -2331,6 +2335,12 @@ test('Drive page: mid-move tree refresh preserves links_work_again notice, and d
         onTree: () => {
           if (!revoked) {
             return null;
+          }
+          if (status === 401) {
+            return {
+              status,
+              body: { error: 'Unauthorized', code: 'UNAUTHORIZED' },
+            };
           }
           return {
             status,
@@ -2340,7 +2350,7 @@ test('Drive page: mid-move tree refresh preserves links_work_again notice, and d
             },
           };
         },
-      }, { swr: { focusThrottleInterval: 0, dedupingInterval: 0 } });
+      }, { swr: { focusThrottleInterval: 0, dedupingInterval: 0, errorRetryCount: 0 } });
       await tab.getByRole('button', { name: 'Actions for Budget' }).click();
       await tab.getByRole('menuitem', { name: 'Move…' }).click();
       const dialog = tab.getByRole('dialog', { name: 'Move document' });
@@ -2355,7 +2365,26 @@ test('Drive page: mid-move tree refresh preserves links_work_again notice, and d
       });
       await treeDenied;
       await dialog.waitFor({ state: 'detached' });
+      await tab.getByRole('button', { name: 'Try again' }).waitFor();
       assert.equal(await tab.getByRole('button', { name: 'Move', exact: true }).count(), 0);
+
+      // Access returns on a later background revalidation: the Move dialog must stay closed until explicitly reopened.
+      revoked = false;
+      const treeRecovered = tab.waitForResponse((res: any) => (
+        new URL(res.url()).pathname === '/api/drives/d1/tree' && res.status() === 200
+      ));
+      await tab.evaluate(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await treeRecovered;
+      await tab.getByRole('link', { name: 'Budget' }).waitFor();
+      assert.equal(await dialog.count(), 0, `${status}: background recovery does not silently reopen Move dialog`);
+      assert.equal(await tab.getByRole('button', { name: 'Move', exact: true }).count(), 0);
+
+      // Explicitly opening Move from the row menu works again.
+      await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+      await tab.getByRole('menuitem', { name: 'Move…' }).click();
+      await dialog.getByRole('button', { name: 'Place: Top of the drive' }).waitFor();
       await tab.close();
     }
   } finally {
