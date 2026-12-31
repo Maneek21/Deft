@@ -96,6 +96,9 @@ test('movedDate returns null outside the new series bounds and for malformed dat
   assert.equal(byCount('2026-12-07'), '2026-12-08');
   assert.equal(byCount('2026-12-14'), '2026-12-15');
   assert.equal(byCount('2026-12-21'), null);
+  const leftOut = movedDate(dec, series('2026-12-08T09:00:00Z', { timezone: 'UTC', count: 2 }), true);
+  assert.equal(leftOut('2026-12-21'), '2026-12-22');
+  assert.equal(leftOut('2026-11-30'), null);
 
   const byUntil = movedDate(dec, series('2026-12-08T09:00:00Z', { timezone: 'UTC', until: '2026-12-15' }));
   assert.equal(byUntil('2026-12-14'), '2026-12-15');

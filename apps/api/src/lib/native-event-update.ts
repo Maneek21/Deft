@@ -40,7 +40,7 @@ export function repeatRefusal(event: { timestamp: Date; metadata: unknown }): Ev
 /**
  * Changes a native event its owner made, as a whole: a repeating event changes
  * on every date. The dates left out and the meeting notes of single dates move
- * along (movedDate); a skipped date that fits nowhere is dropped and a note's
+ * along (movedDate); a skipped date before the first one is dropped and a note's
  * date that fits nowhere stays. The final series is validated before any link
  * is moved. The row is held, so two changes, and answers given meanwhile,
  * follow each other; `plan` gets the event as it is now. The people on it are
@@ -69,7 +69,8 @@ export async function changeOwnNativeEvent(
     let move: ((date: string) => string | null) | null = null;
     if (before && repeat) {
       move = movedDate(existing, next);
-      repeat = { ...repeat, skipped: [...new Set(repeat.skipped.flatMap((date) => move!(date) ?? []))].sort() };
+      const moveSkipped = movedDate(existing, next, true);
+      repeat = { ...repeat, skipped: [...new Set(repeat.skipped.flatMap((date) => moveSkipped(date) ?? []))].sort() };
       next.metadata = { ...change.metadata, repeat };
     }
     if (repeat) {

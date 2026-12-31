@@ -462,7 +462,7 @@ test('another agent than Defty reads its own calendar with the calendar tool, no
   await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employee]);
 });
 
-test('shortening a shifted series drops out-of-range skipped dates and leaves unmappable meeting notes on their original date', opts, async () => {
+test('shortening a shifted series keeps a left-out date after its end left out and leaves unmappable meeting notes on their original date', opts, async () => {
   const { member } = fx.people;
   const event = await create({
     title: 'Planning', start: '2026-12-07T09:00:00.000Z', end: '2026-12-07T10:00:00.000Z',
@@ -482,7 +482,7 @@ test('shortening a shifted series drops out-of-range skipped dates and leaves un
   assert.equal(edited.status, 200, JSON.stringify(edited.body));
 
   const stored = (await q('SELECT metadata FROM events WHERE id = $1', [event.id])).rows[0].metadata.repeat;
-  assert.deepEqual(stored.skipped, ['2026-12-08']);
+  assert.deepEqual(stored.skipped, ['2026-12-08', '2026-12-29']);
   const links = (await q(
     'SELECT document_id, event_date FROM document_event_links WHERE org_id = $1 AND event_id = $2',
     [fx.orgId, event.id],
@@ -490,6 +490,15 @@ test('shortening a shifted series drops out-of-range skipped dates and leaves un
   const byDoc = new Map(links.map((row: any) => [row.document_id, row.event_date]));
   assert.equal(byDoc.get(note14.body.document.id), '2026-12-15');
   assert.equal(byDoc.get(note21.body.document.id), '2026-12-21');
+
+  // Made longer again, the date somebody deleted does not come back.
+  const longer = await call(member, 'PATCH', `/api/events/${event.id}`, {
+    start: '2026-12-08T09:00:00.000Z', end: '2026-12-08T10:00:00.000Z', all_dates: true,
+    repeat: { frequency: 'weekly', count: 6 },
+  });
+  assert.equal(longer.status, 200, JSON.stringify(longer.body));
+  const again = (await q('SELECT metadata FROM events WHERE id = $1', [event.id])).rows[0].metadata.repeat;
+  assert.deepEqual(again.skipped, ['2026-12-08', '2026-12-29']);
 });
 
 test('a refused series edit changes neither the event nor its meeting-note links', opts, async () => {
