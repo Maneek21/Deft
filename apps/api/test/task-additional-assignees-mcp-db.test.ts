@@ -48,7 +48,9 @@ const projDenied = randomUUID();
 
 const taskPrimaryMember = randomUUID();
 const taskCoAssignedOnly = randomUUID();
+const taskNoCoAssignees = randomUUID();
 const taskChildVisible = randomUUID();
+const taskChildEmpty = randomUUID();
 const taskDeniedProject = randomUUID();
 const taskRestrictedWatched = randomUUID();
 
@@ -67,15 +69,119 @@ const q = (text: string, values: unknown[] = []) => client.query(text, values);
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
 const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
 const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
+const SELECT_INTO_SQL = /\bselect\b[^;]*\binto\s+(?:temp(?:orary)?\s+|unlogged\s+)?(?:table\s+)?[a-z_"`]/i;
+const DOLLAR_TAG_AT = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
+const IDENT_CHAR = /[A-Za-z0-9_$]/;
 
 function sanitizeSql(sqlText: string): string {
-  return sqlText
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/"(?:""|[^"])*"/g, '""')
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .trim()
-    .replace(/;\s*$/, '');
+  let out = '';
+  let i = 0;
+  const len = sqlText.length;
+  while (i < len) {
+    const ch = sqlText[i]!;
+    const next = sqlText[i + 1];
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < len && sqlText[i] !== '\n') {
+        i += 1;
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (sqlText[i] === '/' && sqlText[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (sqlText[i] === '*' && sqlText[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += ' ';
+      continue;
+    }
+    if ((ch === 'e' || ch === 'E') && next === "'" && (i === 0 || !IDENT_CHAR.test(sqlText[i - 1]!))) {
+      i += 2;
+      while (i < len) {
+        if (sqlText[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (sqlText[i] === "'") {
+          if (sqlText[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += "''";
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < len) {
+        if (sqlText[i] === "'") {
+          if (sqlText[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += "''";
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < len) {
+        if (sqlText[i] === '"') {
+          if (sqlText[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += '""';
+      continue;
+    }
+    if (ch === '$' && (i === 0 || !IDENT_CHAR.test(sqlText[i - 1]!))) {
+      const tagMatch = DOLLAR_TAG_AT.exec(sqlText.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const closeIndex = sqlText.indexOf(tag, i + tag.length);
+        i = closeIndex === -1 ? len : closeIndex + tag.length;
+        out += "''";
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.trim().replace(/;\s*$/, '');
+}
+
+function assertReadOnlySql(stmt: string): void {
+  const sanitized = sanitizeSql(stmt);
+  assert.ok(
+    READ_ONLY_SQL.test(sanitized)
+      && !sanitized.includes(';')
+      && !WRITE_OR_DDL_SQL.test(sanitized)
+      && !SELECT_INTO_SQL.test(sanitized),
+    `unexpected non-read SQL statement: ${stmt}`,
+  );
 }
 
 async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: T; junctionQueries: number; statements: string[] }> {
@@ -86,7 +192,9 @@ async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: 
     const sqlText: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
     if (this !== client && !sqlText.startsWith('SET jit')) {
       statements.push(sqlText);
-      if (JUNCTION_BATCH_SQL.test(sqlText)) junctionQueries += 1;
+      if (JUNCTION_BATCH_SQL.test(sqlText)) {
+        junctionQueries += 1;
+      }
     }
     return original.apply(this, args);
   } as never;
@@ -94,11 +202,7 @@ async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: 
     const result = await fn();
     assert.ok(statements.length > 0, 'expected at least one non-fixture SQL statement');
     for (const stmt of statements) {
-      const sanitized = sanitizeSql(stmt);
-      assert.ok(
-        READ_ONLY_SQL.test(sanitized) && !sanitized.includes(';') && !WRITE_OR_DDL_SQL.test(sanitized),
-        `unexpected non-read SQL statement: ${stmt}`,
-      );
+      assertReadOnlySql(stmt);
     }
     return { result, junctionQueries, statements };
   } finally {
@@ -232,6 +336,8 @@ before(async () => {
   await insertTask({ id: taskPrimaryMember, projectId: projAllowed, number: 1, title: `${token} Primary`, assigneeId: member });
   await insertTask({ id: taskCoAssignedOnly, projectId: projAllowed, number: 2, title: `${token} CoOnly`, assigneeId: peer });
   await insertTask({ id: taskChildVisible, projectId: projAllowed, number: 3, title: `${token} Child`, assigneeId: null, parentId: taskPrimaryMember });
+  await insertTask({ id: taskNoCoAssignees, projectId: projAllowed, number: 5, title: `${token} Solo`, assigneeId: member });
+  await insertTask({ id: taskChildEmpty, projectId: projAllowed, number: 6, title: `${token} ChildEmpty`, assigneeId: null, parentId: taskPrimaryMember });
   await insertTask({ id: taskDeniedProject, projectId: projDenied, number: 1, title: hidden.deniedTitle, assigneeId: member });
   await insertTask({
     id: taskRestrictedWatched, projectId: projAllowed, number: 4, title: hidden.restrictedTitle,
@@ -311,53 +417,98 @@ const assertNoLeak = (label: string, payload: unknown) => {
   }
 };
 
-test('personal MCP list_my_tasks keeps primary-only selection while list_my_tasks, task_get, and task_query enrich additional_assignees with null avatars', { skip, timeout: 30_000 }, async () => {
+function assertCompactAssignees(items: unknown, expectedIds: readonly string[], label: string): void {
+  assert.ok(Array.isArray(items), `${label}: expected additional_assignees array`);
+  const list = items as Array<Record<string, unknown>>;
+  assert.deepEqual(list.map((a) => a.user_id), expectedIds, label);
+  for (const item of list) {
+    assert.equal('user_avatar' in item, false, `${label}: user_avatar must be omitted from AI/MCP payloads`);
+    assert.deepEqual(Object.keys(item).sort(), ['user_id', 'user_kind', 'user_name'], label);
+  }
+}
+
+test('single-pass SQL guard rejects comment/quote smuggling, nested block comments, dollar-quote splits, and SELECT INTO', { timeout: 30_000 }, () => {
+  const rejected = [
+    "SELECT 1 /* user's tasks */; SELECT 2 /* team's tasks */",
+    'SELECT 1 /* outer /* inner */ still */; DROP TABLE tasks',
+    "SELECT 1 -- user's comment\n; DELETE FROM tasks -- '",
+    'SELECT $tag$ /* $tag$; DELETE FROM tasks; SELECT $tag$ */ $tag$',
+    "SELECT E'it\\''; DELETE FROM tasks -- '",
+    'SELECT id INTO copy_tasks FROM tasks',
+    'SELECT id INTO TEMP TABLE "copy_tasks" FROM tasks',
+    'SELECT id INTO TEMPORARY copy_tasks FROM tasks',
+    'SELECT id INTO UNLOGGED TABLE copy_tasks FROM tasks',
+    'WITH cte AS (SELECT id FROM tasks) SELECT id INTO temp_copy FROM cte',
+  ];
+  for (const bad of rejected) {
+    assert.throws(() => assertReadOnlySql(bad), `expected guard to reject: ${bad}`);
+  }
+
+  const allowed = [
+    'SELECT "tasks"."id" FROM "tasks" WHERE "tasks"."id" = ANY($1::text[]) AND "tasks"."org_id" = $2',
+    "SELECT id FROM tasks WHERE title = 'select 1 into evil; -- comment'",
+    'SELECT $tag$ /* \'; DROP TABLE tasks; */ $tag$ AS txt',
+    "SELECT 1 /* user's tasks */",
+    'SELECT "into" FROM "tasks" WHERE "status" = \'todo\';',
+  ];
+  for (const ok of allowed) {
+    assert.doesNotThrow(() => assertReadOnlySql(ok), `expected guard to allow: ${ok}`);
+  }
+});
+
+test('personal MCP list_my_tasks keeps primary-only selection, omits empty list co-assignees, and omits user_avatar everywhere', { skip, timeout: 30_000 }, async () => {
   const beforeCounts = await rowCounts();
 
   // 1. list_my_tasks keeps primary-only selection (taskCoAssignedOnly must NOT appear for member).
   const mineCall = await countJunctionQueries(() => humanListMyTasks({ limit: 50 }, humanCtx(member)));
-  const mine = parseToolJson(mineCall.result) as any[];
+  const mine = parseToolJson(mineCall.result) as Array<Record<string, unknown>>;
   assert.equal(mineCall.junctionQueries, 1);
   assert.ok(mine.some((t) => t.id === taskPrimaryMember));
   assert.equal(mine.some((t) => t.id === taskCoAssignedOnly), false, 'personal MCP list_my_tasks must retain primary-only selection');
-  const minePrimary = mine.find((t) => t.id === taskPrimaryMember);
-  assert.deepEqual(minePrimary.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.ok(minePrimary.additional_assignees.every((a: any) => a.user_avatar === null), 'tool avatars must be null');
+  const minePrimary = mine.find((t) => t.id === taskPrimaryMember)!;
+  assertCompactAssignees(minePrimary.additional_assignees, fullExpected, 'humanListMyTasks primary');
+  const mineSolo = mine.find((t) => t.id === taskNoCoAssignees)!;
+  assert.equal('additional_assignees' in mineSolo, false, 'empty additional_assignees must be omitted in personal MCP list_my_tasks');
 
   // Empty personal MCP list_my_tasks runs 0 junction queries.
   const emptyMine = await countJunctionQueries(() => humanListMyTasks({ status: 'in_review', limit: 20 }, humanCtx(member)));
   assert.deepEqual(parseToolJson(emptyMine.result), []);
   assert.equal(emptyMine.junctionQueries, 0);
 
-  // 2. task_get enriches task.additional_assignees with null avatars.
+  // 2. task_get keeps top-level task.additional_assignees (even when empty) without user_avatar.
   const getCall = await countJunctionQueries(() => humanTaskGet({ task_id: taskPrimaryMember }, humanCtx(member)));
   const got = parseToolJson(getCall.result);
   assert.equal(getCall.junctionQueries, 1);
-  assert.deepEqual(got.task.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.ok(got.task.additional_assignees.every((a: any) => a.user_avatar === null));
+  assertCompactAssignees(got.task.additional_assignees, fullExpected, 'humanTaskGet primary');
 
-  // 3. task_query enriches adapter rows without modifying compact query.
+  const getSoloCall = await countJunctionQueries(() => humanTaskGet({ task_id: taskNoCoAssignees }, humanCtx(member)));
+  const gotSolo = parseToolJson(getSoloCall.result);
+  assert.deepEqual(gotSolo.task.additional_assignees, [], 'top-level task_get keeps empty additional_assignees');
+
+  // 3. task_query omits empty additional_assignees and strips user_avatar.
   const queryCall = await countJunctionQueries(() => humanTaskQuery({ project_id: projAllowed, limit: 50 }, humanCtx(member)));
-  const queried = parseToolJson(queryCall.result) as any[];
+  const queried = parseToolJson(queryCall.result) as Array<Record<string, unknown>>;
   assert.equal(queryCall.junctionQueries, 1);
-  assert.deepEqual(queried.find((t) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.deepEqual(queried.find((t) => t.id === taskCoAssignedOnly).additional_assignees.map((a: any) => a.user_id), [member, stranger]);
-  assert.ok(queried.every((t) => t.additional_assignees.every((a: any) => a.user_avatar === null)));
+  assertCompactAssignees(queried.find((t) => t.id === taskPrimaryMember)!.additional_assignees, fullExpected, 'humanTaskQuery primary');
+  assertCompactAssignees(queried.find((t) => t.id === taskCoAssignedOnly)!.additional_assignees, [member, stranger], 'humanTaskQuery coOnly');
+  assert.equal('additional_assignees' in queried.find((t) => t.id === taskNoCoAssignees)!, false, 'empty additional_assignees must be omitted in humanTaskQuery');
 
   // 4. Guest personal MCP (claimed member role on token) withholds stranger across task_get and task_query.
   const { result: guestGet } = await countJunctionQueries(() => humanTaskGet({ task_id: taskPrimaryMember }, humanCtx(guest, 'member')));
   assertNoLeak('guest task_get', guestGet);
   const guestGot = parseToolJson(guestGet);
-  assert.deepEqual(guestGot.task.additional_assignees.map((a: any) => a.user_id), narrowExpected);
+  assertCompactAssignees(guestGot.task.additional_assignees, narrowExpected, 'guest humanTaskGet');
 
   const { result: guestQuery } = await countJunctionQueries(() => humanTaskQuery({ project_id: projAllowed, limit: 50 }, humanCtx(guest, 'member')));
   assertNoLeak('guest task_query', guestQuery);
-  assert.deepEqual(parseToolJson(guestQuery).find((t: any) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), narrowExpected);
+  const guestQueried = parseToolJson(guestQuery) as Array<Record<string, unknown>>;
+  assertCompactAssignees(guestQueried.find((t) => t.id === taskPrimaryMember)!.additional_assignees, narrowExpected, 'guest humanTaskQuery');
+  assert.equal('additional_assignees' in guestQueried.find((t) => t.id === taskNoCoAssignees)!, false, 'guest empty additional_assignees omitted in humanTaskQuery');
 
   assert.deepEqual(await rowCounts(), beforeCounts, 'personal MCP reads must perform zero writes');
 });
 
-test('employee MCP task_query and delegated task_detail enforce project limits, room audience, and null avatars', { skip, timeout: 30_000 }, async () => {
+test('employee MCP task_query and delegated task_detail enforce project limits, room audience, and compact payloads', { skip, timeout: 30_000 }, async () => {
   const beforeCounts = await rowCounts();
   const baseEmpCtx: ToolContext = {
     org_id: orgId,
@@ -366,21 +517,24 @@ test('employee MCP task_query and delegated task_detail enforce project limits, 
     trust_level: 'conservative',
   };
 
-  // 1. Employee task_query stays inside projAllowed and hydrates additional_assignees.
+  // 1. Employee task_query stays inside projAllowed, strips user_avatar, and omits empty additional_assignees.
   const empQueryCall = await countJunctionQueries(() => taskQuery({ caller_employee_slug: baseEmpCtx.employee_slug, limit: 50 }, baseEmpCtx));
-  const empRows = parseToolJson(empQueryCall.result) as any[];
+  const empRows = parseToolJson(empQueryCall.result) as Array<Record<string, unknown>>;
   assert.equal(empQueryCall.junctionQueries, 1);
   assert.equal(empRows.some((t) => t.id === taskDeniedProject), false, 'denied project must be excluded');
-  assert.deepEqual(empRows.find((t) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.ok(empRows.every((t) => t.additional_assignees.every((a: any) => a.user_avatar === null)));
+  assertCompactAssignees(empRows.find((t) => t.id === taskPrimaryMember)!.additional_assignees, fullExpected, 'employee taskQuery primary');
+  assert.equal('additional_assignees' in empRows.find((t) => t.id === taskNoCoAssignees)!, false, 'empty additional_assignees must be omitted in employee taskQuery');
 
   // 2. Delegated employee task_detail (reports.ts -> agent-context.ts) hydrates task + subtasks in 1 batch query.
   const empDetailCall = await countJunctionQueries(() => taskDetail({ caller_employee_slug: baseEmpCtx.employee_slug, task_identifier: taskPrimaryMember }, baseEmpCtx));
   const empDetail = parseToolJson(empDetailCall.result);
   assert.equal(empDetailCall.junctionQueries, 1, 'delegated task_detail + children must run 1 junction query');
-  assert.deepEqual(empDetail.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.deepEqual(empDetail.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees.map((a: any) => a.user_id), [peer, stranger, agentOnly]);
-  assert.ok(empDetail.additional_assignees.every((a: any) => a.user_avatar === null));
+  assertCompactAssignees(empDetail.additional_assignees, fullExpected, 'employee taskDetail primary');
+  assertCompactAssignees(empDetail.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees, [peer, stranger, agentOnly], 'employee taskDetail child');
+  assert.equal('additional_assignees' in empDetail.subtasks.find((s: any) => s.id === taskChildEmpty), false, 'empty subtask additional_assignees must be omitted in employee taskDetail');
+
+  const empSoloDetailCall = await countJunctionQueries(() => taskDetail({ caller_employee_slug: baseEmpCtx.employee_slug, task_identifier: taskNoCoAssignees }, baseEmpCtx));
+  assert.deepEqual(parseToolJson(empSoloDetailCall.result).additional_assignees, [], 'top-level employee task_detail keeps empty additional_assignees');
 
   // Denied project task_detail stays refused.
   const { result: deniedDetail } = await countJunctionQueries(() => taskDetail({ caller_employee_slug: baseEmpCtx.employee_slug, task_identifier: taskDeniedProject }, baseEmpCtx));
@@ -402,36 +556,44 @@ test('employee MCP task_query and delegated task_detail enforce project limits, 
   };
   const { result: roomQuery } = await countJunctionQueries(() => taskQuery({ caller_employee_slug: baseEmpCtx.employee_slug, limit: 50 }, roomCtx));
   assertNoLeak('room-scoped employee task_query', roomQuery);
-  assert.deepEqual(parseToolJson(roomQuery).find((t: any) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), narrowExpected);
+  const roomQueryRows = parseToolJson(roomQuery) as Array<Record<string, unknown>>;
+  assertCompactAssignees(roomQueryRows.find((t) => t.id === taskPrimaryMember)!.additional_assignees, narrowExpected, 'room employee taskQuery');
+  assert.equal('additional_assignees' in roomQueryRows.find((t) => t.id === taskNoCoAssignees)!, false);
 
   const { result: roomDetail } = await countJunctionQueries(() => taskDetail({ caller_employee_slug: baseEmpCtx.employee_slug, task_identifier: taskPrimaryMember }, roomCtx));
   assertNoLeak('room-scoped employee task_detail', roomDetail);
   const parsedRoomDetail = parseToolJson(roomDetail);
-  assert.deepEqual(parsedRoomDetail.additional_assignees.map((a: any) => a.user_id), narrowExpected);
-  assert.deepEqual(parsedRoomDetail.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
+  assertCompactAssignees(parsedRoomDetail.additional_assignees, narrowExpected, 'room employee taskDetail');
+  assertCompactAssignees(parsedRoomDetail.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees, [peer, agentOnly], 'room employee taskDetail child');
+  assert.equal('additional_assignees' in parsedRoomDetail.subtasks.find((s: any) => s.id === taskChildEmpty), false);
 
   assert.deepEqual(await rowCounts(), beforeCounts, 'employee MCP reads must perform zero writes');
 });
 
-test('agent-context search_tasks, list_my_tasks, and get_task_detail hydrate additional_assignees and hold shared rooms to narrowest reader', { skip, timeout: 30_000 }, async () => {
+test('agent-context search_tasks, list_my_tasks, and get_task_detail return compact payloads and hold shared rooms to narrowest reader', { skip, timeout: 30_000 }, async () => {
   const beforeCounts = await rowCounts();
 
-  // 1. Unshared member reads: full visible co-assignees, null avatars, 1 junction query each.
+  // 1. Unshared member reads: compact co-assignees (no user_avatar), omitted when empty on lists/subtasks, 1 junction query each.
   const searchCall = await countJunctionQueries(() => executeToolCall('search_tasks', { query: token }, orgId, member));
   assert.equal(searchCall.junctionQueries, 1);
   const searchPrimary = searchCall.result.result.find((t: any) => t.id === taskPrimaryMember);
-  assert.deepEqual(searchPrimary.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.ok(searchPrimary.additional_assignees.every((a: any) => a.user_avatar === null));
+  assertCompactAssignees(searchPrimary.additional_assignees, fullExpected, 'agent search_tasks primary');
+  assert.equal('additional_assignees' in searchCall.result.result.find((t: any) => t.id === taskNoCoAssignees), false, 'empty additional_assignees omitted in search_tasks');
 
   const mineCall = await countJunctionQueries(() => executeToolCall('list_my_tasks', {}, orgId, member));
   assert.equal(mineCall.junctionQueries, 1);
-  assert.deepEqual(mineCall.result.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.deepEqual(mineCall.result.result.find((t: any) => t.id === taskCoAssignedOnly).additional_assignees.map((a: any) => a.user_id), [member, stranger]);
+  assertCompactAssignees(mineCall.result.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees, fullExpected, 'agent list_my_tasks primary');
+  assertCompactAssignees(mineCall.result.result.find((t: any) => t.id === taskCoAssignedOnly).additional_assignees, [member, stranger], 'agent list_my_tasks coOnly');
+  assert.equal('additional_assignees' in mineCall.result.result.find((t: any) => t.id === taskNoCoAssignees), false, 'empty additional_assignees omitted in list_my_tasks');
 
   const detailCall = await countJunctionQueries(() => executeToolCall('get_task_detail', { task_identifier: taskPrimaryMember }, orgId, member));
   assert.equal(detailCall.junctionQueries, 1, 'get_task_detail + children must run 1 junction query');
-  assert.deepEqual(detailCall.result.result.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.deepEqual(detailCall.result.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees.map((a: any) => a.user_id), [peer, stranger, agentOnly]);
+  assertCompactAssignees(detailCall.result.result.additional_assignees, fullExpected, 'agent get_task_detail primary');
+  assertCompactAssignees(detailCall.result.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees, [peer, stranger, agentOnly], 'agent get_task_detail child');
+  assert.equal('additional_assignees' in detailCall.result.result.subtasks.find((s: any) => s.id === taskChildEmpty), false, 'empty subtask additional_assignees omitted in get_task_detail');
+
+  const soloDetailCall = await countJunctionQueries(() => executeToolCall('get_task_detail', { task_identifier: taskNoCoAssignees }, orgId, member));
+  assert.deepEqual(soloDetailCall.result.result.additional_assignees, [], 'top-level get_task_detail keeps empty additional_assignees');
 
   // Empty agent-context search_tasks runs 0 junction queries.
   const emptySearch = await countJunctionQueries(() => executeToolCall('search_tasks', { query: `nomatch-${run}` }, orgId, member));
@@ -442,24 +604,28 @@ test('agent-context search_tasks, list_my_tasks, and get_task_detail hydrate add
   const { result: sharedSearch } = await countJunctionQueries(() => executeToolCall('search_tasks', { query: token }, orgId, member, sharedRoom));
   assertNoLeak('shared search_tasks', sharedSearch);
   assert.equal(sharedSearch.withheld, true, 'withholding stranger from shared room must mark withheld');
-  assert.deepEqual(sharedSearch.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), narrowExpected);
+  assertCompactAssignees(sharedSearch.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees, narrowExpected, 'shared search_tasks');
+  assert.equal('additional_assignees' in sharedSearch.result.find((t: any) => t.id === taskNoCoAssignees), false);
 
   const { result: sharedMine } = await countJunctionQueries(() => executeToolCall('list_my_tasks', {}, orgId, member, sharedRoom));
   assertNoLeak('shared list_my_tasks', sharedMine);
   assert.equal(sharedMine.withheld, true);
-  assert.deepEqual(sharedMine.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees.map((a: any) => a.user_id), narrowExpected);
-  assert.deepEqual(sharedMine.result.find((t: any) => t.id === taskCoAssignedOnly).additional_assignees.map((a: any) => a.user_id), [member]);
+  assertCompactAssignees(sharedMine.result.find((t: any) => t.id === taskPrimaryMember).additional_assignees, narrowExpected, 'shared list_my_tasks primary');
+  assertCompactAssignees(sharedMine.result.find((t: any) => t.id === taskCoAssignedOnly).additional_assignees, [member], 'shared list_my_tasks coOnly');
+  assert.equal('additional_assignees' in sharedMine.result.find((t: any) => t.id === taskNoCoAssignees), false);
 
   const { result: sharedDetail } = await countJunctionQueries(() => executeToolCall('get_task_detail', { task_identifier: taskPrimaryMember }, orgId, member, sharedRoom));
   assertNoLeak('shared get_task_detail', sharedDetail);
   assert.equal(sharedDetail.withheld, true);
-  assert.deepEqual(sharedDetail.result.additional_assignees.map((a: any) => a.user_id), narrowExpected);
-  assert.deepEqual(sharedDetail.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
+  assertCompactAssignees(sharedDetail.result.additional_assignees, narrowExpected, 'shared get_task_detail');
+  assertCompactAssignees(sharedDetail.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees, [peer, agentOnly], 'shared get_task_detail child');
+  assert.equal('additional_assignees' in sharedDetail.result.subtasks.find((s: any) => s.id === taskChildEmpty), false);
 
   // 3. Shared room with only full members (no guest): stranger remains visible.
   const { result: memberRoomDetail } = await countJunctionQueries(() => executeToolCall('get_task_detail', { task_identifier: taskPrimaryMember }, orgId, member, memberOnlyRoom));
-  assert.deepEqual(memberRoomDetail.result.additional_assignees.map((a: any) => a.user_id), fullExpected);
-  assert.deepEqual(memberRoomDetail.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees.map((a: any) => a.user_id), [peer, stranger, agentOnly]);
+  assertCompactAssignees(memberRoomDetail.result.additional_assignees, fullExpected, 'memberRoom get_task_detail');
+  assertCompactAssignees(memberRoomDetail.result.subtasks.find((s: any) => s.id === taskChildVisible).additional_assignees, [peer, stranger, agentOnly], 'memberRoom get_task_detail child');
+  assert.equal('additional_assignees' in memberRoomDetail.result.subtasks.find((s: any) => s.id === taskChildEmpty), false);
 
   assert.deepEqual(await rowCounts(), beforeCounts, 'agent-context reads must perform zero writes');
 });

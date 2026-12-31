@@ -85,17 +85,110 @@ const q = (text: string, values: unknown[] = []) => client.query(text, values);
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
 const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
 const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
+const SELECT_INTO_SQL = /\bselect\b[^;]*\binto\s+(?:temp(?:orary)?\s+|unlogged\s+)?(?:table\s+)?[a-z_"`]/i;
+const DOLLAR_TAG_AT = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
+const IDENT_CHAR = /[A-Za-z0-9_$]/;
 const READ_ONLY_SNAPSHOT_BEGIN = /^begin\s+isolation\s+level\s+repeatable\s+read\s+read\s+only$/i;
 const READ_ONLY_SNAPSHOT_COMMIT = /^commit$/i;
 
 function sanitizeSql(sqlText: string): string {
-  return sqlText
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/"(?:""|[^"])*"/g, '""')
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .trim()
-    .replace(/;\s*$/, '');
+  let out = '';
+  let i = 0;
+  const len = sqlText.length;
+  while (i < len) {
+    const ch = sqlText[i]!;
+    const next = sqlText[i + 1];
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < len && sqlText[i] !== '\n') {
+        i += 1;
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (sqlText[i] === '/' && sqlText[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (sqlText[i] === '*' && sqlText[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += ' ';
+      continue;
+    }
+    if ((ch === 'e' || ch === 'E') && next === "'" && (i === 0 || !IDENT_CHAR.test(sqlText[i - 1]!))) {
+      i += 2;
+      while (i < len) {
+        if (sqlText[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (sqlText[i] === "'") {
+          if (sqlText[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += "''";
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < len) {
+        if (sqlText[i] === "'") {
+          if (sqlText[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += "''";
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < len) {
+        if (sqlText[i] === '"') {
+          if (sqlText[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += '""';
+      continue;
+    }
+    if (ch === '$' && (i === 0 || !IDENT_CHAR.test(sqlText[i - 1]!))) {
+      const tagMatch = DOLLAR_TAG_AT.exec(sqlText.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const closeIndex = sqlText.indexOf(tag, i + tag.length);
+        i = closeIndex === -1 ? len : closeIndex + tag.length;
+        out += "''";
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.trim().replace(/;\s*$/, '');
 }
 
 function assertReadOnlyStatements(
@@ -118,7 +211,9 @@ function assertReadOnlyStatements(
       continue;
     }
     assert.ok(
-      READ_ONLY_SQL.test(sanitized) && !WRITE_OR_DDL_SQL.test(sanitized),
+      READ_ONLY_SQL.test(sanitized)
+        && !WRITE_OR_DDL_SQL.test(sanitized)
+        && !SELECT_INTO_SQL.test(sanitized),
       `unexpected non-read SQL statement: ${rawSql}`,
     );
   }
@@ -166,8 +261,16 @@ function appFor(viewerId: string, claimedRole: 'owner' | 'admin' | 'member' | 'g
 
 async function getJson(viewerId: string, path: string, accept?: string, claimedRole: 'owner' | 'admin' | 'member' | 'guest' = 'member') {
   const headers: Record<string, string> = {};
-  if (accept) headers.Accept = accept;
+  if (accept) {
+    headers.Accept = accept;
+  }
   const res = await appFor(viewerId, claimedRole).request(path, { method: 'GET', headers });
+  const text = await res.text();
+  return { status: res.status, text, body: text ? JSON.parse(text) : null, headers: res.headers };
+}
+
+async function deleteJson(viewerId: string, path: string, claimedRole: 'owner' | 'admin' | 'member' | 'guest' = 'member') {
+  const res = await appFor(viewerId, claimedRole).request(path, { method: 'DELETE' });
   const text = await res.text();
   return { status: res.status, text, body: text ? JSON.parse(text) : null, headers: res.headers };
 }
@@ -395,6 +498,49 @@ after(async () => {
 
 const memberExpectedMixed = [peer, archivedPeer, agentOnly, stranger, guest];
 const guestExpectedMixed = [peer, archivedPeer, agentOnly, guest];
+
+test('single-pass SQL guard rejects comment/quote smuggling, nested block comments, dollar-quote splits, and SELECT INTO', { timeout: 30_000 }, () => {
+  const fakeConn = {} as pg.Client;
+  const rejected = [
+    "SELECT 1 /* user's tasks */; SELECT 2 /* team's tasks */",
+    'SELECT 1 /* outer /* inner */ still */; DROP TABLE tasks',
+    "SELECT 1 -- user's comment\n; DELETE FROM tasks -- '",
+    'SELECT $tag$ /* $tag$; DELETE FROM tasks; SELECT $tag$ */ $tag$',
+    "SELECT E'it\\''; DELETE FROM tasks -- '",
+    'SELECT id INTO copy_tasks FROM tasks',
+    'SELECT id INTO TEMP TABLE "copy_tasks" FROM tasks',
+    'SELECT id INTO TEMPORARY copy_tasks FROM tasks',
+    'SELECT id INTO UNLOGGED TABLE copy_tasks FROM tasks',
+    'WITH cte AS (SELECT id FROM tasks) SELECT id INTO temp_copy FROM cte',
+  ];
+  for (const bad of rejected) {
+    assert.throws(
+      () => assertReadOnlyStatements([{ conn: fakeConn, sql: bad }], false),
+      `expected guard to reject: ${bad}`,
+    );
+  }
+
+  const allowed = [
+    'SELECT "tasks"."id" FROM "tasks" WHERE "tasks"."id" = ANY($1::text[]) AND "tasks"."org_id" = $2',
+    "SELECT id FROM tasks WHERE title = 'select 1 into evil; -- comment'",
+    'SELECT $tag$ /* \'; DROP TABLE tasks; */ $tag$ AS txt',
+    "SELECT 1 /* user's tasks */",
+    'SELECT "into" FROM "tasks" WHERE "status" = \'todo\';',
+  ];
+  for (const ok of allowed) {
+    assert.doesNotThrow(
+      () => assertReadOnlyStatements([{ conn: fakeConn, sql: ok }], false),
+      `expected guard to allow: ${ok}`,
+    );
+  }
+  assert.doesNotThrow(
+    () => assertReadOnlyStatements([
+      { conn: fakeConn, sql: 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' },
+      { conn: fakeConn, sql: 'SELECT 1' },
+      { conn: fakeConn, sql: 'COMMIT' },
+    ], true),
+  );
+});
 
 test('all REST task read routes hydrate additional_assignees with exact order, avatars, primary exclusion, and zero writes', { skip, timeout: 30_000 }, async () => {
   const beforeCounts = await rowCounts();
@@ -661,10 +807,16 @@ test('batch query runs zero times when empty and exactly once for 1 task or 200 
   assert.ok(populatedDash.result.body.my_work.length > 0);
   assert.equal(populatedDash.junctionQueries, 1, 'non-empty dashboard must run 1 junction query');
 
-  // 1 task (with subtasks) -> exactly 1 junction query.
+  // 1 task (with or without subtasks) -> exactly 1 junction query.
   const oneDetail = await countJunctionQueries(() => getJson(member, `/api/tasks/${taskMixed}`));
   assert.equal(oneDetail.result.status, 200);
   assert.equal(oneDetail.junctionQueries, 1, 'detail + visible subtasks must share 1 junction query');
+
+  const emptySubtaskDetail = await countJunctionQueries(() => getJson(member, `/api/tasks/${taskEmpty}`));
+  assert.equal(emptySubtaskDetail.result.status, 200);
+  assert.deepEqual(emptySubtaskDetail.result.body.subtasks, []);
+  assert.deepEqual(emptySubtaskDetail.result.body.additional_assignees, []);
+  assert.equal(emptySubtaskDetail.junctionQueries, 1, 'detail without subtasks runs 1 junction query');
 
   const oneBoard = await countJunctionQueries(() => getJson(member, `/api/projects/${projVisible}/tasks?ids=${taskMixed}`));
   assert.equal(oneBoard.result.status, 200);
@@ -683,5 +835,77 @@ test('batch query runs zero times when empty and exactly once for 1 task or 200 
     assert.equal(items.length, 200, path);
     assert.equal(items.filter((t: any) => t.additional_assignees.length === 1).length, 100, path);
     assert.equal(junctionQueries, 1, `${path} with 200 tasks must run exactly 1 junction query`);
+  }
+});
+
+test('DELETE /api/tasks/:id/assignees/:userId still removes hidden inactive and deleted-agent rows', { skip, timeout: 30_000 }, async () => {
+  const deletedAgent = randomUUID();
+  const deletedAgentEmp = randomUUID();
+  const cleanupTask = randomUUID();
+
+  await q(
+    `INSERT INTO users (id, email, name, kind, is_agent)
+     VALUES ($1, $2, $3, 'agent', false)`,
+    [deletedAgent, `del-agent-${run}@test.local`, `DeletedAgent ${run}`],
+  );
+  await q(
+    `INSERT INTO org_members (id, org_id, user_id, role, is_active)
+     VALUES ($1, $2, $3, 'member', false)`,
+    [randomUUID(), orgId, deletedAgent],
+  );
+  await q(
+    `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_deleted, deleted_at, unhealthy, is_byoa, runtime_kind, created_by)
+     VALUES ($1, $2, $3, $4, $5, 'custom', 'Deleted agent.', 'conservative', false, true, now(), false, true, 'custom_mcp', $6)`,
+    [deletedAgentEmp, orgId, deletedAgent, `DeletedAgent ${run}`, `del-agent-${run}`, owner],
+  );
+  await q('UPDATE users SET agent_employee_id = $1 WHERE id = $2', [deletedAgentEmp, deletedAgent]);
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order)
+     VALUES ($1, $2, $3, 99, $4, 'todo', 'p2', $5, $5, false, false, 99)`,
+    [cleanupTask, orgId, projVisible, `${searchToken} CleanupHidden`, owner],
+  );
+  await q(
+    'INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3), ($4, $2, $5)',
+    [randomUUID(), cleanupTask, deletedAgent, randomUUID(), inactiveUser],
+  );
+
+  try {
+    // GET /api/tasks/:id/assignees hides both the deleted agent and the inactive user.
+    const listed = await getJson(owner, `/api/tasks/${cleanupTask}/assignees`, undefined, 'owner');
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.body.assignees, []);
+    assert.equal(listed.text.includes(deletedAgent), false);
+    assert.equal(listed.text.includes(inactiveUser), false);
+
+    // Both rows still exist in task_assignees before DELETE.
+    const { rows: [beforeRow] } = await q(
+      'SELECT count(*)::int AS total FROM task_assignees WHERE task_id = $1',
+      [cleanupTask],
+    );
+    assert.equal(beforeRow!.total, 2);
+
+    // Task owner can still remove each hidden assignee row via DELETE.
+    for (const hiddenUserId of [deletedAgent, inactiveUser]) {
+      const removed = await deleteJson(owner, `/api/tasks/${cleanupTask}/assignees/${hiddenUserId}`, 'owner');
+      assert.equal(removed.status, 200);
+      assert.deepEqual(removed.body, { success: true });
+
+      const { rows: [remainingRow] } = await q(
+        'SELECT count(*)::int AS total FROM task_assignees WHERE task_id = $1 AND user_id = $2',
+        [cleanupTask, hiddenUserId],
+      );
+      assert.equal(remainingRow!.total, 0);
+
+      const repeat = await deleteJson(owner, `/api/tasks/${cleanupTask}/assignees/${hiddenUserId}`, 'owner');
+      assert.equal(repeat.status, 404);
+    }
+  } finally {
+    await q('DELETE FROM task_activity WHERE task_id = $1', [cleanupTask]);
+    await q('DELETE FROM task_assignees WHERE task_id = $1', [cleanupTask]);
+    await q('DELETE FROM tasks WHERE id = $1', [cleanupTask]);
+    await q('UPDATE users SET agent_employee_id = NULL WHERE id = $1', [deletedAgent]);
+    await q('DELETE FROM agent_employees WHERE id = $1', [deletedAgentEmp]);
+    await q('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [orgId, deletedAgent]);
+    await q('DELETE FROM users WHERE id = $1', [deletedAgent]);
   }
 });

@@ -54,7 +54,7 @@ import {
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
 import { personalRetryKey, read, write, id, limit } from '../schema-helpers.js';
-import { additionalAssigneesByTask, withAdditionalAssignees } from '../../../task-additional-assignees.js';
+import { compactAdditionalAssigneesByTask, withCompactAdditionalAssignees } from '../../../task-additional-assignees.js';
 
 function validTaskStatus(value: unknown): value is TaskStatus {
   return isTaskStatus(value);
@@ -95,12 +95,18 @@ export async function humanListMyTasks(args: { status?: string; include_complete
     .limit(Math.min(Math.max(1, args.limit ?? 20), 50));
   // A parent hidden from a guest is not named, not even by id (task-parent-projection.ts).
   const visible = await withoutHiddenParents(rows, ctx.org_id, ctx.user_id);
-  const additionalMap = await additionalAssigneesByTask(visible.map((task) => task.id), { orgId: ctx.org_id, userId: ctx.user_id });
-  return textResult(visible.map(task => ({
-    ...task,
-    ...listedDescription(task.description == null ? null : taskDescriptionText(task.description)),
-    additional_assignees: additionalMap.get(task.id) ?? [],
-  })));
+  const additionalMap = await compactAdditionalAssigneesByTask(
+    visible.map((task) => task.id),
+    { orgId: ctx.org_id, userId: ctx.user_id },
+  );
+  return textResult(visible.map((task) => {
+    const extra = additionalMap.get(task.id) ?? [];
+    return {
+      ...task,
+      ...listedDescription(task.description == null ? null : taskDescriptionText(task.description)),
+      ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+    };
+  }));
 }
 
 export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -166,7 +172,10 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
   // A parent hidden from a guest is not named, not even by id (lib/task-visibility.ts).
   const parentHidden = viewer.guest && typeof task.parent_task_id === 'string'
     && !(await userCanSeeTask(ctx, task.parent_task_id));
-  const additionalMap = await additionalAssigneesByTask([String(task.id)], { orgId: ctx.org_id, userId: ctx.user_id });
+  const additionalMap = await compactAdditionalAssigneesByTask(
+    [String(task.id)],
+    { orgId: ctx.org_id, userId: ctx.user_id },
+  );
   return textResult({
     task: {
       ...withoutTaskAssignmentMetadata(task),
@@ -192,7 +201,9 @@ export async function humanTaskQuery(args: CompactTaskQuery & { filter?: { statu
       statuses: args.statuses ?? (legacy.status ? [legacy.status] : undefined),
       assignee_ids: args.assignee_ids ?? (legacy.assignee_id ? [legacy.assignee_id] : undefined),
     }, { orgId: ctx.org_id, userId: ctx.user_id });
-    return textResult(await withAdditionalAssignees(rows, { orgId: ctx.org_id, userId: ctx.user_id }));
+    return textResult(
+      await withCompactAdditionalAssignees(rows, { orgId: ctx.org_id, userId: ctx.user_id }),
+    );
   } catch (err) {
     return errorResult(`task_query failed: ${err instanceof Error ? err.message : String(err)}`);
   }

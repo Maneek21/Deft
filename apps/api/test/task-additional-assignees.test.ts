@@ -8,11 +8,14 @@ process.env.JWT_SECRET ||= 'unit-additional-assignees-secret';
 
 const {
   additionalAssigneesByTask,
+  compactAdditionalAssigneesByTask,
   groupAdditionalAssignees,
   listTaskAssignees,
   loadVisibleTaskAssigneeRows,
   standaloneTaskAssignees,
+  toCompactAdditionalAssignees,
   withAdditionalAssignees,
+  withCompactAdditionalAssignees,
 } = await import('../src/lib/task-additional-assignees.js');
 type RawTaskAssigneeRow = import('../src/lib/task-additional-assignees.js').RawTaskAssigneeRow;
 type SelectExecutor = NonNullable<Parameters<typeof loadVisibleTaskAssigneeRows>[2]>;
@@ -63,8 +66,11 @@ function makeRestContext(acceptHeader?: string) {
     req: { header: (name: string) => (name.toLowerCase() === 'accept' ? acceptHeader : undefined) },
     res: { headers },
     header: (name: string, value: string, opts?: { append?: boolean }) => {
-      if (opts?.append) headers.append(name, value);
-      else headers.set(name, value);
+      if (opts?.append) {
+        headers.append(name, value);
+      } else {
+        headers.set(name, value);
+      }
     },
     get: () => ({ id: ACTOR.userId, org_id: ACTOR.orgId }),
   };
@@ -76,39 +82,39 @@ test('empty, blank, and fail-closed project scopes skip database queries complet
   assert.deepEqual(await loadVisibleTaskAssigneeRows([], ACTOR, executor), []);
   assert.deepEqual(await loadVisibleTaskAssigneeRows(['', ''], ACTOR, executor), []);
   assert.equal((await additionalAssigneesByTask([], ACTOR, executor)).size, 0);
+  assert.equal((await compactAdditionalAssigneesByTask([], ACTOR, executor)).size, 0);
   assert.deepEqual(await withAdditionalAssignees([], ACTOR, executor), []);
+  assert.deepEqual(await withCompactAdditionalAssignees([], ACTOR, executor), []);
   assert.deepEqual(await loadVisibleTaskAssigneeRows(['task-1'], { ...ACTOR, projectIds: [] }, executor), []);
   assert.equal((await additionalAssigneesByTask(['task-1'], { ...ACTOR, projectIds: [''] }, executor)).size, 0);
+  assert.equal((await compactAdditionalAssigneesByTask(['task-1'], { ...ACTOR, projectIds: [''] }, executor)).size, 0);
   assert.equal(calls.length, 0, 'zero queries must run when task IDs or scoped projects are empty');
 });
 
-test('groupAdditionalAssignees handles empty input, null primary, primary exclusion, dedupe, ties, and grouping', { timeout: 30_000 }, () => {
+test('groupAdditionalAssignees preserves query input order with empty input, null primary, primary exclusion, dedupe, and grouping', { timeout: 30_000 }, () => {
   assert.equal(groupAdditionalAssignees([]).size, 0);
 
-  const t1 = '2026-05-01T10:00:00.000Z';
-  const t2 = '2026-05-01T10:00:05.000Z';
   const grouped = groupAdditionalAssignees([
-    // Later timestamp arrives first to confirm sorting.
-    makeRow({ id: 'j-4', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-late', user_kind: 'agent', created_at: t2 }),
-    // Same timestamp tie broken by junction id ASC (j-1 before j-2).
-    makeRow({ id: 'j-2', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-tie-b', created_at: t1 }),
-    makeRow({ id: 'j-1', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-tie-a', created_at: t1 }),
-    // Duplicate user_id for task-a at later id must be dropped.
-    makeRow({ id: 'j-3', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-tie-a', user_name: 'Duplicate', created_at: t2 }),
     // Stored primary duplicate must be excluded from additional_assignees.
-    makeRow({ id: 'j-0', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-primary', created_at: new Date('2026-05-01T08:00:00.000Z') }),
-    // Null primary keeps every co-assignee.
-    makeRow({ id: 'j-6', task_id: 'task-b', primary_assignee_id: null, user_id: 'u-null-2', created_at: t2 }),
-    makeRow({ id: 'j-5', task_id: 'task-b', primary_assignee_id: null, user_id: 'u-null-1', user_avatar: null, created_at: t1 }),
+    makeRow({ id: 'j-0', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-primary' }),
+    // Preserve exact query input order even when junction ids are not lexicographically ascending.
+    makeRow({ id: 'j-z', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-first' }),
+    makeRow({ id: 'j-a', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-second' }),
+    // Duplicate user_id for task-a arriving later must be dropped while keeping the first occurrence.
+    makeRow({ id: 'j-3', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-first', user_name: 'Duplicate' }),
+    makeRow({ id: 'j-4', task_id: 'task-a', primary_assignee_id: 'u-primary', user_id: 'u-agent', user_kind: 'agent' }),
+    // Null primary keeps every co-assignee in query input order.
+    makeRow({ id: 'j-6', task_id: 'task-b', primary_assignee_id: null, user_id: 'u-null-1', user_avatar: null }),
+    makeRow({ id: 'j-5', task_id: 'task-b', primary_assignee_id: null, user_id: 'u-null-2' }),
   ]);
 
   assert.deepEqual([...grouped.keys()].sort(), ['task-a', 'task-b']);
   assert.deepEqual(
     grouped.get('task-a'),
     [
-      { user_id: 'u-tie-a', user_name: 'Name u-tie-a', user_avatar: 'https://example.test/u-tie-a.png', user_kind: 'human' },
-      { user_id: 'u-tie-b', user_name: 'Name u-tie-b', user_avatar: 'https://example.test/u-tie-b.png', user_kind: 'human' },
-      { user_id: 'u-late', user_name: 'Name u-late', user_avatar: 'https://example.test/u-late.png', user_kind: 'agent' },
+      { user_id: 'u-first', user_name: 'Name u-first', user_avatar: 'https://example.test/u-first.png', user_kind: 'human' },
+      { user_id: 'u-second', user_name: 'Name u-second', user_avatar: 'https://example.test/u-second.png', user_kind: 'human' },
+      { user_id: 'u-agent', user_name: 'Name u-agent', user_avatar: 'https://example.test/u-agent.png', user_kind: 'agent' },
     ],
   );
   assert.deepEqual(
@@ -124,35 +130,52 @@ test('groupAdditionalAssignees handles empty input, null primary, primary exclus
   }
 });
 
-test('groupAdditionalAssignees preserves database ordering when created_at is omitted', { timeout: 30_000 }, () => {
-  const grouped = groupAdditionalAssignees([
-    makeRow({ id: 'z-first-by-db', task_id: 'task-1', user_id: 'u-1' }),
-    makeRow({ id: 'a-second-by-db', task_id: 'task-1', user_id: 'u-2' }),
-  ]);
-  assert.deepEqual(grouped.get('task-1')?.map((item) => item.user_id), ['u-1', 'u-2']);
-});
-
-test('standaloneTaskAssignees preserves junction id and primary duplicates while deduplicating repeated user_id', { timeout: 30_000 }, () => {
-  const t1 = '2026-05-01T10:00:00.000Z';
+test('standaloneTaskAssignees preserves query input order, junction id, and primary duplicates while deduplicating repeated user_id', { timeout: 30_000 }, () => {
   const rows = standaloneTaskAssignees([
-    makeRow({ id: 'j-b', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', created_at: t1 }),
-    makeRow({ id: 'j-a', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-primary', created_at: t1 }),
-    makeRow({ id: 'j-c', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', user_name: 'Later Dup', created_at: '2026-05-01T10:01:00.000Z' }),
+    makeRow({ id: 'j-b', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra' }),
+    makeRow({ id: 'j-a', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-primary' }),
+    makeRow({ id: 'j-c', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', user_name: 'Later Dup' }),
   ]);
 
   assert.deepEqual(rows, [
-    { id: 'j-a', user_id: 'u-primary', user_name: 'Name u-primary', user_avatar: 'https://example.test/u-primary.png', user_kind: 'human' },
     { id: 'j-b', user_id: 'u-extra', user_name: 'Name u-extra', user_avatar: 'https://example.test/u-extra.png', user_kind: 'human' },
+    { id: 'j-a', user_id: 'u-primary', user_name: 'Name u-primary', user_avatar: 'https://example.test/u-primary.png', user_kind: 'human' },
   ]);
 });
 
-test('tool reads force null avatars while REST reads preserve stored avatars or select NULL::text for address mode', { timeout: 30_000 }, async () => {
+test('compact helpers omit user_avatar and drop empty additional_assignees on lists while REST keeps avatars and empty arrays', { timeout: 30_000 }, async () => {
   const fixture = [
     makeRow({ id: 'j-1', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-primary', user_avatar: 'data:image/png;base64,AAA' }),
-    makeRow({ id: 'j-2', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', user_avatar: 'https://cdn.test/avatar.png' }),
+    makeRow({ id: 'j-2', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', user_avatar: 'https://cdn.test/avatar.png', user_kind: 'agent' }),
   ];
 
-  // Tool mode (no Hono context): null avatars and deduplicated single query.
+  assert.deepEqual(
+    toCompactAdditionalAssignees([
+      { user_id: 'u-extra', user_name: 'Name u-extra', user_avatar: 'https://cdn.test/avatar.png', user_kind: 'agent' },
+    ]),
+    [{ user_id: 'u-extra', user_name: 'Name u-extra', user_kind: 'agent' }],
+  );
+
+  // Compact AI/MCP mode: omits user_avatar and omits additional_assignees property when empty on lists.
+  const compactExec = makeFakeExecutor(fixture);
+  const compactList = await withCompactAdditionalAssignees(
+    [{ id: 'task-1', title: 'Alpha' }, { id: 'task-2', title: 'Empty' }, { id: 'task-1', title: 'Dup ID' }],
+    ACTOR,
+    compactExec.executor,
+  );
+  assert.equal(compactExec.calls.length, 1);
+  assert.deepEqual(compactList[0]!.additional_assignees, [
+    { user_id: 'u-extra', user_name: 'Name u-extra', user_kind: 'agent' },
+  ]);
+  assert.equal('user_avatar' in compactList[0]!.additional_assignees![0]!, false);
+  assert.deepEqual(Object.keys(compactList[0]!.additional_assignees![0]!).sort(), ['user_id', 'user_kind', 'user_name']);
+  assert.equal('additional_assignees' in compactList[1]!, false);
+
+  const dialect = new PgDialect();
+  const compactAvatarSql = dialect.sqlToQuery(compactExec.calls[0]!.fields.user_avatar as any);
+  assert.equal(compactAvatarSql.sql, 'NULL::text');
+
+  // Tool mode (no Hono context) on full helper: null avatars and empty arrays kept for compatibility.
   const toolExec = makeFakeExecutor(fixture);
   const enriched = await withAdditionalAssignees(
     [{ id: 'task-1', title: 'Alpha' }, { id: 'task-2', title: 'Empty' }, { id: 'task-1', title: 'Dup ID' }],
@@ -161,11 +184,10 @@ test('tool reads force null avatars while REST reads preserve stored avatars or 
   );
   assert.equal(toolExec.calls.length, 1);
   assert.deepEqual(enriched[0]!.additional_assignees, [
-    { user_id: 'u-extra', user_name: 'Name u-extra', user_avatar: null, user_kind: 'human' },
+    { user_id: 'u-extra', user_name: 'Name u-extra', user_avatar: null, user_kind: 'agent' },
   ]);
   assert.deepEqual(enriched[1]!.additional_assignees, []);
 
-  const dialect = new PgDialect();
   const toolAvatarSql = dialect.sqlToQuery(toolExec.calls[0]!.fields.user_avatar as any);
   assert.equal(toolAvatarSql.sql, 'NULL::text');
 

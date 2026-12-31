@@ -124,25 +124,6 @@ dashboardRoutes.get('/', async (c) => {
       ))
       .orderBy(tasks.priority, tasks.due_date, tasks.id);
     const visibleWorkRows = await withoutHiddenParents(workRows, user.org_id, user.id);
-    const workAdditional = await additionalAssigneesByTask(visibleWorkRows.map((row) => row.id), { orgId: user.org_id, userId: user.id, context: c });
-    const myWork = [];
-    const dueToday = [];
-    const dueThisWeek = [];
-    const inProgress = [];
-    const overdue = [];
-    // A parent that this person may not see is none to them.
-    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, parent_task_id: parent, ...row } of visibleWorkRows) {
-      const task = { ...row, is_subtask: parent !== null, additional_assignees: workAdditional.get(row.id) ?? [] };
-      myWork.push(task);
-      const { assignee_id, ...own } = task;
-      if (started) inProgress.push(own);
-      const { updated_at, ...dated } = own;
-      if (todayTask) dueToday.push(dated);
-      if (weekTask) dueThisWeek.push(dated);
-      if (late) overdue.push(dated);
-    }
-    // The stable sort keeps the database's order for tasks due at the same time.
-    dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
 
     let viewerPromise: Promise<PeopleViewer> | null = null;
     const readViewer = () => (viewerPromise ??= peopleViewer(user.org_id, user.id));
@@ -151,9 +132,14 @@ dashboardRoutes.get('/', async (c) => {
     // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
     // beside the first while there is nothing to read.
     const {
+      workAdditional,
       unread,
       activity, projectStats, recentAgentActivity, recentDecisions, standup, calendarEvents,
-    } = await readTogether(myWork.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
+    } = await readTogether(visibleWorkRows.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
+      workAdditional: async () => additionalAssigneesByTask(
+        visibleWorkRows.map((row) => row.id),
+        { orgId: user.org_id, userId: user.id, context: c },
+      ),
       unread: async () => {
         // 5. Spaces with unread — get user's spaces and last_read info
         const userSpaces = await db.select({
@@ -451,6 +437,36 @@ dashboardRoutes.get('/', async (c) => {
         return calendarEvents;
       },
     }));
+    const myWork = [];
+    const dueToday = [];
+    const dueThisWeek = [];
+    const inProgress = [];
+    const overdue = [];
+    // A parent that this person may not see is none to them.
+    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, parent_task_id: parent, ...row } of visibleWorkRows) {
+      const task = {
+        ...row,
+        is_subtask: parent !== null,
+        additional_assignees: workAdditional.get(row.id) ?? [],
+      };
+      myWork.push(task);
+      const { assignee_id, ...own } = task;
+      if (started) {
+        inProgress.push(own);
+      }
+      const { updated_at, ...dated } = own;
+      if (todayTask) {
+        dueToday.push(dated);
+      }
+      if (weekTask) {
+        dueThisWeek.push(dated);
+      }
+      if (late) {
+        overdue.push(dated);
+      }
+    }
+    // The stable sort keeps the database's order for tasks due at the same time.
+    dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
     const { unreadSpaces, directKind } = unread;
 
     const pendingAgentActions = recentAgentActivity.filter((a) => a.viewer_can_review);

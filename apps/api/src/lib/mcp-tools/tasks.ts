@@ -2,7 +2,7 @@ import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
-import { withAdditionalAssignees } from '../task-additional-assignees.js';
+import { withCompactAdditionalAssignees } from '../task-additional-assignees.js';
 
 export type TaskQueryArgs = CompactTaskQuery & {
   caller_employee_slug: string;
@@ -31,7 +31,14 @@ export async function taskQuery(args: TaskQueryArgs, ctx: ToolContext): Promise<
       projectIds,
       audience: ctx.room?.audience,
     });
-    return textResult(await withAdditionalAssignees(rows, { orgId: ctx.org_id, userId: projectAccess.userId, projectIds, audience: ctx.room?.audience }));
+    return textResult(
+      await withCompactAdditionalAssignees(rows, {
+        orgId: ctx.org_id,
+        userId: projectAccess.userId,
+        projectIds,
+        audience: ctx.room?.audience,
+      }),
+    );
   } catch (err) {
     return errorResult(`task_query failed: ${err instanceof Error ? err.message : String(err)}`);
   }

@@ -113,7 +113,7 @@ import {
   answersAsDefty, deftyConversationAudience, fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
-import { additionalAssigneesByTask, type AdditionalAssigneesActor } from './task-additional-assignees.js';
+import { compactAdditionalAssigneesByTask, type CompactAdditionalAssigneesActor } from './task-additional-assignees.js';
 
 // Workspace-wide views of people and of the agent roster: a guest sees only
 // the people who share a space with them, so Defty does not run these for one.
@@ -404,9 +404,14 @@ async function executeToolCallFor(
     return conditions;
   };
 
-  const additionalAssigneesActor = async (): Promise<AdditionalAssigneesActor> => {
+  const additionalAssigneesActor = async (): Promise<CompactAdditionalAssigneesActor> => {
     const access = await employeeProjectAccess();
-    return { orgId, userId: _userId, audience, projectIds: !access ? null : !access.resolved ? [] : access.unrestricted ? null : access.projectIds };
+    return {
+      orgId,
+      userId: _userId,
+      audience,
+      projectIds: !access ? null : !access.resolved ? [] : access.unrestricted ? null : access.projectIds,
+    };
   };
 
   // What the history of a task tells the asker and everyone who reads the answer.
@@ -792,8 +797,22 @@ async function executeToolCallFor(
         });
       });
 
-      const additionalMap = await additionalAssigneesByTask(results.map((t) => t.id), await additionalAssigneesActor());
-      return { result: results.map((t) => ({ ...t, identifier: `${t.project_prefix}-${t.number}`, display_name: `${t.project_prefix}-${t.number} "${t.title}"`, additional_assignees: additionalMap.get(t.id) ?? [] })), citations };
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        results.map((t) => t.id),
+        await additionalAssigneesActor(),
+      );
+      return {
+        result: results.map((t) => {
+          const extra = additionalMap.get(t.id) ?? [];
+          return {
+            ...t,
+            identifier: `${t.project_prefix}-${t.number}`,
+            display_name: `${t.project_prefix}-${t.number} "${t.title}"`,
+            ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+          };
+        }),
+        citations,
+      };
     }
 
     case 'list_my_tasks': {
@@ -846,8 +865,22 @@ async function executeToolCallFor(
         });
       });
 
-      const additionalMap = await additionalAssigneesByTask(myResults.map((t) => t.id), await additionalAssigneesActor());
-      return { result: myResults.map((t) => ({ ...t, identifier: `${t.project_prefix}-${t.number}`, display_name: `${t.project_prefix}-${t.number} "${t.title}"`, additional_assignees: additionalMap.get(t.id) ?? [] })), citations };
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        myResults.map((t) => t.id),
+        await additionalAssigneesActor(),
+      );
+      return {
+        result: myResults.map((t) => {
+          const extra = additionalMap.get(t.id) ?? [];
+          return {
+            ...t,
+            identifier: `${t.project_prefix}-${t.number}`,
+            display_name: `${t.project_prefix}-${t.number} "${t.title}"`,
+            ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+          };
+        }),
+        citations,
+      };
     }
 
     case 'get_task_detail': {
@@ -959,7 +992,10 @@ async function executeToolCallFor(
         url: taskUrl,
       });
 
-      const additionalMap = await additionalAssigneesByTask([task.id, ...subtasks.map((child) => child.id)], await additionalAssigneesActor());
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        [task.id, ...subtasks.map((child) => child.id)],
+        await additionalAssigneesActor(),
+      );
       const resolvedConfig = await getProjectResolvedConfig(task.project_id);
       return {
         result: {
@@ -967,12 +1003,15 @@ async function executeToolCallFor(
           description: task.description == null ? null : taskDescriptionText(task.description),
           url: taskUrl,
           additional_assignees: additionalMap.get(task.id) ?? [],
-          subtasks: subtasks.map((child) => ({
-            ...child,
-            identifier: `${child.project_prefix}-${child.number}`,
-            url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
-            additional_assignees: additionalMap.get(child.id) ?? [],
-          })),
+          subtasks: subtasks.map((child) => {
+            const extra = additionalMap.get(child.id) ?? [];
+            return {
+              ...child,
+              identifier: `${child.project_prefix}-${child.number}`,
+              url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
+              ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+            };
+          }),
           allowed_next_statuses: allowedNextStatuses(task.status, resolvedConfig),
           sign_off: await signOffForAgent(orgId, task.id),
           comments,
