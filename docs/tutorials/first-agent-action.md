@@ -1,6 +1,6 @@
 # Your first approved agent action
 
-For Deft v0.3.0-preview.178.
+For Deft v0.3.0-preview.179.
 
 ## Before you start
 
