@@ -222,6 +222,27 @@ test('global search keeps single-word title matches and excludes unknown project
   assert.deepEqual(body.tasks, []);
 });
 
+test('task search names only projects of the own workspace', { skip: !canRun }, async () => {
+  const elsewhere = randomUUID(), foreignProject = `srp-foreign-project-${randomUUID()}`, task = `srp-crossed-task-${randomUUID()}`;
+  const title = `Crossed ${randomUUID()}`;
+  await withClient(async (c) => {
+    try {
+      await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Search Elsewhere', $2)`, [elsewhere, `search-elsewhere-${elsewhere}`]);
+      await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter, is_archived, is_deleted, created_at, updated_at)
+        VALUES ($1, $2, 'Elsewhere', 'ELSE', 1, false, false, NOW(), NOW())`, [foreignProject, elsewhere]);
+      await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, description, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, created_at, updated_at)
+        VALUES ($1, $2, $3, 1, $4, '', 'todo', 'p2', $5, $5, false, false, 1, NOW(), NOW())`, [task, ORG_ID, foreignProject, title, USER_ID]);
+      assert.deepEqual((await callSearch(USER_ID, title)).tasks, []);
+      await c.query('UPDATE tasks SET project_id = $2 WHERE id = $1', [task, projectId]);
+      assert.deepEqual((await callSearch(USER_ID, title)).tasks.map((found: any) => found.id), [task], 'in a project of the own workspace it is found');
+    } finally {
+      await c.query('DELETE FROM tasks WHERE id = $1', [task]);
+      await c.query('DELETE FROM projects WHERE id = $1', [foreignProject]);
+      await c.query('DELETE FROM orgs WHERE id = $1', [elsewhere]);
+    }
+  });
+});
+
 async function callTaskRoute(path: string, userId = USER_ID): Promise<Response> {
   const { taskRoutes } = await import('../src/routes/tasks.js');
   const app = new Hono();

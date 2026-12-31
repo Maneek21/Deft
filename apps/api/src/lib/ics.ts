@@ -232,7 +232,9 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
       lines.push(...repeatingIcsLines(e.repeating));
     } else if (e.all_day) {
       lines.push(`DTSTART;VALUE=DATE:${formatDate(e.start)}`);
-      if (e.end) lines.push(`DTEND;VALUE=DATE:${formatDate(e.end)}`);
+      // DTEND is the day after the last one: an end during a day takes in that day, and no end is at or before the start.
+      const end = e.end && new Date(Math.ceil(e.end.getTime() / 86_400_000) * 86_400_000);
+      if (end && end > e.start) lines.push(`DTEND;VALUE=DATE:${formatDate(end)}`);
     } else {
       lines.push(`DTSTART:${formatUTC(e.start)}`);
       if (e.end) lines.push(`DTEND:${formatUTC(e.end)}`);

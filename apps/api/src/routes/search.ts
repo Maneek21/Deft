@@ -375,7 +375,7 @@ searchRoutes.get('/', async (c) => {
         project_prefix: projects.prefix, project_name: projects.name,
       })
         .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
         .where(and(...baseConditions, ...extra))
         .orderBy(...orderBy)
         .limit(5);
