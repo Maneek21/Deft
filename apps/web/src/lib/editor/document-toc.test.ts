@@ -916,3 +916,172 @@ test('transactionsCouldAffectHeadings checks appendedTransactions when the root 
   assert.equal(appendedTxs.length, 1, 'plugin appended one heading transaction');
   assert.equal(transactionsCouldAffectHeadings(rootTx, appendedTxs), true, 'batch classifier catches appended heading edit');
 });
+
+test('table slash command ranks before Table of contents for /table while /toc and /contents rank Table of contents first', () => {
+  registerBuiltInCommands();
+  const tableCmd = slashRegistry.all().find((cmd) => cmd.id === 'table');
+  assert.ok(tableCmd, 'table command is registered');
+  assert.equal(tableCmd.group, 'insert');
+  assert.equal(tableCmd.label, 'Table');
+  assert.deepEqual(tableCmd.surfaces, ['document']);
+  assert.ok(tableCmd.icon, 'table command carries an icon');
+
+  const forTable = filterCommands(slashRegistry.all(), 'table', 'document');
+  assert.equal(forTable[0]?.id, 'table', '/table ranks Table first');
+  assert.equal(forTable[1]?.id, 'toc', '/table still offers Table of contents second');
+
+  for (const query of ['toc', 'contents']) {
+    const matches = filterCommands(slashRegistry.all(), query, 'document');
+    assert.equal(matches[0]?.id, 'toc', `/${query} ranks Table of contents first`);
+  }
+
+  const otherSurfaces: EditorSurface[] = ['chat', 'note', 'task', 'task-comment', 'canvas'];
+  for (const surface of otherSurfaces) {
+    assert.equal(slashRegistry.forSurface(surface).some((cmd) => cmd.id === 'table'), false, `table absent on ${surface}`);
+  }
+
+  let chainCalled = false;
+  tableCmd.run({
+    editor: {
+      isEditable: false,
+      chain: () => {
+        chainCalled = true;
+        throw new Error('should not run');
+      },
+    } as never,
+    range: { from: 1, to: 7 },
+    surface: 'document',
+  });
+  assert.equal(chainCalled, false, 'read-only guard blocks /table');
+});
+
+test('/table inserts a 3x3 header table with cursor in the first cell, restores text on one undo, and matches toolbar in callout, toggle and table', () => {
+  registerBuiltInCommands();
+  const tableCmd = slashRegistry.all().find((cmd) => cmd.id === 'table');
+  assert.ok(tableCmd, 'table command is registered');
+
+  // 1. Plain paragraph: deletes /table, inserts 3x3 table with header row, cursor in first cell, single undo restores /table.
+  {
+    const editor = createHistoryEditor({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: '/table' }] }],
+    });
+    try {
+      const range = findSlashRange(editor, '/table');
+      editor.commands.setTextSelection(range.to);
+      const beforeDoc = editor.state.doc;
+      let txCount = 0;
+      editor.on('transaction', () => { txCount += 1; });
+
+      tableCmd.run({ editor, range, surface: 'document' });
+
+      assert.equal(txCount, 1, '/table runs in one transaction');
+      assert.equal(undoDepth(editor.state), 1, '/table records one undo step');
+      assert.equal(editor.state.doc.textContent.includes('/table'), false, 'typed /table is removed');
+      const table = editor.state.doc.firstChild!;
+      assert.equal(table.type.name, 'table');
+      assert.equal(table.childCount, 3, '3 rows');
+      assert.equal(table.child(0).childCount, 3, '3 columns in header row');
+      assert.equal(table.child(0).child(0).type.name, 'tableHeader', 'first row uses header cells');
+      assert.equal(table.child(1).child(0).type.name, 'tableCell', 'body rows use data cells');
+      assert.equal(editor.state.selection instanceof TextSelection, true);
+      assert.equal(editor.state.selection.$from.node(editor.state.selection.$from.depth - 1).type.name, 'tableHeader');
+
+      assert.equal(undo(editor.state, editor.view.dispatch.bind(editor.view)), true);
+      assert.ok(editor.state.doc.eq(beforeDoc), 'one undo brings /table back');
+      assert.equal(undoDepth(editor.state), 0);
+
+      // Re-run and verify typing lands in the first header cell.
+      tableCmd.run({ editor, range, surface: 'document' });
+      editor.view.dispatch(editor.state.tr.insertText('Header'));
+      assert.equal(editor.state.doc.firstChild!.child(0).child(0).textContent, 'Header');
+    } finally {
+      editor.destroy();
+    }
+  }
+
+  // 2. Inside a callout, toggle, and existing table: matches clicking the toolbar Table button on an empty line there.
+  const contexts: Array<[string, JSONContent, JSONContent]> = [
+    [
+      'callout',
+      { type: 'doc', content: [{ type: 'callout', attrs: { emoji: '💡' }, content: [{ type: 'paragraph' }] }] },
+      { type: 'doc', content: [{ type: 'callout', attrs: { emoji: '💡' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '/table' }] }] }] },
+    ],
+    [
+      'toggle',
+      {
+        type: 'doc',
+        content: [{
+          type: 'details',
+          attrs: { open: true },
+          content: [
+            { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+            { type: 'detailsContent', content: [{ type: 'paragraph' }] },
+          ],
+        }],
+      },
+      {
+        type: 'doc',
+        content: [{
+          type: 'details',
+          attrs: { open: true },
+          content: [
+            { type: 'detailsSummary', content: [{ type: 'text', text: 'Section' }] },
+            { type: 'detailsContent', content: [{ type: 'paragraph', content: [{ type: 'text', text: '/table' }] }] },
+          ],
+        }],
+      },
+    ],
+    [
+      'table',
+      {
+        type: 'doc',
+        content: [{
+          type: 'table',
+          content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph' }] }] }],
+        }],
+      },
+      {
+        type: 'doc',
+        content: [{
+          type: 'table',
+          content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '/table' }] }] }] }],
+        }],
+      },
+    ],
+  ];
+
+  const stripIds = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(stripIds);
+    if (!value || typeof value !== 'object') return value;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === 'id') continue;
+      out[k] = stripIds(v);
+    }
+    return out;
+  };
+
+  for (const [label, emptyContent, slashContent] of contexts) {
+    const toolbarEditor = createHistoryEditor(emptyContent);
+    const slashEditor = createHistoryEditor(slashContent);
+    try {
+      const slRange = findSlashRange(slashEditor, '/table');
+      toolbarEditor.commands.setTextSelection(slRange.from);
+      (toolbarEditor.chain() as any).focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+
+      slashEditor.commands.setTextSelection(slRange.to);
+      tableCmd.run({ editor: slashEditor, range: slRange, surface: 'document' });
+
+      assert.deepEqual(stripIds(slashEditor.getJSON()), stripIds(toolbarEditor.getJSON()), `/table matches toolbar inside ${label}`);
+      assert.equal(
+        slashEditor.state.selection.$from.node(slashEditor.state.selection.$from.depth - 1).type.name,
+        toolbarEditor.state.selection.$from.node(toolbarEditor.state.selection.$from.depth - 1).type.name,
+        `cursor cell matches toolbar inside ${label}`,
+      );
+    } finally {
+      toolbarEditor.destroy();
+      slashEditor.destroy();
+    }
+  }
+});

@@ -22,6 +22,7 @@ import {
   ListTree,
   Minus,
   Quote,
+  Table as TableIcon,
 } from 'lucide-react';
 import type { Editor, JSONContent, Range } from '@tiptap/core';
 import { Selection, TextSelection } from '@tiptap/pm/state';
@@ -240,6 +241,19 @@ const commands: SlashCommand[] = [
         type: 'taskView',
         attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) },
       });
+    },
+  },
+  {
+    id: 'table',
+    group: 'insert',
+    label: 'Table',
+    description: 'Insert a 3x3 table',
+    keywords: ['grid', 'rows', 'columns'],
+    surfaces: ['document'],
+    icon: TableIcon,
+    run: ({ editor, range }) => {
+      if (!editor.isEditable) return;
+      (editor.chain() as any).focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
     },
   },
   {

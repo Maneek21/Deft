@@ -36,7 +36,7 @@ import { go } from 'next/navigation';
 export default function Link({ href, children, prefetch, onClick, ...rest }) {
   return createElement('a', { href, ...(prefetch === false ? { 'data-prefetch': 'false' } : {}), ...rest, onClick: (event) => { onClick?.(event); if (!event.defaultPrevented) { event.preventDefault(); window.opened = [...(window.opened ?? []), href]; go(href); } } }, children);
 }`,
-  '@/lib/api': `const track = (p, request) => request.then(
+  '@/lib/api': `export const storedAccount = () => null; const track = (p, request) => request.then(
   (res) => { window.__settled = { ...(window.__settled ?? {}), [p]: ((window.__settled ?? {})[p] ?? 0) + 1 }; return res; },
   (err) => { window.__settled = { ...(window.__settled ?? {}), [p]: ((window.__settled ?? {})[p] ?? 0) + 1 }; throw err; },
 );
