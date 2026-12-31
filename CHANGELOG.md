@@ -25,12 +25,13 @@ This is a core release with no Hermes compatibility claim.
 ### Changed
 
 - **The library for live connections, `ws`, is 8.23.4, for chat and for live documents.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234).
-- **The content of an agent's request is shown to who asked and to people who can read the rooms it came from, among them those assigned to approve or reject it.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
-- **After an approval, the card shows the outcome and the fields that were asked for,** not the other fields of the task or page. If the task was edited after the request, the card names the fields only to somebody who can open the task.
+- **The content of an agent's request is shown to who asked, to those assigned to approve or reject it if they can read the rooms it came from, and to people who can read those rooms and, for a message, the room it is meant for.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
+- An owner or admin who approves or stops somebody else's plan is answered with its id and status, not with its content.
+- **When somebody approves a change to a task or page that a connected agent asked for, the answer shows what happened and the values that were asked for.** If the task was edited after the request, the card names the fields only to somebody who can open the task.
 
 ### Fixed
 
-- When a task can't go to the status that was approved, the card says so in one plain sentence, and nothing is changed.
+- When a single task can't go to the status that was approved, the card says so in one plain sentence, and nothing is changed.
 - The next occurrence of a restricted repeating task keeps its maker, also when an account finished it that can't open it.
 
 ## [0.3.0-preview.171.16] — 2026-12-30 (prerelease)
