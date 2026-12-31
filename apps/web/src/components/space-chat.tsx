@@ -70,6 +70,7 @@ import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/h
 import { CustomEmojiReaction } from './custom-emoji';
 import {
   buildCustomEmojiByName,
+  handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   isNonForwardedMessageMetadata,
@@ -486,16 +487,16 @@ function renderContent(
       (emojiCtx && hasCustomShortcodeCandidate(text)))
   ) {
     return (
-      <span key="nmc" className="message-content">
-        <NativeMentionContent
-          html={decorateSpaceChatHtml(
-            isHtml ? text : renderSimpleMarkdown(text),
-            broadcasts,
-          )}
-          mode={ownPicturesOnly ? 'own-pictures' : undefined}
-          customEmoji={emojiCtx}
-        />
-      </span>
+      <NativeMentionContent
+        key="nmc"
+        className="message-content"
+        html={decorateSpaceChatHtml(
+          isHtml ? text : renderSimpleMarkdown(text),
+          broadcasts,
+        )}
+        mode={ownPicturesOnly ? 'own-pictures' : undefined}
+        customEmoji={emojiCtx}
+      />
     );
   }
 
@@ -2011,7 +2012,11 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div
+          className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`}
+          ref={scrollContainerRef}
+          onCopy={handleCustomEmojiCopy}
+        >
           <div ref={listContentRef}>
           {recapSummary && (
             <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">

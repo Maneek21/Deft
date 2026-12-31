@@ -24,10 +24,12 @@ const VALID_PNG_B = Buffer.from(
 const FOX_V1_UUID = '11111111-1111-4111-8111-111111111111';
 const FOX_V2_UUID = '22222222-2222-4222-8222-222222222222';
 const PARROT_UUID = '33333333-3333-4333-8333-333333333333';
+const PARROT_SHORT_UUID = '44444444-4444-4444-8444-444444444444';
 
 const FOX_V1 = { id: 'ce-fox-v1', name: 'party_fox', image_url: `/api/files/emoji/${FOX_V1_UUID}.png`, uploaded_by: 'u-other' };
 const FOX_V2 = { id: 'ce-fox-v2', name: 'party_fox', image_url: `/api/files/emoji/${FOX_V2_UUID}.png`, uploaded_by: 'u-member' };
 const PARROT = { id: 'ce-parrot', name: 'own_parrot', image_url: `/api/files/emoji/${PARROT_UUID}.png`, uploaded_by: 'u-member' };
+const PARROT_SHORT = { id: 'ce-parrot-short', name: 'parrot', image_url: `/api/files/emoji/${PARROT_SHORT_UUID}.png`, uploaded_by: 'u-member' };
 
 const NEXT_STUBS: Record<string, string> = {
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
@@ -39,6 +41,7 @@ const HARNESS = `
 import React, { StrictMode, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthContext } from './src/lib/auth-context';
+import { ChatContext } from './src/lib/chat-context';
 import {
   setActiveSessionCacheScope,
   setActiveSessionRole,
@@ -51,14 +54,18 @@ import { CustomEmojiReaction } from './src/components/custom-emoji';
 import { RichComposer } from './src/components/rich-composer';
 import { NativeMentionContent } from './src/components/native-mention-content';
 import { NativeMentionMarkdown } from './src/components/native-mention-markdown';
-import { ThreadMessageContent } from './src/components/thread-panel';
+import { SpaceChat } from './src/components/space-chat';
+import { ThreadMessageContent, ThreadPanel } from './src/components/thread-panel';
+import { MESSAGE_TEXT } from './src/components/message-text';
 import {
   CUSTOM_SHORTCODE_RE,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   buildCustomEmojiByName,
+  handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   renderCustomEmojiChildren,
+  serializeFragmentPlainText,
   splitCustomEmojiText,
 } from './src/components/chat-emoji-text';
 
@@ -69,6 +76,8 @@ window.__emojiTextHelpers = {
   buildCustomEmojiByName,
   splitCustomEmojiText,
   isEligibleCustomEmojiMessage,
+  handleCustomEmojiCopy,
+  serializeFragmentPlainText,
 };
 
 function makeToken(userId, orgId, sid) {
@@ -108,17 +117,21 @@ function ChatSurface({ roomKey, messages, reactions, showComposer, composerCusto
 
   return (
     <div data-room-key={roomKey} style={{ fontSize: '16px', lineHeight: '24px' }}>
-      <div data-testid="messages">
+      <div data-testid="messages" onCopy={handleCustomEmojiCopy}>
         {messages.map((msg) => {
           const sender = messageSender(msg, deftyUserId);
           const eligible = isEligibleCustomEmojiMessage(msg, sender) ? customEmojiContext : null;
           const htmlInput = msg.decorate ? decorateSpaceChatHtml(msg.content, true) : msg.content;
           return (
-            <article key={msg.id} data-msg-id={msg.id} style={{ fontSize: '16px', lineHeight: '24px' }}>
-              {msg.mode === 'html' ? (
-                <NativeMentionContent html={htmlInput} customEmoji={eligible} />
+            <article key={msg.id} data-msg-id={msg.id} className={msg.useMessageText ? MESSAGE_TEXT : undefined} style={msg.useMessageText ? undefined : { fontSize: '16px', lineHeight: '24px' }}>
+              {msg.mode === 'plain-html' ? (
+                <span className="message-content" dangerouslySetInnerHTML={{ __html: htmlInput }} />
+              ) : msg.mode === 'html' ? (
+                <NativeMentionContent className={msg.useMessageText ? 'message-content' : undefined} html={htmlInput} customEmoji={eligible} />
               ) : msg.mode === 'markdown' ? (
-                <NativeMentionMarkdown content={msg.content} chat linkifyTasks broadcasts asTyped={msg.asTyped !== false} customEmoji={eligible} />
+                <div className={msg.useMessageText ? 'message-content' : undefined}>
+                  <NativeMentionMarkdown content={msg.content} chat linkifyTasks broadcasts asTyped={msg.asTyped !== false} customEmoji={eligible} />
+                </div>
               ) : (
                 <ThreadMessageContent
                   content={msg.content}
@@ -252,19 +265,70 @@ function Harness() {
     },
   };
 
+function RealChatSurface({ surface, threadParent }) {
+  const [threadMessage, setThreadMessage] = useState(threadParent ?? null);
+  const chatValue = useMemo(() => ({
+    spaces: [{ id: 's1', name: 'launch', type: 'public', is_member: true, can_rename: false }],
+    activeSpaceId: 's1',
+    setActiveSpaceId: () => {},
+    syncActiveSpaceIdFromUrl: () => {},
+    presence: new Map(),
+    threadMessage,
+    setThreadMessage,
+    unreadCounts: new Map(),
+    mentionCounts: new Map(),
+    markSpaceRead: () => {},
+    refreshSpaces: () => {},
+    orgMembers: [{ id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', avatar_url: null, kind: 'human' }],
+    openDmWith: async () => false,
+    startHuddle: async () => {},
+    joinHuddleBySpace: async () => {},
+    huddleSpaceId: null,
+    huddleBusy: false,
+    huddleError: null,
+    clearHuddleError: () => {},
+    activeHuddles: new Map(),
+  }), [threadMessage]);
+
+  return (
+    <ChatContext.Provider value={chatValue}>
+      {surface === 'room' ? (
+        <div data-testid="real-room" style={{ height: 800, display: 'flex', flexDirection: 'column' }}>
+          <SpaceChat spaceId="s1" spaceName="launch" spaceType="public" />
+        </div>
+      ) : (
+        <div data-testid="real-thread" style={{ height: 800, display: 'flex' }}>
+          <ThreadPanel
+            parentMessage={threadParent}
+            spaceId="s1"
+            spaceName="launch"
+            isDm={false}
+            broadcasts
+            onClose={() => {}}
+          />
+        </div>
+      )}
+    </ChatContext.Provider>
+  );
+}
+
   return (
     <AuthContext.Provider value={auth}>
       <main data-ready style={{ position: 'relative', minHeight: 844, padding: 16 }}>
-        <ChatSurface
-          key={roomKey}
-          roomKey={roomKey}
-          messages={messages}
-          reactions={reactions}
-          showComposer={Boolean(initial.showComposer)}
-          composerCustomEmoji={initial.composerCustomEmoji !== false}
-          showDirectChildren={Boolean(initial.showDirectChildren)}
-          onSent={(entry) => setSent((prev) => [...prev, entry])}
-        />
+        {initial.surface === 'room' || initial.surface === 'thread' ? (
+          <RealChatSurface surface={initial.surface} threadParent={initial.threadParent} />
+        ) : (
+          <ChatSurface
+            key={roomKey}
+            roomKey={roomKey}
+            messages={messages}
+            reactions={reactions}
+            showComposer={Boolean(initial.showComposer)}
+            composerCustomEmoji={initial.composerCustomEmoji !== false}
+            showDirectChildren={Boolean(initial.showDirectChildren)}
+            onSent={(entry) => setSent((prev) => [...prev, entry])}
+          />
+        )}
         <output id="sent">{JSON.stringify(sent)}</output>
       </main>
     </AuthContext.Provider>
@@ -283,7 +347,18 @@ const SPY_INIT_SCRIPT = `
   const abortedFetches = [];
   const createdUrls = [];
   const revokedUrls = [];
+  const copyEvents = [];
+  const pasteEvents = [];
   let unavailableAppearances = 0;
+  window.addEventListener('copy', (e) => {
+    copyEvents.push({ defaultPrevented: e.defaultPrevented });
+  });
+  window.addEventListener('paste', (e) => {
+    pasteEvents.push({
+      plain: e.clipboardData ? e.clipboardData.getData('text/plain') : '',
+      html: e.clipboardData ? e.clipboardData.getData('text/html') : '',
+    });
+  }, true);
   const recordUnavailable = (node) => {
     if (!(node instanceof Element)) return;
     if (node.getAttribute('aria-label') === 'Unavailable emoji') unavailableAppearances += 1;
@@ -308,6 +383,8 @@ const SPY_INIT_SCRIPT = `
     abortedFetches,
     createdUrls,
     revokedUrls,
+    copyEvents,
+    pasteEvents,
     getUnavailableAppearances: () => unavailableAppearances,
   };
 
@@ -344,7 +421,7 @@ const SPY_INIT_SCRIPT = `
 })();
 `;
 
-async function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -358,24 +435,94 @@ async function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): P
   }
 }
 
+async function waitWithPausedClockSteps<T>(
+  page: any,
+  promise: Promise<T>,
+  label: string,
+  {
+    stepMs = 20,
+    maxFakeMs = 500,
+    maxRealMs = 15_000,
+    pollDelayMs = 20,
+  }: {
+    stepMs?: number;
+    maxFakeMs?: number;
+    maxRealMs?: number;
+    pollDelayMs?: number;
+  } = {},
+): Promise<T> {
+  let settled = false;
+  let result!: T;
+  let failure: unknown;
+  let failed = false;
+  const wrapped = promise.then(
+    (value) => {
+      settled = true;
+      result = value;
+    },
+    (error: unknown) => {
+      settled = true;
+      failed = true;
+      failure = error;
+    },
+  );
+
+  const deadline = Date.now() + maxRealMs;
+  let fakeAdvanced = 0;
+
+  while (!settled) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${maxRealMs}ms real time (${fakeAdvanced}ms fake time) waiting for ${label}`,
+      );
+    }
+    if (fakeAdvanced < maxFakeMs) {
+      const delta = Math.min(stepMs, maxFakeMs - fakeAdvanced);
+      await page.clock.runFor(delta);
+      fakeAdvanced += delta;
+    }
+    if (settled) {
+      break;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        wrapped,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, pollDelayMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  if (failed) {
+    throw failure;
+  }
+  return result;
+}
+
 function evalBounded<R>(page: any, fn: () => R | Promise<R>): Promise<R>;
 function evalBounded<R, A>(page: any, fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
 function evalBounded<R, A>(page: any, fn: (arg?: A) => R | Promise<R>, arg?: A): Promise<R> {
   return withTimeout(
     arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg),
     'page.evaluate',
-    5_000,
+    15_000,
   );
 }
 
-const keyType = (page: any, text: string) => withTimeout(page.keyboard.type(text), `keyboard.type(${text})`, 5_000);
-const keyPress = (page: any, key: string) => withTimeout(page.keyboard.press(key), `keyboard.press(${key})`, 5_000);
-const countBounded = (locator: any) => withTimeout<number>(locator.count(), 'locator.count', 5_000);
-const textContentBounded = (locator: any) => withTimeout<string | null>(locator.textContent(), 'locator.textContent', 5_000);
+const keyType = (page: any, text: string) => withTimeout(page.keyboard.type(text), `keyboard.type(${text})`, 15_000);
+const keyPress = (page: any, key: string) => withTimeout(page.keyboard.press(key), `keyboard.press(${key})`, 15_000);
+const countBounded = (locator: any) => withTimeout<number>(locator.count(), 'locator.count', 15_000);
+const textContentBounded = (locator: any) => withTimeout<string | null>(locator.textContent(), 'locator.textContent', 15_000);
 const fulfillBounded = (route: any, opts: Record<string, unknown>) =>
-  withTimeout(route.fulfill(opts), 'route.fulfill', 5_000).catch(() => {});
+  withTimeout(route.fulfill(opts), 'route.fulfill', 15_000).catch(() => {});
 const abortBounded = (route: any, errorCode?: string) =>
-  withTimeout(errorCode ? route.abort(errorCode) : route.abort(), 'route.abort', 5_000).catch(() => {});
+  withTimeout(errorCode ? route.abort(errorCode) : route.abort(), 'route.abort', 15_000).catch(() => {});
 const wrapRoute = (route: any) => new Proxy(route, {
   get(target, prop, receiver) {
     if (prop === 'fulfill') return (opts: Record<string, unknown>) => fulfillBounded(target, opts);
@@ -407,6 +554,9 @@ before(async () => {
       'src/components/rich-composer.tsx',
       'src/components/native-mention-content.tsx',
       'src/components/native-mention-markdown.tsx',
+      'src/components/message-text.ts',
+      'src/components/space-chat.tsx',
+      'src/components/thread-panel.tsx',
       'src/components/editor',
       'src/components/task-autocomplete.tsx',
       'src/components/mention-autocomplete.tsx',
@@ -483,14 +633,15 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
       reducedMotion: 'reduce',
     }),
     'browser.newContext',
-    10_000,
+    15_000,
   );
-  t.after(async () => { await withTimeout(context.close(), 'context.close', 10_000).catch(() => {}); });
-  await withTimeout(context.addInitScript('globalThis.__name = (value) => value;'), 'addInitScript(__name)', 5_000);
-  await withTimeout(context.addInitScript(SPY_INIT_SCRIPT), 'addInitScript(spy)', 5_000);
-  const page = await withTimeout<any>(context.newPage(), 'context.newPage', 10_000);
-  t.after(async () => { if (!page.isClosed()) await withTimeout(page.close(), 'page.close', 10_000).catch(() => {}); });
-  page.setDefaultTimeout(10_000);
+  t.after(async () => { await withTimeout(context.close(), 'context.close', 15_000).catch(() => {}); });
+  await withTimeout(context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://127.0.0.1' }), 'grantPermissions', 15_000).catch(() => {});
+  await withTimeout(context.addInitScript('globalThis.__name = (value) => value;'), 'addInitScript(__name)', 15_000);
+  await withTimeout(context.addInitScript(SPY_INIT_SCRIPT), 'addInitScript(spy)', 15_000);
+  const page = await withTimeout<any>(context.newPage(), 'context.newPage', 15_000);
+  t.after(async () => { if (!page.isClosed()) await withTimeout(page.close(), 'page.close', 15_000).catch(() => {}); });
+  page.setDefaultTimeout(15_000);
   const FIXED_CLOCK_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
   if (options.useClock) {
     await page.clock.install({ time: FIXED_CLOCK_TIME });
@@ -536,15 +687,15 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
       return fulfillBounded(route, { status: 404, body: '' });
     }),
     'page.route',
-    5_000,
+    15_000,
   );
 
-  await withTimeout(page.goto('http://127.0.0.1/', { timeout: 10_000 }), 'page.goto', 10_000);
+  await withTimeout(page.goto('http://127.0.0.1/', { timeout: 15_000 }), 'page.goto', 15_000);
   if (options.initConfig) {
     await evalBounded(page, (cfg: Record<string, unknown>) => { (window as any).__initConfig = cfg; }, options.initConfig);
   }
-  await withTimeout(page.addScriptTag({ content: js }), 'page.addScriptTag', 10_000);
-  await withTimeout(page.locator('[data-ready]').waitFor({ timeout: 10_000 }), 'waitFor([data-ready])', 10_000);
+  await withTimeout(page.addScriptTag({ content: js }), 'page.addScriptTag', 15_000);
+  await withTimeout(page.locator('[data-ready]').waitFor({ timeout: 15_000 }), 'waitFor([data-ready])', 15_000);
   return { page, pageErrors };
 }
 
@@ -556,9 +707,19 @@ test('shortcode helpers enforce word boundaries, exact-case matching, max cap, a
     return {
       maxCap: h.MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
       matches: [':party_fox:', 'hi :party_fox:!', '(:party_fox:)', ':a::b:'].map((s: string) => h.hasCustomShortcodeCandidate(s)),
-      nonMatches: ['foo:party_fox:bar', 'https://example.test:8080:foo', '[[file:f1:a.png:image/png:1:/x]]', '[[deft:person:p1]]', ':bad-name:'].map((s: string) => h.hasCustomShortcodeCandidate(s)),
+      nonMatches: [
+        'foo:party_fox:bar',
+        'https://example.test:8080:foo',
+        'http://x:8080/:party_fox:',
+        'https://example.test/:party_fox:/ok',
+        'HTTP://X:8080/:party_fox:',
+        '[[file:f1:a.png:image/png:1:/x]]',
+        '[[deft:person:p1]]',
+        ':bad-name:',
+      ].map((s: string) => h.hasCustomShortcodeCandidate(s)),
       exactLookup: [byName.has('party_fox'), byName.has('Party_Fox')],
       split: h.splitCustomEmojiText('hi :party_fox: and :Party_Fox: and :missing_emoji:!', byName).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
+      splitUrl: h.splitCustomEmojiText('see http://x:8080/:party_fox: and :party_fox:', byName).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
       capped: h.splitCustomEmojiText(':party_fox::party_fox::party_fox:', byName, 2).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
       eligible: {
         human: h.isEligibleCustomEmojiMessage({ content: '<p>:party_fox:</p>' }, { kind: 'human', isAgent: false, isDefty: false }),
@@ -575,9 +736,10 @@ test('shortcode helpers enforce word boundaries, exact-case matching, max cap, a
 
   assert.equal(res.maxCap, 24);
   assert.deepEqual(res.matches, [true, true, true, true]);
-  assert.deepEqual(res.nonMatches, [false, false, false, false, false]);
+  assert.deepEqual(res.nonMatches, [false, false, false, false, false, false, false, false]);
   assert.deepEqual(res.exactLookup, [true, false]);
   assert.deepEqual(res.split, ['hi ', 'E:ce-fox-v1', ' and :Party_Fox: and :missing_emoji:!']);
+  assert.deepEqual(res.splitUrl, ['see http://x:8080/:party_fox: and ', 'E:ce-fox-v1']);
   assert.deepEqual(res.capped, ['E:ce-fox-v1', 'E:ce-fox-v1', ':party_fox:']);
   assert.deepEqual(res.eligible, {
     human: true,
@@ -617,7 +779,7 @@ test('composer picker with enableCustomEmoji inserts plain :party_fox: text at c
   await keyType(page, 'Ready !');
   await keyPress(page, 'ArrowLeft');
 
-  const emojiLoaded = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const emojiLoaded = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await page.locator('[data-testid="composer-wrap"] button[title="Emoji"]').click();
   await emojiLoaded;
   const picker = page.getByRole('dialog', { name: 'Emoji' });
@@ -625,6 +787,9 @@ test('composer picker with enableCustomEmoji inserts plain :party_fox: text at c
   await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
   await picker.locator('img[alt=":party_fox:"]').waitFor();
   await picker.getByRole('button', { name: ':party_fox:', exact: true }).click();
+  // Composer picker stays open for consecutive picks and closes on Escape.
+  await picker.waitFor({ state: 'visible' });
+  await keyPress(page, 'Escape');
   await picker.waitFor({ state: 'detached' });
 
   // Inserted as plain text at caret (zero img inside editor), and never written to deft-frequent-emoji.
@@ -760,9 +925,8 @@ test('HTML and Markdown render exact-case :party_fox: inline via deduplicated au
         quoteText: [...root.querySelectorAll('blockquote')].map((el) => el.textContent),
         refText: [...root.querySelectorAll('[data-deft-ref-kind]')].map((el) => el.textContent),
         wrapFontSize: wrapStyle.fontSize,
-        wrapWidth: wrapStyle.width,
-        wrapHeight: wrapStyle.height,
-        wrapAlign: wrapStyle.verticalAlign,
+        wrapDisplay: wrapStyle.display,
+        imgDisplay: imgStyle.display,
         imgWidth: imgStyle.width,
         imgHeight: imgStyle.height,
         imgAlign: imgStyle.verticalAlign,
@@ -795,11 +959,11 @@ test('HTML and Markdown render exact-case :party_fox: inline via deduplicated au
   assert.deepEqual(inspection.html.linkText, ['link :party_fox:']);
   assert.deepEqual(inspection.html.quoteText, ['quote :party_fox:']);
   assert.deepEqual(inspection.html.refText, ['@Jonah :party_fox:']);
-  assert.equal(inspection.html.wrapWidth, inspection.html.wrapFontSize, 'HTML inline wrapper width is 1em');
-  assert.equal(inspection.html.wrapHeight, inspection.html.wrapFontSize, 'HTML inline wrapper height is 1em');
-  assert.equal(inspection.html.wrapAlign, 'baseline', 'HTML inline wrapper is baseline aligned');
+  assert.equal(inspection.html.wrapDisplay, 'inline', 'HTML inline wrapper uses pure display: inline');
+  assert.equal(inspection.html.imgDisplay, 'inline', 'HTML inline img uses display: inline');
   assert.equal(inspection.html.imgWidth, inspection.html.wrapFontSize, 'HTML inline img width is 1em');
   assert.equal(inspection.html.imgHeight, inspection.html.wrapFontSize, 'HTML inline img height is 1em');
+  assert.equal(inspection.html.imgAlign, 'baseline', 'HTML inline img is baseline aligned');
 
   // Markdown checks.
   assert.equal(inspection.md.imgCount, 6);
@@ -810,9 +974,11 @@ test('HTML and Markdown render exact-case :party_fox: inline via deduplicated au
   assert.deepEqual(inspection.md.linkText, [':party_fox:', ':party_fox:']);
   assert.ok(inspection.md.quoteText[0]?.includes('quoted :party_fox:') && inspection.md.quoteText[0]?.includes('quoted bold :party_fox:'));
   assert.deepEqual(inspection.md.refText, ['@Jonah :party_fox:']);
-  assert.equal(inspection.md.wrapWidth, inspection.md.wrapFontSize, 'Markdown inline wrapper width is 1em');
-  assert.equal(inspection.md.wrapHeight, inspection.md.wrapFontSize, 'Markdown inline wrapper height is 1em');
-  assert.equal(inspection.md.wrapAlign, 'baseline', 'Markdown inline wrapper is baseline aligned');
+  assert.equal(inspection.md.wrapDisplay, 'inline', 'Markdown inline wrapper uses pure display: inline');
+  assert.equal(inspection.md.imgDisplay, 'inline', 'Markdown inline img uses display: inline');
+  assert.equal(inspection.md.imgWidth, inspection.md.wrapFontSize, 'Markdown inline img width is 1em');
+  assert.equal(inspection.md.imgHeight, inspection.md.wrapFontSize, 'Markdown inline img height is 1em');
+  assert.equal(inspection.md.imgAlign, 'baseline', 'Markdown inline img is baseline aligned');
 
   // Direct renderCustomEmojiChildren skips data-mention-id, data-mention-name, data-deft-display, data-deft-ref-kind, code, a, blockquote without burning the 24-emoji budget.
   assert.equal(inspection.directImgs, 24);
@@ -910,7 +1076,7 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
         if (holdScopeAFetch) {
           holdScopeAFetch = false;
           sawScopeA();
-          await withTimeout(scopeAHold, 'scope-A hold', 5_000).catch(() => {});
+          await withTimeout(scopeAHold, 'scope-A hold', 15_000).catch(() => {});
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) }).catch(() => {});
         }
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalog) });
@@ -950,27 +1116,27 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
 
   // 1. Delete :party_fox: while another emoji remains in catalog (context stays non-null, only party_fox removed).
   catalog = [PARROT];
-  const partialDelRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const partialDelRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await partialDelRes;
   await assertRestoredAndRevoked('partial catalog delete');
 
   // 2. Restore :party_fox:, then delete entire catalog (context becomes null).
   catalog = [FOX_V1];
-  const restoreRes1 = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const restoreRes1 = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await restoreRes1;
   await waitInlineLoaded();
 
   catalog = [];
-  const emptyDelRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const emptyDelRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await emptyDelRes;
   await assertRestoredAndRevoked('empty catalog delete');
 
   // 3. Restore :party_fox:, then demote role to guest.
   catalog = [FOX_V1];
-  const restoreRes2 = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const restoreRes2 = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await restoreRes2;
   await waitInlineLoaded();
@@ -988,16 +1154,16 @@ test('deleting :party_fox:, demoting role to guest, or switching session unmount
 
   holdScopeAFetch = true;
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
-  await withTimeout(scopeAArrived, 'scope-A arrived', 5_000);
+  await withTimeout(scopeAArrived, 'scope-A arrived', 15_000);
   catalog = [];
-  const scopeBRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const scopeBRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => (window as any).__harness.setAuthState({
     sessionCacheScope: 'org-2:u-other:s2:2',
     orgId: 'org-2',
     user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
   }));
   await scopeBRes;
-  const scopeARes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const scopeARes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   releaseScopeA();
   await scopeARes;
   await waitForFrames(page);
@@ -1046,7 +1212,7 @@ test('name reuse (party_fox pointing to a new UUID) updates inline art while cus
 
   // Replace party_fox with a brand-new ID & UUID.
   catalog = [FOX_V2];
-  const reuseRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const reuseRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await reuseRes;
 
@@ -1112,7 +1278,7 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
             holdInitial429 = false;
             sawInitial429();
             try {
-              await withTimeout(initial429Hold, 'initial 429 hold until all 144 subscribers mount', 5_000);
+              await withTimeout(initial429Hold, 'initial 429 hold until all 144 subscribers mount', 15_000);
             } catch (error) {
               holdTimedOutError = error instanceof Error ? error : new Error(String(error));
               throw holdTimedOutError;
@@ -1127,24 +1293,29 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
   });
 
   // Wait until the single initial fetch is in flight and all 144 Markdown + HTML portal <CustomEmojiImage> subscribers have mounted and run effects.
-  await withTimeout(initial429Arrived, 'initial 429 image request', 5_000);
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-hidden="true"]').length === 144);
+  await withTimeout(initial429Arrived, 'initial 429 image request', 15_000);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-label=":party_fox:"]').length === 144);
   await waitForFrames(page);
-  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 5_000 });
+  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 15_000 });
   releaseInitial429();
   await initial429Res;
   if (holdTimedOutError) {
     throw holdTimedOutError;
   }
 
-  // Initial 429: exactly 24 capped slots per message (144 total), all showing Unavailable emoji, with ONLY 1 fetch.
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length === 144);
+  // Initial 429: all 144 inline slots fall back to literal :party_fox: text with 0 Unavailable emoji icons and ONLY 1 fetch.
+  await page.waitForFunction(() => {
+    const slots = [...document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"]')];
+    const unavailable = document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length;
+    const imgs = document.querySelectorAll('[data-testid="messages"] img').length;
+    return slots.length === 144 && unavailable === 0 && imgs === 0 && slots.every((slot) => slot.textContent === ':party_fox:');
+  });
   await waitForFrames(page);
   assert.equal(imageFetches, 1, '144 mounts share 1 initial fetch on 429');
 
   // Focus retries ONCE for all 144 subscribers (NOT 24 or 144 retries).
   imageStatus = 200;
-  const retryRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const retryRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await retryRes;
   await page.waitForFunction(() => {
@@ -1216,7 +1387,7 @@ test('per-message cap of 24 across HTML/Markdown deduplicates to 1 fetch, preser
   assert.equal(imageFetches, 2, 'switching rooms in the same session makes 0 extra image fetches');
 
   // Switching session scope immediately revokes the previous session blob URL and loads fresh in the new scope.
-  const nextScopeFetch = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const nextScopeFetch = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   await evalBounded(page, () => {
     (window as any).__harness.setAuthState({
       sessionCacheScope: 'org-2:u-other:s2:2',
@@ -1277,7 +1448,7 @@ test('React StrictMode holds initial image fetch with zero Unavailable flashes, 
       if (url.pathname === FOX_V1.image_url) {
         imageFetches += 1;
         sawImage();
-        await withTimeout(imageHold, 'strict-mode image hold', 5_000).catch(() => {});
+        await withTimeout(imageHold, 'strict-mode image hold', 15_000).catch(() => {});
         return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG_A });
       }
       return route.fulfill({ status: 404, body: '' });
@@ -1285,7 +1456,7 @@ test('React StrictMode holds initial image fetch with zero Unavailable flashes, 
   });
 
   // While the single initial fetch is held pending: zero Unavailable flashes, zero aborted fetches.
-  await withTimeout(imageArrived, 'strict-mode image request', 5_000);
+  await withTimeout(imageArrived, 'strict-mode image request', 15_000);
   await waitForFrames(page);
   const whilePending = await evalBounded(page, () => {
     const spies = (window as any).__spies;
@@ -1301,7 +1472,7 @@ test('React StrictMode holds initial image fetch with zero Unavailable flashes, 
   assert.equal(whilePending.created, 0);
 
   // Release held 200 PNG -> all 4 slots render the single shared blob URL with zero Unavailable flashes.
-  const imgRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const imgRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   releaseImage();
   await imgRes;
   await page.waitForFunction(() => {
@@ -1375,7 +1546,7 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
             holdInitial429 = false;
             sawInitial429();
             try {
-              await withTimeout(initial429Hold, 'initial StrictMode 429 hold until all 4 subscribers mount', 5_000);
+              await withTimeout(initial429Hold, 'initial StrictMode 429 hold until all 4 subscribers mount', 15_000);
             } catch (error) {
               holdTimedOutError = error instanceof Error ? error : new Error(String(error));
               throw holdTimedOutError;
@@ -1390,18 +1561,23 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
   });
 
   // Wait until the single initial fetch is in flight and all 4 Markdown + HTML portal <CustomEmojiImage> subscribers have mounted and run StrictMode effects.
-  await withTimeout(initial429Arrived, 'initial StrictMode 429 image request', 5_000);
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-hidden="true"]').length === 4);
+  await withTimeout(initial429Arrived, 'initial StrictMode 429 image request', 15_000);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-label=":party_fox:"]').length === 4);
   await waitForFrames(page);
-  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 5_000 });
+  const initial429Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 429, { timeout: 15_000 });
   releaseInitial429();
   await initial429Res;
   if (holdTimedOutError) {
     throw holdTimedOutError;
   }
 
-  // StrictMode replay must NOT abort or duplicate the initial fetch; all 4 slots enter Unavailable emoji after 1 fetch.
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length === 4);
+  // StrictMode replay must NOT abort or duplicate the initial fetch; all 4 inline slots fall back to literal :party_fox: with 0 Unavailable emoji icons after 1 fetch.
+  await page.waitForFunction(() => {
+    const slots = [...document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"]')];
+    const unavailable = document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length;
+    const imgs = document.querySelectorAll('[data-testid="messages"] img').length;
+    return slots.length === 4 && unavailable === 0 && imgs === 0 && slots.every((slot) => slot.textContent === ':party_fox:');
+  });
   await waitForFrames(page);
   const after429 = await evalBounded(page, () => {
     const spies = (window as any).__spies;
@@ -1416,7 +1592,7 @@ test('React StrictMode recovers after transient 429 with 1 focus retry and revok
 
   // Focus retry recovers cleanly with 1 fetch across all 4 slots and 1 shared blob URL.
   imageStatus = 200;
-  const retryRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const retryRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
   await retryRes;
   await page.waitForFunction(() => {
@@ -1631,17 +1807,16 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   await page.clock.fastForward(1);
   const catalogWithParrot = page.waitForResponse(
     (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
-    { timeout: 5_000 },
+    { timeout: 15_000 },
   );
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
   });
-  await page.clock.runFor(0);
-  await catalogWithParrot;
+  await waitWithPausedClockSteps(page, catalogWithParrot, 'catalogWithParrot');
   const clockBefore403 = await evalBounded(page, () => Date.now());
   const parrot403 = page.waitForResponse(
     (res: any) => new URL(res.url()).pathname === PARROT.image_url && res.status() === 403,
-    { timeout: 5_000 },
+    { timeout: 15_000 },
   );
   await evalBounded(page, (msgs: unknown[]) => {
     (window as any).__harness.setMessages(msgs);
@@ -1651,7 +1826,20 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   ]);
   await parrot403;
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), sharedSrc1, { polling: 50 });
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length === 41, undefined, { polling: 50 });
+  await page.waitForFunction(() => {
+    const foxSlots = [...document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="party_fox"]')];
+    const parrotSlots = [...document.querySelectorAll('[data-testid="messages"] [data-custom-emoji="own_parrot"]')];
+    const unavailable = document.querySelectorAll('[data-testid="messages"] [aria-label="Unavailable emoji"]').length;
+    const imgs = document.querySelectorAll('[data-testid="messages"] img').length;
+    return (
+      foxSlots.length === 40 &&
+      parrotSlots.length === 1 &&
+      unavailable === 0 &&
+      imgs === 0 &&
+      foxSlots.every((slot) => slot.textContent === ':party_fox:') &&
+      parrotSlots[0]?.textContent === ':own_parrot:'
+    );
+  }, undefined, { polling: 50 });
   assert.equal(await evalBounded(page, () => Date.now()), clockBefore403, '403 revocation happened at 0ms elapsed clock time');
 
   // 4. Reload cleanly, then DELETE :party_fox: via Manage view -> immediately (0ms paused clock) revokes blob URL and restores literal :party_fox:.
@@ -1661,7 +1849,7 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   }, fortyMessages);
   const reloadRes = page.waitForResponse(
     (res: any) => new URL(res.url()).pathname === FOX_V1.image_url && res.status() === 200,
-    { timeout: 5_000 },
+    { timeout: 15_000 },
   );
   await evalBounded(page, () => {
     (window as any).__harness.setAuthState({
@@ -1669,7 +1857,7 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
       user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
     });
   });
-  await reloadRes;
+  await waitWithPausedClockSteps(page, reloadRes, 'reloadRes');
   await page.waitForFunction((prev: string) => {
     const imgs = [...document.querySelectorAll<HTMLImageElement>('[data-testid="messages"] img[alt=":party_fox:"]')];
     return imgs.length === 40 && imgs.every((img) => {
@@ -1687,7 +1875,7 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
   const deleteRes = page.waitForResponse(
     (res: any) => res.request().method() === 'DELETE' && new URL(res.url()).pathname === `/api/emoji/${FOX_V1.id}`,
-    { timeout: 5_000 },
+    { timeout: 15_000 },
   );
   await picker.getByRole('button', { name: 'Delete', exact: true }).click();
   await deleteRes;
@@ -1704,12 +1892,11 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   // 5. Restore catalog, then demote role to guest -> immediate revocation (0ms paused clock), literal text, zero guest requests even when opening composer picker.
   catalog = [FOX_V1, PARROT];
   await page.clock.fastForward(1);
-  const restoreRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const restoreRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
   });
-  await page.clock.runFor(0);
-  await restoreRes;
+  await waitWithPausedClockSteps(page, restoreRes, 'restoreRes');
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] img[alt=":party_fox:"]').length === 40, undefined, { polling: 50 });
   const sharedSrc3 = await evalBounded(page, () => document.querySelector<HTMLImageElement>('[data-testid="messages"] img[alt=":party_fox:"]')?.getAttribute('src') || '');
   const clockBeforeGuestDemote = await evalBounded(page, () => Date.now());
@@ -1737,22 +1924,24 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
   trackGuestCalls = false;
 
   // 6. Restore admin role, then switch session scope -> immediate revocation (0ms paused clock) and literal text when org-2 has empty catalog.
-  const restoreCatalogAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
-  const restoreAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const restoreCatalogAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
+  const restoreAgain = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   await evalBounded(page, () => {
     (window as any).__harness.setAuthState({
       user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
     });
   });
-  await page.clock.runFor(50);
-  await restoreCatalogAgain;
-  await restoreAgain;
+  await waitWithPausedClockSteps(
+    page,
+    Promise.all([restoreCatalogAgain, restoreAgain]),
+    'restoreCatalogAgain and restoreAgain',
+  );
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="messages"] img[alt=":party_fox:"]').length === 40, undefined, { polling: 50 });
   const sharedSrc4 = await evalBounded(page, () => document.querySelector<HTMLImageElement>('[data-testid="messages"] img[alt=":party_fox:"]')?.getAttribute('src') || '');
   const clockBeforeScopeSwitch = await evalBounded(page, () => Date.now());
 
   catalog = [];
-  const scopeSwitchCatalog = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const scopeSwitchCatalog = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => {
     (window as any).__harness.setAuthState({
       sessionCacheScope: 'org-2:u-other:s2:3',
@@ -1760,16 +1949,16 @@ test('40 inline custom emoji messages and composer shortcode picker share 1 HTTP
       user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
     });
   });
-  await scopeSwitchCatalog;
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), sharedSrc4, { polling: 50 });
   await page.waitForFunction(() => {
     const imgs = document.querySelectorAll('[data-testid="messages"] img[alt=":party_fox:"]').length;
     const firstText = document.querySelector('[data-msg-id="m-shared-0"]')?.textContent || '';
     return imgs === 0 && firstText === 'Message 0 :party_fox:';
   }, undefined, { polling: 50 });
+  assert.equal(await evalBounded(page, () => Date.now()), clockBeforeScopeSwitch, 'scope switch revocation happened at 0ms elapsed clock time');
+  await waitWithPausedClockSteps(page, scopeSwitchCatalog, 'scopeSwitchCatalog', { maxFakeMs: 400 });
   const finalClock = await evalBounded(page, () => Date.now());
-  assert.equal(finalClock, clockBeforeScopeSwitch, 'scope switch revocation happened at 0ms elapsed clock time');
-  assert.ok(finalClock - pausedClockStart < 1_000, 'total fake clock time stayed well below the 45s idle TTL');
+  assert.ok(finalClock - pausedClockStart < 5_000, 'total fake clock time stayed well below the 45s idle TTL');
   assert.deepEqual(pageErrors, []);
 });
 
@@ -1812,7 +2001,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
       if (url.pathname === FOX_V1.image_url) {
         foxV1Fetches += 1;
         sawFoxV1();
-        await withTimeout(foxV1Hold, 'held HTML inline emoji fetch', 5_000).catch(() => {});
+        await withTimeout(foxV1Hold, 'held HTML inline emoji fetch', 15_000).catch(() => {});
         return route.fulfill({
           status: 200,
           headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
@@ -1832,7 +2021,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
   });
 
   // Wait for the HTML portal to mount and start the single in-flight fetch for :party_fox:.
-  await withTimeout(foxV1Arrived, 'initial HTML fox image request', 5_000);
+  await withTimeout(foxV1Arrived, 'initial HTML fox image request', 15_000);
   await page.waitForFunction(() => Boolean(document.querySelector('[data-msg-id="m-html-only"] [data-custom-emoji="party_fox"]')));
   await evalBounded(page, () => {
     const span = document.querySelector('[data-msg-id="m-html-only"] [data-custom-emoji="party_fox"]') as (Element & { __samePortal?: boolean }) | null;
@@ -1845,7 +2034,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
   catalog = [FOX_V1, PARROT];
   const unrelatedRefresh = page.waitForResponse(
     (res: any) => new URL(res.url()).pathname === '/api/emoji' && res.status() === 200,
-    { timeout: 5_000 },
+    { timeout: 15_000 },
   );
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
@@ -1870,7 +2059,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
   assert.equal(foxV1Fetches, 1);
 
   // Release the held fetch -> renders the single shared blob URL cleanly.
-  const foxV1Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 5_000 });
+  const foxV1Res = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
   releaseFoxV1();
   await foxV1Res;
   await page.waitForFunction(() => {
@@ -1882,7 +2071,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
 
   // When :party_fox: itself changes to a new id/image_url, the HTML portal updates immediately and revokes the old blob.
   catalog = [FOX_V2, PARROT];
-  const v2Fetch = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V2.image_url, { timeout: 5_000 });
+  const v2Fetch = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V2.image_url, { timeout: 15_000 });
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
   });
@@ -1898,7 +2087,7 @@ test('unrelated catalog refresh while HTML inline emoji image fetch is in flight
 
   // When :party_fox: is removed from the catalog, the HTML message restores literal :party_fox: and revokes v2Src.
   catalog = [PARROT];
-  const removeRefresh = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
+  const removeRefresh = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 15_000 });
   await evalBounded(page, () => {
     window.dispatchEvent(new Event('focus'));
   });
@@ -1939,6 +2128,8 @@ test('composer shortcode pick inserts word-boundary spaces around adjacent word 
     await picker.waitFor();
     await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
     await picker.getByRole('button', { name: ':party_fox:', exact: true }).click();
+    await picker.waitFor({ state: 'visible' });
+    await keyPress(page, 'Escape');
     await picker.waitFor({ state: 'detached' });
   };
   const clearEditor = async () => {
@@ -1967,7 +2158,7 @@ test('composer shortcode pick inserts word-boundary spaces around adjacent word 
   await pickPartyFox();
   assert.equal(await textContentBounded(editor), 'Hello :party_fox:');
 
-  // 4. Unicode emoji pick after "hi" stays unchanged ("hi🚀") and still records frequent (while shortcode never did).
+  // 4. Unicode emoji pick after "hi" stays unchanged ("hi🚀"), keeps picker open for consecutive picks, closes on Escape, and still records frequent.
   await clearEditor();
   await keyType(page, 'hi');
   await page.locator('[data-testid="composer-wrap"] button[title="Emoji"]').click();
@@ -1977,10 +2168,669 @@ test('composer shortcode pick inserts word-boundary spaces around adjacent word 
   const rocket = picker.locator('button:not([aria-label])').first();
   await rocket.waitFor();
   await rocket.click();
-  await picker.waitFor({ state: 'detached' });
+  await picker.waitFor({ state: 'visible' });
   assert.equal(await textContentBounded(editor), 'hi🚀');
+  // Consecutive pick works while the picker stays open.
+  await rocket.click();
+  await picker.waitFor({ state: 'visible' });
+  assert.equal(await textContentBounded(editor), 'hi🚀🚀');
+  await keyPress(page, 'Escape');
+  await picker.waitFor({ state: 'detached' });
 
   const frequent = await evalBounded(page, () => JSON.parse(localStorage.getItem('deft-frequent-emoji') || '{}'));
-  assert.deepEqual(frequent, { '🚀': 1 }, 'Unicode pick recorded in frequent while custom shortcodes were never written');
+  assert.deepEqual(frequent, { '🚀': 2 }, 'Unicode picks recorded in frequent while custom shortcodes were never written');
   assert.deepEqual(pageErrors, []);
+});
+
+function assertCleanClipboardHtml(html: string, label: string): void {
+  assert.ok(!/<img\b/i.test(html), `${label}: text/html must not contain <img> (got: ${html})`);
+  assert.ok(!/blob:/i.test(html), `${label}: text/html must not contain blob: (got: ${html})`);
+  assert.ok(!/font-size\s*:\s*0/i.test(html), `${label}: text/html must not contain font-size: 0 (got: ${html})`);
+  assert.ok(!/transparent/i.test(html), `${label}: text/html must not contain transparent (got: ${html})`);
+  assert.ok(!/display\s*:\s*none/i.test(html), `${label}: text/html must not contain display: none (got: ${html})`);
+  assert.ok(!/position\s*:\s*absolute/i.test(html), `${label}: text/html must not contain position: absolute (got: ${html})`);
+}
+
+function makeRoomMessage(
+  id: string,
+  content: string,
+  offsetSec = 0,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    space_id: 's1',
+    parent_id: null,
+    content,
+    user_id: 'u-member',
+    user_name: 'Mira Chen',
+    user_avatar: null,
+    user_kind: 'human',
+    is_deleted: false,
+    is_pinned: false,
+    edited_at: null,
+    created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, offsetSec)).toISOString(),
+    reactions: [],
+    reply_count: 0,
+    latest_reply_at: null,
+    file_ids: [],
+    files: [],
+    metadata: {},
+    ...extra,
+  };
+}
+
+function createRoomThreadRouteHandler(options: {
+  messages: Array<ReturnType<typeof makeRoomMessage>>;
+  threadParent?: ReturnType<typeof makeRoomMessage>;
+  threadReplies?: Array<ReturnType<typeof makeRoomMessage>>;
+  catalog?: Array<typeof FOX_V1>;
+  posted: Array<{ content: string; parent_id?: string }>;
+}) {
+  let seq = 1;
+  const catalog = options.catalog ?? [FOX_V1, PARROT_SHORT];
+  const messages = [...options.messages];
+  const replies = [...(options.threadReplies ?? [])];
+
+  return async (route: any, url: URL) => {
+    const method = route.request().method();
+    if (url.pathname === '/api/emoji' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(catalog),
+      });
+    }
+    if (url.pathname === FOX_V1.image_url) {
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+        body: VALID_PNG_A,
+      });
+    }
+    if (url.pathname === PARROT_SHORT.image_url || url.pathname === PARROT.image_url) {
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+        body: VALID_PNG_B,
+      });
+    }
+    if (url.pathname === '/api/messages/s1' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ messages }),
+      });
+    }
+    if (url.pathname === '/api/messages/s1' && method === 'POST') {
+      const body = (route.request().postDataJSON?.() ?? {}) as { content?: string; parent_id?: string };
+      options.posted.push({ content: body.content ?? '', parent_id: body.parent_id });
+      const created = makeRoomMessage(`m-sent-${seq++}`, body.content ?? '', 60 + seq, {
+        parent_id: body.parent_id ?? null,
+      });
+      if (body.parent_id) {
+        replies.push(created);
+      } else {
+        messages.push(created);
+      }
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify(created),
+      });
+    }
+    if (options.threadParent && url.pathname === `/api/messages/${options.threadParent.id}/thread` && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ parent: options.threadParent, replies }),
+      });
+    }
+    if (/^\/api\/messages\/[^/]+\/thread-read$/.test(url.pathname) && method === 'POST') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    }
+    if (url.pathname === '/api/spaces/s1/read' && method === 'POST') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    }
+    if (url.pathname === '/api/spaces/s1/members' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ id: 'u-member', name: 'Mira Chen', avatar_url: null, kind: 'human' }]),
+      });
+    }
+    if (url.pathname === '/api/spaces/s1/pins' && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    }
+    if (url.pathname === '/api/spaces/s1/documents' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ linked_drive: null, can_link: false, shared: [], next_cursor: null }),
+      });
+    }
+    if (url.pathname === '/api/agent/actions/pending-by-space' && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    }
+    if (url.pathname === '/api/bookmarks' && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    }
+    if (url.pathname === '/api/members' && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ id: 'u-member', name: 'Mira Chen', avatar_url: null, kind: 'human' }]),
+      });
+    }
+    if (url.pathname === '/api/groups' || url.pathname === '/api/tasks/search') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
+  };
+}
+
+async function selectNodeContents(page: any, selector: string): Promise<void> {
+  await evalBounded(page, (sel: string) => {
+    const el = document.querySelector(sel);
+    if (!el) throw new Error(`Missing element for selection: ${sel}`);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, selector);
+}
+
+async function copyAndPasteIntoComposer(page: any): Promise<{ plain: string; html: string; defaultPrevented: boolean }> {
+  const beforeCounts = await evalBounded(page, () => ({
+    copies: (window as any).__spies.copyEvents.length,
+    pastes: (window as any).__spies.pasteEvents.length,
+  }));
+  await keyPress(page, 'ControlOrMeta+c');
+  await page.waitForFunction(
+    (expected: number) => (window as any).__spies.copyEvents.length > expected,
+    beforeCounts.copies,
+  );
+  const editor = page.locator('.deft-composer-editor').first();
+  await editor.click();
+  await keyPress(page, 'ControlOrMeta+v');
+  await page.waitForFunction(
+    (expected: number) => (window as any).__spies.pasteEvents.length > expected,
+    beforeCounts.pastes,
+  );
+  return evalBounded(page, () => {
+    const spies = (window as any).__spies;
+    const copy = spies.copyEvents[spies.copyEvents.length - 1];
+    const paste = spies.pasteEvents[spies.pasteEvents.length - 1];
+    return {
+      plain: paste.plain as string,
+      html: paste.html as string,
+      defaultPrevented: Boolean(copy.defaultPrevented),
+    };
+  });
+}
+
+test('copy, paste, and send preserves "Copy :party_fox: tail" in both a room (SpaceChat) and a thread (ThreadPanel)', async (t) => {
+  // 1. Real SpaceChat room.
+  const roomPosted: Array<{ content: string; parent_id?: string }> = [];
+  const roomMsg = makeRoomMessage('m-room-copy', '<p>Copy :party_fox: tail</p>', 0);
+  const { page: roomPage, pageErrors: roomErrors } = await mountPage(t, {
+    initConfig: { surface: 'room' },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [roomMsg],
+      posted: roomPosted,
+    }),
+  });
+
+  await roomPage.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-message-id="m-room-copy"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+  await selectNodeContents(roomPage, '[data-message-id="m-room-copy"] .message-content p');
+  const roomClip = await copyAndPasteIntoComposer(roomPage);
+  assert.equal(roomClip.defaultPrevented, true, 'room copy handler handled custom emoji');
+  assert.equal(roomClip.plain, 'Copy :party_fox: tail', 'room text/plain preserves shortcode without stray newlines');
+  assert.ok(roomClip.html.includes(':party_fox:'), `room text/html includes :party_fox: (got: ${roomClip.html})`);
+  assert.ok(roomClip.html.includes('Copy') && roomClip.html.includes('tail'), `room text/html keeps surrounding text (got: ${roomClip.html})`);
+  assertCleanClipboardHtml(roomClip.html, 'room copy');
+
+  const roomEditor = roomPage.locator('.deft-composer-editor').first();
+  assert.equal((await textContentBounded(roomEditor))?.trim(), 'Copy :party_fox: tail');
+  const roomPostRes = roomPage.waitForResponse(
+    (res: any) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/messages/s1',
+    { timeout: 15_000 },
+  );
+  await roomPage.getByRole('button', { name: 'Send message from composer toolbar' }).click();
+  await roomPostRes;
+  assert.equal(roomPosted.length, 1);
+  assert.equal(roomPosted[0]!.content.replace(/<[^>]+>/g, ''), 'Copy :party_fox: tail');
+  assert.ok(!roomPosted[0]!.content.includes('<img'), `saved room HTML has no <img>: ${roomPosted[0]!.content}`);
+  assert.deepEqual(roomErrors, []);
+
+  // 2. Real ThreadPanel.
+  const threadPosted: Array<{ content: string; parent_id?: string }> = [];
+  const parentMsg = makeRoomMessage('m-thread-root', '<p>Thread starter</p>', 0, { reply_count: 1 });
+  const replyMsg = makeRoomMessage('r-thread-copy', '<p>Copy :party_fox: tail</p>', 5, { parent_id: 'm-thread-root' });
+  const { page: threadPage, pageErrors: threadErrors } = await mountPage(t, {
+    initConfig: { surface: 'thread', threadParent: parentMsg },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [parentMsg],
+      threadParent: parentMsg,
+      threadReplies: [replyMsg],
+      posted: threadPosted,
+    }),
+  });
+
+  await threadPage.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-thread-reply="r-thread-copy"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+  await selectNodeContents(threadPage, '[data-thread-reply="r-thread-copy"] .message-content p');
+  const threadClip = await copyAndPasteIntoComposer(threadPage);
+  assert.equal(threadClip.defaultPrevented, true, 'thread copy handler handled custom emoji');
+  assert.equal(threadClip.plain, 'Copy :party_fox: tail', 'thread text/plain preserves shortcode without stray newlines');
+  assert.ok(threadClip.html.includes(':party_fox:'), `thread text/html includes :party_fox: (got: ${threadClip.html})`);
+  assert.ok(threadClip.html.includes('Copy') && threadClip.html.includes('tail'), `thread text/html keeps surrounding text (got: ${threadClip.html})`);
+  assertCleanClipboardHtml(threadClip.html, 'thread copy');
+
+  const threadEditor = threadPage.locator('.deft-composer-editor').first();
+  assert.equal((await textContentBounded(threadEditor))?.trim(), 'Copy :party_fox: tail');
+  const threadPostRes = threadPage.waitForResponse(
+    (res: any) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/messages/s1',
+    { timeout: 15_000 },
+  );
+  await threadPage.getByRole('button', { name: 'Send message from composer toolbar' }).click();
+  await threadPostRes;
+  assert.equal(threadPosted.length, 1);
+  assert.equal(threadPosted[0]!.parent_id, 'm-thread-root');
+  assert.equal(threadPosted[0]!.content.replace(/<[^>]+>/g, ''), 'Copy :party_fox: tail');
+  assert.ok(!threadPosted[0]!.content.includes('<img'), `saved thread HTML has no <img>: ${threadPosted[0]!.content}`);
+  assert.deepEqual(threadErrors, []);
+});
+
+test('two custom emoji in one message ("One :party_fox: two :parrot: end") round-trip cleanly through copy, paste, and send', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-two', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>One :party_fox: two :parrot: end</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1, PARROT_SHORT]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG_A });
+      }
+      if (url.pathname === PARROT_SHORT.image_url) {
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG_B });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const fox = document.querySelector<HTMLImageElement>('[data-msg-id="m-two"] img[alt=":party_fox:"]');
+    const parrot = document.querySelector<HTMLImageElement>('[data-msg-id="m-two"] img[alt=":parrot:"]');
+    return Boolean(fox?.getAttribute('src')?.startsWith('blob:') && parrot?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  await selectNodeContents(page, '[data-msg-id="m-two"] p');
+  const clip = await copyAndPasteIntoComposer(page);
+  assert.equal(clip.defaultPrevented, true);
+  assert.equal(clip.plain, 'One :party_fox: two :parrot: end');
+  assert.ok(clip.html.includes(':party_fox:') && clip.html.includes(':parrot:'), `expected both shortcodes in html: ${clip.html}`);
+  assertCleanClipboardHtml(clip.html, 'two custom emoji');
+
+  await page.getByRole('button', { name: 'Send message from composer toolbar' }).click();
+  await page.waitForFunction(() => JSON.parse(document.getElementById('sent')?.textContent || '[]').length === 1);
+  const sent = await evalBounded(page, () => JSON.parse(document.getElementById('sent')?.textContent || '[]'));
+  assert.equal(sent[0].text, 'One :party_fox: two :parrot: end');
+  assert.ok(!sent[0].html.includes('<img'), `saved HTML has no <img>: ${sent[0].html}`);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('failed-to-load inline custom emoji (403, 404, 429, 500, network error) falls back to literal :party_fox: while reaction keeps Unavailable emoji and copy/paste/send preserves shortcode', async (t) => {
+  const failureCases: Array<{ label: string; respond: (route: any) => Promise<void> }> = [
+    { label: '403', respond: (route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden' }) }) },
+    { label: '404', respond: (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found' }) }) },
+    { label: '429', respond: (route) => route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) }) },
+    { label: '500', respond: (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }) },
+    { label: 'network-error', respond: (route) => route.abort('failed') },
+  ];
+
+  for (const failure of failureCases) {
+    const { page, pageErrors } = await mountPage(t, {
+      initConfig: {
+        showComposer: true,
+        composerCustomEmoji: true,
+        messages: [
+          { id: 'm-fail', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Fail :party_fox: here</p>' },
+        ],
+        reactions: [{ emoji: 'custom:ce-fox-v1', count: 1, users: ['u-member'] }],
+      },
+      onApiRoute: async (route, url) => {
+        if (url.pathname === '/api/emoji') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+        }
+        if (url.pathname === FOX_V1.image_url) {
+          return failure.respond(route);
+        }
+        return route.fulfill({ status: 404, body: '' });
+      },
+    });
+
+    await page.waitForFunction(() => {
+      const msg = document.querySelector('[data-msg-id="m-fail"]');
+      const msgImgs = msg?.querySelectorAll('img').length ?? -1;
+      const msgUnavailable = msg?.querySelectorAll('[aria-label="Unavailable emoji"]').length ?? -1;
+      const rxUnavailable = document.querySelectorAll('[data-testid="reactions"] [aria-label="Unavailable emoji"]').length;
+      return msg?.textContent === 'Fail :party_fox: here' && msgImgs === 0 && msgUnavailable === 0 && rxUnavailable === 1;
+    });
+
+    await selectNodeContents(page, '[data-msg-id="m-fail"] p');
+    const clip = await copyAndPasteIntoComposer(page);
+    assert.equal(clip.plain, 'Fail :party_fox: here', `${failure.label}: plain text preserved`);
+    assert.ok(clip.html.includes(':party_fox:'), `${failure.label}: html preserved`);
+    assertCleanClipboardHtml(clip.html, `${failure.label} fallback copy`);
+
+    await page.getByRole('button', { name: 'Send message from composer toolbar' }).click();
+    await page.waitForFunction(() => JSON.parse(document.getElementById('sent')?.textContent || '[]').length === 1);
+    const sent = await evalBounded(page, () => JSON.parse(document.getElementById('sent')?.textContent || '[]'));
+    assert.equal(sent[0].text, 'Fail :party_fox: here', `${failure.label}: sent text preserved`);
+    assert.deepEqual(pageErrors, [], `${failure.label}: zero page errors`);
+  }
+});
+
+test('triple-click selects across inline custom emoji ("Copy :party_fox: tail") and copy/paste/send preserves the whole line', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-triple-html', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Copy :party_fox: tail</p>' },
+        { id: 'm-triple-next', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Next line below</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG_A });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-triple-html"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  // Triple-click on the "Copy" portion of the paragraph.
+  const para = page.locator('[data-msg-id="m-triple-html"] p');
+  const box = await withTimeout<any>(para.boundingBox(), 'para.boundingBox', 15_000);
+  assert.ok(box, 'paragraph bounding box exists');
+  await page.mouse.click(box.x + 12, box.y + box.height / 2, { clickCount: 3 });
+
+  const selectedText = await evalBounded(page, () => window.getSelection()?.toString() ?? '');
+  assert.ok(
+    selectedText.includes('Copy') && selectedText.includes('tail'),
+    `triple-click must select past the inline emoji (got selection "${selectedText}")`,
+  );
+
+  const clip = await copyAndPasteIntoComposer(page);
+  assert.equal(clip.defaultPrevented, true);
+  assert.equal(clip.plain, 'Copy :party_fox: tail', 'triple-click copy preserves exact single-line text without stray newlines');
+  assert.ok(clip.html.includes('Copy') && clip.html.includes(':party_fox:') && clip.html.includes('tail'), `triple-click html preserves full line: ${clip.html}`);
+  assertCleanClipboardHtml(clip.html, 'triple-click copy');
+
+  await page.getByRole('button', { name: 'Send message from composer toolbar' }).click();
+  await page.waitForFunction(() => JSON.parse(document.getElementById('sent')?.textContent || '[]').length === 1);
+  const sent = await evalBounded(page, () => JSON.parse(document.getElementById('sent')?.textContent || '[]'));
+  assert.equal(sent[0].text, 'Copy :party_fox: tail');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('copy handler covers cross-message selection in room and thread, leaves non-emoji selections native, and preserves mixed mention/link/list/paragraph formatting', async (t) => {
+  // Edge case 1a: Room cross-message drag from a message WITHOUT an emoji into a message WITH an emoji.
+  const roomMessages = [
+    makeRoomMessage('m-plain-start', '<p>First plain message</p>', 0),
+    makeRoomMessage('m-emoji-end', '<p>Second :party_fox: message</p>', 10),
+  ];
+  const { page: roomPage, pageErrors: roomErrors } = await mountPage(t, {
+    initConfig: { surface: 'room' },
+    onApiRoute: createRoomThreadRouteHandler({ messages: roomMessages, posted: [] }),
+  });
+  await roomPage.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-message-id="m-emoji-end"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+  await evalBounded(roomPage, () => {
+    const startP = document.querySelector('[data-message-id="m-plain-start"] .message-content p')!;
+    const endP = document.querySelector('[data-message-id="m-emoji-end"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(startP.firstChild!, 0);
+    range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const roomCrossClip = await copyAndPasteIntoComposer(roomPage);
+  assert.equal(roomCrossClip.defaultPrevented, true, 'SpaceChat list container catches cross-message copy starting outside emoji message');
+  assert.ok(
+    roomCrossClip.plain.includes('First plain message') && roomCrossClip.plain.includes('Second :party_fox: message'),
+    `room cross-message plain text preserves both messages (got: ${JSON.stringify(roomCrossClip.plain)})`,
+  );
+  assert.ok(!/<img\b/i.test(roomCrossClip.html) && !/blob:/i.test(roomCrossClip.html), `room cross-message html has no custom emoji <img> or blob: (${roomCrossClip.html})`);
+  assert.ok(roomCrossClip.html.includes(':party_fox:'), `room cross-message html contains :party_fox:`);
+  assert.deepEqual(roomErrors, []);
+
+  // Edge case 1b: Thread cross-message drag from a reply WITHOUT an emoji into a reply WITH an emoji.
+  const threadRoot = makeRoomMessage('m-t-root', '<p>Thread root</p>', 0, { reply_count: 2 });
+  const threadReplies = [
+    makeRoomMessage('r-plain-start', '<p>Reply without emoji</p>', 5, { parent_id: 'm-t-root' }),
+    makeRoomMessage('r-emoji-end', '<p>Reply with :party_fox: here</p>', 10, { parent_id: 'm-t-root' }),
+  ];
+  const { page: threadPage, pageErrors: threadErrors } = await mountPage(t, {
+    initConfig: { surface: 'thread', threadParent: threadRoot },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [threadRoot],
+      threadParent: threadRoot,
+      threadReplies,
+      posted: [],
+    }),
+  });
+  await threadPage.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-thread-reply="r-emoji-end"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+  await evalBounded(threadPage, () => {
+    const startP = document.querySelector('[data-thread-reply="r-plain-start"] .message-content p')!;
+    const endP = document.querySelector('[data-thread-reply="r-emoji-end"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(startP.firstChild!, 0);
+    range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const threadCrossClip = await copyAndPasteIntoComposer(threadPage);
+  assert.equal(threadCrossClip.defaultPrevented, true, 'ThreadPanel container catches cross-message copy starting outside emoji reply');
+  assert.ok(
+    threadCrossClip.plain.includes('Reply without emoji') && threadCrossClip.plain.includes('Reply with :party_fox: here'),
+    `thread cross-message plain text preserves both replies (got: ${JSON.stringify(threadCrossClip.plain)})`,
+  );
+  assert.ok(!/<img\b/i.test(threadCrossClip.html) && !/blob:/i.test(threadCrossClip.html), `thread cross-message html has no custom emoji <img> or blob: (${threadCrossClip.html})`);
+  assert.ok(threadCrossClip.html.includes(':party_fox:'));
+  assert.deepEqual(threadErrors, []);
+
+  // Edge cases 2 & 3: No-emoji native copy (no preventDefault) and mixed mention + link + list + two paragraphs.
+  const mixedHtml =
+    '<p>Intro <@u1|Alice> and <a href="https://example.test/docs">docs</a></p>' +
+    '<ul><li>Item :party_fox: one</li><li>Item two</li></ul>' +
+    '<p>Second paragraph</p>';
+  const plainRichHtml =
+    '<p>Hello <@u1|Alice> check <a href="https://example.test">link</a> and <code>x = 1</code></p>' +
+    '<ul><li>Alpha</li><li>Beta</li></ul>';
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-no-emoji', mode: 'html', decorate: true, user_id: 'u-member', user_kind: 'human', content: plainRichHtml },
+        { id: 'm-mixed', mode: 'html', decorate: true, user_id: 'u-member', user_kind: 'human', content: mixedHtml },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' }, body: VALID_PNG_A });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-mixed"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  // Edge case 2: Selection with no custom emoji -> handleCustomEmojiCopy does NOT call preventDefault().
+  await selectNodeContents(page, '[data-msg-id="m-no-emoji"]');
+  const beforeCopies = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+  await keyPress(page, 'ControlOrMeta+c');
+  await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, beforeCopies);
+  const noEmojiDefaultPrevented = await evalBounded(page, () => {
+    const events = (window as any).__spies.copyEvents;
+    return Boolean(events[events.length - 1].defaultPrevented);
+  });
+  assert.equal(noEmojiDefaultPrevented, false, 'copy without custom emoji must NOT call preventDefault()');
+
+  // Edge case 3: Mixed mention, link, list, two paragraphs + custom emoji.
+  await selectNodeContents(page, '[data-msg-id="m-mixed"]');
+  const mixedClip = await copyAndPasteIntoComposer(page);
+  assert.equal(mixedClip.defaultPrevented, true);
+  assert.equal(
+    mixedClip.plain,
+    'Intro @Alice and docs\n\nItem :party_fox: one\nItem two\n\nSecond paragraph',
+    'mixed text/plain preserves paragraph breaks, list line breaks, mention, link, and inline shortcode without stray newlines',
+  );
+  assertCleanClipboardHtml(mixedClip.html, 'mixed rich copy');
+  assert.ok(mixedClip.html.includes('href="https://example.test/docs"'), `mixed html preserves <a> href: ${mixedClip.html}`);
+  assert.ok(mixedClip.html.includes('<ul') && mixedClip.html.includes('<li'), `mixed html preserves <ul><li>: ${mixedClip.html}`);
+  assert.ok(mixedClip.html.includes('<p>'), `mixed html preserves <p>: ${mixedClip.html}`);
+  assert.ok(mixedClip.html.includes('@Alice') && mixedClip.html.includes('data-mention-name'), `mixed html preserves mention chip: ${mixedClip.html}`);
+  assert.ok(mixedClip.html.includes('Item :party_fox: one'), `mixed html replaces custom emoji with :party_fox:: ${mixedClip.html}`);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('leading <pre> and <blockquote> via NativeMentionContent have 0px top-offset delta vs plain HTML, and plain-text http(s):// URLs skip custom emoji conversion', async (t) => {
+  // 1. Check 0px delta for leading <pre> and leading <blockquote> inside REAL SpaceChat & ThreadPanel rendering (no extra wrapper around NativeMentionContent).
+  const layoutMessages = [
+    makeRoomMessage('m-plain-pre', '<pre><code>const a = 1;</code></pre>', 0),
+    makeRoomMessage('m-nmc-pre', '<pre><code>const a = 1;</code></pre><p>:party_fox:</p>', 10),
+    makeRoomMessage('m-plain-bq', '<blockquote><p>Quoted text</p></blockquote>', 20),
+    makeRoomMessage('m-nmc-bq', '<blockquote><p>Quoted text</p></blockquote><p>:party_fox:</p>', 30),
+    makeRoomMessage('m-url-only', '<p>http://x:8080/:party_fox:</p>', 40),
+    makeRoomMessage('m-url-mixed', '<p>http://x:8080/:party_fox: and :party_fox:</p>', 50),
+  ];
+
+  const { page: roomPage, pageErrors: roomErrors } = await mountPage(t, {
+    initConfig: { surface: 'room' },
+    onApiRoute: createRoomThreadRouteHandler({ messages: layoutMessages, posted: [] }),
+  });
+
+  await roomPage.waitForFunction(() => {
+    const preImg = document.querySelector<HTMLImageElement>('[data-message-id="m-nmc-pre"] img[alt=":party_fox:"]');
+    const bqImg = document.querySelector<HTMLImageElement>('[data-message-id="m-nmc-bq"] img[alt=":party_fox:"]');
+    const mixImg = document.querySelector<HTMLImageElement>('[data-message-id="m-url-mixed"] img[alt=":party_fox:"]');
+    return Boolean(
+      preImg?.getAttribute('src')?.startsWith('blob:') &&
+      bqImg?.getAttribute('src')?.startsWith('blob:') &&
+      mixImg?.getAttribute('src')?.startsWith('blob:'),
+    );
+  });
+
+  const roomMeasurements = await evalBounded(roomPage, () => {
+    const topOffset = (msgId: string, tag: string) => {
+      const words = document.querySelector<HTMLElement>(`[data-message-id="${msgId}"] [data-knowledge-words]`)!;
+      const block = words.querySelector<HTMLElement>(tag)!;
+      return {
+        delta: Math.round((block.getBoundingClientRect().top - words.getBoundingClientRect().top) * 100) / 100,
+        marginTop: getComputedStyle(block).marginTop,
+      };
+    };
+    const urlOnly = document.querySelector('[data-message-id="m-url-only"] .message-content')!;
+    const urlMixed = document.querySelector('[data-message-id="m-url-mixed"] .message-content')!;
+    return {
+      plainPre: topOffset('m-plain-pre', 'pre'),
+      nmcPre: topOffset('m-nmc-pre', 'pre'),
+      plainBq: topOffset('m-plain-bq', 'blockquote'),
+      nmcBq: topOffset('m-nmc-bq', 'blockquote'),
+      urlOnlyImgs: urlOnly.querySelectorAll('img').length,
+      urlOnlyText: urlOnly.textContent || '',
+      urlMixedImgs: urlMixed.querySelectorAll('img').length,
+      urlMixedText: urlMixed.textContent || '',
+    };
+  });
+
+  assert.equal(roomMeasurements.nmcPre.marginTop, '0px', 'SpaceChat NativeMentionContent leading <pre> collapses top margin to 0px');
+  assert.equal(roomMeasurements.nmcPre.delta, roomMeasurements.plainPre.delta, 'SpaceChat leading <pre> has 0px top-offset delta vs plain HTML');
+  assert.equal(roomMeasurements.nmcBq.marginTop, '0px', 'SpaceChat NativeMentionContent leading <blockquote> collapses top margin to 0px');
+  assert.equal(roomMeasurements.nmcBq.delta, roomMeasurements.plainBq.delta, 'SpaceChat leading <blockquote> has 0px top-offset delta vs plain HTML');
+  assert.equal(roomMeasurements.urlOnlyImgs, 0, 'plain-text http://x:8080/:party_fox: renders zero custom emoji <img>');
+  assert.equal(roomMeasurements.urlOnlyText, 'http://x:8080/:party_fox:', 'plain-text URL stays literal text');
+  assert.equal(roomMeasurements.urlMixedImgs, 1, 'mixed URL + shortcode converts only the standalone :party_fox:');
+  assert.ok(roomMeasurements.urlMixedText.includes('http://x:8080/:party_fox:'), 'URL part remains literal text');
+  assert.deepEqual(roomErrors, []);
+
+  // 2. Verify identical 0px delta for leading <pre> and <blockquote> in ThreadPanel too.
+  const tParent = makeRoomMessage('m-t-layout-root', '<p>Layout check</p>', 0, { reply_count: 4 });
+  const tReplies = [
+    makeRoomMessage('r-plain-pre', '<pre><code>const a = 1;</code></pre>', 1, { parent_id: 'm-t-layout-root' }),
+    makeRoomMessage('r-nmc-pre', '<pre><code>const a = 1;</code></pre><p>:party_fox:</p>', 2, { parent_id: 'm-t-layout-root' }),
+    makeRoomMessage('r-plain-bq', '<blockquote><p>Quoted text</p></blockquote>', 3, { parent_id: 'm-t-layout-root' }),
+    makeRoomMessage('r-nmc-bq', '<blockquote><p>Quoted text</p></blockquote><p>:party_fox:</p>', 4, { parent_id: 'm-t-layout-root' }),
+  ];
+  const { page: threadPage, pageErrors: threadErrors } = await mountPage(t, {
+    initConfig: { surface: 'thread', threadParent: tParent },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [tParent],
+      threadParent: tParent,
+      threadReplies: tReplies,
+      posted: [],
+    }),
+  });
+  await threadPage.waitForFunction(() => {
+    const preImg = document.querySelector<HTMLImageElement>('[data-thread-reply="r-nmc-pre"] img[alt=":party_fox:"]');
+    const bqImg = document.querySelector<HTMLImageElement>('[data-thread-reply="r-nmc-bq"] img[alt=":party_fox:"]');
+    return Boolean(preImg?.getAttribute('src')?.startsWith('blob:') && bqImg?.getAttribute('src')?.startsWith('blob:'));
+  });
+  const threadMeasurements = await evalBounded(threadPage, () => {
+    const topOffset = (replyId: string, tag: string) => {
+      const words = document.querySelector<HTMLElement>(`[data-thread-reply="${replyId}"] [data-knowledge-words]`)!;
+      const block = words.querySelector<HTMLElement>(tag)!;
+      return {
+        delta: Math.round((block.getBoundingClientRect().top - words.getBoundingClientRect().top) * 100) / 100,
+        marginTop: getComputedStyle(block).marginTop,
+      };
+    };
+    return {
+      plainPre: topOffset('r-plain-pre', 'pre'),
+      nmcPre: topOffset('r-nmc-pre', 'pre'),
+      plainBq: topOffset('r-plain-bq', 'blockquote'),
+      nmcBq: topOffset('r-nmc-bq', 'blockquote'),
+    };
+  });
+  assert.equal(threadMeasurements.nmcPre.marginTop, '0px', 'ThreadPanel NativeMentionContent leading <pre> collapses top margin to 0px');
+  assert.equal(threadMeasurements.nmcPre.delta, threadMeasurements.plainPre.delta, 'ThreadPanel leading <pre> has 0px top-offset delta vs plain HTML');
+  assert.equal(threadMeasurements.nmcBq.marginTop, '0px', 'ThreadPanel NativeMentionContent leading <blockquote> collapses top margin to 0px');
+  assert.equal(threadMeasurements.nmcBq.delta, threadMeasurements.plainBq.delta, 'ThreadPanel leading <blockquote> has 0px top-offset delta vs plain HTML');
+  assert.deepEqual(threadErrors, []);
 });

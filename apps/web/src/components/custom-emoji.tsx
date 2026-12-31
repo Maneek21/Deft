@@ -658,11 +658,13 @@ export function CustomEmojiImage({
   size = 20,
   sessionScope,
   role,
+  inline = false,
 }: {
   emoji: CustomEmojiItem;
   size?: 18 | 20;
   sessionScope: string | null;
   role: string | undefined;
+  inline?: boolean;
 }) {
   const roleAllowed = isActiveNonGuestRole(role);
   const isAllowed =
@@ -728,7 +730,7 @@ export function CustomEmojiImage({
   }, [activeKey, sessionScope, emoji.image_url, roleAllowed]);
 
   if (!isAllowed || (state.key === activeKey && state.status === 'failed')) {
-    return <UnavailableCustomEmoji size={size} />;
+    return inline ? <>{`:${emoji.name}:`}</> : <UnavailableCustomEmoji size={size} />;
   }
 
   const loadedUrl =
@@ -737,11 +739,45 @@ export function CustomEmojiImage({
       : null;
 
   if (!loadedUrl) {
+    if (inline) {
+      return (
+        <span
+          aria-label={`:${emoji.name}:`}
+          className="inline-block rounded-[var(--radius-sm)] align-baseline"
+          style={{
+            width: '1em',
+            height: '1em',
+            verticalAlign: 'baseline',
+            background: 'var(--surface-container)',
+          }}
+        />
+      );
+    }
     return (
       <span
         aria-hidden="true"
         className="inline-block flex-shrink-0 rounded-[var(--radius-sm)] align-middle"
         style={{ width: size, height: size, background: 'var(--surface-container)' }}
+      />
+    );
+  }
+
+  if (inline) {
+    return (
+      <img
+        src={loadedUrl}
+        alt={`:${emoji.name}:`}
+        width={size}
+        height={size}
+        draggable={false}
+        className="inline object-contain align-baseline"
+        style={{ width: '1em', height: '1em', verticalAlign: 'baseline' }}
+        onError={() => {
+          if (sessionScope) {
+            reportCustomEmojiImageError(sessionScope, emoji.image_url, loadedUrl);
+          }
+          setState({ key: activeKey, status: 'failed', url: null });
+        }}
       />
     );
   }

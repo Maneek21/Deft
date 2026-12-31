@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEventHandler } from 'react';
 import { createPortal } from 'react-dom';
 import { NativeMentionKindSchema, nativeMentionTokensToHtml, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
@@ -8,8 +8,10 @@ import type { CustomEmojiItem } from '@/hooks/use-custom-emoji';
 import { CustomEmojiImage } from './custom-emoji';
 import {
   CUSTOM_SHORTCODE_RE,
+  findPlainUrlRanges,
   hasCustomShortcodeCandidate,
   INLINE_CUSTOM_EMOJI_CLASS,
+  isInsideRanges,
   isUsableCustomEmojiContext,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   splitCustomEmojiText,
@@ -65,10 +67,14 @@ export function NativeMentionContent({
   html,
   mode,
   customEmoji,
+  className,
+  onCopy,
 }: {
   html: string;
   mode?: SanitizeMode;
   customEmoji?: ChatCustomEmojiContext | null;
+  className?: string;
+  onCopy?: ClipboardEventHandler<HTMLSpanElement>;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const mountedEmojiRef = useRef<MountedEmojiState | null>(null);
@@ -122,7 +128,13 @@ export function NativeMentionContent({
     let remaining = MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE;
     for (const textNode of textNodes) {
       const rawText = textNode.nodeValue ?? '';
+      const urlRanges = findPlainUrlRanges(rawText);
       for (const match of rawText.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
+        const start = match.index!;
+        const end = start + match[0].length;
+        if (urlRanges.length > 0 && isInsideRanges(start, end, urlRanges)) {
+          continue;
+        }
         const name = match[1]!;
         candidateNames.add(name);
         if (!matchedByName.has(name)) {
@@ -154,11 +166,6 @@ export function NativeMentionContent({
           const mount = document.createElement('span');
           mount.dataset.customEmoji = part.item.name;
           mount.className = INLINE_CUSTOM_EMOJI_CLASS;
-          Object.assign(mount.style, {
-            width: '1em',
-            height: '1em',
-            verticalAlign: 'baseline',
-          });
           inserted.push(mount);
           next.push({
             element: mount,
@@ -194,7 +201,7 @@ export function NativeMentionContent({
     };
     setEmojiSlots((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, [safe, emojiContext]);
-  return <><span ref={root} dangerouslySetInnerHTML={{ __html: safe }} />
+  return <><span ref={root} className={className} onCopy={onCopy} dangerouslySetInnerHTML={{ __html: safe }} />
     {atoms.map((atom, index) => createPortal(atom.quoted ? <NativeReferenceName kind={atom.kind} id={atom.id} quoted />
       : <NativeReferenceChip kind={atom.kind} id={atom.id} />, atom.element, index))}
     {emojiContext &&
@@ -216,6 +223,7 @@ export function NativeMentionContent({
             size={18}
             sessionScope={emojiContext.sessionScope}
             role={emojiContext.role}
+            inline
           />,
           slot.element,
           `ce-${index}-${slot.item.id}`,

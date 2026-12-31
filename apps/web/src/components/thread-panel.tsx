@@ -48,6 +48,7 @@ import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
 import {
   buildCustomEmojiByName,
+  handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   isNonForwardedMessageMetadata,
@@ -350,16 +351,16 @@ function renderContent(
       (emojiCtx && hasCustomShortcodeCandidate(content)))
   ) {
     return (
-      <span key="nmc" className="message-content">
-        <NativeMentionContent
-          html={decorateSpaceChatHtml(
-            isHtml ? content : renderSimpleMarkdown(content),
-            broadcasts,
-          )}
-          mode={ownPicturesOnly ? 'own-pictures' : undefined}
-          customEmoji={emojiCtx}
-        />
-      </span>
+      <NativeMentionContent
+        key="nmc"
+        className="message-content"
+        html={decorateSpaceChatHtml(
+          isHtml ? content : renderSimpleMarkdown(content),
+          broadcasts,
+        )}
+        mode={ownPicturesOnly ? 'own-pictures' : undefined}
+        customEmoji={emojiCtx}
+      />
     );
   }
 
@@ -1588,7 +1589,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       <NoticeSlot listRef={listRef} />
 
       {/* Content */}
-      <div ref={listRef} className="flex-1 overflow-y-auto px-4">
+      <div ref={listRef} className="flex-1 overflow-y-auto px-4" onCopy={handleCustomEmojiCopy}>
         <div ref={listContentRef}>
         {loading ? (
           <div className="flex items-center justify-center py-12">

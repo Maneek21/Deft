@@ -819,7 +819,6 @@ export function RichComposer({
     } else {
       editor.chain().focus().insertContent(emoji).run();
     }
-    setEmojiOpen(false);
   };
 
   const handleMentionSelect = (selected: MentionSelection) => {
