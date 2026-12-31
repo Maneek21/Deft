@@ -8,6 +8,7 @@ import { newlineInCode } from '@tiptap/pm/commands';
 import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
 import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, whyNotSent, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
+import { hasClipboardImagePaste } from '@/lib/clipboard-images';
 import Link from '@tiptap/extension-link';
 import { withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -1169,10 +1170,8 @@ export function RichComposer({
         <div
           className="max-h-[150px] min-w-0 overflow-y-auto px-3.5 pb-1 pt-3 md:max-h-[220px]"
           onPasteCapture={(e) => {
-            const hasImage = Array.from(e.clipboardData?.items ?? []).some((item) => item.type.startsWith('image/'))
-              || Array.from(e.clipboardData?.files ?? []).some((file) => file.type.startsWith('image/'));
-            if (!hasImage) return;
-            // Capture image pastes (including mixed image + HTML clipboards) before ProseMirror's native paste handler runs.
+            if (!hasClipboardImagePaste(e.clipboardData)) return;
+            // Capture standalone image pastes (including image + HTML without plain text) before ProseMirror's native paste handler runs.
             handledImagePastesRef.current.add(e.nativeEvent);
             e.preventDefault();
             e.stopPropagation();

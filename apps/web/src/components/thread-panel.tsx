@@ -35,6 +35,7 @@ import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter,
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
+import { clipboardImageFiles, hasClipboardImagePaste } from '@/lib/clipboard-images';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen, Pencil, Trash2, CheckSquare, Bookmark, Copy, Quote, Forward, Clock } from 'lucide-react';
 import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
 import { QuotedWords } from './quoted-words';
@@ -1073,17 +1074,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
 
   const handlePaste = async (e: React.ClipboardEvent) => {
     // Every pasted image in one batch, so a refusal for one is still shown when another succeeds.
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith('image/'));
-    const directImages = imageItems.length === 0
-      ? Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
-      : [];
-    if (imageItems.length > 0 || directImages.length > 0) {
-      e.preventDefault();
-    }
-    const files = imageItems.length > 0
-      ? imageItems.map((item) => item.getAsFile()).filter((file): file is File => file !== null)
-      : directImages;
+    if (!hasClipboardImagePaste(e.clipboardData)) return;
+    e.preventDefault();
+    const files = clipboardImageFiles(e.clipboardData);
     if (files.length === 0) return;
     const results = await uploadFiles(files);
     if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));

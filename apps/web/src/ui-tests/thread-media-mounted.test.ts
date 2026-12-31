@@ -621,3 +621,153 @@ test('mounted: thread image paste prevents default synchronously, captures HTML+
     await close();
   }
 });
+
+test('mounted: room and thread composers treat mixed text+HTML+image clipboards as text and keep HTML+image or pure image clipboards as uploads', { timeout: 30_000 }, async () => {
+  const { page, thread, errors, close } = await openThread();
+  try {
+    const room = page.locator('div:has(> [data-room-header] [data-chat-header])');
+    const surfaces = [
+      {
+        name: 'room',
+        container: room,
+        composerSelector: '[aria-label="Message #launch"]',
+        composer: room.locator('[aria-label="Message #launch"]'),
+        htmlImageFile: 'room-copied-img.png',
+        pureImageFile: 'room-shot.png',
+        sheetImageFile: 'room-cells.png',
+        plainText: 'Region\tRevenue\nNorth\t420',
+        htmlTable: '<table><tr><td>Region</td><td>Revenue</td></tr><tr><td>North</td><td>420</td></tr></table>',
+        expectedWords: ['Region', 'Revenue', 'North', '420'],
+      },
+      {
+        name: 'thread',
+        container: thread,
+        composerSelector: '[aria-label="Reply..."]',
+        composer: thread.locator('[aria-label="Reply..."]'),
+        htmlImageFile: 'thread-copied-img.png',
+        pureImageFile: 'thread-shot.png',
+        sheetImageFile: 'thread-cells.png',
+        plainText: 'Quarter\tUnits\nQ4\t915',
+        htmlTable: '<table><tr><td>Quarter</td><td>Units</td></tr><tr><td>Q4</td><td>915</td></tr></table>',
+        expectedWords: ['Quarter', 'Units', 'Q4', '915'],
+      },
+    ];
+
+    const uploadedNames = () => page.evaluate(() => {
+      const uploads = (window as unknown as { __deftUploads?: Array<{ name?: string }> }).__deftUploads ?? [];
+      return uploads.map((u) => u.name ?? '');
+    });
+    const expectedUploads: string[] = [];
+
+    for (const surface of surfaces) {
+      await surface.composer.waitFor({ timeout: 10_000 });
+      await surface.composer.click();
+
+      // b. text/html with <img> + image/png without text/plain: prevented synchronously, uploaded once, zero <img> or HTML inserted.
+      const htmlImageResult = await surface.composer.evaluate((el: HTMLElement, fileName: string) => {
+        const dt = new DataTransfer();
+        dt.setData('text/html', '<p><strong>SHOULD NOT PASTE</strong><img src="https://evil.example/copy.png"></p>');
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], fileName, { type: 'image/png' }));
+        let reachedEditor = false;
+        const host = el.parentElement!;
+        const onBeforeEditor = () => { reachedEditor = true; };
+        host.addEventListener('paste', onBeforeEditor, { capture: true });
+        try {
+          const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(event);
+          return { defaultPrevented: event.defaultPrevented, reachedEditor };
+        } finally {
+          host.removeEventListener('paste', onBeforeEditor, { capture: true });
+        }
+      }, surface.htmlImageFile);
+      assert.equal(htmlImageResult.defaultPrevented, true, `${surface.name}: HTML+image paste calls preventDefault synchronously`);
+      assert.equal(htmlImageResult.reachedEditor, false, `${surface.name}: HTML+image paste is captured before ProseMirror`);
+      await surface.container.getByText(surface.htmlImageFile).waitFor({ timeout: 10_000 });
+      expectedUploads.push(surface.htmlImageFile);
+      assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: HTML+image paste uploads once`);
+      assert.equal((await surface.composer.innerText()).trim(), '', `${surface.name}: HTML+image paste inserts no HTML text`);
+      assert.equal(await surface.composer.locator('img').count(), 0, `${surface.name}: HTML+image paste inserts no <img>`);
+
+      // c. Pure image/png: prevented synchronously, uploaded once.
+      const pureImageResult = await surface.composer.evaluate((el: HTMLElement, fileName: string) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], fileName, { type: 'image/png' }));
+        let reachedEditor = false;
+        const host = el.parentElement!;
+        const onBeforeEditor = () => { reachedEditor = true; };
+        host.addEventListener('paste', onBeforeEditor, { capture: true });
+        try {
+          const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(event);
+          return { defaultPrevented: event.defaultPrevented, reachedEditor };
+        } finally {
+          host.removeEventListener('paste', onBeforeEditor, { capture: true });
+        }
+      }, surface.pureImageFile);
+      assert.equal(pureImageResult.defaultPrevented, true, `${surface.name}: pure image paste calls preventDefault synchronously`);
+      assert.equal(pureImageResult.reachedEditor, false, `${surface.name}: pure image paste is captured before ProseMirror`);
+      await surface.container.getByText(surface.pureImageFile).waitFor({ timeout: 10_000 });
+      expectedUploads.push(surface.pureImageFile);
+      assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: pure image paste uploads once`);
+      assert.equal((await surface.composer.innerText()).trim(), '', `${surface.name}: pure image paste inserts no text`);
+
+      // a. text/plain + text/html + image/png (spreadsheet-like clipboard):
+      //    neither onPasteCapture nor handlePaste prevents default or uploads; pasted words appear in the composer.
+      await surface.composer.click();
+      const handlerPrevented = await surface.composer.evaluate((el: HTMLElement, payload: { plain: string; html: string; fileName: string }) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', payload.plain);
+        dt.setData('text/html', payload.html);
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], payload.fileName, { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        // Dispatch on the editor host (inside RichComposer's onPasteCapture/onPaste wrapper, outside ProseMirror)
+        // so event.defaultPrevented reflects only RichComposer + SpaceChat/ThreadPanel handlers.
+        el.parentElement!.dispatchEvent(event);
+        return event.defaultPrevented;
+      }, { plain: surface.plainText, html: surface.htmlTable, fileName: surface.sheetImageFile });
+      assert.equal(handlerPrevented, false, `${surface.name}: mixed text+HTML+image paste leaves defaultPrevented false in composer/chat paste handlers`);
+      assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: mixed text+HTML+image paste triggers zero uploads on handler path`);
+
+      const sheetPasteResult = await surface.composer.evaluate((el: HTMLElement, payload: { plain: string; html: string; fileName: string }) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', payload.plain);
+        dt.setData('text/html', payload.html);
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], payload.fileName, { type: 'image/png' }));
+        let reachedEditor = false;
+        let preventedBeforeEditor: boolean | null = null;
+        const host = el.parentElement!;
+        const onBeforeEditor = (ev: Event) => {
+          reachedEditor = true;
+          preventedBeforeEditor = ev.defaultPrevented;
+        };
+        host.addEventListener('paste', onBeforeEditor, { capture: true });
+        try {
+          const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(event);
+          return { reachedEditor, preventedBeforeEditor };
+        } finally {
+          host.removeEventListener('paste', onBeforeEditor, { capture: true });
+        }
+      }, { plain: surface.plainText, html: surface.htmlTable, fileName: surface.sheetImageFile });
+      assert.equal(sheetPasteResult.reachedEditor, true, `${surface.name}: mixed text+HTML+image paste reaches ProseMirror`);
+      assert.equal(sheetPasteResult.preventedBeforeEditor, false, `${surface.name}: onPasteCapture leaves defaultPrevented false before ProseMirror`);
+
+      await page.waitForFunction(
+        ({ selector, words }: { selector: string; words: string[] }) => {
+          const text = document.querySelector(selector)?.textContent ?? '';
+          return words.every((word) => text.includes(word));
+        },
+        { selector: surface.composerSelector, words: surface.expectedWords },
+        { timeout: 10_000 },
+      );
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: mixed text+HTML+image paste triggers zero uploads`);
+      assert.equal(await surface.container.getByText(surface.sheetImageFile).count(), 0, `${surface.name}: spreadsheet image is not attached`);
+      assert.equal(await surface.composer.locator('img').count(), 0, `${surface.name}: spreadsheet paste inserts no <img>`);
+    }
+
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
