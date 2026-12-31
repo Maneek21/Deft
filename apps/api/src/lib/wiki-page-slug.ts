@@ -47,9 +47,13 @@ export function newWikiPageBaseSlug(title: string, fallback = 'page'): string {
 export async function insertWikiPageWithRetry<T extends { slug: string }>(
   baseSlug: string,
   insert: (slug: string) => PromiseLike<T[]>,
+  suffix: 'random' | 'numbered' = 'random',
 ): Promise<T> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const slug = attempt === 0 ? baseSlug : `${baseSlug}-${randomBytes(6).toString('hex')}`;
+  // Notes have historically tried the base name, then -2 through -50.
+  const limit = suffix === 'numbered' ? 50 : 5;
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    const slug = attempt === 1 ? baseSlug
+      : `${baseSlug}-${suffix === 'numbered' ? attempt : randomBytes(6).toString('hex')}`;
     const [page] = await insert(slug);
     if (page) return page;
   }

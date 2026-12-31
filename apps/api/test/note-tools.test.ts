@@ -135,6 +135,20 @@ test('note_to_wiki promotes a document and returns the new wiki slug', { skip },
   assert.equal(page.type, 'resource');
 });
 
+async function assertSlugMatchesRowAndAudit(wikiPageId: string, expectedSlug: string) {
+  const { rows: [page] } = await fx.client.query<{ slug: string }>(
+    'SELECT slug FROM wiki_pages WHERE org_id = $1 AND id = $2',
+    [fx.orgId, wikiPageId],
+  );
+  const { rows: [audit] } = await fx.client.query<{ slug: string | null }>(
+    `SELECT after_state->>'slug' AS slug FROM audit_log
+     WHERE org_id = $1 AND action = 'note_to_wiki' AND entity_id = $2`,
+    [fx.orgId, wikiPageId],
+  );
+  assert.equal(page?.slug, expectedSlug);
+  assert.equal(audit?.slug, expectedSlug);
+}
+
 test('note_to_wiki generates a unique slug when one collides', { skip }, async () => {
   const c1 = await run('create_note', { title: 'Colliding name', content: 'a', visibility: 'org' });
   const c2 = await run('create_note', { title: 'Colliding name', content: 'b', visibility: 'org' });
@@ -142,7 +156,87 @@ test('note_to_wiki generates a unique slug when one collides', { skip }, async (
   const w2 = await publish({ note_id: c2.result.note_id });
   assert.notEqual(w1.result.slug, w2.result.slug, 'second slug disambiguated');
   assert.equal(w1.result.slug, 'colliding-name');
-  assert.match(w2.result.slug, /^colliding-name-\d+$/);
+  assert.equal(w2.result.slug, 'colliding-name-2');
+  for (const w of [w1, w2]) await assertSlugMatchesRowAndAudit(w.result.wiki_page_id, w.result.slug);
+});
+
+test('note_to_wiki guards reserved and empty-normalizing titles, keeps distinct normalization, and handles concurrent duplicates', { skip }, async () => {
+  for (const word of ['Graph', 'Log', 'Stats', 'Contradictions', 'Export', 'Doctor']) {
+    const doc = await run('create_note', { title: word, content: `body ${word}`, visibility: 'org' });
+    assert.equal(doc.success, true, JSON.stringify(doc));
+    const promoted = await publish({ note_id: doc.result.note_id });
+    assert.equal(promoted.success, true, JSON.stringify(promoted));
+    const expected = `${word.toLowerCase()}-page`;
+    assert.equal(promoted.result.slug, expected);
+    await assertSlugMatchesRowAndAudit(promoted.result.wiki_page_id, expected);
+  }
+
+  const empty1 = await run('create_note', { title: '!!!', content: 'empty 1', visibility: 'org' });
+  const empty2 = await run('create_note', { title: '???', content: 'empty 2', visibility: 'org' });
+  const pEmpty1 = await publish({ note_id: empty1.result.note_id });
+  const pEmpty2 = await publish({ note_id: empty2.result.note_id });
+  assert.equal(pEmpty1.success, true, JSON.stringify(pEmpty1));
+  assert.equal(pEmpty2.success, true, JSON.stringify(pEmpty2));
+  assert.equal(pEmpty1.result.slug, 'untitled-note');
+  assert.equal(pEmpty2.result.slug, 'untitled-note-2');
+  await assertSlugMatchesRowAndAudit(pEmpty1.result.wiki_page_id, pEmpty1.result.slug);
+  await assertSlugMatchesRowAndAudit(pEmpty2.result.wiki_page_id, pEmpty2.result.slug);
+
+  // Distinct normalization turns punctuation runs into hyphens.
+  const punctuated = await run('create_note', { title: 'Q2/API_Review', content: 'notes', visibility: 'org' });
+  const pPunctuated = await publish({ note_id: punctuated.result.note_id });
+  assert.equal(pPunctuated.success, true, JSON.stringify(pPunctuated));
+  assert.equal(pPunctuated.result.slug, 'q2-api-review');
+  await assertSlugMatchesRowAndAudit(pPunctuated.result.wiki_page_id, 'q2-api-review');
+
+  // Hold the base slug in an uncommitted row so two promotions race for the same address.
+  const n1 = await run('create_note', { title: 'Concurrent note', content: 'first', visibility: 'org' });
+  const n2 = await run('create_note', { title: 'Concurrent note', content: 'second', visibility: 'org' });
+  const q1 = await run('note_to_wiki', { note_id: n1.result.note_id });
+  const q2 = await run('note_to_wiki', { note_id: n2.result.note_id });
+  assert.ok(q1.actionId && q2.actionId);
+
+  let req1: ReturnType<typeof executeAction> | undefined;
+  let req2: ReturnType<typeof executeAction> | undefined;
+  await fx.client.query('BEGIN');
+  try {
+    await fx.client.query("SET LOCAL lock_timeout = '5s'");
+    await fx.client.query(
+      `INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content)
+       VALUES ($1, $2, 'org', 'fact', 'Concurrent note', 'concurrent-note', 'hold')`,
+      [randomUUID(), fx.orgId],
+    );
+    req1 = executeAction(q1.actionId, 'note_to_wiki', { note_id: n1.result.note_id }, fx.orgId, user, { approvedByUserId: user });
+    req2 = executeAction(q2.actionId, 'note_to_wiki', { note_id: n2.result.note_id }, fx.orgId, user, { approvedByUserId: user });
+
+    const deadline = Date.now() + 4_000;
+    let waiting = 0;
+    while (Date.now() < deadline) {
+      const { rows } = await fx.client.query<{ n: number }>(
+        `SELECT count(DISTINCT pid)::int AS n FROM pg_locks
+         WHERE NOT granted AND locktype = 'transactionid'
+           AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+      );
+      waiting = rows[0]?.n ?? 0;
+      if (waiting === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(waiting, 2, 'both concurrent promotions reach the page insert together');
+  } finally {
+    await fx.client.query('ROLLBACK');
+    await Promise.allSettled([req1, req2]);
+  }
+
+  const [r1, r2] = await Promise.all([req1!, req2!]);
+  assert.equal(r1.success, true, JSON.stringify(r1));
+  assert.equal(r2.success, true, JSON.stringify(r2));
+  assert.notEqual(r1.result.wiki_page_id, r2.result.wiki_page_id);
+  assert.notEqual(r1.result.slug, r2.result.slug);
+  assert.ok([r1.result.slug, r2.result.slug].includes('concurrent-note'));
+  const suffixed = r1.result.slug === 'concurrent-note' ? r2.result.slug : r1.result.slug;
+  assert.equal(suffixed, 'concurrent-note-2');
+  await assertSlugMatchesRowAndAudit(r1.result.wiki_page_id, r1.result.slug);
+  await assertSlugMatchesRowAndAudit(r2.result.wiki_page_id, r2.result.slug);
 });
 
 test('note_to_wiki refuses a document shared with the caller alone', { skip }, async () => {

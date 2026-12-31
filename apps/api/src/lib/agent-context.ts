@@ -48,6 +48,7 @@ import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { decisionState } from './wiki-low-confidence.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
+import { insertWikiPageWithRetry, newWikiPageBaseSlug } from './wiki-page-slug.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
@@ -2554,30 +2555,24 @@ async function executeToolCallFor(
           return { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
         }
 
-        let slug = title.toLowerCase()
-          .replace(/[^a-z0-9\s-]/g, '')
-          .replace(/\s+/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 80);
+        const baseSlug = newWikiPageBaseSlug(title);
 
         const created = await db.transaction(async (tx) => {
           const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
           if ('notFoundSlug' in linked) return linked;
-          const [dup] = await tx.select({ id: wikiPages.id }).from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug))).limit(1);
-          if (dup) slug = `${slug}-${Date.now().toString(36)}`;
-          const [page] = await tx.insert(wikiPages).values({ org_id: orgId, scope: 'org', type: pageType, title, slug,
-            summary: summary || null, content, confidence: 1.0 }).returning();
-          for (const id of linked.ids.filter((id) => id !== page!.id)) {
-            await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: page!.id, target_page_id: id }).onConflictDoNothing();
+          const page = await insertWikiPageWithRetry(baseSlug, (slug) => tx.insert(wikiPages).values({
+            org_id: orgId, scope: 'org', type: pageType, title, slug,
+            summary: summary || null, content, confidence: 1.0,
+          }).onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] }).returning());
+          for (const id of linked.ids.filter((id) => id !== page.id)) {
+            await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: page.id, target_page_id: id }).onConflictDoNothing();
           }
-          await tx.insert(wikiOpsLog).values({ org_id: orgId, operation: 'create', page_id: page!.id,
+          await tx.insert(wikiOpsLog).values({ org_id: orgId, operation: 'create', page_id: page.id,
             details: { title, type: pageType, by_agent: true }, performed_by: reader.subjectUserId });
-          return linked;
+          return { slug: page.slug };
         });
         if ('notFoundSlug' in created) return notFound(created.notFoundSlug);
-        return { result: { success: true, slug, action: 'created' }, citations: [] };
+        return { result: { success: true, slug: created.slug, action: 'created' }, citations: [] };
       }
     }
 
