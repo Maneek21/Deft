@@ -124,7 +124,7 @@ function bundle(page: string, named = 'default'): Promise<string> {
           export const api = {
             get: (path) => send('GET', path), post: (path, body, init) => send('POST', path, body, init),
             patch: (path, body) => send('PATCH', path, body), put: (path, body) => send('PUT', path, body),
-            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path),
+            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path, typeof init?.body === 'string' ? JSON.parse(init.body) : undefined),
             getAccessToken: () => null,
           };` }));
       },
