@@ -69,9 +69,39 @@ const q = (text: string, values: unknown[] = []) => client.query(text, values);
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
 const READ_ONLY_SQL = /^[\s(]*(?:select|with)\b/i;
 const WRITE_OR_DDL_SQL = /\b(?:insert|update|delete|merge|truncate|alter|create|drop|copy|grant|revoke|call|do)\b/i;
-const SELECT_INTO_SQL = /\bselect\b[^;]*\binto\s+(?:temp(?:orary)?\s+|unlogged\s+)?(?:table\s+)?[a-z_"`]/i;
+const SELECT_INTO_SQL = /\binto\b(?!\s*\()/i;
 const DOLLAR_TAG_AT = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
 const IDENT_CHAR = /[A-Za-z0-9_$]/;
+
+function findEscapeStringContinuation(sqlText: string, start: number): number {
+  let j = start;
+  let sawNewline = false;
+  const len = sqlText.length;
+  while (j < len) {
+    const ch = sqlText[j]!;
+    if (ch === '\n' || ch === '\r') {
+      sawNewline = true;
+      j += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+      j += 1;
+      continue;
+    }
+    if (ch === '-' && sqlText[j + 1] === '-') {
+      j += 2;
+      while (j < len && sqlText[j] !== '\n' && sqlText[j] !== '\r') {
+        j += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  if (sawNewline && j < len && sqlText[j] === "'") {
+    return j + 1;
+  }
+  return -1;
+}
 
 function sanitizeSql(sqlText: string): string {
   let out = '';
@@ -82,7 +112,7 @@ function sanitizeSql(sqlText: string): string {
     const next = sqlText[i + 1];
     if (ch === '-' && next === '-') {
       i += 2;
-      while (i < len && sqlText[i] !== '\n') {
+      while (i < len && sqlText[i] !== '\n' && sqlText[i] !== '\r') {
         i += 1;
       }
       out += ' ';
@@ -118,6 +148,11 @@ function sanitizeSql(sqlText: string): string {
             continue;
           }
           i += 1;
+          const continuedAt = findEscapeStringContinuation(sqlText, i);
+          if (continuedAt !== -1) {
+            i = continuedAt;
+            continue;
+          }
           break;
         }
         i += 1;
@@ -229,7 +264,7 @@ const humanCtx = (userId: string, role: HumanToolContext['role'] = 'member'): Hu
 });
 
 const parseToolJson = (res: { content: Array<{ text: string }>; isError?: boolean }) => {
-  assert.notEqual(res.isError, true, res.content[0]?.text);
+  assert.notEqual(res.isError, true, res.content[0]?.text ?? 'tool returned error');
   return JSON.parse(res.content[0]!.text);
 };
 
@@ -432,9 +467,15 @@ test('single-pass SQL guard rejects comment/quote smuggling, nested block commen
     "SELECT 1 /* user's tasks */; SELECT 2 /* team's tasks */",
     'SELECT 1 /* outer /* inner */ still */; DROP TABLE tasks',
     "SELECT 1 -- user's comment\n; DELETE FROM tasks -- '",
+    "SELECT 1 -- cr comment\r; DELETE FROM tasks",
     'SELECT $tag$ /* $tag$; DELETE FROM tasks; SELECT $tag$ */ $tag$',
     "SELECT E'it\\''; DELETE FROM tasks -- '",
+    "SELECT E'a'\n'\\''; DELETE FROM tasks; --'",
+    "SELECT E'a'\r'\\''; DELETE FROM tasks; --'",
+    "SELECT E'a' -- split\r\n'\\''; DELETE FROM tasks; --'",
     'SELECT id INTO copy_tasks FROM tasks',
+    'SELECT id INTO"copy_tasks" FROM tasks',
+    'SELECT id INTO étasks FROM tasks',
     'SELECT id INTO TEMP TABLE "copy_tasks" FROM tasks',
     'SELECT id INTO TEMPORARY copy_tasks FROM tasks',
     'SELECT id INTO UNLOGGED TABLE copy_tasks FROM tasks',
@@ -450,6 +491,8 @@ test('single-pass SQL guard rejects comment/quote smuggling, nested block commen
     'SELECT $tag$ /* \'; DROP TABLE tasks; */ $tag$ AS txt',
     "SELECT 1 /* user's tasks */",
     'SELECT "into" FROM "tasks" WHERE "status" = \'todo\';',
+    "SELECT E'line 1'\n'line 2 \\'ok\\'' AS txt",
+    'SELECT into(1)',
   ];
   for (const ok of allowed) {
     assert.doesNotThrow(() => assertReadOnlySql(ok), `expected guard to allow: ${ok}`);

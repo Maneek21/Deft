@@ -728,37 +728,37 @@ async function listProjectTasks(c: any) {
       // Tasks from before each had a place share one sort_order: those stay in the order they were made in.
       .orderBy(tasks.sort_order, tasks.number);
 
-    // Fetch labels, co-assignees, subtask counts, and avatar addresses in parallel
+    // Fetch labels alongside co-assignees (at most 2 reads in flight), then subtask counts and avatar addresses.
     const taskIds = result.map((t) => t.id);
     if (taskIds.length === 0) {
-      await withAvatars(c, result, 'assignee_id', 'assignee_avatar');
       return c.json([]);
     }
-    const [labelsMap, additionalMap, subtaskCounts, hydratedResult] = await Promise.all([
+    const [labelsMap, additionalMap] = await Promise.all([
       getLabelsForTasks(taskIds),
       additionalAssigneesByTask(taskIds, { orgId: user.org_id, userId: user.id, context: c }),
-      db.select({
-        parent_task_id: tasks.parent_task_id,
-        total: sql<number>`count(*)::int`,
-        done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
-      })
-        .from(tasks)
-        .where(
-          and(
-            inArray(tasks.parent_task_id, taskIds),
-            eq(tasks.org_id, user.org_id),
-            eq(tasks.is_deleted, false),
-            visibleTaskSql(user.id),
-          )
-        )
-        .groupBy(tasks.parent_task_id),
-      withAvatars(c, result, 'assignee_id', 'assignee_avatar'),
     ]);
+
+    const subtaskCounts = await db.select({
+      parent_task_id: tasks.parent_task_id,
+      total: sql<number>`count(*)::int`,
+      done: sql<number>`count(*) filter (where ${tasks.status} = 'done')::int`,
+    })
+      .from(tasks)
+      .where(
+        and(
+          inArray(tasks.parent_task_id, taskIds),
+          eq(tasks.org_id, user.org_id),
+          eq(tasks.is_deleted, false),
+          visibleTaskSql(user.id),
+        )
+      )
+      .groupBy(tasks.parent_task_id);
 
     const subtaskCountMap = new Map(
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }]),
     );
 
+    const hydratedResult = await withAvatars(c, result, 'assignee_id', 'assignee_avatar');
     const tasksWithExtras = hydratedResult.map((t) => ({
       ...t,
       additional_assignees: additionalMap.get(t.id) ?? [],
