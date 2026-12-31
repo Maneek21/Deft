@@ -4,7 +4,8 @@ import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { pinnedMessages, messages, users } from '@deft/db/schema';
 import { getIO } from '../socket.js';
-import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, holdRoomForMember, requireSpaceMembership } from '../lib/space-membership.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 
 export const pinRoutes = new Hono();
 
@@ -12,31 +13,55 @@ export const pinRoutes = new Hono();
 pinRoutes.post('/:spaceId/pins', async (c) => {
   const user = c.get('user');
   const spaceId = c.req.param('spaceId');
-  const { message_id } = await c.req.json();
+  const body = await c.req.json().catch(() => ({})) as { message_id?: unknown };
+  const message_id = typeof body?.message_id === 'string' ? body.message_id : '';
 
   if (!message_id) return c.json({ error: 'message_id required', code: 'VALIDATION_ERROR' }, 400);
 
   const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
   if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
-  const [msg] = await db.select({ id: messages.id, content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.id, message_id), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)))
-    .limit(1);
-  if (!msg) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const room = await holdRoomForMember(tx, spaceId, user.id);
+    if (!room) return { status: 'forbidden' as const };
+    if (room.is_archived) return { status: 'archived' as const };
 
-  const [existing] = await db.select({ id: pinnedMessages.id })
-    .from(pinnedMessages)
-    .where(and(eq(pinnedMessages.message_id, message_id), eq(pinnedMessages.space_id, spaceId)))
-    .limit(1);
-  if (existing) return c.json({ error: 'Already pinned', code: 'ALREADY_PINNED' }, 409);
+    const [msg] = await tx.select({ id: messages.id, content: messages.content })
+      .from(messages)
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        eq(messages.is_deleted, false),
+      ))
+      .limit(1);
+    if (!msg) return { status: 'not_found' as const };
 
-  const [pin] = await db.insert(pinnedMessages).values({
-    message_id, space_id: spaceId, pinned_by: user.id,
-  }).returning();
+    const [existing] = await tx.select({ id: pinnedMessages.id })
+      .from(pinnedMessages)
+      .where(and(eq(pinnedMessages.message_id, message_id), eq(pinnedMessages.space_id, spaceId)))
+      .limit(1);
+    if (existing) return { status: 'already_pinned' as const };
 
-  await db.update(messages).set({ is_pinned: true })
-    .where(and(eq(messages.id, message_id), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)));
+    const [pin] = await tx.insert(pinnedMessages).values({
+      message_id, space_id: spaceId, pinned_by: user.id,
+    }).returning();
+
+    await tx.update(messages).set({ is_pinned: true })
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        eq(messages.is_deleted, false),
+      ));
+
+    return { status: 'ok' as const, pin };
+  }));
+
+  if (outcome.status === 'forbidden') return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+  if (outcome.status === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+  if (outcome.status === 'not_found') return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  if (outcome.status === 'already_pinned') return c.json({ error: 'Already pinned', code: 'ALREADY_PINNED' }, 409);
 
   // Broadcast pin — no system message, just a socket event
   const io = getIO();
@@ -46,7 +71,7 @@ pinRoutes.post('/:spaceId/pins', async (c) => {
     io.to(`space:${spaceId}`).emit('pins:updated', { space_id: spaceId });
   }
 
-  return c.json(pin, 201);
+  return c.json(outcome.pin, 201);
 });
 
 // DELETE /api/spaces/:spaceId/pins/:messageId — unpin
@@ -58,11 +83,21 @@ pinRoutes.delete('/:spaceId/pins/:messageId', async (c) => {
   const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
   if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
-  await db.delete(pinnedMessages).where(and(eq(pinnedMessages.message_id, messageId), eq(pinnedMessages.space_id, spaceId)));
-  // Bound to the authorized space and active org: a message id from another
-  // space or org must not be touched through this space's URL.
-  await db.update(messages).set({ is_pinned: false })
-    .where(and(eq(messages.id, messageId), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)));
+  const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const room = await holdRoomForMember(tx, spaceId, user.id);
+    if (!room) return 'forbidden' as const;
+    if (room.is_archived) return 'archived' as const;
+
+    await tx.delete(pinnedMessages).where(and(eq(pinnedMessages.message_id, messageId), eq(pinnedMessages.space_id, spaceId)));
+    // Bound to the authorized space and active org: a message id from another
+    // space or org must not be touched through this space's URL.
+    await tx.update(messages).set({ is_pinned: false })
+      .where(and(eq(messages.id, messageId), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)));
+    return 'ok' as const;
+  }));
+
+  if (outcome === 'forbidden') return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+  if (outcome === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
 
   const io = getIO();
   if (io) {

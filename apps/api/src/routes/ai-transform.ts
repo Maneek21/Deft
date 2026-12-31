@@ -20,6 +20,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { llm } from '../lib/llm.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../lib/org-ai-config.js';
+import { agentLimiter } from '../middleware/rate-limit.js';
 
 export const aiTransformRoutes = new Hono();
 
@@ -30,18 +31,20 @@ export type AITransformAction =
   | 'tone-casual'
   | 'expand';
 
-const ACTION_PROMPTS: Record<AITransformAction, string> = {
-  'summarize':
-    'Summarize the following text in 2-3 sentences. Return only the summary, no preamble:\n\n{text}',
-  'translate':
-    'Translate the following text to {target}. Return only the translation, no preamble:\n\n{text}',
-  'tone-formal':
-    'Rewrite the following text in a formal, professional tone. Preserve meaning. Return only the rewritten text:\n\n{text}',
-  'tone-casual':
-    'Rewrite the following text in a casual, conversational tone. Preserve meaning. Return only the rewritten text:\n\n{text}',
-  'expand':
-    'Expand the following text with additional detail and supporting points. Preserve the original voice and meaning. Return only the expanded text:\n\n{text}',
-};
+function buildTransformPrompt(action: AITransformAction, text: string, target?: string): string {
+  switch (action) {
+    case 'summarize':
+      return `Summarize the following text in 2-3 sentences. Return only the summary, no preamble:\n\n${text}`;
+    case 'translate':
+      return `Translate the following text to ${target || 'English'}. Return only the translation, no preamble:\n\n${text}`;
+    case 'tone-formal':
+      return `Rewrite the following text in a formal, professional tone. Preserve meaning. Return only the rewritten text:\n\n${text}`;
+    case 'tone-casual':
+      return `Rewrite the following text in a casual, conversational tone. Preserve meaning. Return only the rewritten text:\n\n${text}`;
+    case 'expand':
+      return `Expand the following text with additional detail and supporting points. Preserve the original voice and meaning. Return only the expanded text:\n\n${text}`;
+  }
+}
 
 const RequestSchema = z.object({
   action: z.enum([
@@ -52,7 +55,7 @@ const RequestSchema = z.object({
     'expand',
   ]),
   text: z.string().min(1).max(20000),
-  target: z.string().optional(),
+  target: z.string().trim().max(80).optional(),
 });
 
 /**
@@ -66,7 +69,7 @@ export const _deps = {
   hasAnyAIProvider: hasAnyAIProvider as typeof hasAnyAIProvider,
 };
 
-aiTransformRoutes.post('/transform', async (c) => {
+aiTransformRoutes.post('/transform', agentLimiter, async (c) => {
   const user = c.get('user') as { id?: string; org_id?: string } | undefined;
   if (!user?.org_id) {
     return c.json({ error: 'Unauthorized', code: 'AUTH' }, 401);
@@ -105,11 +108,7 @@ aiTransformRoutes.post('/transform', async (c) => {
     );
   }
 
-  let prompt = ACTION_PROMPTS[action];
-  if (action === 'translate') {
-    prompt = prompt.replace('{target}', target || 'English');
-  }
-  prompt = prompt.replace('{text}', text);
+  const prompt = buildTransformPrompt(action, text, target);
 
   try {
     const orgConfig = await _deps.getOrgAIConfig(user.org_id);

@@ -125,7 +125,7 @@ test('reading up to a message moves the marker to its exact time, never back', {
   assert.deepEqual(await marker(room), { at: at('123456'), message: middle });
 });
 
-test('reading the whole room names its latest message, a reply too, and is read as of now', { skip }, async () => {
+test('reading the whole room names its latest top-level message, not a reply or deleted row, and is read as of now', { skip }, async () => {
   for (const body of [undefined, '{}', 'null', 'not json']) {
     await setMarker(room, at('123456'), middle);
     const from = Date.now();
@@ -133,7 +133,7 @@ test('reading the whole room names its latest message, a reply too, and is read 
     assert.deepEqual([answer.status, answer.body], [200, { success: true, read_before: '2026-05-01T09:00:00.123Z' }], String(body));
     assertTwo(answer.statements);
     const { at: time, message } = await marker(room);
-    assert.equal(message, reply);
+    assert.equal(message, newest);
     const moved = Date.parse(`${time.replace(' ', 'T')}Z`);
     assert.ok(moved >= from && moved <= Date.now(), time);
   }

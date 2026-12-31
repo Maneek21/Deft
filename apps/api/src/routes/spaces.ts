@@ -78,6 +78,14 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     if (allowed && !(await allowed(tx))) return null;
     // The agents before the room, which the delete locks: a schedule's work takes them in this order (lib/agent-schedules.ts).
     await lockAffectedAgentsInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId });
+    const [room] = await tx.select({ type: spaces.type, is_archived: spaces.is_archived })
+      .from(spaces)
+      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId)))
+      .limit(1)
+      .for('update');
+    if (!room) return null;
+    if (room.type === 'dm' || room.type === 'agent_conversation') return 'fixed_members' as const;
+    if (room.is_archived) return 'archived' as const;
     const { removed, ownAgents } = await takeSeatInTx(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
@@ -91,7 +99,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
     return { removed, closedActions, documentLoss, stoppedWork };
   });
-  if (!done) return null;
+  if (!done || done === 'fixed_members' || done === 'archived') return done;
   const { removed, closedActions, documentLoss, stoppedWork } = done;
   // Receipts and attention items (never throws; the sweep repairs a failure).
   if (removed.length) await refreshDeliveryLines(orgId, { spaceId, userId });
@@ -164,8 +172,15 @@ spaceRoutes.post('/', async (c) => {
 
     // Dedup DMs and group_dms by exact member set (caller + user_ids).
     // Group DM semantics: same set of people = same conversation.
-    if ((type === 'dm' || type === 'group_dm') && user_ids && user_ids.length > 0) {
-      const targetSet = new Set<string>([user.id, ...user_ids.filter((id) => id !== user.id)]);
+    if (type === 'dm' || type === 'group_dm') {
+      const targetSet = new Set<string>([user.id, ...(user_ids ?? []).filter((id) => id !== user.id)]);
+      // 1:1 dm requires exactly the caller + one other; group_dm requires >= 3 members.
+      if (type === 'dm' && targetSet.size !== 2) {
+        return c.json({ error: 'A direct message requires exactly one other member', code: 'VALIDATION_ERROR' }, 400);
+      }
+      if (type === 'group_dm' && targetSet.size < 3) {
+        return c.json({ error: 'A group direct message requires at least two other members', code: 'VALIDATION_ERROR' }, 400);
+      }
       // A guest may start a conversation only with people they can already
       // see; anyone else is answered like an unknown id (lib/people-visibility.ts).
       const viewer = await peopleViewer(user.org_id, user.id);
@@ -188,7 +203,6 @@ spaceRoutes.post('/', async (c) => {
       if (visibleTargets.some(row => !row.mayInvite)) {
         return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
       }
-      // 1:1 dm requires exactly the caller + one other; group_dm requires >= 3 members.
       const expectedSize = targetSet.size;
       const candidateSpaces = await db.select({ space_id: spaceMembers.space_id })
         .from(spaceMembers)
@@ -673,6 +687,13 @@ spaceRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
     }
 
+    if (existing.type !== 'public' && existing.type !== 'private') {
+      return c.json({ error: 'Direct messages and agent conversations cannot be renamed', code: 'FORBIDDEN' }, 403);
+    }
+    if (existing.is_archived) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
+
     const updateData: Record<string, any> = {};
     if (parsed.data.name !== undefined) updateData.name = parsed.data.name;
     if (parsed.data.description !== undefined) updateData.description = parsed.data.description;
@@ -684,8 +705,12 @@ spaceRoutes.patch('/:id', async (c) => {
 
     const [updated] = await db.update(spaces)
       .set(updateData)
-      .where(eq(spaces.id, spaceId))
+      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false)))
       .returning();
+
+    if (!updated) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
 
     // Whoever can open the room reads its new name; the event holds the id only.
     if (Object.entries(updateData).some(([field, value]) => existing[field as keyof typeof existing] !== value)) {
@@ -759,6 +784,18 @@ spaceRoutes.post('/:id/members', async (c) => {
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
+    const [spaceMeta] = await db.select({ type: spaces.type, is_archived: spaces.is_archived })
+      .from(spaces)
+      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+      .limit(1);
+    if (!spaceMeta) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    if (spaceMeta.type === 'dm' || spaceMeta.type === 'agent_conversation') {
+      return c.json({ error: 'Members cannot be added to this conversation', code: 'FORBIDDEN' }, 403);
+    }
+    if (spaceMeta.is_archived) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
+
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
@@ -802,7 +839,14 @@ spaceRoutes.post('/:id/members', async (c) => {
       // adder's seat (their own Claude or Codex goes with it) and the other's
       // membership again under it.
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
-      if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      const [room] = await tx.select({ type: spaces.type, is_archived: spaces.is_archived })
+        .from(spaces)
+        .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+        .limit(1)
+        .for('update');
+      if (!room || !(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      if (room.type === 'dm' || room.type === 'agent_conversation') return 'fixed_members' as const;
+      if (room.is_archived) return 'archived' as const;
       const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
         .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true),
           personVisibleSql(await peopleViewer(user.org_id, user.id, tx), orgMembers.user_id))).limit(1);
@@ -812,6 +856,8 @@ spaceRoutes.post('/:id/members', async (c) => {
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added;
     });
+    if (member === 'fixed_members') return c.json({ error: 'Members cannot be added to this conversation', code: 'FORBIDDEN' }, 403);
+    if (member === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
     if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
@@ -916,16 +962,23 @@ spaceRoutes.post('/:id/read', async (c) => {
       return c.json({ success: true });
     }
 
-    // The whole room, and its latest message. A room with none keeps the id it had.
+    // The whole room, and its latest top-level conversation message. A room with none keeps the id it had.
+    const latestRoomMessageScope = and(
+      eq(messages.space_id, spaceId),
+      eq(messages.org_id, user.org_id),
+      isNull(messages.parent_id),
+      eq(messages.is_deleted, false),
+      isConversationMessageSql(messages.metadata),
+    );
     const latestId = db.select({ id: messages.id })
       .from(messages)
-      .where(eq(messages.space_id, spaceId))
-      .orderBy(desc(messages.created_at))
+      .where(latestRoomMessageScope)
+      .orderBy(desc(messages.created_at), desc(messages.id))
       .limit(1);
     const latestAt = db.select({ created_at: messages.created_at })
       .from(messages)
-      .where(eq(messages.space_id, spaceId))
-      .orderBy(desc(messages.created_at))
+      .where(latestRoomMessageScope)
+      .orderBy(desc(messages.created_at), desc(messages.id))
       .limit(1);
     const moved = await db.update(spaceMembers)
       .set({
@@ -966,6 +1019,12 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
 
     const deleted = await removeSpaceMember(user.org_id, spaceId, user.id);
 
+    if (deleted === 'fixed_members') {
+      return c.json({ error: 'Cannot leave a direct message or agent conversation', code: 'FORBIDDEN' }, 403);
+    }
+    if (deleted === 'archived') {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
     if (!deleted?.length) return c.json(NOT_A_MEMBER, 403);
 
     await evictActiveHuddleParticipants({
@@ -1035,7 +1094,23 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
     const isCreator = await managesAsCreator(space, user);
     const ownerMay = (reader: Pick<typeof db, 'select'>) =>
       ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
-    const deleted = isCreator || await mayRemoveMember(space, user, userId) ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
+    const allowed = isCreator || await mayRemoveMember(space, user, userId);
+    if (!allowed) {
+      return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
+    }
+    if (space.type === 'dm' || space.type === 'agent_conversation') {
+      return c.json({ error: 'Members cannot be removed from this conversation', code: 'FORBIDDEN' }, 403);
+    }
+    if (space.is_archived) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
+    const deleted = await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay);
+    if (deleted === 'fixed_members') {
+      return c.json({ error: 'Members cannot be removed from this conversation', code: 'FORBIDDEN' }, 403);
+    }
+    if (deleted === 'archived') {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    }
     if (!deleted) {
       return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }

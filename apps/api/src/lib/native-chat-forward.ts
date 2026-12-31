@@ -3,18 +3,19 @@ import { appPrivateDeftySeals, messages, orgMembers, spaces, spaceMembers, users
 import type { ContextCreator, ContextWriteDatabase } from './native-context-create.js';
 
 export class NativeChatForwardError extends Error {
-  constructor(readonly code: 'FORBIDDEN' | 'PRIVATE_CONTEXT_REQUIRED') { super(code); }
+  constructor(readonly code: 'FORBIDDEN' | 'PRIVATE_CONTEXT_REQUIRED' | 'SPACE_ARCHIVED') { super(code); }
 }
 
 /** Shared forwarding write. Copies are quoted context, not new authored turns:
  * forwarding never runs mention normalization, agent dispatch or link fetching.
  * The caller can retain its source and receipt transaction through this write. */
 export async function assertNativeChatForwardDestination(database: ContextWriteDatabase, user: ContextCreator, spaceId: string) {
-  const [destination] = await database.select({ id: spaces.id }).from(spaces)
+  const [destination] = await database.select({ id: spaces.id, is_archived: spaces.is_archived }).from(spaces)
     .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
     .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
     .where(and(eq(spaces.org_id, user.org_id), eq(spaces.id, spaceId))).limit(1).for('share');
   if (!destination) throw new NativeChatForwardError('FORBIDDEN');
+  if (destination.is_archived) throw new NativeChatForwardError('SPACE_ARCHIVED');
   const [seal] = await database.select({ id: appPrivateDeftySeals.id }).from(appPrivateDeftySeals)
     .where(and(eq(appPrivateDeftySeals.org_id, user.org_id), eq(appPrivateDeftySeals.space_id, spaceId))).limit(1).for('share');
   if (seal) throw new NativeChatForwardError('PRIVATE_CONTEXT_REQUIRED');

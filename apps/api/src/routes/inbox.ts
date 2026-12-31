@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { mentionPreviewTexts, notificationBodyShape } from '../lib/mention-preview-text.js';
 import {
@@ -229,7 +230,7 @@ inboxRoutes.get('/', async (c) => {
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
-        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND is_deleted = false ORDER BY created_at DESC LIMIT 1)`,
+        preview: sql<string | null>`(SELECT dm_msg.content FROM ${messages} AS dm_msg WHERE dm_msg.space_id = ${s.space_id} AND dm_msg.org_id = ${user.org_id} AND dm_msg.user_id <> ${user.id} AND dm_msg.is_deleted = false AND dm_msg.parent_id IS NULL AND ${isConversationMessageSql(sql`dm_msg.metadata`)} ORDER BY dm_msg.created_at DESC LIMIT 1)`,
       })
         .from(messages)
         .where(and(
@@ -237,6 +238,7 @@ inboxRoutes.get('/', async (c) => {
           eq(messages.org_id, user.org_id),
           sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
+          isConversationMessageSql(messages.metadata),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
         ));

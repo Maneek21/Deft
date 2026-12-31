@@ -55,13 +55,14 @@ scheduledRoutes.post('/', async (c) => {
     // waits for this message and then cancels it (routes/spaces.ts). One that
     // holds the caller's account already can end this one: it runs again.
     const membership = await tx.execute(sql`
-      SELECT 1 FROM ${spaceMembers}
+      SELECT ${spaces.is_archived} AS is_archived FROM ${spaceMembers}
       INNER JOIN ${spaces} ON ${spaces.id} = ${spaceMembers.space_id}
       WHERE ${spaceMembers.space_id} = ${parsed.data.space_id} AND ${spaceMembers.user_id} = ${user.id}
         AND ${spaces.org_id} = ${user.org_id}
-      FOR SHARE OF ${spaceMembers}`);
-    const held = (membership as { rows?: unknown[] }).rows ?? (Array.isArray(membership) ? membership : []);
+      FOR SHARE OF ${spaceMembers}, ${spaces}`);
+    const held = ((membership as { rows?: unknown[] }).rows ?? (Array.isArray(membership) ? membership : [])) as Array<{ is_archived?: boolean }>;
     if (held.length === 0) return null;
+    if (held[0]?.is_archived) throw new NativeCreateError('This space is archived', 'SPACE_ARCHIVED', 409);
     const { value } = await nativeCreateWithExecutor(tx, {
     orgId: user.org_id, userId: user.id, operation: 'scheduled-message', key,
     payload: { space_id: parsed.data.space_id, content: parsed.data.content },

@@ -13,7 +13,7 @@ import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
-import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
+import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks, pinnedMessages } from '@deft/db/schema';
 import { emitToUser, getIO } from '../socket.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
 import { isBlankHtml } from '@deft/shared/rich-text';
@@ -128,11 +128,19 @@ async function getReactionsForMessages(messageIds: string[]) {
  * joining it (never a guest); every write keeps the default. `photo` is the
  * sender's photo to select, the stored one unless given.
  */
-async function getVisibleMessage(messageId: string, orgId: string, userId: string, access: 'member' | 'read' = 'member', photo: ReturnType<typeof avatarInRows> = users.avatar_url) {
+async function getVisibleMessage(
+  messageId: string,
+  orgId: string,
+  userId: string,
+  access: 'member' | 'read' = 'member',
+  photo: ReturnType<typeof avatarInRows> = users.avatar_url,
+  options?: { allowDeletedThreadRoot?: boolean },
+) {
   const [msg] = await db.select({
     id: messages.id,
     org_id: messages.org_id,
     space_id: messages.space_id,
+    space_is_archived: spaces.is_archived,
     user_id: messages.user_id,
     parent_id: messages.parent_id,
     content: messages.content,
@@ -155,7 +163,22 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
     .where(and(
       eq(messages.id, messageId),
       eq(messages.org_id, orgId),
-      eq(messages.is_deleted, false),
+      options?.allowDeletedThreadRoot
+        ? or(
+            eq(messages.is_deleted, false),
+            and(
+              isNull(messages.parent_id),
+              sql`EXISTS (
+                SELECT 1 FROM ${messages} AS reply
+                WHERE reply.parent_id = ${messages.id}
+                  AND reply.org_id = ${orgId}
+                  AND reply.space_id = ${messages.space_id}
+                  AND reply.is_deleted = false
+                  AND ${isConversationMessageSql(sql`reply.metadata`)}
+              )`,
+            ),
+          )
+        : eq(messages.is_deleted, false),
       access === 'read'
         ? or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(userId))
         : isNotNull(spaceMembers.id),
@@ -244,8 +267,11 @@ messageRoutes.post('/forward', async (c) => {
 
     return c.json(forwarded, 201);
   } catch (err) {
-    if (err instanceof NativeChatForwardError) return c.json({ error: 'No access to target space', code: err.code },
-      err.code === 'PRIVATE_CONTEXT_REQUIRED' ? 409 : 403);
+    if (err instanceof NativeChatForwardError) {
+      if (err.code === 'SPACE_ARCHIVED') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+      return c.json({ error: 'No access to target space', code: err.code },
+        err.code === 'PRIVATE_CONTEXT_REQUIRED' ? 409 : 403);
+    }
     console.error('Failed to forward message:');
     return c.json({ error: 'Failed to forward', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -462,7 +488,7 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
-      const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id);
+      const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id, 'member', undefined, { allowDeletedThreadRoot: true });
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
@@ -732,6 +758,9 @@ messageRoutes.patch('/:id', async (c) => {
   if (existing.user_id !== user.id) {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
+  if (existing.space_is_archived) {
+    return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+  }
   // With nothing left to show it would be an empty line. Its words may go from a message that has files.
   if (isBlankHtml(content) && !(await getMessageAttachments([messageId], user.org_id)).get(messageId)?.length) {
     return c.json({ error: 'A message can’t be empty. Delete it instead.', code: 'EMPTY_MESSAGE' }, 400);
@@ -739,6 +768,9 @@ messageRoutes.patch('/:id', async (c) => {
 
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
   const updated = await againAfterDeadlock(() => db.transaction(async tx => {
+    const room = await holdRoomForMember(tx, existing.space_id, user.id);
+    if (!room) return undefined;
+    if (room.is_archived) return 'archived' as const;
     // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
     const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
@@ -753,6 +785,7 @@ messageRoutes.patch('/:id', async (c) => {
     });
     return row;
   }));
+  if (updated === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
   if (!updated) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
   if (!existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
@@ -777,11 +810,17 @@ messageRoutes.delete('/:id', async (c) => {
   if (existing.user_id !== user.id) {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
+  if (existing.space_is_archived) {
+    return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+  }
 
   // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
-  const { deleted, closedProposals } = await againAfterDeadlock(() => db.transaction(async (tx) => {
+  const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const room = await holdRoomForMember(tx, existing.space_id, user.id);
+    if (!room) return { status: 'not_found' as const };
+    if (room.is_archived) return { status: 'archived' as const };
     const [deleted] = await tx.update(messages)
-      .set({ is_deleted: true })
+      .set({ is_deleted: true, is_pinned: false })
       // Of two deletes at once, only one takes the message from the Inbox entries that count it.
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .returning({
@@ -789,8 +828,19 @@ messageRoutes.delete('/:id', async (c) => {
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
         removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       });
-    return { deleted, closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId) };
+    const unpinned = await tx.delete(pinnedMessages)
+      .where(and(eq(pinnedMessages.message_id, messageId), eq(pinnedMessages.space_id, existing.space_id)))
+      .returning({ id: pinnedMessages.id });
+    return {
+      status: 'ok' as const,
+      deleted,
+      unpinned: unpinned.length > 0,
+      closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId),
+    };
   }));
+  if (outcome.status === 'not_found') return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  if (outcome.status === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+  const { deleted, unpinned, closedProposals } = outcome;
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
   if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });
@@ -798,6 +848,9 @@ messageRoutes.delete('/:id', async (c) => {
   const io = getIO();
   if (io) {
     io.to(`space:${existing.space_id}`).emit('message:deleted', { id: messageId, space_id: existing.space_id });
+    if (unpinned) {
+      io.to(`space:${existing.space_id}`).emit('pins:updated', { space_id: existing.space_id });
+    }
     if (deleted?.parent_id) {
       const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
       io.to(`space:${existing.space_id}`).emit('thread:updated', {
@@ -826,28 +879,40 @@ messageRoutes.post('/:id/reactions', async (c) => {
     if (!msg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
-
-    // Check if reaction already exists (unique constraint)
-    const [existing] = await db.select()
-      .from(reactions)
-      .where(
-        and(
-          eq(reactions.message_id, messageId),
-          eq(reactions.user_id, user.id),
-          eq(reactions.emoji, emoji),
-        )
-      )
-      .limit(1);
-
-    if (existing) {
-      return c.json({ error: 'Reaction already exists', code: 'CONFLICT' }, 409);
+    if (msg.space_is_archived) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
     }
 
-    const [reaction] = await db.insert(reactions).values({
-      message_id: messageId,
-      user_id: user.id,
-      emoji,
-    }).returning();
+    const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      const room = await holdRoomForMember(tx, msg.space_id, user.id);
+      if (!room) return { status: 'not_found' as const };
+      if (room.is_archived) return { status: 'archived' as const };
+
+      // Check if reaction already exists (unique constraint)
+      const [existing] = await tx.select()
+        .from(reactions)
+        .where(
+          and(
+            eq(reactions.message_id, messageId),
+            eq(reactions.user_id, user.id),
+            eq(reactions.emoji, emoji),
+          )
+        )
+        .limit(1);
+
+      if (existing) return { status: 'conflict' as const };
+
+      const [reaction] = await tx.insert(reactions).values({
+        message_id: messageId,
+        user_id: user.id,
+        emoji,
+      }).returning();
+      return { status: 'ok' as const, reaction };
+    }));
+
+    if (outcome.status === 'not_found') return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+    if (outcome.status === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    if (outcome.status === 'conflict') return c.json({ error: 'Reaction already exists', code: 'CONFLICT' }, 409);
 
     const io = getIO();
     if (io) {
@@ -858,7 +923,7 @@ messageRoutes.post('/:id/reactions', async (c) => {
       });
     }
 
-    return c.json(reaction, 201);
+    return c.json(outcome.reaction, 201);
   } catch (err) {
     console.error('Failed to add reaction:');
     return c.json({ error: 'Failed to add reaction', code: 'INTERNAL_ERROR' }, 500);
@@ -870,26 +935,41 @@ messageRoutes.delete('/:id/reactions/:emoji', async (c) => {
   try {
     const user = c.get('user');
     const messageId = c.req.param('id');
-    const emoji = decodeURIComponent(c.req.param('emoji'));
+    let emoji: string;
+    try {
+      emoji = decodeURIComponent(c.req.param('emoji'));
+    } catch {
+      return c.json({ error: 'Invalid emoji parameter', code: 'VALIDATION_ERROR' }, 400);
+    }
 
     const msg = await getVisibleMessage(messageId, user.org_id, user.id);
     if (!msg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
-
-    const deleted = await db.delete(reactions)
-      .where(
-        and(
-          eq(reactions.message_id, messageId),
-          eq(reactions.user_id, user.id),
-          eq(reactions.emoji, emoji),
-        )
-      )
-      .returning();
-
-    if (deleted.length === 0) {
-      return c.json({ error: 'Reaction not found', code: 'NOT_FOUND' }, 404);
+    if (msg.space_is_archived) {
+      return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
     }
+
+    const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      const room = await holdRoomForMember(tx, msg.space_id, user.id);
+      if (!room) return 'not_found' as const;
+      if (room.is_archived) return 'archived' as const;
+
+      const deleted = await tx.delete(reactions)
+        .where(
+          and(
+            eq(reactions.message_id, messageId),
+            eq(reactions.user_id, user.id),
+            eq(reactions.emoji, emoji),
+          )
+        )
+        .returning();
+      return deleted.length === 0 ? 'reaction_not_found' as const : 'ok' as const;
+    }));
+
+    if (outcome === 'not_found') return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+    if (outcome === 'archived') return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+    if (outcome === 'reaction_not_found') return c.json({ error: 'Reaction not found', code: 'NOT_FOUND' }, 404);
 
     const io = getIO();
     if (io) {
@@ -913,7 +993,7 @@ messageRoutes.get('/:id/thread', async (c) => {
     const user = c.get('user');
     const messageId = c.req.param('id');
 
-    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read', avatarInRows(c));
+    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read', avatarInRows(c), { allowDeletedThreadRoot: true });
     if (!parentMsg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
@@ -956,12 +1036,12 @@ messageRoutes.get('/:id/thread', async (c) => {
     const [projectedParent, ...projectedReplies] = await withAvatars(
       c, await projectMessagesForViewer(user, [parentMsg, ...replies]), 'user_id', 'user_avatar',
     );
-    const parentWithReactions = {
+    const parentWithReactions = withoutDeletedContent({
       ...projectedParent!,
       reactions: reactionsMap.get(parentMsg.id) ?? [],
       file_ids: (attachmentsMap.get(parentMsg.id) ?? []).map((file) => file.id),
       files: attachmentsMap.get(parentMsg.id) ?? [],
-    };
+    });
 
     // A deleted reply stays in the thread as a placeholder, without what it said.
     const repliesWithReactions = projectedReplies.map((reply) => withoutDeletedContent({
@@ -984,7 +1064,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
     const user = c.get('user');
     const parentId = c.req.param('parentId');
 
-    const parentMsg = await getVisibleMessage(parentId, user.org_id, user.id);
+    const parentMsg = await getVisibleMessage(parentId, user.org_id, user.id, 'member', undefined, { allowDeletedThreadRoot: true });
     if (!parentMsg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }

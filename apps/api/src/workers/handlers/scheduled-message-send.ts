@@ -1,10 +1,8 @@
-import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm';
 import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
 import { againAfterDeadlock } from '../../lib/deadlock.js';
-import { enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
-import { getIO } from '../../socket.js';
+import { enqueue, enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
 import {
   extractLegacyAttachmentIds,
@@ -15,6 +13,20 @@ import {
 import { notADriveFileSql } from '../../lib/drive-file-guards.js';
 import { releaseScheduledMessageAttachments } from '../../lib/scheduled-message-cancel.js';
 import { holdSenderMembership, tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
+import { announceChatMessage } from '../../lib/announce-chat-message.js';
+import { enqueueChatObservation } from '../../lib/chat-observation.js';
+import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../../lib/dispatch-agent-message.js';
+import {
+  enqueueDeftyWake,
+  finishDeftyWake,
+  type DeftyWakeOutcome,
+  normalizeChatMentions,
+  planDeftyWake,
+  resolveMentionedUserIds,
+} from '../../lib/defty-wake.js';
+import { announcingMessage, enqueueMessageAlerts } from '../../lib/message-alerts.js';
+import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../lib/native-mentions.js';
+import { mentionsTaskKey } from '../../lib/task-key.js';
 
 type ScheduledMessageJobData = {
   scheduledId?: unknown;
@@ -78,124 +90,232 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
  * A transaction ended by a deadlock runs again here, within the same try of the job.
  */
 async function sendOne(scheduledId: string): Promise<boolean> {
-  const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
-    const [claimed] = await tx
-      .update(scheduledMessages)
-      .set({ status: 'sending' })
-      .where(and(
-        eq(scheduledMessages.id, scheduledId),
-        eq(scheduledMessages.status, 'pending'),
-      ))
-      .returning({ ...getTableColumns(scheduledMessages), late: tooLate });
+  const [preview] = await db
+    .select()
+    .from(scheduledMessages)
+    .where(and(
+      eq(scheduledMessages.id, scheduledId),
+      eq(scheduledMessages.status, 'pending'),
+    ))
+    .limit(1);
+  if (!preview) return false;
 
-    if (!claimed) return null;
-    const { late, ...scheduled } = claimed;
+  const normalizedContent = await normalizeChatMentions(preview.org_id, preview.content, preview.user_id);
+  const mentionedUserIds = await resolveMentionedUserIds(normalizedContent, preview.org_id);
+  const nativeRecipientIds = nativeMentionRecipients(normalizedContent);
+  const deftyWakeInput = {
+    orgId: preview.org_id,
+    userId: preview.user_id,
+    spaceId: preview.space_id,
+    content: normalizedContent,
+    mentionedUserIds,
+    parentId: null as string | null,
+    notice: null as null,
+  };
+  const deftyWake = await planDeftyWake(deftyWakeInput);
+  const employeeWakeTargets = await resolveAgentEmployeeMessageTargets({
+    spaceId: preview.space_id,
+    orgId: preview.org_id,
+    actorUserId: preview.user_id,
+    content: normalizedContent,
+    mentionedUserIds,
+    notice: null,
+    parentId: null,
+  });
 
-    if (late || !(await holdSenderPlace(tx, scheduled))) {
-      // Who left the workspace is not told.
-      const tells = await holdSenderMembership(tx, scheduled);
+  let announced: (() => void) | undefined;
+  let deftyWakeOutcome: DeftyWakeOutcome | null = null;
+  try {
+    const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(scheduledMessages)
+        .set({ status: 'sending' })
+        .where(and(
+          eq(scheduledMessages.id, scheduledId),
+          eq(scheduledMessages.status, 'pending'),
+        ))
+        .returning({ ...getTableColumns(scheduledMessages), late: tooLate });
+
+      if (!claimed) return null;
+      const { late, ...scheduled } = claimed;
+
+      if (late || !(await holdSenderPlace(tx, scheduled))) {
+        // Who left the workspace is not told.
+        const tells = await holdSenderMembership(tx, scheduled);
+        await tx
+          .update(scheduledMessages)
+          .set({ status: 'cancelled' })
+          .where(and(
+            eq(scheduledMessages.id, scheduledId),
+            eq(scheduledMessages.status, 'sending'),
+          ));
+        await releaseScheduledMessageAttachments(tx, {
+          orgId: scheduled.org_id, userId: scheduled.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(scheduled.content))),
+        });
+        return { showNotice: tells ? await tellUnsentScheduledMessage(tx, scheduled) : null };
+      }
+
+      const [message] = await tx
+        .insert(messages)
+        .values({
+          org_id: scheduled.org_id,
+          space_id: scheduled.space_id,
+          user_id: scheduled.user_id,
+          content: normalizedContent,
+        })
+        .returning();
+
+      if (!message) throw new Error('Failed to persist scheduled message');
+
+      await enqueueNativeMentionPublication(
+        tx,
+        { orgId: scheduled.org_id, userId: scheduled.user_id },
+        { kind: 'message', id: message.id },
+        normalizedContent,
+      );
+      await enqueueMessageAlerts(tx, {
+        orgId: scheduled.org_id,
+        spaceId: scheduled.space_id,
+        messageId: message.id,
+        senderId: scheduled.user_id,
+        mentionedUserIds,
+        nativeRecipientIds,
+        content: normalizedContent,
+        parentId: null,
+      });
+      announced?.();
+      announced = announcingMessage(message.id);
+      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, {
+        ...deftyWakeInput,
+        messageId: message.id,
+        followedByAgent: employeeWakeTargets.followed,
+      });
+      await enqueueAgentEmployeeMessageJobs(
+        employeeWakeTargets,
+        { messageId: message.id, spaceId: scheduled.space_id, orgId: scheduled.org_id },
+        tx,
+      );
+
+      const attachmentIds = Array.from(new Set(extractLegacyAttachmentIds(scheduled.content)));
+      if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
+        throw new Error(`Scheduled message exceeds the ${MAX_MESSAGE_ATTACHMENTS}-attachment limit`);
+      }
+      const claimedFiles = attachmentIds.length > 0
+        ? await tx.update(files)
+          .set({ message_id: message.id, staged_expires_at: null })
+          .where(and(
+            inArray(files.id, attachmentIds),
+            eq(files.org_id, scheduled.org_id),
+            eq(files.uploaded_by, scheduled.user_id),
+            isNull(files.message_id),
+            isNull(files.task_id),
+            notADriveFileSql(files.id, files.org_id),
+          ))
+          .returning({
+            id: files.id,
+            filename: files.filename,
+            mime_type: files.mime_type,
+            size_bytes: files.size_bytes,
+          })
+        : [];
+      if (claimedFiles.length !== attachmentIds.length) {
+        throw new Error('One or more scheduled-message attachments are unavailable');
+      }
+      if (attachmentIds.length > 0) {
+        await tx.insert(messageAttachmentLinks).values(attachmentIds.map((fileId, position) => ({
+          org_id: scheduled.org_id,
+          message_id: message.id,
+          file_id: fileId,
+          position,
+        })));
+      }
+      const claimedById = new Map(claimedFiles.map((file) => [file.id, file]));
+      const messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
+
       await tx
         .update(scheduledMessages)
-        .set({ status: 'cancelled' })
+        .set({ status: 'sent', sent_at: new Date() })
         .where(and(
           eq(scheduledMessages.id, scheduledId),
           eq(scheduledMessages.status, 'sending'),
         ));
-      await releaseScheduledMessageAttachments(tx, {
-        orgId: scheduled.org_id, userId: scheduled.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(scheduled.content))),
-      });
-      return { showNotice: tells ? await tellUnsentScheduledMessage(tx, scheduled) : null };
+
+      return {
+        message,
+        spaceId: scheduled.space_id,
+        userId: scheduled.user_id,
+        typedContent: scheduled.content,
+        attachments: messageAttachments,
+      };
+    }));
+
+    if (!result) return false;
+    if ('showNotice' in result) {
+      result.showNotice?.();
+      return false;
     }
 
-    const [message] = await tx
-      .insert(messages)
-      .values({
-        org_id: scheduled.org_id,
-        space_id: scheduled.space_id,
-        user_id: scheduled.user_id,
-        content: scheduled.content,
-      })
-      .returning();
+    // Read again with files, as routes/messages.ts does: their pictures' sizes come with them.
+    const attachments = result.attachments.length === 0 ? []
+      : (await getMessageAttachments([result.message.id], result.message.org_id)).get(result.message.id) ?? [];
 
-    if (!message) throw new Error('Failed to persist scheduled message');
+    const [user] = await db
+      .select({ name: users.name, avatar_url: users.avatar_url, kind: users.kind })
+      .from(users)
+      .where(eq(users.id, result.userId))
+      .limit(1);
 
-    const attachmentIds = Array.from(new Set(extractLegacyAttachmentIds(scheduled.content)));
-    if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
-      throw new Error(`Scheduled message exceeds the ${MAX_MESSAGE_ATTACHMENTS}-attachment limit`);
-    }
-    const claimedFiles = attachmentIds.length > 0
-      ? await tx.update(files)
-        .set({ message_id: message.id, staged_expires_at: null })
-        .where(and(
-          inArray(files.id, attachmentIds),
-          eq(files.org_id, scheduled.org_id),
-          eq(files.uploaded_by, scheduled.user_id),
-          isNull(files.message_id),
-          isNull(files.task_id),
-          notADriveFileSql(files.id, files.org_id),
-        ))
-        .returning({
-          id: files.id,
-          filename: files.filename,
-          mime_type: files.mime_type,
-          size_bytes: files.size_bytes,
-        })
-      : [];
-    if (claimedFiles.length !== attachmentIds.length) {
-      throw new Error('One or more scheduled-message attachments are unavailable');
-    }
-    if (attachmentIds.length > 0) {
-      await tx.insert(messageAttachmentLinks).values(attachmentIds.map((fileId, position) => ({
-        org_id: scheduled.org_id,
-        message_id: message.id,
-        file_id: fileId,
-        position,
-      })));
-    }
-    const claimedById = new Map(claimedFiles.map((file) => [file.id, file]));
-    const messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
-
-    await tx
-      .update(scheduledMessages)
-      .set({ status: 'sent', sent_at: new Date() })
-      .where(and(
-        eq(scheduledMessages.id, scheduledId),
-        eq(scheduledMessages.status, 'sending'),
-      ));
-
-    return {
-      message,
-      spaceId: scheduled.space_id,
-      userId: scheduled.user_id,
-      attachments: messageAttachments,
+    const messageWithUser = {
+      ...result.message,
+      user_name: user?.name,
+      user_avatar: user?.avatar_url,
+      user_kind: user?.kind,
+      reactions: [],
+      reply_count: 0,
+      latest_reply_at: null,
+      file_ids: attachments.map((file) => file.id),
+      files: attachments,
     };
-  }));
 
-  if (!result) return false;
-  if ('showNotice' in result) {
-    result.showNotice?.();
-    return false;
+    await announceChatMessage({
+      spaceId: result.spaceId,
+      message: messageWithUser,
+      typedContent: result.typedContent,
+      parentId: null,
+    });
+    announced?.();
+
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: result.message.id });
+
+    if (mentionsTaskKey(normalizedContent)) {
+      try {
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'cross-reference', {
+          messageId: result.message.id,
+          spaceId: result.spaceId,
+          content: normalizedContent,
+          orgId: result.message.org_id,
+          userId: result.userId,
+        });
+      } catch {
+        console.error('[scheduled-message] Failed to enqueue cross-reference job');
+      }
+    }
+
+    try {
+      await enqueueChatObservation({
+        orgId: result.message.org_id,
+        messageId: result.message.id,
+        spaceId: result.spaceId,
+        userId: result.userId,
+      });
+    } catch {
+      console.error('[scheduled-message] Failed to enqueue chat observation');
+    }
+
+    return true;
+  } finally {
+    announced?.();
   }
-
-  // Read again with files, as routes/messages.ts does: their pictures' sizes come with them.
-  const attachments = result.attachments.length === 0 ? []
-    : (await getMessageAttachments([result.message.id], result.message.org_id)).get(result.message.id) ?? [];
-
-  const [user] = await db
-    .select({ name: users.name, avatar_url: users.avatar_url })
-    .from(users)
-    .where(eq(users.id, result.userId))
-    .limit(1);
-
-  await emitCurrentMessageToSpaceViewers(getIO(), result.spaceId, 'message:new', {
-    ...result.message,
-    user_name: user?.name,
-    user_avatar: user?.avatar_url,
-    file_ids: attachments.map((file) => file.id),
-    files: attachments,
-  });
-
-  return true;
 }
 
 export async function handleScheduledMessageSend(job: JobData): Promise<void> {

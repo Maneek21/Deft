@@ -13,7 +13,7 @@ import { isConversationMessageSql } from './thread-turns.js';
  * previews were stored.
  */
 export async function storeLinkPreviews(
-  io: { to(room: string): { emit(event: string, payload: unknown): unknown } },
+  io: { to(room: string): { emit(event: string, payload: unknown): unknown } } | null,
   spaceId: string,
   messageId: string,
   previews: LinkPreview[],
@@ -26,7 +26,7 @@ export async function storeLinkPreviews(
     .where(and(eq(messages.id, messageId), eq(messages.is_deleted, false)))
     .returning({ id: messages.id });
   if (stored.length === 0) return false;
-  io.to(`space:${spaceId}`).emit('message:link_previews', { message_id: messageId, previews });
+  io?.to(`space:${spaceId}`).emit('message:link_previews', { message_id: messageId, previews });
   return true;
 }
 
@@ -82,19 +82,20 @@ export async function announceChatMessage(input: {
 }): Promise<void> {
   const { spaceId, message, typedContent, parentId } = input;
   const io = getIO();
-  if (!io) return;
 
-  await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', message);
-  if (parentId) {
-    try {
-      const stats = (await getReplyStats([parentId])).get(parentId);
-      io.to(`space:${spaceId}`).emit('thread:updated', {
-        parent_id: parentId,
-        reply_count: stats?.reply_count ?? 1,
-        latest_reply_at: stats?.latest_reply_at ?? message.created_at,
-      });
-    } catch {
-      console.error('Failed to update the thread:');
+  if (io) {
+    await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', message);
+    if (parentId) {
+      try {
+        const stats = (await getReplyStats([parentId])).get(parentId);
+        io.to(`space:${spaceId}`).emit('thread:updated', {
+          parent_id: parentId,
+          reply_count: stats?.reply_count ?? 1,
+          latest_reply_at: stats?.latest_reply_at ?? message.created_at,
+        });
+      } catch {
+        console.error('Failed to update the thread:');
+      }
     }
   }
 

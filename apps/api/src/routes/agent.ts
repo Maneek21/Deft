@@ -1208,7 +1208,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
     .where(and(
       eq(messages.space_id, convoId),
       eq(messages.org_id, user.org_id),
-      isConversationMessageSql(messages.metadata),
+      sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'system_note'`,
     ))
     .orderBy(asc(messages.created_at));
 
