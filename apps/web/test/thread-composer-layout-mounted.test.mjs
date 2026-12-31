@@ -108,7 +108,7 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
             assert.equal(await editor.locator('pre').count(), 0);
             // Desktop live rail exposes the Mic trigger right after Emoji.
             const liveTitles = await send.evaluate(button => {
-              const toolbar = button.parentElement.parentElement;
+              const toolbar = button.parentElement.parentElement.parentElement;
               return [...toolbar.querySelectorAll('button')]
                 .filter(control => control.getClientRects().length > 0)
                 .map(control => control.title || control.getAttribute('aria-label'));
@@ -134,7 +134,7 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
           } else {
             // Phone shows Mic beside Emoji on the dock and Voice beside Emoji inside the + sheet.
             const dockTitles = await send.evaluate(button => {
-              const toolbar = button.parentElement.parentElement;
+              const toolbar = button.parentElement.parentElement.parentElement;
               return [...toolbar.querySelectorAll('button')]
                 .filter(control => control.getClientRects().length > 0)
                 .map(control => control.title || control.getAttribute('aria-label'));
