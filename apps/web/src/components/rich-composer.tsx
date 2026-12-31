@@ -8,6 +8,7 @@ import { newlineInCode } from '@tiptap/pm/commands';
 import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
 import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, whyNotSent, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
+import { hasClipboardImagePaste } from '@/lib/clipboard-images';
 import Link from '@tiptap/extension-link';
 import { withOwnLinkClass } from '@deft/doc-schema/own-classes';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -355,6 +356,7 @@ export function RichComposer({
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
   slashOnlyRef.current = slashCommandsOnly;
+  const handledImagePastesRef = useRef(new WeakSet<Event>());
   // True while the / or @ popup has something to pick — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
@@ -393,6 +395,7 @@ export function RichComposer({
         placeholder: () => placeholderRef.current,
         disable: ['link', 'codeBlock', 'heading'],
         onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
+        chatCommandsOnly: () => slashOnlyRef.current,
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
         nativeMentionBroadcasts: broadcasts,
         onPersonTagged: (id) => personTaggedRef.current(id),
@@ -1166,7 +1169,19 @@ export function RichComposer({
         {/* The text on top, its tools in a row under it: the same order on a phone, where formatting is in the "+" sheet. */}
         <div
           className="max-h-[150px] min-w-0 overflow-y-auto px-3.5 pb-1 pt-3 md:max-h-[220px]"
-          onPaste={onPaste as unknown as React.ClipboardEventHandler<HTMLDivElement>}
+          onPasteCapture={(e) => {
+            if (!hasClipboardImagePaste(e.clipboardData)) return;
+            // Capture standalone image pastes (including image + HTML without plain text) before ProseMirror's native paste handler runs.
+            handledImagePastesRef.current.add(e.nativeEvent);
+            e.preventDefault();
+            e.stopPropagation();
+            e.nativeEvent.stopPropagation();
+            onPaste(e);
+          }}
+          onPaste={(e) => {
+            if (handledImagePastesRef.current.has(e.nativeEvent)) return;
+            onPaste(e);
+          }}
         >
           <EditorContent editor={editor} />
         </div>
@@ -1319,6 +1334,13 @@ export function RichComposer({
                 title={shortcutHint('Inline code', 'Mod+E', isMac)}
               >
                 <Code size={16} strokeWidth={1.7} />
+              </ToolbarBtn>
+              <ToolbarBtn
+                active={editor.isActive('codeBlock')}
+                onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+                title="Code block"
+              >
+                <CodeSquare size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('bulletList')}

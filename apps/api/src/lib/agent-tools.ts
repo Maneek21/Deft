@@ -3,7 +3,6 @@ import {
   NATIVE_MENTION_CONTENT_GUIDANCE,
   NATIVE_MENTION_PERSON_TOOL_SCHEMAS,
   NATIVE_MENTION_RESOLVE_FLAT_INPUT_SCHEMA,
-  NATIVE_MENTION_SEARCH_SHORT_DESCRIPTION,
 } from './native-mention-agent-contract.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
@@ -115,6 +114,9 @@ export const ASK_IN_DIRECT_MESSAGE_TOOL: Anthropic.Tool = {
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
+const DEFTY_NATIVE_MENTIONS_SEARCH_DESCRIPTION =
+  'Find authorized people, agents, tasks and wikis. Copy the exact returned token into existing governed content writes; never invent IDs or use display labels as identity. Follow the native @ reference rules in the instructions.';
+
 export const AGENT_TOOLS: Anthropic.Tool[] = [
   ...RUNTIME_WORKFLOW_TOOL_SCHEMAS.map(tool => ({ name: tool.name, description: tool.description,
     input_schema: compactJsonSchemaForLlm(tool.inputSchema) as Anthropic.Tool['input_schema'] })),
@@ -122,7 +124,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     input_schema:{type:'object',additionalProperties:false,properties:{runtime_binding_id:{type:'string',format:'uuid'},idempotency_key:{type:'string',minLength:1,maxLength:80},input:{type:'object',additionalProperties:{anyOf:[{type:'string',maxLength:16384},{type:'number'},{type:'boolean'}]}}},required:['runtime_binding_id','idempotency_key','input']}},
   ...NATIVE_MENTION_PERSON_TOOL_SCHEMAS.map(tool => ({
     name: tool.name,
-    description: tool.name === 'native_mentions_search' ? NATIVE_MENTION_SEARCH_SHORT_DESCRIPTION : tool.description,
+    description: tool.name === 'native_mentions_search' ? DEFTY_NATIVE_MENTIONS_SEARCH_DESCRIPTION : tool.description,
     input_schema: compactJsonSchemaForLlm(
       tool.name === 'native_mentions_resolve' ? NATIVE_MENTION_RESOLVE_FLAT_INPUT_SCHEMA : tool.inputSchema,
     ) as Anthropic.Tool['input_schema'],

@@ -123,13 +123,13 @@ export function personalScopesForRole(scopes: readonly string[], role: string | 
   return scopes.filter(scope => !NOT_FOR_GUESTS.has(scope) || canReview(role));
 }
 
-// Serialize approval-capable credentials with the guest promotion in
-// recordMembershipChange. A stale consent page must not mint a broader grant.
+// Hold membership through issuance. Only role-sensitive scopes need a role check.
 export async function withApprovalScopeGuard<T>(
   input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string; grantId?: string },
   issue: (tx: Pick<typeof db, 'insert' | 'update'>) => Promise<T>,
 ): Promise<T> {
-  if (!input.scopes.some(scope => NOT_FOR_GUESTS.has(scope) || scope === 'write:workspace')) return issue(db);
+  const needsReviewer = input.scopes.some(scope => NOT_FOR_GUESTS.has(scope));
+  const checkRole = needsReviewer || input.scopes.includes('write:workspace');
   return db.transaction(async tx => {
     // Acquire the insert's foreign-key lock before the membership, in the
     // same order as lockMembership takes them for a role change.
@@ -137,8 +137,9 @@ export async function withApprovalScopeGuard<T>(
     const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
       eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.userId), eq(orgMembers.is_active, true),
     )).for('share');
-    if (!membership || (!canReview(membership.role) && input.scopes.some(scope => NOT_FOR_GUESTS.has(scope)))
-      || (input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
+    if (!membership) throw new OAuthMcpError(400, 'invalid_grant', 'Workspace membership ended');
+    if ((needsReviewer && !canReview(membership.role))
+      || (checkRole && input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
     }
     // An exchange or refresh may have read the grant before promotion.

@@ -2,10 +2,10 @@ import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.j
 import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
-import { actionRequesterIdSql, actionReviewerSql } from '../lib/agent-action-requester.js';
-import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
-import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
-import { readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
+import { actionRequesterIdSql, actionReviewerSql, loadActionRequesterIds } from '../lib/agent-action-requester.js';
+import { canUndoAgentAction } from '../lib/agent-action-visibility.js';
+import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText, sameAnswerAgain } from '../lib/agent-approval-copy.js';
@@ -19,6 +19,7 @@ import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
@@ -98,9 +99,9 @@ import {
   canonicalDeftyActionSql,
   isModuleWriteActionName,
   moduleActionCandidateSql,
+  REDACTED_ACTION_ERROR,
   redactActionContent,
   redactReceiptContent,
-  visibleModuleActionSql,
   visibleReceiptActionSql,
 } from '../lib/module-action-visibility.js';
 import { canReadSpace } from '../lib/space-membership.js';
@@ -123,7 +124,7 @@ import {
 } from '../lib/document-send.js';
 import { clientSafeErrorText } from '../lib/client-safe-error.js';
 import {
-  DOCUMENT_DRAFT_ACTION, documentTextParamsForViewer, draftOutcomeReferences, isDraftTextAction, receiptForViewer, scrubDocumentDraftItems,
+  DOCUMENT_DRAFT_ACTION, actionResultForPerson, documentTextParamsForViewer, draftOutcomeReferences, isDraftTextAction, receiptForViewer, scrubDocumentDraftItems,
   settledDocumentDraftParamsSql,
 } from '../lib/document-draft-params.js';
 
@@ -220,15 +221,19 @@ async function maybePostApprovalConfirmation(params: {
       row.executed_at === null && !releasedAppActionIds.has(row.id)
     ))) return null;
 
+    const requesterOf = await loadActionRequesterIds(siblingActions, tx);
     const ownChat = (approvalMessage.space_type === 'dm' || approvalMessage.space_type === 'agent_conversation')
-      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions);
+      && await isOwnChat(tx, params.orgId, approvalMessage.space_id, siblingActions, requesterOf);
     // What a connected agent asked for is on its card, for those who may read it: a room reads what kind of thing it
     // was. What Defty did is said by its task, project or room only when everybody in the room can open that.
     const ofAgents = ownChat ? new Set<string>() : new Set((await tx.select({ id: agentActions.id }).from(agentActions)
       .where(and(inArray(agentActions.id, siblingActions.map((row) => row.id)), isNotNull(agentActions.agent_employee_id), sql`NOT ${canonicalDeftyActionSql()}`)))
       .map((row) => row.id));
-    const named = ownChat ? null : await actionsNamedToAll(
-      tx, await deftyConversationAudience(params.orgId, approvalMessage.space_id, siblingActions[0]!.user_id, tx), siblingActions.filter((row) => !ofAgents.has(row.id)));
+    const audience = ownChat ? null : await deftyConversationAudience(params.orgId, approvalMessage.space_id, siblingActions[0]!.user_id, tx);
+    const named = audience && await actionsNamedToAll(tx, {
+      ...audience,
+      shared: audience.shared || !siblingActions.every(row => requesterOf.get(row.id) === audience.askerId),
+    }, siblingActions.filter(row => !ofAgents.has(row.id)));
     const said = <T extends (typeof siblingActions)[number]>(row: T) => !named || named.has(row.id)
       ? row : { ...row, params: null, result: DOCUMENT_LINE_ACTIONS.has(row.action) ? row.result : null };
     const rejectedCountSummary = `${rejectedActions.length} proposed action${rejectedActions.length === 1 ? '' : 's'}`;
@@ -389,13 +394,6 @@ async function resolutionActor(
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, user.org_id)))
     .limit(1);
   return row?.approved_by_user_id ? { actorUserId: row.approved_by_user_id } : {};
-}
-
-function visibleActionSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
-  return and(
-    scope && !scope.gate.captures ? sql`NOT ${captureActionSql()}` : visibleCaptureActionSql(user),
-    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }, scope),
-  );
 }
 
 function actionParamString(params: unknown, key: string): string | null {
@@ -1038,7 +1036,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
   // is never listed here, so its check is true).
   const rows = await db.transaction(async (tx) => {
     const scope = await readReviewGateScope(tx, pendingInRoom, 'a');
-    return tx.execute(sql`
+    return scope.empty ? [] : (await tx.execute(sql`
       SELECT
         a.*,
         msg.id AS placement_message_id,
@@ -1052,10 +1050,11 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
         AND COALESCE((SELECT ${reviewsActionSql(user.id, scope)} FROM agent_actions WHERE agent_actions.id = a.id), false)
       ORDER BY a.created_at DESC
       LIMIT 100
-    `);
+    `)).rows;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-  const normalizedRows = rows.rows.map((raw: any) => {
+  const visibleRows = await withContentVisible(user, rows as Array<Record<string, any> & { id: string }>, { reviewed: true });
+  const normalizedRows = visibleRows.map((raw: any) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
     const { placement_message_id, ...action } = raw;
     const row = documentTextParamsForViewer(action, user.id);
@@ -1065,7 +1064,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
       if (value.includes('T')) return value;
       return new Date(`${value.replace(' ', 'T')}Z`).toISOString();
     };
-    return {
+    return redactActionContent({
       ...row,
       message_id: placement_message_id,
       params: !isConnectedToolAction(row) && row.params && typeof row.params === 'object' && !Array.isArray(row.params)
@@ -1080,7 +1079,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
       approved_at: normalizeTimestamp(row.approved_at),
       executed_at: normalizeTimestamp(row.executed_at),
       undone_at: normalizeTimestamp(row.undone_at),
-    };
+    });
   });
 
   return c.json(await withApprovalReviewFacts(user, await withReviewAuthority(user, normalizedRows as Array<{ id: string }>)));
@@ -1572,12 +1571,12 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
       if (result.code === 'EXECUTE_FAILED') {
         await finalizeApprovalOutcome({ actionId, orgId: user.org_id, receipt: 'resolver', hooks: approvalFinaliserHooks });
         // A typed refusal ended the approval: answer with the failed result a replay gives.
-        if (result.refusalCode) return c.json(approvedButFailedBody(result.message, action.action, wikiProposalRefusal(result.refusalCode)));
+        if (result.refusalCode) return approvalFailureResponse(c, user, actionId, approvedButFailedBody(result.message, action.action, wikiProposalRefusal(result.refusalCode)));
         // A failed execution is an answer, not a server error. A failure that
         // left the action pending can be approved again.
         const settled = await loadOrgAction(actionId, user.org_id);
-        if (settled?.approval_status === 'pending') return c.json(approvalRetryableBody(result.message, action.action));
-        return c.json(approvedButFailedBody(result.message, action.action, settled?.result));
+        if (settled?.approval_status === 'pending') return approvalFailureResponse(c, user, actionId, approvalRetryableBody(result.message, action.action));
+        return approvalFailureResponse(c, user, actionId, approvedButFailedBody(result.message, action.action, settled?.result));
       }
       // A document edit suggestion that wasn't applied is still pending: the
       // card sends the asker to review it in the document (lib/document-suggestions.ts).
@@ -1644,10 +1643,10 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     if (result.status === 'approved' && !action.app_run_id && result.decidedElsewhere === true) {
       const settled = await loadOrgAction(actionId, user.org_id);
       if (settled?.approval_status === 'approved' && settled.error) {
-        return c.json(approvedButFailedBody(settled.error, settled.action, settled.result));
+        return approvalFailureResponse(c, user, actionId, approvedButFailedBody(settled.error, settled.action, settled.result));
       }
     }
-    return c.json({
+    return approvalResultResponse(c, user, action, {
       status: result.status,
       message: 'message' in result ? result.message : undefined,
       result: 'result' in result ? result.result : undefined,
@@ -1673,7 +1672,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
       || (current.approval_status === 'approved' && current.executed_at === null)) {
       return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
     }
-    return settledApprovalResponse(c, current);
+    return settledApprovalResponse(c, user, current);
   }
   return leased.value;
 }
@@ -1711,11 +1710,48 @@ async function loadOrgAction(actionId: string, orgId: string) {
   return row ?? null;
 }
 
-function settledApprovalResponse(c: Context, row: typeof agentActions.$inferSelect) {
+/** Whether this reader is told the action's content, read under their current active membership. */
+async function approvalContentVisible(user: ActionReviewer, actionId: string): Promise<boolean> {
+  try {
+    const membership = await getActiveOrgMembership(user.org_id, user.id);
+    if (!membership) return false;
+    const [row] = await withContentVisible({ ...user, role: membership.role }, [{ id: actionId }]);
+    return row?.content_visible === true;
+  } catch {
+    console.warn('[approve] The action content visibility could not be read');
+    return false;
+  }
+}
+
+/** Read the settled action as the reviewer's card would, including on a second approval. */
+async function approvalResultResponse(
+  c: Context,
+  user: ActionReviewer,
+  action: typeof agentActions.$inferSelect,
+  body: Record<string, unknown> & { result: unknown },
+) {
+  if (body.result === undefined) return c.json(body);
+  const visible = await approvalContentVisible(user, action.id);
+  return c.json({ ...body, result: visible ? actionResultForPerson(action.action, action.params, body.result) : undefined });
+}
+
+/** The answer to an approval that was not carried out: why it was not, as the reviewer's card says it. */
+async function approvalFailureResponse(
+  c: Context,
+  user: ActionReviewer,
+  actionId: string,
+  body: ReturnType<typeof approvedButFailedBody> | ReturnType<typeof approvalRetryableBody>,
+) {
+  if (await approvalContentVisible(user, actionId)) return c.json(body);
+  const { code: _code, ...rest } = body as Record<string, unknown>;
+  return c.json({ ...rest, error: REDACTED_ACTION_ERROR });
+}
+
+async function settledApprovalResponse(c: Context, user: ActionReviewer, row: typeof agentActions.$inferSelect): Promise<Response> {
   if (row.approval_status === 'approved') {
-    if (row.error) return c.json(approvedButFailedBody(row.error, row.action, row.result));
+    if (row.error) return approvalFailureResponse(c, user, row.id, approvedButFailedBody(row.error, row.action, row.result));
     // M7 fix round 5: a draft tool's result as references, whenever it was stored.
-    return c.json({ status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
+    return approvalResultResponse(c, user, row, { status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
   }
   if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: 'already rejected' });
   if (row.approval_status === 'expired') return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
@@ -1782,9 +1818,9 @@ async function approveOrdinaryActionLeased(
     }
     const settled = await loadReviewableAction(actionId, user);
     if (!settled) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return settledApprovalResponse(c, settled);
+    return settledApprovalResponse(c, user, settled);
   }
-  if (current.approval_status !== 'pending') return settledApprovalResponse(c, current);
+  if (current.approval_status !== 'pending') return settledApprovalResponse(c, user, current);
   // A bulk create left pending after its rows were scrubbed (by an older
   // failure) cannot run: refuse it before the claim, so it stays as it is.
   if (isModuleRecordBulkCreateAction(current.action) && !moduleBulkCreateParamsRunnable(current.params)) {
@@ -1811,7 +1847,7 @@ async function approveOrdinaryActionLeased(
   if (!token) {
     const winner = await loadReviewableAction(actionId, user);
     if (!winner || winner.approval_status === 'pending') return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return settledApprovalResponse(c, winner);
+    return settledApprovalResponse(c, user, winner);
   }
   const outcome = await executeClaimedApproval(
     { ...current, approval_status: 'approved', approved_by_user_id: user.id },
@@ -1905,13 +1941,13 @@ async function ownedApprovalResponse(
   if (!execResult.success) {
     const error = execResult.error ?? 'Action failed';
     // A retryable failure left the action pending: it can be approved again.
-    if (outcome.kind === 'reopened') return c.json(approvalRetryableBody(error, action.action));
+    if (outcome.kind === 'reopened') return approvalFailureResponse(c, reviewer, action.id, approvalRetryableBody(error, action.action));
     // A typed refusal ended the approval: answer with the failed result a replay gives.
     const refusal = wikiProposalRefusalCode(action.action, execResult.result, execResult.error);
-    return c.json(approvedButFailedBody(refusal ? WIKI_PROPOSAL_REFUSALS[refusal] : error, action.action, execResult.result));
+    return approvalFailureResponse(c, reviewer, action.id, approvedButFailedBody(refusal ? WIKI_PROPOSAL_REFUSALS[refusal] : error, action.action, execResult.result));
   }
 
-  return c.json(legacyResultBody);
+  return approvalResultResponse(c, reviewer, action, legacyResultBody);
 }
 
 agentRoutes.post('/actions/:id/reject', async (c) => {

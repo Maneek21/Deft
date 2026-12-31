@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
-import { eq, inArray } from 'drizzle-orm';
+import { setTimeout as wait } from 'node:timers/promises';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { messages, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
+import { holdSeat } from '../src/lib/space-membership.js';
 
 const orgId = randomUUID();
 const humanId = randomUUID();
@@ -46,6 +48,14 @@ async function post(spaceId: string, body: Record<string, unknown>) {
   return { status: response.status, body: await response.json() as { code?: string } };
 }
 
+test('the shared posting check requires a seat in a live room', async () => {
+  await db.transaction(async (tx) => {
+    assert.equal(await holdSeat(tx, liveId, humanId), true);
+    assert.equal(await holdSeat(tx, archivedId, humanId), false);
+    assert.equal(await holdSeat(tx, liveId, randomUUID()), false);
+  });
+});
+
 test('W2-3: an archived space does not accept a new message', async () => {
   const result = await post(archivedId, { content: 'into the archive' });
   assert.equal(result.status, 409);
@@ -67,3 +77,34 @@ test('W2-3: a live space still accepts a message', async () => {
   const result = await post(liveId, { content: 'hello' });
   assert.equal(result.status, 201);
 });
+
+for (const thread of [false, true]) {
+  test(`a ${thread ? 'reply' : 'message'} waits for a pending archive and is refused`, async () => {
+    const content = randomUUID();
+    const [parent] = thread ? await db.insert(messages).values({
+      org_id: orgId, space_id: liveId, user_id: humanId, content: 'earlier',
+    }).returning() : [];
+    let sending: ReturnType<typeof post> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.update(spaces).set({ is_archived: true }).where(eq(spaces.id, liveId));
+        // The first read still sees a live room. Commit only once the post waits for it.
+        sending = post(liveId, { content, parent_id: parent?.id });
+        const until = Date.now() + 10000;
+        while (Date.now() < until) {
+          const waiting = await tx.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+          if (waiting.rows.length) return;
+          await wait(20);
+        }
+        assert.fail('The post did not wait for the room');
+      });
+      assert.deepEqual(await sending, { status: 409, body: { error: 'This space is archived', code: 'SPACE_ARCHIVED' } });
+      const stored = await db.select({ id: messages.id }).from(messages)
+        .where(and(eq(messages.space_id, liveId), eq(messages.content, content)));
+      assert.deepEqual(stored, []);
+    } finally {
+      await sending?.catch(() => undefined);
+      await db.update(spaces).set({ is_archived: false }).where(eq(spaces.id, liveId));
+    }
+  });
+}

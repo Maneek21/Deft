@@ -6,9 +6,11 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { after, beforeEach, test } from 'node:test';
+import { after, afterEach, beforeEach, test } from 'node:test';
 import jwt from 'jsonwebtoken';
+import { askForMail, neverSent } from '../src/lib/hosted-mail.js';
 import { forgetInviteMailPauseForTest, inviteMailDeps, inviteMailRequestId, inviteMailStates, sendInviteMail } from '../src/lib/invite-mail.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -29,6 +31,7 @@ beforeEach(() => {
   forgetInviteMailPauseForTest();
   Object.assign(inviteMailDeps, saved, { env: HOSTED_ENV, fetch: service.fetch, triesMs: [60, 40] });
 });
+afterEach(() => { _setPausedStartForTest(false); });
 after(() => { Object.assign(inviteMailDeps, saved); });
 
 test('a hosted workspace hands the email over: exactly the agreed request', async () => {
@@ -55,6 +58,15 @@ test('the request id is made from the link: the same link gives the same id, a n
 test('self-hosted, or a hosting setting missing: no request and no word about email', async () => {
   for (const env of [SELF_HOSTED_ENV, { ...HOSTED_ENV, DEFT_HOSTED: undefined }, { ...HOSTED_ENV, DEFT_SEAT_FETCH_TOKEN: '' }]) {
     inviteMailDeps.env = env;
+    assert.deepEqual(await sendInviteMail(invite()), {});
+    assert.deepEqual(await inviteMailStates([{ id: 'a', token: token() }]), {});
+  }
+  assert.equal(service.mails.length + service.statusRequests.length, 0);
+});
+
+test('hosted mail needs an explicit on to send or check an invitation', async () => {
+  for (const value of [undefined, 'off', 'true', 'ON', ' on ']) {
+    inviteMailDeps.env = { ...HOSTED_ENV, DEFT_HOSTED_MAIL: value };
     assert.deepEqual(await sendInviteMail(invite()), {});
     assert.deepEqual(await inviteMailStates([{ id: 'a', token: token() }]), {});
   }
@@ -233,4 +245,23 @@ test('states: no answer, a refusal or an unreadable one shows nothing', async ()
     inviteMailDeps.fetch = async () => new Response(body, { status: 200 });
     assert.deepEqual(await inviteMailStates([{ id: 'a', token: token() }]), {}, body);
   }
+});
+
+test('states: while paused on a hosted workspace it returns empty without calling out, and works again when open', async () => {
+  const link = token();
+  service.states = { [inviteMailRequestId(link)]: 'sent' };
+  _setPausedStartForTest(true);
+  assert.deepEqual(await inviteMailStates([{ id: 'a', token: link }]), {});
+  assert.equal(service.statusRequests.length, 0);
+  assert.deepEqual(await sendInviteMail(invite(link)), { email: 'not_sent' });
+  const answer = await askForMail('confirm', {}, async () => true);
+  assert.equal(answer, 'skipped');
+  assert.equal(neverSent(answer), true, 'nothing was asked, so nothing can still arrive');
+  assert.equal(service.mails.length, 0);
+
+  _setPausedStartForTest(false);
+  assert.deepEqual(await inviteMailStates([{ id: 'a', token: link }]), { a: 'sent' });
+  assert.equal(service.statusRequests.length, 1);
+  assert.deepEqual(await sendInviteMail(invite(link)), { email: 'queued' });
+  assert.equal(service.mails.length, 1);
 });

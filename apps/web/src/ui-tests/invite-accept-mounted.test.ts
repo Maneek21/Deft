@@ -119,3 +119,20 @@ test('a browser that stores nothing: the person has joined, and reads what to al
   await page.getByRole('alert').getByText('Your browser did not keep your sign-in. Allow cookies and site data for this address, then sign in.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => (window as any).__went), undefined);
 });
+
+test('a 503 PAUSED reply says Deft is read-only for now instead of unreachable', async (t) => {
+  const pausedReply: Reply = { status: 503, body: { code: 'PAUSED', error: 'Deft is read-only for now.' } };
+  {
+    const { page } = await open(t, { preview: [pausedReply, { body: PREVIEW }] });
+    await page.getByRole('heading', { name: 'Deft is read-only for now' }).waitFor();
+    assert.equal(await page.getByText(/could not be reached/i).count(), 0);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await page.getByRole('heading', { name: 'Join Harbor Bakery' }).waitFor();
+  }
+  {
+    const { page, join } = await open(t, { preview: [{ body: PREVIEW }], accept: [pausedReply] });
+    await join();
+    await page.getByRole('alert').getByText('Nobody can join while Deft is read-only.').waitFor();
+    assert.equal(await page.getByText(/could not be reached/i).count(), 0);
+  }
+});

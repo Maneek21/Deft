@@ -94,7 +94,7 @@ import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-r
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
 import { nextDailyReset, oneAgentUsage, personRole } from '../lib/agent-usage.js';
-import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../lib/agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer, personalAgentForOthers } from '../lib/agent-diagnostics.js';
 import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -143,31 +143,11 @@ async function mayChangeState(user: { id: string; org_id: string }, id: string):
   return role === 'member' && (await findPersonalAgent(user.org_id, id, db))?.ownerId === user.id;
 }
 
-/**
- * What anybody but its owner gets of a personal agent: whose it is, which
- * program and whether it runs. `counts` is for owners and admins. It names
- * what is sent, so a new column stays private until someone adds it here.
- */
-const PERSONAL_AGENT_FIELDS = [
-  'id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'runtime_kind', 'role', 'job_title', 'is_active', 'created_by', 'created_at',
-  'personal_agent', 'can_have_schedules', 'management', 'owner_left', 'access_profile', 'program_status', 'program_access', 'viewer_can_use',
-  'heartbeat_enabled', 'wake_mode', 'is_byoa',
-];
-const PERSONAL_AGENT_COUNTS = [
-  'trust_level', 'unhealthy', 'daily_action_count', 'max_daily_actions', 'channel_status', 'channel_last_seen_at', 'last_mcp_call_at',
-];
 /** Null only without the mark, so an agent marked with a program this version does not know stays private too. */
 const personalAgentMark = (overrides: unknown) => (isPersonalAgent(overrides) ? personalAgentProgram(overrides) ?? 'other' : null);
 /** Whether the settings pages may speak of schedules (lib/agent-schedules.ts decides). */
 const canHaveSchedules = (agent: { runtime_kind: string; heartbeat_overrides: unknown }) =>
   whoSchedules({ personal: isOwnAgent(agent.runtime_kind), personalAgent: isPersonalAgent(agent.heartbeat_overrides) }) !== 'nobody';
-function personalAgentForOthers<T extends object>(row: T, viewer: { id: string; role?: string | null }): T {
-  const full = row as Record<string, unknown>;
-  if (!full.personal_agent || (full.access_profile as { owner_user_id?: string | null } | undefined)?.owner_user_id === viewer.id) return row;
-  const counts = viewer.role === 'owner' || viewer.role === 'admin' ? PERSONAL_AGENT_COUNTS : [];
-  return Object.fromEntries([...PERSONAL_AGENT_FIELDS, ...counts].filter((key) => key in full).map((key) => [key, full[key]])) as T;
-}
-
 /** A refusal from the agent-management choke point (lib/agent-management.ts). */
 function managementRefused(c: Context, refusal: AgentManagementRefusal) {
   return c.json({ error: refusal.error, code: refusal.code }, refusal.status);
@@ -3331,6 +3311,9 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
   }
 });
 
+/** What an operator gets of a delivery they retried or cancelled. What it carries is read where the reader's own rights are asked. */
+const deliveryState = ({ id, status, updated_at }: typeof agentChannelEvents.$inferSelect) => ({ id, status, updated_at });
+
 agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
@@ -3384,7 +3367,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
     return c.json({ error: 'This request cannot be sent again', code: 'INVALID_STATE' }, 409);
   }
   if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId], retry: true });
-  return c.json({ event: updated });
+  return c.json({ event: deliveryState(updated) });
 });
 
 agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
@@ -3433,7 +3416,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
     return c.json({ error: 'Delivery state changed before it could be cancelled', code: 'INVALID_STATE' }, 409);
   }
   if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId] });
-  return c.json({ event: updated });
+  return c.json({ event: deliveryState(updated) });
 });
 
 // The legacy retry-provision endpoint and the agents.files.* RPC routes

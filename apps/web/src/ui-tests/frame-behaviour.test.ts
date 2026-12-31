@@ -655,6 +655,57 @@ const goTo = async (app: any, address: string) => {
   await settle();
 };
 
+test('activity resets the five-minute timer at most once a second and wakes the page immediately', async (t) => {
+  const { window, until } = await open(t);
+  let now = window.performance.now() + 1000;
+  t.mock.method(window.performance, 'now', () => now);
+  const start = window.setTimeout;
+  const cancel = window.clearTimeout;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  let starts = 0;
+  window.setTimeout = (run: () => void, delay: number, ...args: unknown[]) => {
+    if (delay !== 300_000) return start.call(window, run, delay, ...args);
+    const id = -(++starts);
+    timers.set(id, { at: now + delay, run });
+    return id;
+  };
+  window.clearTimeout = (id: number) => {
+    if (!timers.delete(id)) cancel.call(window, id);
+  };
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of timers) if (timer.at <= now) {
+      timers.delete(id);
+      timer.run();
+    }
+  };
+  const move = () => window.dispatchEvent(new window.MouseEvent('mousemove'));
+  const signals = () => Array.from<string>(window.__deftEmitted()).filter((event) => event.startsWith('presence:'));
+  for (let i = 0; i < 200; i++) { move(); advance(5); }
+  assert.equal(starts, 1);
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a' }));
+  assert.equal(starts, 2);
+  advance(1000);
+  window.dispatchEvent(new window.MouseEvent('click'));
+  assert.equal(starts, 3);
+  assert.equal(timers.size, 1);
+  advance(299_999);
+  assert.deepEqual(signals(), []);
+  advance(1);
+  assert.deepEqual(signals(), ['presence:idle']);
+  move();
+  assert.deepEqual(signals(), ['presence:idle', 'presence:active']);
+  move();
+  assert.equal(starts, 4);
+  assert.deepEqual(signals(), ['presence:idle', 'presence:active']);
+  window.localStorage.removeItem('deft-access-token');
+  window.__deftSignOut();
+  await until('signing out clears the timer', () => timers.size === 0);
+  advance(1000);
+  move();
+  assert.equal(starts, 4);
+});
+
 test('page changes leave the listeners up: none is added, dropped or put back', async (t) => {
   const app = await open(t);
   // A page that goes before its fade ends cancels it, which this page without a browser reports as an error.
@@ -780,4 +831,275 @@ test('a list of rooms without a room forgets its kept messages, when nothing els
   window.__deftDeliver('space:member_joined', { space_id: 'space-a', user_id: 'u-priya' });
   await until('the room forgotten', () => window.__deftKept('space-b') === 0);
   assert.equal(window.__deftKept('space-a'), 1);
+});
+
+/** Formats an ISO expiry in `zone` the same way the user menu header should display it. */
+const expectedUntilInZone = (iso: string, zone: string, now: Date = new Date()) => {
+  const dateKey = (d: Date) => {
+    const parts = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  };
+  const end = new Date(iso);
+  const todayKey = dateKey(now);
+  const tomorrow = new Date(todayKey);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const tomorrowKey = tomorrow.toISOString().slice(0, 10);
+  const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone })
+    .format(end).replace(/:00(?=\s)/, '').replace(/\s+/g, ' ');
+  const endKey = dateKey(end);
+  if (endKey === todayKey) return `Until ${clock}`;
+  if (endKey === tomorrowKey) return `Until tomorrow at ${clock}`;
+  const full = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: zone })
+    .format(end).replace(/:00(?=\s)/, '').replace(/\s+/g, ' ');
+  return `Until ${full}`;
+};
+
+const findDndDialog = (document: any) => [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]
+  .find((el: any) => el.querySelector('h2')?.textContent?.trim() === 'Do Not Disturb') as any;
+
+const statusPatchCalls = (window: any) =>
+  (window.__deftApiCalls ?? []).filter((call: { method: string; path: string }) => call.method === 'PATCH' && call.path === '/api/users/status');
+
+test('Pause for… saves timed Do Not Disturb, shows Until time with a single moon and Clear, replaces cleanly, and clears on Disable/Clear', async (t) => {
+  const app = await open(t, { user: { timezone: 'Europe/Paris', status_emoji: '🍜', status_text: 'Lunch' } });
+  const dialog = () => findDndDialog(app.document);
+  const userMenuPanel = () => app.menuItem('Log out')?.closest('[data-overlay]') as any;
+
+  await app.userMenu();
+  const labels = [...app.document.querySelectorAll('[role="menuitem"]')].map((el: any) => el.textContent.trim());
+  assert.equal(labels.indexOf('Pause for\u2026'), labels.indexOf('Do Not Disturb') + 1, 'Pause for… sits directly below Do Not Disturb');
+
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('the timed DND dialog opens', dialog);
+  assert.equal(dialog().querySelector('h2')?.textContent.trim(), 'Do Not Disturb');
+  assert.ok(dialog().textContent.includes('Replaces your current status'));
+  assert.ok(app.named('Close', dialog()), 'dialog has a Close button');
+  for (const label of ['30 minutes', '1 hour', '3 hours', 'Until tomorrow at 9 AM']) {
+    assert.ok(app.named(label, dialog()), `dialog offers "${label}"`);
+  }
+
+  // Choose 1 hour -> single PATCH /api/users/status, closes on success, replaces prior status.
+  const beforeOneHour = Date.now();
+  app.click(app.named('1 hour', dialog()));
+  await app.until('dialog closes after saving 1 hour', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 1, 'saves once');
+  const firstPatch = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+  assert.equal(firstPatch.emoji, '🌙');
+  assert.equal(firstPatch.text, 'Do Not Disturb');
+  assert.equal(new Date(firstPatch.expires_at).toISOString(), firstPatch.expires_at);
+  const firstMins = (Date.parse(firstPatch.expires_at) - beforeOneHour) / 60_000;
+  assert.ok(firstMins >= 59.5 && firstMins <= 60.5, `1 hour delta: ${firstMins}`);
+
+  assert.equal(app.moons(), 1, 'one moon in sidebar');
+  assert.equal(app.aside().textContent.split('Do Not Disturb').length - 1, 1, 'Do Not Disturb shown once in sidebar');
+  assert.ok(!app.aside().textContent.includes('🌙'), 'no duplicate emoji moon in sidebar');
+  assert.ok(!app.aside().textContent.includes('🍜'), 'prior status replaced');
+  assert.equal(app.document.querySelectorAll('main [data-dnd-sign]').length, 1, 'one moon in phone header');
+
+  await app.userMenu();
+  const menuAfterFirst = userMenuPanel();
+  assert.equal((menuAfterFirst.textContent.match(/🌙/g) ?? []).length, 1, 'single moon in menu header');
+  assert.ok(menuAfterFirst.textContent.includes('Do Not Disturb'));
+  assert.ok(menuAfterFirst.textContent.includes(expectedUntilInZone(firstPatch.expires_at, 'Europe/Paris')));
+  assert.ok(app.named('Clear', menuAfterFirst));
+  assert.ok(app.menuItem('Disable Do Not Disturb'));
+
+  // Replace with 30 minutes cleanly.
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog reopens', dialog);
+  const beforeThirty = Date.now();
+  app.click(app.named('30 minutes', dialog()));
+  await app.until('dialog closes after saving 30 minutes', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 2, 'one PATCH for replacement');
+  const secondPatch = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+  assert.deepEqual([secondPatch.emoji, secondPatch.text], ['🌙', 'Do Not Disturb']);
+  const thirtyMins = (Date.parse(secondPatch.expires_at) - beforeThirty) / 60_000;
+  assert.ok(thirtyMins >= 29.5 && thirtyMins <= 30.5, `30 minutes delta: ${thirtyMins}`);
+  assert.notEqual(secondPatch.expires_at, firstPatch.expires_at);
+
+  await app.userMenu();
+  const menuAfterSecond = userMenuPanel();
+  assert.equal((menuAfterSecond.textContent.match(/🌙/g) ?? []).length, 1);
+  assert.ok(menuAfterSecond.textContent.includes(expectedUntilInZone(secondPatch.expires_at, 'Europe/Paris')));
+
+  // Replace with Until tomorrow at 9 AM in profile timezone (Europe/Paris).
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog reopens for tomorrow 9 AM', dialog);
+  app.click(app.named('Until tomorrow at 9 AM', dialog()));
+  await app.until('dialog closes after saving tomorrow 9 AM', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 3);
+  const thirdPatch = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+  assert.deepEqual([thirdPatch.emoji, thirdPatch.text], ['🌙', 'Do Not Disturb']);
+  const parisParts = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Paris',
+  }).formatToParts(new Date(thirdPatch.expires_at));
+  const part = (type: string) => parisParts.find((p) => p.type === type)?.value;
+  assert.deepEqual([part('hour'), part('minute')], ['09', '00'], 'tomorrow 9 AM resolved in Europe/Paris');
+
+  await app.userMenu();
+  const menuAfterThird = userMenuPanel();
+  assert.ok(menuAfterThird.textContent.includes('Until tomorrow at 9 AM'));
+  assert.equal((menuAfterThird.textContent.match(/🌙/g) ?? []).length, 1);
+
+  // Early Disable Do Not Disturb restores normal state.
+  app.click(app.menuItem('Disable Do Not Disturb'));
+  await app.until('DND turns off early via Disable', () => app.moons() === 0 && !app.menuItem('Log out'));
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online'));
+  assert.equal(app.document.querySelectorAll('[data-dnd-sign]').length, 0);
+  await app.userMenu();
+  assert.ok(app.menuItem('Do Not Disturb'));
+  assert.ok(!app.named('Clear'));
+
+  // Re-enable timed DND, then end early via Clear.
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog opens again', dialog);
+  app.click(app.named('30 minutes', dialog()));
+  await app.until('dialog closes', () => !dialog());
+  assert.equal(app.moons(), 1);
+  await app.userMenu();
+  app.click(app.named('Clear'));
+  await app.until('Clear restores Online state', () => app.moons() === 0 && !app.menuItem('Log out'));
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online'));
+  await app.userMenu();
+  assert.ok(app.menuItem('Do Not Disturb'));
+  assert.ok(!app.named('Clear'));
+});
+
+test('timed Do Not Disturb drops :00 on whole hours in profile time and guards duplicate clicks while saving', async (t) => {
+  const onTheHour = new Date(Math.ceil((Date.now() + 60 * 60_000) / 3_600_000) * 3_600_000).toISOString();
+  const app = await open(t, {
+    user: { timezone: 'Europe/Paris', status_emoji: '🌙', status_text: 'Do Not Disturb', status_expires_at: onTheHour },
+  });
+  await app.userMenu();
+  const menu = app.menuItem('Log out').closest('[data-overlay]') as any;
+  const expected = expectedUntilInZone(onTheHour, 'Europe/Paris');
+  assert.match(expected, /^Until (?:tomorrow at )?\d{1,2} [AP]M$/);
+  assert.ok(menu.textContent.includes(expected), `menu header shows "${expected}"`);
+
+  // Hold PATCH /api/users/status to verify a second click while in-flight sends no duplicate request.
+  let finish = () => {};
+  app.data.hold = { '/api/users/status': new Promise<void>((resolve) => { finish = resolve; }) };
+  app.click(app.menuItem('Pause for\u2026'));
+  const dialog = () => findDndDialog(app.document);
+  await app.until('dialog opens', dialog);
+  app.click(app.named('1 hour', dialog()));
+  app.click(app.named('3 hours', dialog()));
+  await app.until('first save is in flight', () => !app.data.hold['/api/users/status']);
+  assert.equal(statusPatchCalls(app.window).length, 1, 'second click ignored while saving');
+  finish();
+  await app.until('dialog closes once save resolves', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 1);
+});
+
+for (const [label, failure, expectedMessage] of [
+  ['paused (503 PAUSED)', { status: 503, body: { error: 'Workspace paused', code: 'PAUSED' } }, 'Nothing was changed: this workspace is paused. See the notice at the top of the page.'],
+  ['offline (network error)', 'network-error', 'Do Not Disturb could not be turned on. Try again.'],
+  ['server failure (500)', { status: 500, body: { error: 'No', code: 'NO' } }, 'Do Not Disturb could not be turned on. Try again.'],
+] as const) {
+  test(`Pause for… keeps the dialog open with choice and inline retry on ${label}`, async (t) => {
+    let shouldFail = true;
+    const app = await open(t, {
+      before(window) {
+        const base = window.__deftApiOverride;
+        window.__deftApiOverride = (method: string, bare: string, full: string) => {
+          if (shouldFail && method === 'PATCH' && bare === '/api/users/status') return failure;
+          return base(method, bare, full);
+        };
+      },
+    });
+    const dialog = () => findDndDialog(app.document);
+    const RealDate: any = app.window.Date;
+    let offsetMs = 0;
+    const shiftedDate: any = new Proxy(RealDate, {
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, args.length === 0 ? [RealDate.now() + offsetMs] : args, newTarget === shiftedDate ? target : newTarget);
+      },
+      apply(target, thisArg, args) {
+        return args.length === 0 ? new RealDate(RealDate.now() + offsetMs).toString() : Reflect.apply(target, thisArg, args);
+      },
+      get(target, prop, receiver) {
+        if (prop === 'now') return () => RealDate.now() + offsetMs;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    app.window.Date = shiftedDate;
+    try {
+      await app.userMenu();
+      app.click(app.menuItem('Pause for\u2026'));
+      await app.until('dialog opens', dialog);
+      app.click(app.named('1 hour', dialog()));
+      await app.until('inline error appears', () => dialog()?.querySelector('[role="alert"]')?.textContent === expectedMessage);
+      await settle();
+
+      const firstAttempt = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+      assert.ok(dialog(), 'dialog stays open on failure');
+      assert.equal(statusPatchCalls(app.window).length, 1, 'no automatic retry of failed write');
+      assert.equal(app.named('1 hour', dialog()).getAttribute('data-selected'), 'true', 'chosen duration stays selected');
+      assert.equal(app.moons(), 0, 'status stays unchanged on failure');
+      assert.ok(app.aside().textContent.includes('Online'));
+      const retryBtn = app.named('Try again', dialog());
+      assert.ok(retryBtn, 'inline Try again button is shown');
+
+      // Advance clock by +2 minutes before retrying to verify retry computes a fresh expiry ISO.
+      offsetMs = 2 * 60_000;
+      shouldFail = false;
+      const beforeRetry = app.window.Date.now();
+      app.click(retryBtn);
+      await app.until('dialog closes after retry succeeds', () => !dialog());
+      assert.equal(statusPatchCalls(app.window).length, 2, 'retry sends one new PATCH');
+      const retried = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+      assert.deepEqual([retried.emoji, retried.text], ['🌙', 'Do Not Disturb']);
+      const advanceMs = Date.parse(retried.expires_at) - Date.parse(firstAttempt.expires_at);
+      assert.ok(advanceMs >= 115_000 && advanceMs <= 135_000, `retry recomputed fresh expiry (+${advanceMs} ms)`);
+      const mins = (Date.parse(retried.expires_at) - beforeRetry) / 60_000;
+      assert.ok(mins >= 59.5 && mins <= 60.5, `retried 1 hour delta: ${mins}`);
+      assert.equal(app.moons(), 1);
+    } finally {
+      app.window.Date = RealDate;
+    }
+  });
+}
+
+test('an unsupported profile timezone falls back cleanly without throwing or locking the timed DND picker', async (t) => {
+  const futureIso = new Date(Date.now() + 60 * 60_000).toISOString();
+  const app = await open(t, {
+    user: { timezone: 'Invalid/Timezone', status_emoji: '🌙', status_text: 'Do Not Disturb', status_expires_at: futureIso },
+  });
+  const dialog = () => findDndDialog(app.document);
+  await app.userMenu();
+  const menu = app.menuItem('Log out').closest('[data-overlay]') as any;
+  assert.ok(menu.textContent.includes('Until '), 'menu header still formats Until time via safe fallback zone');
+
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog opens with unsupported timezone', dialog);
+  app.click(app.named('Until tomorrow at 9 AM', dialog()));
+  await app.until('dialog closes after saving with fallback timezone', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 1);
+  const saved = { ...app.window.__deftLastPatch } as { emoji: string; text: string; expires_at: string };
+  assert.deepEqual([saved.emoji, saved.text], ['🌙', 'Do Not Disturb']);
+  assert.equal(new Date(saved.expires_at).toISOString(), saved.expires_at);
+
+  // Picker remains unlocked for subsequent selections.
+  await app.userMenu();
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('dialog reopens unlocked', dialog);
+  app.click(app.named('30 minutes', dialog()));
+  await app.until('second selection succeeds', () => !dialog());
+  assert.equal(statusPatchCalls(app.window).length, 2);
+});
+
+test('on a phone, Pause for… opens from the sidebar menu and shows the single header moon on success', async (t) => {
+  const app = await open(t, { width: 390 });
+  const dialog = () => findDndDialog(app.document);
+  app.click(app.named('Open navigation'));
+  await app.until('navigation drawer opens', () => app.document.querySelector('aside[aria-modal="true"]'));
+  await app.userMenu();
+  app.click(app.menuItem('Pause for\u2026'));
+  await app.until('timed DND dialog opens on phone', dialog);
+  app.click(app.named('1 hour', dialog()));
+  await app.until('dialog closes', () => !dialog());
+  assert.equal(app.document.querySelectorAll('main [data-dnd-sign]').length, 1, 'single phone header moon');
 });

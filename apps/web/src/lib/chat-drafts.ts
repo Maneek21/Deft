@@ -83,6 +83,11 @@ const LAST_OWNER_KEY = 'deft-chat-drafts-of';
 // localStorage did not take the name (full, blocked): this tab goes by its own session alone, and keeps nothing after it.
 let unshared = false;
 
+// How often every draft was removed: at a sign-out, here or in another tab.
+let cleared = 0;
+/** Changes when every draft was removed. What began before that keeps nothing any more, also for the same person. */
+export const draftsCleared = (): number => cleared;
+
 function lastOwner(): string | null {
   try { return window.localStorage.getItem(LAST_OWNER_KEY); } catch { return null; }
 }
@@ -161,6 +166,7 @@ export function endChatDrafts(): void {
   const last = unshared ? null : lastOwner();
   owner = null;
   ended = last;
+  if (!last) cleared += 1;
   removeDrafts((k) => !last || !k.startsWith(last));
 }
 

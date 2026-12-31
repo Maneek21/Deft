@@ -14,7 +14,8 @@
 // merely offline (changes made offline sync on reconnect). Otherwise:
 // - live editing off (`live: false`, or 4503), busy (4429), crowded (4430),
 //   or a paused workspace (4503 `paused`): the stored JSON, read-only, with no
-//   toolbar, read again every 15 s;
+//   toolbar, read again every 15 s (busy or crowded with changes that wait to
+//   be saved: the live text, read-only);
 // - too large (4413/1009): this Y.Doc is thrown away and the document opens
 //   again from the server, with "This document is too large. Split it into
 //   sub-pages.";
@@ -56,6 +57,7 @@
 // edit and up and never for a guest (S5 refuses both).
 
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FileText } from 'lucide-react';
@@ -68,7 +70,7 @@ import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
-import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
+import { documentTitleKeys, driveTreeKey, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
@@ -87,6 +89,7 @@ import { LazyDocumentEditor, LazyDocumentReadOnly, LazySheetEditor, LazySheetRea
 import { DocumentRightPanel, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
+import { DocumentSubpages } from './document-subpages';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { markerIndexOf, suggestionMaker, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
@@ -99,6 +102,8 @@ import { DocumentKnowledgeDot } from '../knowledge-dot';
 import type { DocumentKnowledgePage } from '@/lib/knowledge-dot';
 import type { MentionedIn } from './mentions-panel';
 import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
+import { documentSlides, type Slide } from '@/lib/document-slides';
+import { DocumentPresentation } from './document-presentation';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
 import type { BlockAuthor } from '@/lib/document-authorship';
@@ -143,7 +148,10 @@ export function caretColor(userId: string): string {
 }
 
 /** What the page says about the live connection, if anything. */
-export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean): string | null {
+export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean, keepsUnsaved = false): string | null {
+  if (keepsUnsaved) {
+    return `${status === 'crowded' ? 'Too many people have this document open' : 'Live editing is full'} right now: keep this tab open until your latest changes are saved.`;
+  }
   switch (status) {
     case 'busy': return 'Busy, try again. Live editing is full right now, so this is a read-only copy. It tries again every 15 seconds.';
     case 'crowded': return 'Busy, try again. Too many people have this document open, so this is a read-only copy for now.';
@@ -157,19 +165,32 @@ export function collabNotice(status: CollabStatus, everLive: boolean, editable: 
   }
 }
 
-type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean };
+type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean; unsaved: boolean };
 
 /**
  * One live connection for the document while `documentId` is set. A too-large
  * refusal throws the Y.Doc away and opens a fresh one from the server. With a
  * change the server hasn't confirmed, the connection outlives the page (lib/collab-session.ts).
  */
-function useCollab(scope: string | null, documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(scope: string | null, documentId: string | null, paused: boolean, onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
   const onStatusRef = useRef(onStatus);
   useEffect(() => { onStatusRef.current = onStatus; });
+
+  // Refused as paused, and as far as this page knows the workspace is open: connect again, or start afresh when the last
+  // changes were refused. A pause it has yet to hear of refuses again, and is asked about then (reportPausedRefusal).
+  const refused = collab?.status === 'read_only' ? collab.session : null;
+  useEffect(() => {
+    if (paused || !refused) return;
+    const timer = setTimeout(() => {
+      if (refused.reopen()) return;
+      setCollab(null);
+      setGeneration((value) => value + 1);
+    }, READ_ONLY_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [paused, refused]);
 
   useEffect(() => {
     if (!documentId) return;
@@ -190,10 +211,11 @@ function useCollab(scope: string | null, documentId: string | null, onStatus: (s
           status,
           everLive: prev.everLive || status === 'live',
           readOnlyScope: prev.session.readOnlyScope,
+          unsaved: prev.session.unsaved,
         } : prev));
       },
     });
-    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope });
+    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope, unsaved: session.unsaved });
     return () => {
       session?.release();
       setCollab(null);
@@ -456,15 +478,18 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   blockId?: string | null;
 }) {
   const router = useRouter();
-  const { user, org, sessionCacheScope: scope } = useAuth();
-  const { mutate: mutateCache } = useSWRConfig();
+  const { user, org, paused, sessionCacheScope: scope } = useAuth();
+  const { mutate: mutateCache, cache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
   const sheetKey = documentSheetKey(scope, documentId);
   // Access lost, by the live connection (4403/4404) or a 403/404 on either read. Once set, it stays.
   const [lost, setLost] = useState(false);
+  const moreActionsRef = useRef<HTMLButtonElement>(null);
+  const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
   const loseAccess = useCallback(() => {
     setLost(true);
+    setPresentation(null);
     dropCopyByHand();
     // Nothing of the document stays cached in this tab, either.
     if (docKey) void mutateCache(docKey, undefined, { revalidate: false });
@@ -477,9 +502,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     dropDocumentSession(scope, documentId);
     loseAccess();
   }, [loseAccess, scope, documentId]);
+  const cachedDocument = !lost && docKey
+    ? (cache.get(docKey)?.data as { document?: DocumentView } | undefined)?.document
+    : undefined;
+  const docRefreshInterval = cachedDocument?.live === false ? READ_ONLY_RETRY_MS : 0;
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
-    refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),
+    refreshInterval: docRefreshInterval,
     onError: onReadError,
   });
   const document = doc.data?.document ?? null;
@@ -492,7 +521,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, Boolean(paused), onStatus);
   useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
   // What is said when changes are lost after the page has closed names the document.
   useEffect(() => { if (collab && document) collab.session.title = document.title; }, [collab, document]);
@@ -508,8 +537,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
   const status: CollabStatus | null = !document ? null : live ? (collab?.status ?? 'connecting') : 'live_off';
   const everLive = collab?.everLive ?? false;
-  const fallback = status !== null && (READ_ONLY_STATUSES.has(status) || (status === 'offline' && !everLive));
-  const content = useSWR<{ document: DocumentView }>(live && fallback ? contentKey : null, fetchScopedJson, {
+  // Busy or crowded: what this person typed while offline stays on screen until there is room; the stored copy hasn't got it.
+  const keepsUnsaved = (status === 'busy' || status === 'crowded') && everLive && !!collab?.unsaved && canEditRole(document?.role);
+  const fallback = status !== null && !keepsUnsaved && (READ_ONLY_STATUSES.has(status) || (status === 'offline' && !everLive));
+  // With the live text on screen too: this read is what tells that access has ended while there is no connection.
+  const content = useSWR<{ document: DocumentView }>(live && (fallback || keepsUnsaved) ? contentKey : null, fetchScopedJson, {
     refreshInterval: READ_ONLY_RETRY_MS,
     onError: onReadError,
   });
@@ -747,11 +779,23 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, [router]);
   const driveId = document?.drive.id ?? null;
   const handleSubpageCreated = useCallback(() => {
-    if (driveId) {
-      const treeKey = driveTreeListKey(scope, driveId);
-      if (treeKey) void mutateCache(treeKey);
+    if (!driveId) {
+      return;
     }
+    const scopedTreeKey = driveTreeListKey(scope, driveId);
+    if (scopedTreeKey) {
+      void mutateCache(scopedTreeKey);
+    }
+    void mutateCache(driveTreeKey(driveId));
   }, [driveId, scope, mutateCache]);
+  const accessDenied = !scope || lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access';
+  const presentKey = !accessDenied && document && !isSpreadsheet && panel !== 'changes' && !reviewing
+    ? `${scope}\u0000${document.role}\u0000${content.data?.document.role ?? document.role}\u0000${documentId}`
+    : null;
+  const activePresentation = presentation && presentKey && presentation.key === presentKey ? presentation : null;
+  useEffect(() => {
+    setPresentation((current) => (current && (!presentKey || current.key !== presentKey) ? null : current));
+  }, [presentKey]);
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
@@ -783,8 +827,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const history = canSeeHistory(document.role, user?.role === 'guest');
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
   // Paused, live editing off, busy or crowded: the page is read-only, the title too.
-  const titleEditable = canEdit && !fallback;
-  const notice = status ? collabNotice(status, everLive, editable) : null;
+  const titleEditable = canEdit && !fallback && !keepsUnsaved;
+  const notice = status ? collabNotice(status, everLive, editable, keepsUnsaved) : null;
   const encodedId = encodeURIComponent(documentId);
 
   const saveTitle = async (title: string) => {
@@ -846,6 +890,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
   // History compares with the live editor only while it is the one on screen (not the read-only copy).
   const showsLiveEditor = editorShown;
+  const canPresent = Boolean(presentKey)
+    && (showsLiveEditor ? Boolean(liveEditor && !liveEditor.isDestroyed) : fallback && Boolean(readOnlyJson));
+  const startPresent = () => {
+    if (!presentKey || !canPresent) return;
+    const bodyJson = showsLiveEditor ? (liveEditor && !liveEditor.isDestroyed ? liveEditor.getJSON() : null) : (readOnlyJson ?? null);
+    if (!bodyJson) return;
+    flushSync(() => setPresentation({ key: presentKey, slides: documentSlides(document.title, bodyJson), startedAt: Date.now() }));
+  };
   const canComment = canCommentRole(document.role);
   let body;
   if (isSpreadsheet) {
@@ -870,6 +922,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     } else if (collab && everLive && me) {
       body = (
         <LazySheetEditor
+          // A sheet that closes writes the cell still open for typing; one that only turns read-only drops it.
+          key={keepsUnsaved ? 'waits' : 'live'}
           documentId={documentId}
           ydoc={collab.session.ydoc}
           provider={collab.session.provider}
@@ -970,12 +1024,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
+        onPresent={canPresent ? startPresent : undefined}
         onMove={() => setDialog('move')}
         onToggleTemplate={() => { void toggleTemplate(); }}
         onDelete={() => setDialog('delete')}
         onExportMarkdown={() => { void exportAs('markdown'); }}
         onExportDocx={() => { void exportAs('docx'); }}
         onPrintPdf={printPdf}
+        moreButtonRef={moreActionsRef}
       />
       <div data-print-doc-body="" className="flex min-h-0 min-w-0 flex-1">
         {isSpreadsheet ? (
@@ -1034,6 +1090,20 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 />
               </div>
               <DocumentText key={documentId} history={history}>{body}</DocumentText>
+              {document.drive.name !== null && (
+                <div data-print-hide="" className="print:hidden">
+                  <DocumentSubpages
+                    key={`${scope ?? ''}:${documentId}:${document.drive.id}`}
+                    documentId={documentId}
+                    driveId={document.drive.id}
+                    scope={scope}
+                    canEdit={canEdit}
+                    paused={Boolean(paused)}
+                    onSubpageCreated={handleSubpageCreated}
+                    onNavigate={navigateDocument}
+                  />
+                </div>
+              )}
             </div>
           </main>
         )}
@@ -1090,6 +1160,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         >
           <span />
         </AppDialog>
+      )}
+      {activePresentation && (
+        <DocumentPresentation slides={activePresentation.slides} startedAt={activePresentation.startedAt} returnFocusRef={moreActionsRef} onClose={() => setPresentation(null)} />
       )}
     </div>
   );

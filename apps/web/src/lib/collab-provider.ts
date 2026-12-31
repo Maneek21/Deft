@@ -23,7 +23,7 @@
 // - 4429 busy, 4430 crowded, 4503 live editing off: the page shows the stored
 //   JSON read-only, and the client tries again every 15 s;
 // - 4503 with reason `paused`: the workspace is paused (`read_only`); nothing
-//   is tried again until the page is reloaded;
+//   is tried again until the page asks for it, once the workspace is open;
 // - anything else (a dropped network): `offline`, while the socket reconnects
 //   on its own with backoff.
 // `live` follows each completed sync.
@@ -36,6 +36,7 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
 import { hasWebSessionChanged, readStoredAccessToken, refreshAccessToken } from './api';
+import { reportPausedRefusal } from './paused-notice';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -281,6 +282,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     if (status === 'connecting') return report(status);
     stop();
     report(status);
+    if (status === 'read_only') reportPausedRefusal();
     if (RETRYING.has(status)) retryLater();
   });
 

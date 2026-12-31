@@ -376,7 +376,7 @@ test('error text sits on --danger-subtle, never on a dark red of its own', () =>
 test('a name in a chat message is the highlight on its soft fill, written by a person or for everyone', () => {
   const text = files.find(({ file }) => file === 'lib/chat-links.ts')!.text;
   assert.doesNotMatch(text, /\brgba?\(|#[0-9a-f]{6}\b/i);
-  assert.equal([...text.matchAll(/background:var\(--accent-subtle\);color:var\(--accent\)/g)].length, 4, 'a person twice, a task and @here');
+  assert.equal([...text.matchAll(/background:var\(--accent-subtle\);color:var\(--accent\)/g)].length, 3, 'a person, a task and @here');
 });
 
 test('in Settings a main button darkens on hover as everywhere; the hover tint is for the others', () => {

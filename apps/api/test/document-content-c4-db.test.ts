@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { closeDb } from '../src/lib/db.js';
-import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
+import { createPlanRow, executePlan, planWithDocumentReferences } from '../src/lib/agent-plans.js';
 import { ensureDeftyDm, ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import { agentRoutes } from '../src/routes/agent.js';
@@ -106,17 +106,20 @@ test('a completed plan step keeps document references only: the creator who lost
 
   // A plan stored before this rule (its completed read kept the text) is read back as references.
   const oldPhrase = token('old');
-  const { rows: [old] } = await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status, context)
-    VALUES ($1, $2, $3, $4, 'Old plan', $5::jsonb, 'completed', $6::jsonb) RETURNING id`, [randomUUID(), fx.orgId, member, dm,
-    JSON.stringify([{ id: 'r', description: 'Read', tool: 'read_note', status: 'completed', params: { note_id: doc },
-      result: { id: doc, document_id: doc, title, content: oldPhrase, url: `/d/${doc}` } }]),
-    JSON.stringify({ r: { result: { id: doc, document_id: doc, title, content: oldPhrase } } })]);
-  for (const path of [`/api/agent-plans/${old.id}`, '/api/agent-plans']) {
-    const listed = await fx.request(member, 'GET', path);
-    assert.equal(listed.status, 200, path);
-    const shown = await listed.text();
-    assert.ok(shown.includes(old.id), path);
-    assert.ok(!shown.includes(oldPhrase) && !shown.includes(token('title')), `${path} shows no content of the old plan`);
+  // The same whatever its step is called.
+  for (const step of ['r', 'task_id']) {
+    const { rows: [old] } = await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status, context)
+      VALUES ($1, $2, $3, $4, 'Old plan', $5::jsonb, 'completed', $6::jsonb) RETURNING id`, [randomUUID(), fx.orgId, member, dm,
+      JSON.stringify([{ id: step, description: 'Read', tool: 'read_note', status: 'completed', params: { note_id: doc },
+        result: { id: doc, document_id: doc, title, content: oldPhrase, url: `/d/${doc}` } }]),
+      JSON.stringify({ [step]: { result: { id: doc, document_id: doc, title, content: oldPhrase } } })]);
+    for (const path of [`/api/agent-plans/${old.id}`, '/api/agent-plans']) {
+      const listed = await fx.request(member, 'GET', path);
+      assert.equal(listed.status, 200, path);
+      const shown = await listed.text();
+      assert.ok(shown.includes(old.id), path);
+      assert.ok(!shown.includes(oldPhrase) && !shown.includes(token('title')), `${path} shows no content of the old plan, step ${step}`);
+    }
   }
 });
 
@@ -262,13 +265,15 @@ test('fix round 3: text copied from a private read into a plan\'s literal is sho
     ],
   });
 
-  // An admin approving the plan (planManagerScope) is never shown the text: each literal is its size.
+  // An admin approving the plan (planManagerScope) is answered with its id and status.
   const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`, {});
   assert.equal(approved.status, 200, await approved.clone().text());
-  const approvedBody = await approved.json() as any;
-  for (const leaked of [phrase, token('ctitle')]) assert.ok(!text(approvedBody).includes(leaked), `the admin's approval response shows no ${leaked}`);
-  const copy = approvedBody.steps.find((step: any) => step.id === 'copy');
-  assert.equal(copy.params.markdown.content_omitted, true);
+  assert.deepEqual(await approved.json(), { id: planId, status: 'approved' });
+  // Without the creator's rights the plan shows each literal as its size.
+  const { rows: [stored] } = await fx.client.query('SELECT * FROM agent_plans WHERE id = $1', [planId]);
+  const others = planWithDocumentReferences(stored) as any;
+  for (const leaked of [phrase, token('ctitle')]) assert.ok(!text(others).includes(leaked), `no ${leaked} for others`);
+  assert.equal(others.steps.find((step: any) => step.id === 'copy').params.markdown.content_omitted, true);
 
   // The plan's creator, who asked for it, still sees it.
   const mine = await fx.request(member, 'GET', `/api/agent-plans/${planId}`);

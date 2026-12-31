@@ -27,7 +27,7 @@ const CODE_FENCE = /(^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?```+)[^\n`]*$/m;
 const WHOLE_TAGS = /^(?:[^<]|<[a-z\/!](?:[^<>"']|"[^<>"]*"|'[^<>']*')*>)*$/;
 
 /** As the chat tells an editor's message (HTML) from a plain or Markdown one. */
-const isHtml = (body: SQL) => sql`(${body} ~ ${re(/^\s*</)} AND (${body} ~* ${re(/<\/?[a-z][\s>]/)} OR ${body} ~* ${re(HTML_BLOCK_FIRST)}))`;
+const isHtml = (body: SQL) => sql`(${body} ~ ${re(/^\s*</)} AND (${body} ~* ${re(/<\/?(?:[a-z]|pre)[\s>]/)} OR ${body} ~* ${re(HTML_BLOCK_FIRST)}))`;
 const decoded = (text: SQL) => [['&nbsp;', ' '], ['&lt;', '<'], ['&gt;', '>'], ['&quot;', '"'], ['&#39;', "''"], ['&amp;', '&']]
   .reduce((read, [entity, sign]) => sql`replace(${read}, ${sql.raw(`'${entity}'`)}, ${sql.raw(`'${sign}'`)})`, text);
 /** The message holds a marker or an older mention, which are not read as they are stored. */

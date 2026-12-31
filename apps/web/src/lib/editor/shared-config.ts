@@ -18,6 +18,8 @@ export type EditorConfigOptions = {
   disable?: Array<'link' | 'underline' | 'codeBlock' | 'heading' | 'slashMenu'>;
   /** Chat-surface side-effect dispatcher (mute, remind, task, etc.). */
   onChatCommand?: ChatCommandHandler;
+  /** Optional live allowlist of chat command names (e.g. `['note']` in threads). Undefined keeps all commands. */
+  chatCommandsOnly?: () => readonly string[] | undefined;
   /** Told whether the / or @ list is open with something to pick (for host Enter-key gating). */
   onMenuStateChange?: (takesKeys: boolean) => void;
   /** False in a direct message or group DM: the @ list offers no @here or @all (M2). */
@@ -59,6 +61,7 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
     ...(disable.has('slashMenu') ? [] : [SlashMenu.configure({
       surface: opts.surface,
       onChatCommand: opts.onChatCommand,
+      chatCommandsOnly: opts.chatCommandsOnly,
       onMenuStateChange: opts.onMenuStateChange,
     })]),
   ];

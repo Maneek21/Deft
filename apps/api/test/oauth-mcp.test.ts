@@ -1506,3 +1506,33 @@ test('OAuth token audience and revocation are enforced', async () => {
     /Invalid OAuth access token/,
   );
 });
+
+test('A large MCP request of a connected app gets the same answer as a small one', async () => {
+  const client = await registerClient();
+  const token = await issueOAuthToken(client.client_id, ['read:workspace']);
+  const send = async (name: string, more: object = {}) => {
+    const res = await jsonPost('/api/mcp/v1', {
+      jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: { title: 'Plan' } }, ...more,
+    }, token.access_token);
+    return { status: res.status, challenge: res.headers.get('www-authenticate'), body: (await res.json()) as any };
+  };
+  const large = { note: 'x'.repeat(70_000) };
+
+  const allowed = await send('member_list');
+  assert.equal(allowed.status, 200);
+  assert.ok(allowed.body.result && !allowed.body.result.isError);
+  assert.deepEqual(await send('member_list', large), allowed);
+
+  const outOfScope = await send('task_create');
+  assert.equal(outOfScope.status, 403);
+  assert.equal(outOfScope.body.id, 7);
+  assert.match(outOfScope.challenge ?? '', /insufficient_scope/);
+  assert.deepEqual(await send('task_create', large), outOfScope);
+
+  assert.equal((await jsonPost('/oauth/revoke', { token: token.access_token })).status, 200);
+  const ended = await send('member_list');
+  assert.equal(ended.status, 401);
+  assert.equal(ended.body.id, 7);
+  assert.ok(ended.challenge);
+  assert.deepEqual(await send('member_list', large), { ...ended, body: { ...ended.body, id: null } });
+});

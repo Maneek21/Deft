@@ -382,8 +382,11 @@ test('W2a4-D1: a progress milestone reaches readers of the task through the task
   const watcher = randomUUID();
   await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, taskId, ids.admin]);
   try {
+    assert.equal((await feed(ids.admin)).includes('CANARY-MILESTONE'), false, 'an admin who only watches');
+    await client!.query('INSERT INTO task_assignees(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), taskId, ids.admin]);
     assert.equal((await feed(ids.admin)).includes('CANARY-MILESTONE'), true, 'an admin who can read the task reads the milestone');
   } finally {
+    await client!.query('DELETE FROM task_assignees WHERE task_id=$1 AND user_id=$2', [taskId, ids.admin]);
     await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
   }
 });

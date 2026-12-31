@@ -20,6 +20,6 @@ async function main() {
 
 main().catch((err) => {
   console.error(`[ensure-pgvector] failed against ${maskDatabaseUrl(databaseUrl)}:`, err);
-  console.error('[ensure-pgvector] Deft needs the pgvector extension before schema push. Use the bundled pgvector/pgvector:pg16 image, or grant this database role permission to CREATE EXTENSION vector.');
+  console.error('[ensure-pgvector] Deft needs the pgvector extension before schema push. Use the pgvector/pgvector image pinned in docker-compose.yml, or grant this database role permission to CREATE EXTENSION vector.');
   process.exit(1);
 });

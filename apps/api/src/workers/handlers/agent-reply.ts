@@ -5,7 +5,7 @@ import { projectAgentReadDiagnostics } from '../../lib/agent-read-diagnostics.js
 // Handler: process @agent/@deft mentions in chat and generate AI replies in-thread
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
+import { agentActions, jobQueue, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { APPROVAL_BY_NOBODY_COPY, DOCUMENT_CHANGED_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, REST_BY_NOBODY_COPY, withoutProposalClaims } from '../../lib/agent-approval-copy.js';
 import { ownerOrAdminReviewsFrom } from '../../lib/pending-approval-audience.js';
@@ -51,7 +51,7 @@ import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
 import { beforeDeftyMessage } from '../../lib/defty-message-order.js';
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
-import { RetryLaterJobError } from '../../lib/queues.js';
+import { EXPIRED_QUESTION, JobTimeoutError, RetryLaterJobError } from '../../lib/queues.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
 import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
@@ -1767,7 +1767,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       .limit(1);
     const [space] = await spaceOfAsker(db);
     if (!space) return;
-    const [trigger] = await db.select({ created_at: messages.created_at, content: messages.content }).from(messages).where(and(
+    const [trigger] = await db.select({
+      created_at: messages.created_at, content: messages.content,
+      // A retry moves run_at, but the question has waited since the original enqueue.
+      expired: sql<boolean>`${jobQueue.started_at} > ${jobQueue.created_at} + interval '6 hours'`,
+    }).from(messages).leftJoin(jobQueue, and(eq(jobQueue.id, job.id), eq(jobQueue.org_id, orgId))).where(and(
       eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId),
       eq(messages.user_id, userId), eq(messages.is_deleted, false),
     )).limit(1);
@@ -1777,6 +1781,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // committed stops here; the insert re-checks under a lock (claimDeftyReplySlot).
     const replyTrigger = { orgId, spaceId, agentUserId, triggerMessageId: messageId, triggerCreatedAt: trigger.created_at };
     if (await findExistingDeftyReply(db, replyTrigger)) return;
+    if (trigger.expired) throw new JobTimeoutError(EXPIRED_QUESTION);
     // Test failure switch (operator-only, off by default): hold this reply
     // until the worker's job timeout aborts it.
     await hangReplyForTestSwitch(content, job.signal);
@@ -2093,12 +2098,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           actorUserId: userId,
           messageId,
           promptContent,
+          readers: audience,
         });
         compiledActionDraft ??= await compileMessageModuleCsvImport({
           orgId,
           userId,
           messageId,
           promptContent,
+          audience,
         });
       } catch (err) {
         console.warn('[agent-reply] Deterministic module CSV compiler failed; using the general reasoning path');

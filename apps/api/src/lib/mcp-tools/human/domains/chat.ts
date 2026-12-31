@@ -7,7 +7,7 @@ import { announcingMessage, enqueueMessageAlerts } from '../../../message-alerts
 import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../../native-mentions.js';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { holdSeat, readableSpaceSql } from '../../../space-membership.js';
+import { holdRoomForMember, readableSpaceSql } from '../../../space-membership.js';
 import { directReply } from '../../../thread-turns.js';
 import { threadRootId } from '../../../thread-root.js';
 import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
@@ -74,34 +74,32 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
 /**
  * Saves a message this person's app posts, with the notices of it queued in the
  * same transaction (lib/message-alerts.ts), as the web route does for a typed
- * one. The web route takes no message in an archived room, so nobody is told
- * of one there. `write` inserts it with what goes with it. Without a seat in the
- * room, held until the commit as on the web route: null, and nothing saved.
+ * one. `write` inserts it with what goes with it. Without a seat in the room,
+ * held until the commit as on the web route, or in an archived room, nothing
+ * is saved and the reason comes back.
  */
 async function saveMessage<T>(
   ctx: HumanToolContext, spaceId: string, content: string, mentionedUserIds: string[],
   values: Pick<typeof messages.$inferInsert, 'parent_id' | 'metadata'>,
   write: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], message: typeof messages.$inferSelect) => Promise<T>,
-): Promise<{ row: typeof messages.$inferSelect; written: T; announced: () => void } | null> {
+): Promise<{ row: typeof messages.$inferSelect; written: T; announced: () => void } | string> {
   let announced = () => {};
   try {
     const saved = await db.transaction(async (tx) => {
-      if (!(await holdSeat(tx, spaceId, ctx.user_id))) return null;
+      const room = await holdRoomForMember(tx, spaceId, ctx.user_id);
+      if (!room) return 'user is not a member of this space';
+      if (room.is_archived) return 'this space is archived';
       const [row] = await tx.insert(messages).values({ org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, ...values }).returning();
       if (!row) throw new Error('Message insert returned no row');
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id }, { kind: 'message', id: row.id }, content);
-      const [space] = await tx.select({ is_archived: spaces.is_archived }).from(spaces)
-        .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, ctx.org_id))).limit(1);
-      if (space && !space.is_archived) {
-        await enqueueMessageAlerts(tx, {
-          orgId: ctx.org_id, spaceId, messageId: row.id, senderId: ctx.user_id, mentionedUserIds, nativeRecipientIds: nativeMentionRecipients(content), content,
-          parentId: row.parent_id,
-        });
-        announced = announcingMessage(row.id);
-      }
+      await enqueueMessageAlerts(tx, {
+        orgId: ctx.org_id, spaceId, messageId: row.id, senderId: ctx.user_id, mentionedUserIds, nativeRecipientIds: nativeMentionRecipients(content), content,
+        parentId: row.parent_id,
+      });
+      announced = announcingMessage(row.id);
       return { row, written: await write(tx, row) };
     });
-    return saved && { ...saved, announced };
+    return typeof saved === 'string' ? saved : { ...saved, announced };
   } catch (error) {
     announced();
     throw error;
@@ -194,7 +192,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       await saveReceipt(tx, receipt);
       return receipt;
     });
-    if (!saved) return errorResult('message_post: user is not a member of this space');
+    if (typeof saved === 'string') return errorResult(`message_post: ${saved}`);
     const { row, written: receipt, announced } = saved;
     try {
       await dispatchAgentEmployeeMessage({
@@ -319,7 +317,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       await saveReceipt(tx, receipt);
       return receipt;
     });
-    if (!saved) return errorResult('send_message: user is not a member of this space');
+    if (typeof saved === 'string') return errorResult(`send_message: ${saved}`);
     const { row, written: receipt, announced } = saved;
     try {
       await dispatchAgentEmployeeMessage({

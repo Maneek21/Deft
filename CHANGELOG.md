@@ -10,6 +10,190 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.180] — 2026-12-31 (prerelease)
+
+Small things that people meet every day, and more care about who sees what.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade from 179.** From 174 to 178, make a backup, stop the old app and run `pnpm db:upgrade` (one upgrade, `0.3.0-preview.179`). From 173 or older, read **Before you upgrade** of 174 below too.
+- **To go back to 179,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Snoozed messages have their own tab on the Reminders page,** and a reminder about a message has the link **Open message**.
+- **"Pause for…" in your menu** switches Do Not Disturb on for the time you choose. It ends by itself.
+- **Templates on a project's task page:** apply a template or save one without leaving the page. On a phone it is in **Project actions**.
+- **Code blocks in documents have colours, a choice of language and a Copy button.**
+- **Cancelled** is in the Status menu for several tasks at once.
+- **Threads do more:** a link to one reply opens the thread at that reply, you can record a voice clip, and a picture can be pasted into the reply box.
+- **Table of contents in a document:** type `/toc`. It follows the headings as you write, and a click jumps to one.
+- **Present a document:** **Present** in the document's menu shows it as slides. A new slide starts at each level 1 or 2 heading and at each divider. The document itself does not change. Pictures, videos, embeds, tables and task views stay in the document: a slide names them but does not show them.
+- **Emoji are easier to find:** the search knows many more English words.
+- **Subpages under a document:** open **Subpages** at the end of a document to see the pages under it, and add one with **+ Add subpage**.
+- **Typing in a long code block stays fast:** its colours follow when you pause. A block with more than 2,000 lines or 100,000 characters has no colours.
+
+### Changed
+
+- **An archived room takes nothing new:** no forwarded or scheduled message, no pin and no clip. It says "This space is archived". Unpinning and forwarding out of it work as before.
+- **A plan step that waits for a yes closes when the person whose plan it is loses access:** they left the workspace, became a guest or lost the plan's room. They are told once. Giving the access back does not bring the step back.
+- **A copy of a restricted task stays open to the same people,** also the next occurrence of a repeating one. An assignee who left is not taken over.
+- **A request that waits in a room shows each reviewer the same as their Inbox does,** and an approval that could not be carried out answers by the same rule.
+- A thread's `/` menu shows only what works in chat, and the thread's toolbar has the button **Code block**.
+- While Deft is started read-only, people's names are there, and what is not available says so.
+- **Tasks move back more easily:** from In Progress, In Review and Done to To Do, and from Cancelled to Backlog, To Do or In Progress. Cancelled still does not go straight to Done.
+- A request that doesn't show you its content names only the kind of change, for example "Defty wants to change when a task is due".
+- **Everybody assigned to a task is on its card,** and Defty and connected assistants see them too, not only the first person. The API gives the others as `additional_assignees`.
+- **A request about a message in a room is read in full by people who can open that room.** Owners and admins still see that there is a request, its kind, state and time. Who may decide a waiting request does not change.
+- **Importing a CSV into an app through Defty goes by the workspace role of the person who asks.** In a room that guests or agents read too, Defty asks for the app and its collection without listing them, and gives details in a direct message.
+- **When you set up projects and tasks from a file through Defty in such a room, the answer gives the number of tasks and projects.** What is prepared, and its approval, are the same as before.
+- **Putting a tag on a document, or taking it off, needs edit access to the document.** Tags on tasks, messages and clips work as before.
+- The notice of a request has its words for people who may read what it holds. Other reviewers read which kind of request it is.
+
+### Fixed
+
+- **A task can no longer end up under itself or one of its own subtasks.** Deft says "Choose a different parent task."
+- **Several messages forwarded into one room at the same moment all arrive.**
+- **A repeating event reminds you of the date that is on or comes next** after Deft was stopped for a while. This was a known limit of 179.
+- Line breaks in a code block stay when you edit a message.
+- After `/tasks` in a document the cursor is on the line below the tasks, so typing no longer replaces them.
+- The line about a hand-over in a task's history names an agent only to people who may see it.
+- Saving a big live document takes about half the work on the server.
+- Adding a team's lead again as a member ends that they lead it, as changing their role does.
+
+### For people who run or connect to Deft
+
+- Forwarding, pinning, scheduling and clips answer `409` with `SPACE_ARCHIVED` for an archived room. A scheduled message that was accepted before is still returned for the same `Idempotency-Key`.
+- `GET /api/members` only reads.
+- `task_get` returns the task's current comments only. Retry and cancel of a delivery to an agent answer with its id, state and time.
+
+### Known limits
+
+- The known limits of 177 below still apply. The one of 179, about reminders after a long stop, is repaired.
+
+## [0.3.0-preview.179] — 2026-12-31 (prerelease)
+
+A quieter and quicker version: no old alerts after a stop, refusals that say why, and pages that ask the database less.
+**If your Deft can be reached from the internet, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **Make a backup, then run `pnpm db:upgrade`.** From 174 to 178 there is one database upgrade, `0.3.0-preview.179`. It adds five indexes and changes nothing you have. While it runs, nothing can be saved to a few tables, so stop the old app first. From 173 or older, read **Before you upgrade** of 174 below too.
+- **If somebody works on a restricted task and only watches it,** add them as an additional assignee or name them on the task. After the update watching no longer opens it. Notices they already have, with the task's title, stay in their list.
+- **To go back to 178,** start it again with the same database, and don't run `pnpm db:upgrade` of 178: it refuses a newer database. On 178, watching opens a restricted task again.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **Watching a restricted task no longer opens it.** It is open to its maker, its assignee, additional assignees, the lead of its project and the people named on it. Watching is a subscription to its news. Nobody gets a notice about this, so see **Before you upgrade**.
+- **The content of an agent's request is shown to who asked and to people who can read the rooms it came from, among them those assigned to approve or reject it.** Steps of a plan follow the rooms and the task of their plan. Everybody else sees the type, who asked and the state.
+- **After Deft was stopped for a while, old alerts stay away.** A chat message that is more than an hour old waits unread in the Inbox and sends no push. There is no reminder for an event that has ended. Defty doesn't answer a question that waited more than six hours: it says so and asks for it again if it is still needed.
+- **A half-typed task comment stays in the browser tab,** also after a reload, and only for the person who typed it. It goes when it is sent, when the box is emptied and when you log out.
+- **When two people changed the same task description and only the order differs, the box says so** and offers the two orders. "Keep both" is offered in all other cases as before.
+- **While Deft is started read-only, a refused change says so:** in tasks, descriptions, comments, reactions, pins, Knowledge, uploads, My drive, the invitation page and an agent's access page. An open document connects again by itself once Deft is open again.
+- **Home, My insights and the team overview answer sooner** in a workspace with many people, many agent requests or a long history.
+- **A message to a big room is announced with one write to the database** instead of one for each person. If sending the alerts is interrupted, the next try sends them all.
+- An agent that reads an open spreadsheet, or one with `TODAY()`, has it calculated once instead of twice.
+- Defty gets its rules for @ references once for each question, which saves a little of your AI provider's cost.
+
+### Fixed
+
+- The activity of a task shows additional assignees being added and removed. Where a guest may not see a person, it says "someone else", also for connected apps and in Defty's answers.
+- **"Add column" keeps every word under its heading** in a table whose rows have different numbers of cells.
+- After you chose a version of a task description, text that was still waiting is no longer sent over it.
+- Each manager gets one weekly digest in each workspace, also when Deft restarts while it is being sent.
+- A message, a clip or an agent's answer no longer lands in a room that was archived while it was on its way. Forwarding a message there still works.
+
+### For people who run or connect to Deft
+
+- **The library for live connections, `ws`, is 8.23.4, for chat and for live documents.** It repairs weaknesses that its authors have published, among them [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234). Older versions of Deft need this update to get it.
+- **A new installation needs the pinned Postgres image** that `docker-compose.yml` names. The hint for a missing `vector` extension names it too, and the self-hosting guide says what a new database must look like.
+- **A request that is too large hears so** while it is still being sent, instead of losing the connection.
+- `inbox_list`, `list_my_tasks`, `space_list` and `memory_list` name the allowed values when one is wrong.
+- `/health/ready` does less work. Its answers are the same.
+- Looking at the list of drives or a room's documents writes nothing while Deft is started read-only.
+
+### Known limits
+
+- The known limits of 177 below still apply. The one of 178, "Add column" in a table with uneven rows, is repaired.
+- **A repeating event after a long stop:** if Deft was stopped for longer than one repeat and starts again after the reminder time of that day, there is no reminder for that day. The next one comes as usual.
+
+## [0.3.0-preview.178] — 2026-12-31 (prerelease)
+
+A small repair version: four things that people ran into.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 174 or newer there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
+- **To go back to 177,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Fixed
+
+- **Words stay under their headings when you edit a table whose rows have different numbers of cells.** The missing cells are added at the end of the short rows. Tables with even rows are as before, and opening a document changes nothing.
+- **"Open knowledge" is back on finished requests that named the page only by its id.** A link of that kind opens the page for people who may read it.
+- **When a task can't take the status you approved, a sentence says so:** which status was asked for, and that nothing was changed.
+
+### For people who connect to Deft
+
+- An owner or admin who approves or stops somebody else's plan gets the plan's id and its new status as the answer. The person who made the plan gets the whole plan as before.
+- New: `GET /api/wiki/by-id/:id` gives the name a Knowledge page has in its address, by the same rule as reading the page.
+
+### Known limits
+
+- **"Add column" in a table with uneven rows** can still put words under another heading. Use Undo straight away to get them back.
+- The known limits of 177 below still apply.
+
+## [0.3.0-preview.177] — 2026-12-30 (prerelease)
+
+A repair version: tables inside tables, words typed without a connection, and a clearer read-only start.
+**If your team approves requests of connected agents, or your Deft can be reached from the internet, please install it soon.**
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 174, 175 or 176 there is no database upgrade.** From 173 or older, read **Before you upgrade** of 174 below: make a backup, then run `pnpm db:upgrade`.
+- **To go back to 176,** start it again with the same database.
+- **Reload open pages** after the update.
+
+### Changed
+
+- **After an approval, the answer shows the outcome and the fields that came out as they were asked for.** Agents get the full result as before.
+- **If a task was edited after a change to it was proposed, the question names the new values to people who can open the task.** Everybody else reads that it was edited. Approving again works as before.
+- After an agent changes a Knowledge page that it was given by its id, the line on the card no longer has an "Open knowledge" link. Open the page from Knowledge.
+- **App lists and their totals can be read while Deft is started read-only.** Changes stay refused.
+- **When Deft runs normally again, open pages say so:** "This workspace is open again. Send or copy what you have typed, then reload the page." They don't reload by themselves.
+- A push alert that has waited for more than an hour is not sent. The entry in the Inbox stays.
+- The question before you delete an app says that "Export this list" leaves out archived records, when the app has some.
+
+### Fixed
+
+- **With a table inside a cell, the bar under a table works in the table it stands at.** "Delete row", "Delete column" and "Delete table" change only that one.
+- **Words typed without a connection stay on the page while live editing is full.** The page asks you to keep the tab open and saves them once there is room. The same goes for cells in spreadsheets.
+- **The Knowledge check-up answers quickly** also when a workspace is new or its pages were just imported.
+- When an app is erased after its 30 days, the errors in agent plans that used it, and the titles and descriptions of plans made by such a plan, become neutral words too.
+- The line after a declined priority or label names its task, when everybody in the room can open it. The line after an approval goes by everybody who asked for something on the card.
+- The dialogs for a new Knowledge page and for an MCP connection start in their first field. No dialog takes the cursor away while you are already typing in it.
+- A list that could not be loaded shows no count.
+
+### For people who run or connect to Deft
+
+- **Requests have a size limit in more places:** invite routes 64 KB, the agent channel 1 MB, app lists and totals 1 MB, app developer routes the size of an app package. A larger request is refused.
+- **MCP checks the key of a request above 64 KB before it takes the rest.** The limit of 32 MB with a valid key stays. `POST /initialize` takes at most 64 KB.
+- A request whose body is empty or is not JSON gets a 400 with a short reason.
+- Finishing or renewing the connection of an app needs an active membership.
+- The addresses of app resources say so when App runs are switched off on the server.
+- The self-hosting guide says more about going back to 171: what to do first on 174 and 175, how to start read-only, and what people can still read then.
+
+### Known limits
+
+- **A table whose rows are not equally long:** if you choose cells across the gap and press Delete, the first row can lose its words. Use Undo straight away to get them back.
+- The other known limits of 176 and 175 below still apply, except the two that are repaired above: a table inside a cell, and the line after a declined priority or label.
+
 ## [0.3.0-preview.176] — 2026-12-30 (prerelease)
 
 Owners and admins can delete an app, and documents open and close more reliably.

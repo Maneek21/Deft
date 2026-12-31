@@ -220,7 +220,7 @@ test('compactJsonSchemaForLlm strips Zod noise while preserving real bounds and 
   const searchTool = AGENT_TOOLS.find((tool) => tool.name === 'native_mentions_search')!;
   const resolveTool = AGENT_TOOLS.find((tool) => tool.name === 'native_mentions_resolve')!;
   assert.ok((searchTool.description ?? '').length < 400);
-  assert.match(searchTool.description ?? '', /native_mentions_resolve/);
+  assert.match(searchTool.description ?? '', /instructions/i);
   assert.equal((resolveTool.input_schema as any).properties.refs.items.anyOf, undefined);
   assert.equal((resolveTool.input_schema as any).properties.refs.items.type, 'object');
   assert.ok(NATIVE_MENTION_AGENT_GUIDANCE.length > 500);
