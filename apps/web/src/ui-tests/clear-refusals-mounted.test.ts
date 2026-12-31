@@ -197,7 +197,10 @@ test('guests are not offered a new agent, on the list or on the governance page'
     for (const [entry, name] of [[LIST, 'Create agent'], ['settings/agent', 'Connect agent']] as const) {
       const { tab } = await mount(entry, role, ({ path: at }) => (at === '/api/agent-employees' ? [agent('fern', 'Fern')] : at === '/api/agent/actions' ? [] : undefined));
       await tab.getByText('Fern', { exact: true }).first().waitFor();
-      assert.equal(await tab.getByRole('link', { name, exact: true }).count(), role === 'guest' ? 0 : 1, `${role}: ${name}`);
+      const offer = tab.getByRole('link', { name, exact: true });
+      // The list can be there before the page knows who is looking: until then nobody is offered it.
+      if (role !== 'guest') await offer.waitFor();
+      assert.equal(await offer.count(), role === 'guest' ? 0 : 1, `${role}: ${name}`);
       await tab.close();
     }
   }
