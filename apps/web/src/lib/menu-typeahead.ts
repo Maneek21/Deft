@@ -95,13 +95,15 @@ export function nextMenuTypeaheadMatch(
   const nextQuery = (active ? state.query : '') + typed;
   const foldedNext = foldMenuText(nextQuery);
   const rawFallback = LEADING_DECORATION.test(nextQuery);
+  // A sign that finds nothing keeps what it means elsewhere on the page ("?" opens the list of shortcuts).
+  const answer = (index: number | null): MenuTypeaheadResult => (index === null && !/[\p{L}\p{N}\s]/u.test(typed)
+    ? { index, state: EMPTY_TYPEAHEAD_STATE, handled: false }
+    : { index, state: { query: nextQuery, lastTypedAt: now }, handled: true });
 
   if (nextQuery.length === 1) {
     const startAt = currentIndex >= 0 ? currentIndex + 1 : 0;
     const index = findMatch(entries, foldedNext, startAt, rawFallback);
-    // A sign that finds nothing keeps what it means elsewhere on the page ("?" opens the list of shortcuts).
-    if (index === null && !/[\p{L}\p{N}]/u.test(typed)) return { index, state: EMPTY_TYPEAHEAD_STATE, handled: false };
-    return { index, state: { query: nextQuery, lastTypedAt: now }, handled: true };
+    return answer(index);
   }
 
   // The same letter again goes on to the next entry that starts with it, also past one that starts with it twice,
@@ -112,7 +114,5 @@ export function nextMenuTypeaheadMatch(
     return { index: cycled, state: { query: nextQuery, lastTypedAt: now }, handled: true };
   }
 
-  const startAt = currentIndex >= 0 ? currentIndex : 0;
-  const index = findMatch(entries, foldedNext, startAt, rawFallback);
-  return { index, state: { query: nextQuery, lastTypedAt: now }, handled: true };
+  return answer(findMatch(entries, foldedNext, currentIndex >= 0 ? currentIndex : 0, rawFallback));
 }

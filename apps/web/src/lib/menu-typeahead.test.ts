@@ -100,6 +100,7 @@ test('a sign that finds nothing keeps its meaning elsewhere on the page; a lette
   assert.deepEqual([press('?').handled, press('?').index], [false, null]);
   assert.deepEqual([press('#').handled, press('#').index], [true, 1]);
   assert.deepEqual([press('z').handled, press('z').index], [true, null]);
+  assert.deepEqual(typeSequence(entries, 0, [{ ch: 'a', at: 0 }, { ch: '?', at: 100 }]).handled, [true, false], 'also right after a letter');
 });
 
 test('case, accents and non-Latin scripts match cleanly', () => {
