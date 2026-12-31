@@ -37,6 +37,9 @@ import {
 import { sanitizeSkillChecklistItems } from './skill-sanitizer.js';
 import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
 import { projectOfAgentSql } from './mcp-tools/employee-project-access.js';
+import { isVisibleMessageSql } from './thread-turns.js';
+import { messagePreviewTexts } from './message-preview-text.js';
+import { toPlainText, truncatePlainText } from './plain-text.js';
 
 export type HeartbeatContext = {
   employee_id: string;
@@ -202,6 +205,7 @@ export async function buildHeartbeatPrompt(
             eq(messages.org_id, employee.org_id),
             personalWorkAllowedSql({ kind: 'message', orgId: employee.org_id, employeeId, author: messages.user_id }),
             eq(messages.is_deleted, false),
+            isVisibleMessageSql(messages.metadata),
             inArray(messages.space_id, spaceIds),
             // Only rooms the employee can read today, not every configured id.
             currentEmployeeSpaceAuthoritySql(sql`${messages.org_id}`, sql`${employee.id}`, messages.space_id),
@@ -258,17 +262,23 @@ export async function buildHeartbeatPrompt(
     .orderBy(desc(tasks.created_at))
     .limit(10);
 
+  const recentPreviews = recentMessages.length === 0
+    ? []
+    : employee.user_id
+      ? await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id }, recentMessages.map((m) => m.content), 400)
+      : recentMessages.map((m) => truncatePlainText(toPlainText(m.content), 400));
+
   // 4. Compose the final prompt. The checklist is primary; the context
   //    sections are read-only data points the agent can reference.
   const ctx: HeartbeatContext = {
     employee_id: employee.id,
     slug: employee.slug,
     org_id: employee.org_id,
-    recent_messages: recentMessages.map((m) => ({
+    recent_messages: recentMessages.map((m, idx) => ({
       id: m.id,
       space_id: m.space_id,
       user_name: m.user_name ?? null,
-      content: m.content.slice(0, 400),
+      content: recentPreviews[idx] ?? '',
       created_at:
         m.created_at instanceof Date
           ? m.created_at.toISOString()

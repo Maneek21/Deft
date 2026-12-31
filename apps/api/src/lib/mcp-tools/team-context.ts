@@ -29,6 +29,9 @@ import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonId
 import { listedProjectHiddenFromGuestSql, toldProjectDescriptionSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { isVisibleMessageSql } from '../thread-turns.js';
+import { messagePreviewTexts } from '../message-preview-text.js';
+import { toPlainText, truncatePlainText } from '../plain-text.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
   loadEmployeeProjectAccess,
@@ -678,7 +681,12 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
           .from(messages)
           .innerJoin(spaces, eq(spaces.id, messages.space_id))
           .innerJoin(users, eq(users.id, messages.user_id))
-          .where(and(eq(messages.org_id, access.org_id), inArray(messages.space_id, spaceIds), eq(messages.is_deleted, false)))
+          .where(and(
+            eq(messages.org_id, access.org_id),
+            inArray(messages.space_id, spaceIds),
+            eq(messages.is_deleted, false),
+            isVisibleMessageSql(messages.metadata),
+          ))
           .orderBy(desc(messages.created_at))
           .limit(Math.min(limit, 20))
       : Promise.resolve([]),
@@ -688,6 +696,26 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
   // the work: those rows keep their counts without a name or id.
   const people = await visiblePeopleFor(access);
   const shown = (id: string | null) => id === null || canSeePerson(people, id);
+  const recentPreviews = recentMessages.length === 0
+    ? []
+    : access.user_id
+      ? await messagePreviewTexts(
+          { orgId: access.org_id, userId: access.user_id },
+          recentMessages.map((message) => message.content),
+          360,
+          access.audience
+            ? async (reader, refs) => {
+                const { resolveNativeMentions } = await import('../native-mentions.js');
+                const resolved = await resolveNativeMentions(reader, refs);
+                return resolved.map((item) => (
+                  item.ref.resource_type === 'person' && !shown(item.ref.resource_id)
+                    ? { ref: item.ref, state: 'unavailable' as const }
+                    : item
+                ));
+              }
+            : undefined,
+        )
+      : recentMessages.map((message) => truncatePlainText(toPlainText(message.content), 360));
   return {
     tasks: {
       linked_project_count: projectIds.length,
@@ -704,13 +732,13 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
         key: task.project_prefix && task.number ? `${task.project_prefix}-${task.number}` : null,
       })),
     },
-    recent_messages: recentMessages.map((message) => ({
+    recent_messages: recentMessages.map((message, idx) => ({
       id: message.id,
       space_id: message.space_id,
       space_name: message.space_name,
       author_id: message.author_id,
       author_name: message.author_name,
-      preview: message.content.length > 360 ? `${message.content.slice(0, 357)}...` : message.content,
+      preview: recentPreviews[idx] ?? '',
       created_at: message.created_at,
     })),
   };
