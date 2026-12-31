@@ -9,6 +9,7 @@ import {createNativeKnowledge} from './native-context-create.js';
 import {visibleDocumentCondition} from './document-access.js';
 import {createNoteDocumentInTx,documentIdForNoteRef,noteContentJson} from './legacy-notes.js';
 import {assertNativeChatForwardDestination,createNativeChatForward} from './native-chat-forward.js';
+import {readableSpaceSql} from './space-visibility.js';
 import {AppIntegrationSourceIdentitySchema} from '../../../../packages/app-kit/src/app-integration-source.js';
 const deny=()=>new Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
 const escape=(v:string)=>v.replace(/[&<>"'\[\]]/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','[':'&#91;',']':'&#93;'}[c]!));
@@ -39,12 +40,18 @@ export function appIntegrationDestinationPostgres(input:{
   // People's seats before their agents', as a removal takes them (space-seats.ts).
   if(!held){const seats=await tx.select({user_id:spaceMembers.user_id}).from(spaceMembers).where(eq(spaceMembers.space_id,id)).orderBy(sql`(SELECT seat_user.kind = 'agent' FROM users seat_user WHERE seat_user.id = ${spaceMembers.user_id})`,spaceMembers.id).for('share');if(!seats.some(m=>m.user_id===caller.user_id))throw deny();}
   // The room comes last, as in chat, and a chat room at once as strongly as the message needs it: two transfers into one room wait here, not for each other later. The account is not locked here: the source check already holds the membership, and a removal takes the account first.
-  const [space]=await tx.select({id:spaces.id,name:spaces.name,archived:spaces.is_archived}).from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,id))).for(destination.kind==='chat'?'update':'share');if(!space||space.archived)throw deny();
+  const [space]=await tx.select({id:spaces.id,name:spaces.name,archived:spaces.is_archived,type:spaces.type}).from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,id))).for(destination.kind==='chat'?'update':'share');if(!space||space.archived)throw deny();
   heldRooms.set(tx,(heldRooms.get(tx)??new Set()).add(id));
   // Read with the room held: who joined it, or the workspace too, while this waited is counted.
   const active=await tx.select({id:spaceMembers.id,user_id:spaceMembers.user_id,joined_at:spaceMembers.joined_at,version:orgMembers.app_run_authorization_version}).from(spaceMembers).innerJoin(orgMembers,and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,spaceMembers.user_id),eq(orgMembers.is_active,true))).where(eq(spaceMembers.space_id,id));active.sort((a,b)=>a.id.localeCompare(b.id));if(!active.some(m=>m.user_id===caller.user_id))throw deny();
   if(destination.kind==='chat')await assertNativeChatForwardDestination(tx,{id:caller.user_id,org_id:caller.org_id},id);
-  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:{space,members:active.map(m=>({...m,joined_at:m.joined_at.toISOString()}))}};
+  const spaceIdentity={id:space.id,name:space.name,archived:space.archived};
+  if(destination.kind==='chat'&&space.type==='public'){
+   const readers=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true),readableSpaceSql(sql`${orgMembers.user_id}`,sql`${id}`,sql`${caller.org_id}`)));
+   readers.sort((a,b)=>a.id.localeCompare(b.id));
+   return {visibility:'space',label:'Everyone who can open '+space.name,member_count:readers.length,identity:{space:spaceIdentity,readers}};
+  }
+  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:{space:spaceIdentity,members:active.map(m=>({...m,joined_at:m.joined_at.toISOString()}))}};
  },
  async receipt(tx,caller,id){const [row]=await tx.select().from(receipts).where(where(caller,id)).limit(1);if(!row?.result)return null;return {request_digest:row.request_digest,source:AppIntegrationSourceIdentitySchema.parse(row.source),destination:row.destination as import('../../../../packages/app-kit/src/app-integration-destination.js').AppIntegrationDestination,result:row.result as DestinationResult};},
  async reserve(tx,caller,value){const rows=await tx.insert(receipts).values({org_id:caller.org_id,owner_user_id:caller.user_id,...value,source:value.source}).onConflictDoNothing().returning({id:receipts.request_id});return rows.length===1;},

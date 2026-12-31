@@ -1,7 +1,7 @@
 import {AppIntegrationDestinationReviewInputSchema,AppIntegrationDestinationCommitInputSchema,type AppIntegrationDestinationReviewInput,type AppIntegrationDestination,type AppIntegrationTaskDetails} from '../../../../packages/app-kit/src/app-integration-destination.js';
 import type {AppIntegrationSourceIdentity,AppIntegrationSourceTarget} from '../../../../packages/app-kit/src/app-integration-source.js';
 import {appIntegrationSourceDigest,type AppIntegrationSourceCaller,type AppIntegrationSourceSnapshot} from './app-integration-source.js';
-export type DestinationAudience=Readonly<{identity:unknown;visibility:'private'|'org'|'space'|'project';label:string;member_count:number}>;
+export type DestinationAudience=Readonly<{identity:unknown;legacy_identity?:unknown;visibility:'private'|'org'|'space'|'project';label:string;member_count:number}>;
 export type DestinationReviewState=Readonly<{identity:unknown;summary?:Readonly<{has_local_edits:boolean}>}>;
 export type DestinationResult=Readonly<{destination_kind:AppIntegrationDestination['kind'];destination_id:string;destination_url:string;replayed:boolean}>;
 export type DestinationReceipt=Readonly<{request_digest:string;source:AppIntegrationSourceIdentity;destination:AppIntegrationDestination;result:DestinationResult}>;
@@ -34,7 +34,7 @@ export function createAppIntegrationDestination<Tx>(ports:AppIntegrationDestinat
   const snapshot=await ports.source.read(caller,target,'transfer',signal);current(caller,snapshot,signal);
   if(input.mode==='excerpt'&&(typeof snapshot.presentation.plain_text!=='string'||!snapshot.presentation.plain_text.includes(input.excerpt!)))throw denied();return snapshot;
  };
- const reviewDigest=(caller:AppIntegrationSourceCaller,input:AppIntegrationDestinationReviewInput,s:AppIntegrationSourceSnapshot,a:DestinationAudience,state?:DestinationReviewState)=>appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,input,evidence(s),a.identity,...(state===undefined?[]:[{destination_state:state.identity}])]);
+ const reviewDigest=(caller:AppIntegrationSourceCaller,input:AppIntegrationDestinationReviewInput,s:AppIntegrationSourceSnapshot,identity:unknown,state?:DestinationReviewState)=>appIntegrationSourceDigest(['deft.app_integration_destination_review.v1',caller.org_id,caller.user_id,caller.kind,caller.principal_id,input,evidence(s),identity,...(state===undefined?[]:[{destination_state:state.identity}])]);
  const statusWithSource=async(caller:AppIntegrationSourceCaller,request_id:string,signal?:AbortSignal)=>{
   if(!/^[a-f0-9-]{36}$/u.test(request_id))throw denied();const old=await ports.transaction(tx=>ports.receipt(tx,caller,request_id));if(!old)throw denied();
   const snapshot=await read(caller,{source:old.source,destination:old.destination,title:'status',mode:'source_link'},signal);
@@ -43,7 +43,7 @@ export function createAppIntegrationDestination<Tx>(ports:AppIntegrationDestinat
  return {
   async review(caller:AppIntegrationSourceCaller,raw:unknown,signal?:AbortSignal){const input=AppIntegrationDestinationReviewInputSchema.parse(raw),snapshot=await read(caller,input,signal);return ports.transaction(async tx=>{
    await ports.source.guard(tx,caller,snapshot,'transfer');const audience=await ports.audience(tx,caller,input.destination,input.task_details),state=await ports.reviewState?.(tx,caller,input);await ports.source.guard(tx,caller,snapshot,'transfer');current(caller,snapshot,signal);
-   const {identity:unused,...publicAudience}=audience;void unused;return {schema_version:'deft.app_integration_destination_review.v1' as const,review_digest:reviewDigest(caller,input,snapshot,audience,state),audience:publicAudience,...(state?.summary?{destination_state:state.summary}:{}),observed_at:snapshot.publication.observed_at,partial:snapshot.publication.partial,expires_at:new Date(snapshot.authority.expires_at).toISOString()};
+   const {identity:unused,legacy_identity:unusedLegacy,...publicAudience}=audience;void unused;void unusedLegacy;return {schema_version:'deft.app_integration_destination_review.v1' as const,review_digest:reviewDigest(caller,input,snapshot,audience.identity,state),audience:publicAudience,...(state?.summary?{destination_state:state.summary}:{}),observed_at:snapshot.publication.observed_at,partial:snapshot.publication.partial,expires_at:new Date(snapshot.authority.expires_at).toISOString()};
   });},
   statusWithSource,
   async status(caller:AppIntegrationSourceCaller,request_id:string,signal?:AbortSignal){return (await statusWithSource(caller,request_id,signal)).result;},
@@ -52,11 +52,13 @@ export function createAppIntegrationDestination<Tx>(ports:AppIntegrationDestinat
    const result=await ports.transaction(async tx=>{await ports.source.guard(tx,caller,snapshot,'transfer');let audience=await ports.audience(tx,caller,input.destination,input.task_details);
     const old=await ports.receipt(tx,caller,request_id);if(old){if(old.request_digest!==requestDigest)throw conflict();await ports.visibleResult(tx,caller,old.result);current(caller,snapshot,signal);await ports.source.guard(tx,caller,snapshot,'transfer');return {...old.result,replayed:true};}
     const state=await ports.reviewState?.(tx,caller,input);
-    if(reviewDigest(caller,input,snapshot,audience,state)!==review_digest)throw denied();
+    const matches=(a:DestinationAudience,kind:'current'|'legacy')=>(kind==='current'?reviewDigest(caller,input,snapshot,a.identity,state):a.legacy_identity!==undefined?reviewDigest(caller,input,snapshot,a.legacy_identity,state):null)===review_digest;
+    const digestKind=matches(audience,'current')?'current':matches(audience,'legacy')?'legacy':null;
+    if(!digestKind)throw denied();
     if(!await ports.reserve(tx,caller,{request_id,request_digest:requestDigest,review_digest,source:input.source,destination:input.destination})){
      const receipt=await ports.receipt(tx,caller,request_id);if(!receipt||receipt.request_digest!==requestDigest)throw conflict();await ports.visibleResult(tx,caller,receipt.result);await ports.source.guard(tx,caller,snapshot,'transfer');current(caller,snapshot,signal);return {...receipt.result,replayed:true};
     }
-    const created=await ports.create(tx,caller,input,snapshot,request_id);await ports.source.guard(tx,caller,snapshot,'transfer');audience=await ports.audience(tx,caller,input.destination,input.task_details);if(reviewDigest(caller,input,snapshot,audience,state)!==review_digest)throw denied();
+    const created=await ports.create(tx,caller,input,snapshot,request_id);await ports.source.guard(tx,caller,snapshot,'transfer');audience=await ports.audience(tx,caller,input.destination,input.task_details);if(!matches(audience,digestKind))throw denied();
     await ports.complete(tx,caller,request_id,created);await ports.source.guard(tx,caller,snapshot,'transfer');current(caller,snapshot,signal);return created;
    });if(!result.replayed&&ports.afterCommit)await ports.afterCommit(result).catch(()=>undefined);return result;
   },
