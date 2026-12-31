@@ -34,7 +34,7 @@ import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '.
 import type { TaskRuleEvent } from '../../lib/task-rules.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { fullWorkspaceViewSql } from '../../lib/people-visibility-sql.js';
-import { holdAccounts } from '../../lib/task-held.js';
+import { isMissingHeldAccountError, runWithHeldAccounts } from '../../lib/task-held.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
@@ -186,14 +186,42 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   /** What the steps changed on the task, for the open screens. */
   const changed: string[] = [];
 
-  const ran = await db.transaction(async (run) => {
-    if (!(await claimRun(run, job))) return false;
-    await holdAccounts(run, heldAccountIds);
-    if (!(await isActiveMember(rule.org_id, actor_user_id, run))) {
-      console.warn(`[workflow-execute] actor for rule ${logId(rule.id)} is not an active member; not run`);
-      return false;
-    }
-    for (const action of actions) {
+  const ran = await runWithHeldAccounts(
+    (fn) => db.transaction(fn),
+    heldAccountIds,
+    async (run, held, needAccounts) => {
+      results.length = 0;
+      notices.length = 0;
+      changed.length = 0;
+      if (!(await isActiveMember(rule.org_id, actor_user_id, run))) {
+        console.warn(`[workflow-execute] actor for rule ${logId(rule.id)} is not an active member; not run`);
+        return false;
+      }
+      const taskLockQuery = run
+        .select({ id: tasks.id, title: tasks.title, status: tasks.status, project_id: tasks.project_id })
+        .from(tasks)
+        .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition()));
+      const [liveTask] = typeof (taskLockQuery as { for?: unknown }).for === 'function'
+        ? await (taskLockQuery as { for: (mode: 'no key update') => Promise<Array<{ id: string; title: string; status: typeof tasks.$inferSelect['status']; project_id: string }>> }).for('no key update')
+        : await taskLockQuery;
+      if (!liveTask) return false;
+      const [liveRule] = await run.select({ id: workflowRules.id }).from(workflowRules)
+        .where(and(eq(workflowRules.id, rule.id), eq(workflowRules.org_id, rule.org_id), eq(workflowRules.is_active, true)))
+        .limit(1);
+      if (!liveRule) return false;
+      const [liveAnswerable] = await run.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, rule.org_id), eq(orgMembers.user_id, actsFor), eq(orgMembers.is_active, true)))
+        .limit(1);
+      if (liveAnswerable?.role === 'guest') {
+        const [guestSees] = await run.select({ id: tasks.id }).from(tasks)
+          .where(and(eq(tasks.id, task.id), guestTaskScopeSql(actsFor))).limit(1);
+        if (!guestSees) {
+          console.warn(`[workflow-execute] rule ${logId(rule.id)} acts for a guest who may not see the task; not run`);
+          return false;
+        }
+      }
+      const currentTask = { ...task, ...liveTask };
+      for (const action of actions) {
       const before = { results: results.length, notices: notices.length, changed: changed.length };
       try {
         await run.transaction(async (tx) => {
@@ -305,7 +333,8 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 results.push({ kind: 'unblock_dependents', ok: true });
                 break;
               }
-              let notified = 0;
+              const eligible: Array<{ id: string; title: string; assignee_id: string; unblockerVisible: boolean }> = [];
+              const missingRecipients: string[] = [];
               for (const edge of edges) {
                 const [dep] = await tx
                   .select({
@@ -317,6 +346,10 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                   .limit(1);
                 if (!dep || !dep.assignee_id) continue;
                 if (dep.status === 'done' || dep.status === 'cancelled') continue;
+                if (!held.has(dep.assignee_id)) {
+                  missingRecipients.push(dep.assignee_id);
+                  continue;
+                }
                 if (!(await isActiveMember(rule.org_id, dep.assignee_id, tx))) continue;
                 // The assignee may not see the finished task (restricted, or for a
                 // guest outside their projects: task-visibility.ts): then the note
@@ -327,19 +360,24 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 }).from(tasks).where(eq(tasks.id, task.id)).limit(1);
                 const unblockerVisible = seen?.unblocker ?? false;
                 if (!unblockerVisible && !seen?.member) continue;
+                eligible.push({ id: dep.id, title: dep.title, assignee_id: dep.assignee_id, unblockerVisible });
+              }
+              if (missingRecipients.length > 0) needAccounts(missingRecipients);
+              let notified = 0;
+              for (const dep of eligible) {
                 const notif = await createNotificationIfAllowed({
                   org_id: rule.org_id,
                   user_id: dep.assignee_id,
                   type: 'system',
                   title: `Unblocked: ${dep.title}`,
-                  body: unblockerVisible
-                    ? `"${task.title}" is done — you can start on this now.`
+                  body: dep.unblockerVisible
+                    ? `"${currentTask.title}" is done — you can start on this now.`
                     : 'A task blocking this one is done — you can start on this now.',
                   link: await taskLink(rule.org_id, dep.id, tx),
                   metadata: {
                     workflow_id,
                     task_id: dep.id,
-                    ...(unblockerVisible ? { unblocker_task_id: task.id } : {}),
+                    ...(dep.unblockerVisible ? { unblocker_task_id: task.id } : {}),
                     subtype: 'unblocked',
                   },
                 }, { channel: 'tasks' }, tx);
@@ -356,6 +394,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
           }
         });
       } catch (err) {
+        if (isMissingHeldAccountError(err)) throw err;
         // What this step had done is undone with it.
         results.length = before.results;
         notices.length = before.notices;
@@ -365,7 +404,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
       }
     }
 
-    const sending = await queueMessage(run, rule, settings, task, event);
+    const sending = await queueMessage(run, rule, settings, currentTask, event);
     if (sending) results.push(sending);
 
     await run.insert(workflowRuns).values({
@@ -382,7 +421,9 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
       }, { maxAttempts: 5, executor: run });
     }
     return true;
-  });
+    },
+    { beforeHold: (run) => claimRun(run, job), abortedResult: false },
+  );
   if (!ran) return;
   if (changed.length > 0) {
     emitOrgTaskEvent(rule.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: [...new Set(changed)] });
