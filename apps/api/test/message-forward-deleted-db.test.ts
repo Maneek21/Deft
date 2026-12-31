@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { Hono } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
+import pg from 'pg';
 import { messages, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 
@@ -65,4 +67,42 @@ test('forward: a live source message is still forwarded', async () => {
   }).returning();
   const result = await forward(live!.id);
   assert.equal(result.status, 201);
+});
+
+test('forward: several into one space at the same moment go in one after the other', async () => {
+  const [source] = await db.insert(messages).values({
+    org_id: orgId, space_id: sourceId, user_id: humanId, content: 'for several',
+  }).returning();
+  const inTarget = async () => (await db.select({ id: messages.id }).from(messages).where(eq(messages.space_id, targetId))).length;
+  const before = await inTarget();
+  const hand = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await hand.connect();
+  // Counts the transactions that PostgreSQL ends because they wait for each other.
+  let ended = 0;
+  const query = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+    const answer = (query as (...all: unknown[]) => unknown).apply(this, args);
+    if (answer instanceof Promise) answer.catch((error: { code?: string }) => { if (error.code === '40P01') ended += 1; });
+    return answer;
+  } as typeof query;
+  const started: Array<ReturnType<typeof forward>> = [];
+  try {
+    await hand.query('BEGIN');
+    await hand.query('SELECT 1 FROM spaces WHERE id = $1 FOR UPDATE', [targetId]);
+    for (let n = 0; n < 4; n += 1) started.push(forward(source!.id));
+    const until = Date.now() + 10_000;
+    for (let waiting = 0; waiting < 4; await wait(20)) {
+      assert.ok(Date.now() < until, `${waiting} of 4 wait for the space`);
+      await hand.query('SELECT pg_stat_clear_snapshot()');
+      ({ rows: [{ waiting }] } = await hand.query('SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0') as { rows: [{ waiting: number }] });
+    }
+    await hand.query('COMMIT');
+    assert.deepEqual((await Promise.all(started)).map(({ status }) => status), [201, 201, 201, 201]);
+  } finally {
+    await hand.end();
+    await Promise.allSettled(started);
+    pg.Client.prototype.query = query;
+  }
+  assert.equal(ended, 0, 'none waits for one that waits for it');
+  assert.equal(await inTarget(), before + 4);
 });
