@@ -39,7 +39,32 @@ const EMPTY_BY_NAME: ReadonlyMap<string, CustomEmojiItem> = new Map();
 const SKIP_TAGS = new Set(['a', 'code', 'pre', 'blockquote']);
 export const INLINE_CUSTOM_EMOJI_CLASS = 'inline';
 
-const SKIP_PLAIN_TEXT_TAGS = new Set(['svg', 'script', 'style', 'noscript', 'template']);
+const EXCLUDED_COPY_TAGS = new Set([
+  'input',
+  'textarea',
+  'select',
+  'option',
+  'optgroup',
+  'datalist',
+  'script',
+  'style',
+  'noscript',
+  'template',
+]);
+const SKIP_PLAIN_TEXT_TAGS = new Set([
+  'svg',
+  'script',
+  'style',
+  'noscript',
+  'template',
+  'input',
+  'textarea',
+  'select',
+  'option',
+  'optgroup',
+  'datalist',
+]);
+const VOID_COPY_TAGS = new Set(['br', 'hr', 'img', 'wbr']);
 const PARAGRAPH_BREAK_TAGS = new Set([
   'p',
   'blockquote',
@@ -438,11 +463,250 @@ function normalizeRangeForCustomEmoji(range: Range): Range | null {
   return adjusted.collapsed ? null : adjusted;
 }
 
-function isBlockDisplay(el: Element): boolean {
-  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+function getComputedStyleSafe(
+  el: Element,
+  view: Window | null,
+): CSSStyleDeclaration | null {
+  if (!view || typeof view.getComputedStyle !== 'function') {
+    return null;
+  }
+  try {
+    return view.getComputedStyle(el);
+  } catch {
+    return null;
+  }
+}
+
+function isSubtreeExcluded(el: Element, view: Window | null): boolean {
+  if (el.hasAttribute('hidden') || EXCLUDED_COPY_TAGS.has(el.tagName.toLowerCase())) {
+    return true;
+  }
+  const style = getComputedStyleSafe(el, view);
+  if (!style) {
     return false;
   }
-  const display = window.getComputedStyle(el).display;
+  const contentVisibility =
+    style.getPropertyValue('content-visibility') ||
+    (style as CSSStyleDeclaration & { contentVisibility?: string }).contentVisibility;
+  return style.display === 'none' || contentVisibility === 'hidden';
+}
+
+function isVisibilityHidden(el: Element, view: Window | null): boolean {
+  const style = getComputedStyleSafe(el, view);
+  if (!style) {
+    return false;
+  }
+  return style.visibility === 'hidden' || style.visibility === 'collapse';
+}
+
+function hasExcludedAncestor(start: Element | null, view: Window | null): boolean {
+  let current: Element | null = start;
+  while (current) {
+    if (isSubtreeExcluded(current, view)) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+type BoundaryPath = {
+  nodes: Node[];
+  childIndices: number[];
+  offset: number;
+};
+
+function buildBoundaryPath(common: Node, target: Node, offset: number): BoundaryPath | null {
+  const reversedNodes: Node[] = [];
+  const reversedIndices: number[] = [];
+  let current: Node | null = target;
+
+  while (current && current !== common) {
+    const parent: Node | null = current.parentNode;
+    if (!parent) {
+      return null;
+    }
+    let idx = 0;
+    let sib = current.previousSibling;
+    while (sib) {
+      idx += 1;
+      sib = sib.previousSibling;
+    }
+    if (parent.childNodes[idx] !== current) {
+      return null;
+    }
+    reversedNodes.push(current);
+    reversedIndices.push(idx);
+    current = parent;
+  }
+
+  if (current !== common) {
+    return null;
+  }
+  reversedNodes.push(common);
+  reversedNodes.reverse();
+  reversedIndices.reverse();
+  return {
+    nodes: reversedNodes,
+    childIndices: reversedIndices,
+    offset,
+  };
+}
+
+function cloneVisibleRangeContents(range: Range, doc: Document): DocumentFragment {
+  const result = doc.createDocumentFragment();
+  if (range.collapsed) {
+    return result;
+  }
+  const view = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+  const common = range.commonAncestorContainer;
+
+  if (common.nodeType === Node.TEXT_NODE) {
+    const parentEl = common.parentElement;
+    if (hasExcludedAncestor(parentEl, view)) {
+      return result;
+    }
+    if (parentEl && isVisibilityHidden(parentEl, view)) {
+      return result;
+    }
+    if (range.startContainer !== common || range.endContainer !== common) {
+      return result;
+    }
+    const rawText = common.nodeValue ?? '';
+    if (range.endOffset > range.startOffset) {
+      const sliced = rawText.slice(range.startOffset, range.endOffset);
+      if (sliced.length > 0) {
+        result.appendChild(doc.createTextNode(sliced));
+      }
+    }
+    return result;
+  }
+
+  if (
+    common.nodeType !== Node.ELEMENT_NODE &&
+    common.nodeType !== Node.DOCUMENT_NODE &&
+    common.nodeType !== Node.DOCUMENT_FRAGMENT_NODE
+  ) {
+    return result;
+  }
+
+  const startAncestor =
+    common.nodeType === Node.ELEMENT_NODE ? (common as Element) : common.parentElement;
+  if (hasExcludedAncestor(startAncestor, view)) {
+    return result;
+  }
+
+  const startPath = buildBoundaryPath(common, range.startContainer, range.startOffset);
+  const endPath = buildBoundaryPath(common, range.endContainer, range.endOffset);
+  if (!startPath || !endPath) {
+    return result;
+  }
+
+  const cloneChildren = (
+    parent: Node,
+    depth: number,
+    activeStart: BoundaryPath | null,
+    activeEnd: BoundaryPath | null,
+  ): DocumentFragment => {
+    const out = doc.createDocumentFragment();
+    const childCount = parent.childNodes.length;
+    if (childCount === 0) {
+      return out;
+    }
+
+    const startIsHere = activeStart !== null && depth === activeStart.nodes.length - 1;
+    const startDescends = activeStart !== null && depth < activeStart.nodes.length - 1;
+    const endIsHere = activeEnd !== null && depth === activeEnd.nodes.length - 1;
+    const endDescends = activeEnd !== null && depth < activeEnd.nodes.length - 1;
+
+    const firstChildIdx = startIsHere
+      ? Math.max(0, activeStart.offset)
+      : startDescends
+        ? activeStart.childIndices[depth]!
+        : 0;
+    const lastChildIdx = endIsHere
+      ? Math.min(childCount, activeEnd.offset) - 1
+      : endDescends
+        ? activeEnd.childIndices[depth]!
+        : childCount - 1;
+
+    if (firstChildIdx > lastChildIdx || firstChildIdx >= childCount || lastChildIdx < 0) {
+      return out;
+    }
+
+    const parentLiveEl = parent.nodeType === Node.ELEMENT_NODE ? (parent as Element) : null;
+    const parentHidden = parentLiveEl !== null && isVisibilityHidden(parentLiveEl, view);
+
+    let child: Node | null = parent.childNodes[firstChildIdx] ?? null;
+    for (
+      let i = firstChildIdx;
+      i <= lastChildIdx && child !== null;
+      i += 1, child = child.nextSibling
+    ) {
+      const childStart = startDescends && i === firstChildIdx ? activeStart : null;
+      const childEnd = endDescends && i === lastChildIdx ? activeEnd : null;
+
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (parentHidden) {
+          continue;
+        }
+        const rawText = child.nodeValue ?? '';
+        const sliceStart =
+          childStart && depth + 1 === childStart.nodes.length - 1 ? childStart.offset : 0;
+        const sliceEnd =
+          childEnd && depth + 1 === childEnd.nodes.length - 1 ? childEnd.offset : rawText.length;
+        if (sliceEnd > sliceStart) {
+          const sliced = rawText.slice(sliceStart, sliceEnd);
+          if (sliced.length > 0) {
+            out.appendChild(doc.createTextNode(sliced));
+          }
+        }
+        continue;
+      }
+
+      if (child.nodeType !== Node.ELEMENT_NODE) {
+        continue;
+      }
+
+      const el = child as Element;
+      if (isSubtreeExcluded(el, view)) {
+        continue;
+      }
+
+      const tag = el.tagName.toLowerCase();
+      const hidden = isVisibilityHidden(el, view);
+
+      if (VOID_COPY_TAGS.has(tag)) {
+        if (!hidden) {
+          out.appendChild(doc.importNode(el, false));
+        }
+        continue;
+      }
+
+      const inner = cloneChildren(el, depth + 1, childStart, childEnd);
+      if (hidden) {
+        if (inner.firstChild !== null) {
+          out.appendChild(inner);
+        }
+      } else if (inner.firstChild !== null || isTableCell(el)) {
+        const clone = doc.importNode(el, false);
+        clone.appendChild(inner);
+        out.appendChild(clone);
+      }
+    }
+
+    return out;
+  };
+
+  return cloneChildren(common, 0, startPath, endPath);
+}
+
+function isBlockDisplay(el: Element, view: Window | null): boolean {
+  const style = getComputedStyleSafe(el, view);
+  if (!style) {
+    return false;
+  }
+  const display = style.display;
   return Boolean(
     display &&
       display !== 'inline' &&
@@ -457,6 +721,7 @@ function wrapFragmentWithContext(
   doc: Document,
   stopAt: Node | null = doc.body,
 ): Node {
+  const view = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
   let current: Node = fragment;
   let ancestor: Element | null =
     commonAncestor.nodeType === Node.ELEMENT_NODE
@@ -473,7 +738,7 @@ function wrapFragmentWithContext(
     }
     const tag = ancestor.tagName.toLowerCase();
     if (tag === 'span') {
-      if (isBlockDisplay(ancestor)) {
+      if (isBlockDisplay(ancestor, view)) {
         break;
       }
       ancestor = ancestor.parentElement;
@@ -482,7 +747,7 @@ function wrapFragmentWithContext(
     if (!INLINE_FORMAT_TAGS.has(tag)) {
       break;
     }
-    if (!ancestor.hasAttribute('data-custom-emoji')) {
+    if (!ancestor.hasAttribute('data-custom-emoji') && !isVisibilityHidden(ancestor, view)) {
       const clone = doc.importNode(ancestor, false) as Element;
       clone.appendChild(current);
       current = clone;
@@ -493,9 +758,11 @@ function wrapFragmentWithContext(
   if (ancestor && ancestor !== stopAt && ancestor !== doc.body) {
     const tag = ancestor.tagName.toLowerCase();
     if (tag === 'ul' || tag === 'ol') {
-      const listClone = doc.importNode(ancestor, false) as Element;
-      listClone.appendChild(current);
-      current = listClone;
+      if (!isVisibilityHidden(ancestor, view)) {
+        const listClone = doc.importNode(ancestor, false) as Element;
+        listClone.appendChild(current);
+        current = listClone;
+      }
     } else if (TABLE_SHELL_TAGS.has(tag)) {
       let tableAncestor: Element | null = ancestor;
       while (tableAncestor && tableAncestor !== stopAt && tableAncestor !== doc.body) {
@@ -503,9 +770,11 @@ function wrapFragmentWithContext(
         if (!TABLE_SHELL_TAGS.has(tTag)) {
           break;
         }
-        const clone = doc.importNode(tableAncestor, false) as Element;
-        clone.appendChild(current);
-        current = clone;
+        if (!isVisibilityHidden(tableAncestor, view)) {
+          const clone = doc.importNode(tableAncestor, false) as Element;
+          clone.appendChild(current);
+          current = clone;
+        }
         if (tTag === 'table') {
           break;
         }
@@ -824,7 +1093,10 @@ export function handleCustomEmojiCopy(
     if (!range) {
       continue;
     }
-    const fragment = range.cloneContents();
+    const fragment = cloneVisibleRangeContents(range, doc);
+    if (fragment.firstChild === null) {
+      continue;
+    }
     const wrapped = wrapFragmentWithContext(
       fragment,
       range.commonAncestorContainer,

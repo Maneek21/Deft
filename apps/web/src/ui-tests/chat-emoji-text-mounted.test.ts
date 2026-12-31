@@ -2384,6 +2384,7 @@ function createRoomThreadRouteHandler(options: {
   threadReplies?: Array<ReturnType<typeof makeRoomMessage>>;
   catalog?: Array<typeof FOX_V1>;
   pendingActions?: Array<Record<string, unknown>>;
+  documents?: Record<string, unknown>;
   posted: Array<{ content: string; parent_id?: string }>;
 }) {
   let seq = 1;
@@ -2473,7 +2474,9 @@ function createRoomThreadRouteHandler(options: {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ linked_drive: null, can_link: false, shared: [], next_cursor: null }),
+        body: JSON.stringify(
+          options.documents ?? { linked_drive: null, can_link: false, shared: [], next_cursor: null },
+        ),
       });
     }
     if (url.pathname === '/api/agent/actions/pending-by-space' && method === 'GET') {
@@ -2514,7 +2517,10 @@ async function selectNodeContents(page: any, selector: string): Promise<void> {
   }, selector);
 }
 
-async function copyAndPasteIntoComposer(page: any): Promise<{ plain: string; html: string; defaultPrevented: boolean }> {
+async function copyAndPasteIntoComposer(
+  page: any,
+  composerSelector = '.deft-composer-editor',
+): Promise<{ plain: string; html: string; defaultPrevented: boolean }> {
   const beforeCounts = await evalBounded(page, () => ({
     copies: (window as any).__spies.copyEvents.length,
     pastes: (window as any).__spies.pasteEvents.length,
@@ -2524,7 +2530,7 @@ async function copyAndPasteIntoComposer(page: any): Promise<{ plain: string; htm
     (expected: number) => (window as any).__spies.copyEvents.length > expected,
     beforeCounts.copies,
   );
-  const editor = page.locator('.deft-composer-editor').first();
+  const editor = page.locator(composerSelector).first();
   await editor.click();
   await keyPress(page, 'ControlOrMeta+v');
   await page.waitForFunction(
@@ -4285,4 +4291,513 @@ test('inline custom emoji uses pointer-events: none for loading placeholder, tri
   const reactionClicks = await evalBounded(page, () => (window as any).__reactionClicks ?? []);
   assert.deepEqual(reactionClicks, ['custom:ce-fox-v1'], 'clicking directly on reaction img fires reaction button click');
   assert.deepEqual(pageErrors, []);
+});
+
+test('copy excludes CSS-hidden room messages, hidden custom emoji, and hidden unsent composer draft while Docs tab is open beside a thread', async (t) => {
+  // 1. Docs + CSS-hidden room messages (with :parrot:) + hidden unsent composer draft + visible open thread (with :party_fox:).
+  const parentWithEmoji = makeRoomMessage('m-docs-parent', '<p>Thread root parent</p>', 0, { reply_count: 1 });
+  const hiddenRoomMsg = makeRoomMessage('m-docs-hidden-room', '<p>Hidden room :parrot: secret message</p>', 5);
+  const hiddenRoomMsg2 = makeRoomMessage('m-docs-hidden-room-2', '<p>Hidden room follow-up secret</p>', 8);
+  const visibleThreadReply = makeRoomMessage('r-docs-visible-fox', '<p>Visible thread :party_fox: reply</p>', 10, {
+    parent_id: 'm-docs-parent',
+  });
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      surface: 'room-and-thread',
+      threadParent: parentWithEmoji,
+    },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [parentWithEmoji, hiddenRoomMsg, hiddenRoomMsg2],
+      threadParent: parentWithEmoji,
+      threadReplies: [visibleThreadReply],
+      documents: {
+        linked_drive: null,
+        can_link: false,
+        shared: [
+          {
+            id: 'doc-visible-1',
+            title: 'Visible Launch Doc',
+            home: { drive_name: 'Workspace', folder_name: null },
+            role: 'edit',
+            last_edited_at: null,
+            last_edited_by: null,
+          },
+        ],
+        next_cursor: null,
+      },
+      posted: [],
+    }),
+  });
+
+  await page.waitForFunction(() => {
+    const roomImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-room"] [data-message-id="m-docs-hidden-room"] img[alt=":parrot:"]',
+    );
+    const threadImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-thread"] [data-thread-reply="r-docs-visible-fox"] img[alt=":party_fox:"]',
+    );
+    return Boolean(
+      roomImg?.getAttribute('src')?.startsWith('blob:') &&
+      threadImg?.getAttribute('src')?.startsWith('blob:'),
+    );
+  });
+
+  // Type an unsent draft in the room composer before switching to Docs.
+  const roomEditor = page.locator('[data-testid="real-room"] .deft-composer-editor').first();
+  await roomEditor.click();
+  await keyType(page, 'Unsent secret room draft');
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="real-room"] .deft-composer-editor')?.textContent ?? '').includes('Unsent secret room draft'),
+  );
+
+  // Switch the room to Docs (keeps room messages and composer mounted with className="hidden").
+  await page.locator('[data-testid="real-room"] [data-chat-tabs]').getByRole('tab', { name: 'Docs' }).click();
+  await page.locator('[data-testid="real-room"]').getByText('Visible Launch Doc').waitFor();
+
+  const hiddenDomCheck = await evalBounded(page, () => {
+    const room = document.querySelector('[data-testid="real-room"]')!;
+    const msgEl = room.querySelector<HTMLElement>('[data-message-id="m-docs-hidden-room"]')!;
+    const msgScrollHidden = msgEl.closest<HTMLElement>('.hidden');
+    const composerEl = room.querySelector<HTMLElement>('.deft-composer-editor')!;
+    const composerHidden = composerEl.closest<HTMLElement>('.hidden');
+    return {
+      msgMounted: Boolean(msgEl),
+      msgWrapperDisplay: msgScrollHidden ? getComputedStyle(msgScrollHidden).display : null,
+      msgOwnDisplay: getComputedStyle(msgEl).display,
+      composerMounted: Boolean(composerEl),
+      composerWrapperDisplay: composerHidden ? getComputedStyle(composerHidden).display : null,
+      composerHasDraft: (composerEl.textContent ?? '').includes('Unsent secret room draft'),
+    };
+  });
+  assert.equal(hiddenDomCheck.msgMounted, true, 'hidden room message stays mounted behind Docs tab');
+  assert.equal(hiddenDomCheck.msgWrapperDisplay, 'none', 'room message list wrapper is CSS display: none');
+  assert.notEqual(hiddenDomCheck.msgOwnDisplay, 'none', 'child message row does not inherit display: none');
+  assert.equal(hiddenDomCheck.composerMounted, true, 'hidden room composer stays mounted behind Docs tab');
+  assert.equal(hiddenDomCheck.composerWrapperDisplay, 'none', 'room composer wrapper is CSS display: none');
+  assert.equal(hiddenDomCheck.composerHasDraft, true, 'unsent draft remains mounted inside hidden room composer');
+
+  // Cross-surface selection from visible Docs title through the hidden room messages/draft into the visible thread reply.
+  await evalBounded(page, () => {
+    const room = document.querySelector('[data-testid="real-room"]')!;
+    const walker = document.createTreeWalker(room, NodeFilter.SHOW_TEXT);
+    let docText: Text | null = null;
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if ((node.nodeValue ?? '').includes('Visible Launch Doc')) {
+        docText = node;
+        break;
+      }
+    }
+    const threadP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-docs-visible-fox"] .message-content p')!;
+    if (!docText || !threadP.lastChild) {
+      throw new Error('Missing Visible Launch Doc or visible thread reply text node');
+    }
+    const range = document.createRange();
+    range.setStart(docText, 0);
+    range.setEnd(threadP.lastChild, threadP.lastChild.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+
+  const docsToThreadClip = await copyAndPasteIntoComposer(page, '[data-testid="real-thread"] .deft-composer-editor');
+  assert.equal(docsToThreadClip.defaultPrevented, true, 'visible thread :party_fox: activates custom emoji copy');
+  assert.ok(
+    docsToThreadClip.plain.includes('Visible Launch Doc') &&
+      docsToThreadClip.plain.includes('Visible thread :party_fox: reply'),
+    `text/plain keeps visible Docs + thread :party_fox: (got: ${JSON.stringify(docsToThreadClip.plain)})`,
+  );
+  assert.ok(
+    docsToThreadClip.html.includes('Visible Launch Doc') &&
+      docsToThreadClip.html.includes(':party_fox:'),
+    `text/html keeps visible Docs + thread :party_fox: (got: ${docsToThreadClip.html})`,
+  );
+  assert.equal(
+    (docsToThreadClip.plain.match(/Thread root parent/g) ?? []).length,
+    1,
+    `thread parent copied once from visible thread, not duplicated from hidden room list (got: ${JSON.stringify(docsToThreadClip.plain)})`,
+  );
+  assert.equal(
+    (docsToThreadClip.html.match(/Thread root parent/g) ?? []).length,
+    1,
+    `thread parent HTML copied once from visible thread, not duplicated from hidden room list (got: ${docsToThreadClip.html})`,
+  );
+  for (const forbidden of ['Hidden room', 'Hidden room follow-up secret', ':parrot:', 'Unsent secret room draft']) {
+    assert.ok(
+      !docsToThreadClip.plain.includes(forbidden),
+      `text/plain must exclude hidden content "${forbidden}" (got: ${JSON.stringify(docsToThreadClip.plain)})`,
+    );
+    assert.ok(
+      !docsToThreadClip.html.includes(forbidden),
+      `text/html must exclude hidden content "${forbidden}" (got: ${docsToThreadClip.html})`,
+    );
+  }
+  assertCleanClipboardHtml(docsToThreadClip.html, 'Docs to thread with hidden room messages/draft');
+  assert.deepEqual(pageErrors, []);
+
+  // 2. Docs + CSS-hidden room message WITH :party_fox: + visible open thread with NO custom emoji -> native copy untouched.
+  const parentPlain = makeRoomMessage('m-docs-plain-parent', '<p>Plain thread root parent</p>', 0, { reply_count: 1 });
+  const hiddenRoomEmojiOnly = makeRoomMessage('m-docs-hidden-fox', '<p>Hidden room :party_fox: only</p>', 5);
+  const plainThreadReply = makeRoomMessage('r-docs-plain-reply', '<p>Plain visible thread reply</p>', 10, {
+    parent_id: 'm-docs-plain-parent',
+  });
+  const { page: plainPage, pageErrors: plainErrors } = await mountPage(t, {
+    initConfig: {
+      surface: 'room-and-thread',
+      threadParent: parentPlain,
+    },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [parentPlain, hiddenRoomEmojiOnly],
+      threadParent: parentPlain,
+      threadReplies: [plainThreadReply],
+      documents: {
+        linked_drive: null,
+        can_link: false,
+        shared: [
+          {
+            id: 'doc-visible-2',
+            title: 'Visible Plain Doc',
+            home: { drive_name: 'Workspace', folder_name: null },
+            role: 'edit',
+            last_edited_at: null,
+            last_edited_by: null,
+          },
+        ],
+        next_cursor: null,
+      },
+      posted: [],
+    }),
+  });
+
+  await plainPage.waitForFunction(() => {
+    const roomImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="real-room"] [data-message-id="m-docs-hidden-fox"] img[alt=":party_fox:"]',
+    );
+    const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-docs-plain-reply"] .message-content p');
+    return Boolean(roomImg?.getAttribute('src')?.startsWith('blob:') && replyP);
+  });
+
+  const plainRoomEditor = plainPage.locator('[data-testid="real-room"] .deft-composer-editor').first();
+  await plainRoomEditor.click();
+  await keyType(plainPage, 'Hidden draft never leaked');
+  await plainPage.locator('[data-testid="real-room"] [data-chat-tabs]').getByRole('tab', { name: 'Docs' }).click();
+  await plainPage.locator('[data-testid="real-room"]').getByText('Visible Plain Doc').waitFor();
+
+  await evalBounded(plainPage, () => {
+    const room = document.querySelector('[data-testid="real-room"]')!;
+    const walker = document.createTreeWalker(room, NodeFilter.SHOW_TEXT);
+    let docText: Text | null = null;
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if ((node.nodeValue ?? '').includes('Visible Plain Doc')) {
+        docText = node;
+        break;
+      }
+    }
+    const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-docs-plain-reply"] .message-content p')!;
+    if (!docText || !replyP.lastChild) {
+      throw new Error('Missing Visible Plain Doc or plain thread reply');
+    }
+    const range = document.createRange();
+    range.setStart(docText, 0);
+    range.setEnd(replyP.lastChild, replyP.lastChild.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+
+  const plainDocsClip = await copyAndPasteIntoComposer(plainPage, '[data-testid="real-thread"] .deft-composer-editor');
+  assert.equal(plainDocsClip.defaultPrevented, false, 'hidden room custom emoji alone must NOT trigger custom copy handler');
+  assert.ok(
+    plainDocsClip.plain.includes('Visible Plain Doc') &&
+      plainDocsClip.plain.includes('Plain visible thread reply'),
+    `native copy preserves visible Docs and thread text (got: ${JSON.stringify(plainDocsClip.plain)})`,
+  );
+  assert.equal(
+    (plainDocsClip.plain.match(/Plain thread root parent/g) ?? []).length,
+    1,
+    `plain thread parent copied once from visible thread (got: ${JSON.stringify(plainDocsClip.plain)})`,
+  );
+  for (const forbidden of ['Hidden room', ':party_fox:', 'Hidden draft never leaked']) {
+    assert.ok(
+      !plainDocsClip.plain.includes(forbidden),
+      `native text/plain must not leak hidden content "${forbidden}" (got: ${JSON.stringify(plainDocsClip.plain)})`,
+    );
+    assert.ok(
+      !plainDocsClip.html.includes(forbidden),
+      `native text/html must not leak hidden content "${forbidden}" (got: ${plainDocsClip.html})`,
+    );
+  }
+  assert.deepEqual(plainErrors, []);
+});
+
+test('copy handles visibility: hidden with nested visibility: visible descendants, excludes form controls across cross-area selections, and handles hidden/form boundary starts', async (t) => {
+  // 1. visibility: hidden wrapper containing hidden text + hidden :party_fox: AND nested visibility: visible child.
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        { id: 'm-vis-seed', mode: 'html', user_id: 'u-member', user_kind: 'human', content: '<p>Visible :party_fox: anchor</p>' },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>('[data-msg-id="m-vis-seed"] img[alt=":party_fox:"]');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  await evalBounded(page, () => {
+    const host = document.querySelector('[data-testid="messages"]')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-vis-seed"] img[alt=":party_fox:"]')?.getAttribute('src') ?? '';
+
+    const makeEmoji = (name = 'party_fox') => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', name);
+      const img = document.createElement('img');
+      img.src = blobSrc;
+      img.alt = `:${name}:`;
+      span.appendChild(img);
+      return span;
+    };
+
+    // Case 3a: visible message + visibility: hidden wrapper with hidden text, hidden :party_fox:, and visibility: visible plain child.
+    const visBlock = document.createElement('div');
+    visBlock.setAttribute('data-testid', 'vis-hidden-combo');
+    const visLead = document.createElement('p');
+    visLead.append('Lead ', makeEmoji(), ' ok');
+    const hiddenWrap = document.createElement('div');
+    hiddenWrap.setAttribute('data-testid', 'vis-hidden-only');
+    hiddenWrap.style.visibility = 'hidden';
+    const visChild = document.createElement('span');
+    visChild.style.visibility = 'visible';
+    visChild.textContent = 'Visible nested descendant';
+    hiddenWrap.append('Hidden outer text ', makeEmoji(), ' ', visChild, ' trailing hidden');
+    visBlock.append(visLead, hiddenWrap);
+    host.appendChild(visBlock);
+
+    // Case 3b: visibility: hidden inline ancestor inside <strong> wrapping a visibility: visible child with :party_fox:.
+    const ancestorWrap = document.createElement('p');
+    ancestorWrap.setAttribute('data-testid', 'vis-ancestor-wrap');
+    const strong = document.createElement('strong');
+    const hiddenEm = document.createElement('em');
+    hiddenEm.style.visibility = 'hidden';
+    const visInner = document.createElement('span');
+    visInner.setAttribute('data-testid', 'vis-ancestor-inner');
+    visInner.style.visibility = 'visible';
+    visInner.append('Keep strong ', makeEmoji(), ' text');
+    hiddenEm.append('Hidden em text ', visInner);
+    strong.appendChild(hiddenEm);
+    ancestorWrap.appendChild(strong);
+    host.appendChild(ancestorWrap);
+
+    // Case 4b: Hidden subtree + form controls immediately preceding a visible message for start-in-excluded-subtree boundary tests.
+    const boundaryWrap = document.createElement('div');
+    boundaryWrap.setAttribute('data-testid', 'excluded-boundary-wrap');
+    const cssHiddenDiv = document.createElement('div');
+    cssHiddenDiv.className = 'hidden';
+    cssHiddenDiv.setAttribute('data-testid', 'boundary-css-hidden');
+    cssHiddenDiv.append('Hidden boundary text ', makeEmoji());
+    const selectEl = document.createElement('select');
+    selectEl.setAttribute('data-testid', 'boundary-select');
+    for (const label of ['All messages', 'Mentions only', 'Muted']) {
+      const opt = document.createElement('option');
+      opt.textContent = label;
+      selectEl.appendChild(opt);
+    }
+    const taEl = document.createElement('textarea');
+    taEl.setAttribute('data-testid', 'boundary-textarea');
+    taEl.textContent = 'unsent form note';
+    const visEndP = document.createElement('p');
+    visEndP.setAttribute('data-testid', 'boundary-visible-end');
+    visEndP.append('Boundary ', makeEmoji(), ' end');
+    boundaryWrap.append(cssHiddenDiv, selectEl, taEl, visEndP);
+    host.appendChild(boundaryWrap);
+  });
+
+  // 3a: visibility: hidden with nested visibility: visible child alongside visible :party_fox:.
+  await selectNodeContents(page, '[data-testid="vis-hidden-combo"]');
+  const visComboClip = await copyAndPasteIntoComposer(page);
+  assert.equal(visComboClip.defaultPrevented, true);
+  assert.ok(
+    visComboClip.plain.includes('Lead :party_fox: ok') &&
+      visComboClip.plain.includes('Visible nested descendant'),
+    `visibility: hidden combo keeps visible text and visible descendant (got: ${JSON.stringify(visComboClip.plain)})`,
+  );
+  assert.equal((visComboClip.plain.match(/:party_fox:/g) ?? []).length, 1, 'hidden :party_fox: excluded from text/plain');
+  assert.equal((visComboClip.html.match(/:party_fox:/g) ?? []).length, 1, 'hidden :party_fox: excluded from text/html');
+  assert.ok(
+    !visComboClip.plain.includes('Hidden outer text') && !visComboClip.plain.includes('trailing hidden'),
+    `hidden text excluded from text/plain (got: ${JSON.stringify(visComboClip.plain)})`,
+  );
+  assert.ok(
+    !visComboClip.html.includes('Hidden outer text') && !visComboClip.html.includes('trailing hidden'),
+    `hidden text excluded from text/html (got: ${visComboClip.html})`,
+  );
+  assert.ok(
+    !/visibility\s*:\s*(?:hidden|collapse)/i.test(visComboClip.html),
+    `clipboard HTML must not contain visibility: hidden/collapse (got: ${visComboClip.html})`,
+  );
+  assertCleanClipboardHtml(visComboClip.html, 'visibility: hidden with visible child');
+
+  // 3b: selecting ONLY the visibility: hidden wrapper (hidden :party_fox:, visible plain child) leaves native copy untouched.
+  await selectNodeContents(page, '[data-testid="vis-hidden-only"]');
+  const beforeHiddenOnlyCopy = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+  await keyPress(page, 'ControlOrMeta+c');
+  await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, beforeHiddenOnlyCopy);
+  const hiddenOnlyPrevented = await evalBounded(page, () => {
+    const events = (window as any).__spies.copyEvents;
+    return Boolean(events[events.length - 1].defaultPrevented);
+  });
+  assert.equal(hiddenOnlyPrevented, false, 'hidden :party_fox: inside visibility: hidden does not trigger custom copy');
+
+  // 3c: wrapFragmentWithContext skips visibility: hidden <em> ancestor while preserving outer <strong>.
+  await selectNodeContents(page, '[data-testid="vis-ancestor-inner"]');
+  const visAncestorClip = await copyAndPasteIntoComposer(page);
+  assert.equal(visAncestorClip.defaultPrevented, true);
+  assert.equal(visAncestorClip.plain, 'Keep strong :party_fox: text');
+  assert.ok(/<strong\b/i.test(visAncestorClip.html), `outer <strong> preserved (got: ${visAncestorClip.html})`);
+  assert.ok(!/<em\b/i.test(visAncestorClip.html), `visibility: hidden <em> skipped (got: ${visAncestorClip.html})`);
+  assert.ok(
+    !/visibility\s*:\s*(?:hidden|collapse)/i.test(visAncestorClip.html),
+    `no visibility: hidden in wrapped clipboard HTML (got: ${visAncestorClip.html})`,
+  );
+  assertCleanClipboardHtml(visAncestorClip.html, 'visibility: hidden inline ancestor wrap');
+
+  // 4b: Selections starting inside CSS-hidden div, <select><option>, or <textarea> and ending in a visible :party_fox: message.
+  for (const [label, startSelector] of [
+    ['css-hidden', '[data-testid="boundary-css-hidden"]'],
+    ['select-option', '[data-testid="boundary-select"] option'],
+    ['textarea', '[data-testid="boundary-textarea"]'],
+  ] as const) {
+    await evalBounded(page, (selStr: string) => {
+      const startEl = document.querySelector(selStr)!;
+      const endEl = document.querySelector('[data-testid="boundary-visible-end"]')!;
+      const range = document.createRange();
+      range.setStart(startEl.firstChild!, 0);
+      range.setEnd(endEl.lastChild!, endEl.lastChild!.textContent!.length);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }, startSelector);
+    const clip = await copyAndPasteIntoComposer(page);
+    assert.equal(clip.defaultPrevented, true, `${label} start boundary handles visible :party_fox:`);
+    assert.equal(clip.plain, 'Boundary :party_fox: end', `${label} start boundary copies only visible text`);
+    assert.equal((clip.html.match(/:party_fox:/g) ?? []).length, 1, `${label} start boundary preserves visible :party_fox: once`);
+    for (const leaked of ['Hidden boundary text', 'All messages', 'Mentions only', 'Muted', 'unsent form note']) {
+      assert.ok(!clip.plain.includes(leaked), `${label}: plain excludes "${leaked}"`);
+      assert.ok(!clip.html.includes(leaked), `${label}: html excludes "${leaked}"`);
+    }
+    assert.ok(
+      !/<(?:select|option|optgroup|datalist|input|textarea)\b/i.test(clip.html),
+      `${label}: html excludes form tags (got: ${clip.html})`,
+    );
+    assertCleanClipboardHtml(clip.html, `${label} start boundary copy`);
+  }
+  assert.deepEqual(pageErrors, []);
+
+  // 2. Cross-area selection spanning real SpaceChat header <select> + <select> (All messages, Mentions only, Muted),
+  // <input value="filter query">, <textarea>unsent form note</textarea>, and a visible message with :party_fox:.
+  const roomMsg = makeRoomMessage('m-form-room', '<p>Visible message :party_fox: body</p>', 0);
+  const { page: roomPage, pageErrors: roomErrors } = await mountPage(t, {
+    initConfig: { surface: 'room' },
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: [roomMsg],
+      posted: [],
+    }),
+  });
+
+  await roomPage.waitForFunction(() => {
+    const img = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-form-room"] img[alt=":party_fox:"]',
+    );
+    const headerSelect = document.querySelector('[data-chat-header] select');
+    return Boolean(img?.getAttribute('src')?.startsWith('blob:') && headerSelect);
+  });
+
+  await evalBounded(roomPage, () => {
+    const header = document.querySelector('[data-chat-header]')!;
+    const formStrip = document.createElement('div');
+    formStrip.setAttribute('data-testid', 'form-controls-strip');
+
+    const extraSelect = document.createElement('select');
+    extraSelect.setAttribute('aria-label', 'Extra notification filter');
+    for (const label of ['All messages', 'Mentions only', 'Muted']) {
+      const opt = document.createElement('option');
+      opt.value = label.toLowerCase();
+      opt.textContent = label;
+      extraSelect.appendChild(opt);
+    }
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.setAttribute('value', 'filter query');
+    input.value = 'filter query';
+
+    const textarea = document.createElement('textarea');
+    textarea.textContent = 'unsent form note';
+    textarea.value = 'unsent form note';
+
+    formStrip.append(extraSelect, input, textarea);
+    header.insertAdjacentElement('afterend', formStrip);
+
+    const headerTitle = header.querySelector('h2')!;
+    const msgP = document.querySelector('[data-message-id="m-form-room"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(headerTitle.firstChild!, 0);
+    range.setEnd(msgP.lastChild!, msgP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+
+  const formClip = await copyAndPasteIntoComposer(roomPage);
+  assert.equal(formClip.defaultPrevented, true, 'cross-area header + form controls + message copy handles :party_fox:');
+  assert.ok(
+    formClip.plain.includes('Visible message :party_fox: body'),
+    `text/plain preserves :party_fox: message (got: ${JSON.stringify(formClip.plain)})`,
+  );
+  assert.ok(
+    formClip.html.includes(':party_fox:') && formClip.html.includes('Visible message'),
+    `text/html preserves :party_fox: message (got: ${formClip.html})`,
+  );
+
+  const parsedFormControls = await evalBounded(roomPage, (html: string) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    return holder.querySelectorAll('select, option, optgroup, datalist, input, textarea').length;
+  }, formClip.html);
+  assert.equal(parsedFormControls, 0, `clipboard HTML contains zero form control elements (got: ${formClip.html})`);
+  assert.ok(
+    !/<(?:select|option|optgroup|datalist|input|textarea)\b/i.test(formClip.html),
+    `clipboard HTML contains zero form control tags (got: ${formClip.html})`,
+  );
+
+  for (const leaked of ['All messages', 'Mentions only', 'Muted', 'Mute', 'filter query', 'unsent form note']) {
+    assert.ok(
+      !formClip.plain.includes(leaked),
+      `text/plain must exclude form label/value "${leaked}" (got: ${JSON.stringify(formClip.plain)})`,
+    );
+    assert.ok(
+      !formClip.html.includes(leaked),
+      `text/html must exclude form label/value "${leaked}" (got: ${formClip.html})`,
+    );
+  }
+  assertCleanClipboardHtml(formClip.html, 'cross-area room header select + input + textarea copy');
+  assert.deepEqual(roomErrors, []);
 });
