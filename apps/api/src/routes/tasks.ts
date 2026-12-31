@@ -11,6 +11,7 @@ import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
+import { canActorInvokeEmployee } from '../lib/agent-access-policy.js';
 import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { notifications, projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
@@ -1121,18 +1122,20 @@ taskRoutes.post('/:id/assignees', async (c) => {
       }, 409);
     }
 
-    const [agent] = await db.select({
+    const agentNow = async (reader: Pick<typeof db, 'select'>) => (await reader.select({
       id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, personal: personalEmployeeSql(),
     }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
-    )).orderBy(desc(eq(agentEmployees.id, users.agent_employee_id)), agentEmployees.id).limit(1);
-    if (agent) {
-      const hints = await accessHints(await peopleViewer(user.org_id, user.id), [agent]);
-      const hint = hints.get(agent.id);
-      if (hint) return c.json({ error: agentAccessLine(agent.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
-    }
+    )).orderBy(desc(eq(agentEmployees.id, users.agent_employee_id)), agentEmployees.id).limit(1))[0];
+    const agentRefusal = async (asked: Awaited<ReturnType<typeof agentNow>>) => {
+      const hint = asked && (await accessHints(await peopleViewer(user.org_id, user.id), [asked])).get(asked.id);
+      return hint ? c.json({ error: agentAccessLine(asked.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403) : null;
+    };
+    const agent = await agentNow(db);
+    const refused = await agentRefusal(agent);
+    if (refused) return refused;
 
     const outcome = await db.transaction(async (tx) => {
       await holdAccountsForTaskParent(tx, user.id, assigneeId);
@@ -1148,6 +1151,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (!(await resolveAssignableAssigneeId(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
         return 'unassignable' as const;
       }
+      // Whether this person may ask the agent can have changed while this waited, too.
+      const stillAgent = agent && await agentNow(tx);
+      if (stillAgent && !(await canActorInvokeEmployee(user.org_id, stillAgent, user.id, tx))) return 'unassignable' as const;
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
@@ -1171,6 +1177,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
       }, 409);
     }
     if (outcome === 'unassignable') {
+      const agentSays = await agentRefusal(await agentNow(db));
+      if (agentSays) return agentSays;
       const refusal = await assigneeRefusal(assigneeId, user.org_id, { visibleTo: user.id }, unknownAssignee);
       return c.json(refusal.body, refusal.status);
     }

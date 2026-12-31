@@ -436,3 +436,71 @@ test('bulkUpdateTasks holds caller and new assignee accounts in ID order before 
     await holder.end();
   }
 });
+
+test('bulkUpdateTasks refuses an assignee who leaves the workspace while it waits, and changes no task', { skip, timeout: 60_000 }, async () => {
+  const { owner } = fx.people;
+  const leaver = await fx.addPerson();
+  await fx.client.query("UPDATE tasks SET assignee_id = $1, status = 'todo' WHERE id = $2", [owner, taskId]);
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [leaver]);
+    await holder.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, leaver]);
+
+    const bulk = bulkUpdateTasks(
+      { task_ids: [taskId], updates: { assignee_id: leaver, status: 'in_progress' } },
+      { orgId: fx.orgId, userId: owner },
+    ).then(() => null, (error: { code?: string; status?: number }) => error);
+    assert.ok((await Promise.race([waitForBlockedPid(holderPid), bulk.then(() => null)])) !== null, 'the bulk change waits for the account');
+    await holder.query('COMMIT');
+
+    const error = await bulk;
+    assert.deepEqual([error?.code, error?.status], ['INVALID_ASSIGNEE', 400]);
+    const [row] = (await fx.client.query('SELECT assignee_id, status FROM tasks WHERE id = $1', [taskId])).rows;
+    assert.deepEqual(row, { assignee_id: owner, status: 'todo' });
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+});
+
+test('POST /:id/assignees refuses an agent once the caller has left its team while waiting, as a fresh request does', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const employee = randomUUID();
+  const team = randomUUID();
+  const agent = await fx.addPerson({ kind: 'agent', agentEmployeeId: employee });
+  await fx.client.query("INSERT INTO teams (id, org_id, name, handle, created_by) VALUES ($1, $2, 'Crew', $3, $4)", [team, fx.orgId, `crew-${team.slice(0, 6)}`, owner]);
+  await fx.client.query('INSERT INTO team_members (id, org_id, team_id, user_id) VALUES ($1, $2, $3, $4)', [randomUUID(), fx.orgId, team, member]);
+  await fx.client.query('UPDATE agent_employees SET heartbeat_overrides = $2 WHERE id = $1',
+    [employee, JSON.stringify({ access_policy: { preset: 'team', allowed_user_ids: [], allowed_team_ids: [team] } })]);
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  const add = () => fx.request(member, 'POST', `/api/tasks/${taskId}/assignees`, { user_id: agent });
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    assert.equal((await add()).status, 200, 'while in the team, the agent can be added');
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('DELETE FROM team_members WHERE team_id = $1', [team]);
+    const waiting = add();
+    assert.ok((await Promise.race([waitForBlockedPid(holderPid), waiting.then(() => null)])) !== null, 'the request waits for the task');
+    await holder.query('COMMIT');
+
+    const late = await waiting;
+    const fresh = await add();
+    assert.equal(late.status, 403, await late.clone().text());
+    assert.deepEqual(await late.json(), await fresh.json());
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1', [taskId])).rows.length, 0);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+    await fx.client.query('DELETE FROM team_members WHERE team_id = $1', [team]);
+    await fx.client.query('DELETE FROM teams WHERE id = $1', [team]);
+  }
+});
