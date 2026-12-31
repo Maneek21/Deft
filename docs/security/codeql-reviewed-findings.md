@@ -164,3 +164,7 @@ CodeQL run `52501296746` on `ba57ee11fd5c2777c49756ee4cff6247513ab66f` reported 
 | FP-014 | `apps/web/src/components/apps/installed-app-experience.tsx:1210` | Renewed. |
 
 All three have the same sink, the same value (the session id) and the same flow as in the passing run `52468857939` on `741d682f0b3214219890f096f62fb5e08f6493a0`. Each now has a second flow, which says where that value comes from: the server's answer when a session is opened, checked by `apps/web/src/lib/app-experience-session.ts` and kept in the state of the page. That file and the lines of the page on this flow are unchanged. With the second flow and its message line taken out, all three earlier fingerprints come back exactly.
+
+## Direct document delivery review, 2027-01-01
+
+CodeQL run `53018521741` on `2d156331b5a5997c50f986319471b5f2166881ef` matched all 30 findings to existing reviews. The only unused review covered the direct chat ID that `apps/api/src/lib/document-send.ts` used to derive from the workspace and participant IDs. The code now uses the ID returned when the chat is created. We removed that review and left the other entries unchanged.
