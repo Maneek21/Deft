@@ -20,7 +20,8 @@ import { randomUUID } from 'node:crypto';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { receiptTold } from '../lib/agent-action-people.js';
+import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
@@ -57,6 +58,14 @@ import {
 } from '../lib/agent-actions.js';
 import { logAuditEvent } from '../lib/audit.js';
 import { startTaskRules } from '../lib/task-rules.js';
+import {
+  alreadyApprovedMessage,
+  ALREADY_DISMISSED_MESSAGE,
+  ALREADY_RUNNING_MESSAGE,
+  EXPIRED_APPROVAL_MESSAGE,
+  NOT_WAITING_APPROVAL_MESSAGE,
+  SUPERSEDED_APPROVAL_MESSAGE,
+} from '../lib/approval-decision-words.js';
 import {
   approveAction as resolveApproveAction,
   approvalEmployeeContext,
@@ -1241,6 +1250,8 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
+      // Which agent it is, for `withContentVisible`.
+      agent_employee_id: agentActions.agent_employee_id,
       message_id: agentActions.message_id,
       action: agentActions.action,
       params: agentActions.params,
@@ -1261,7 +1272,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
   const actions = (await withContentVisible(user, actionRows)).map((row) => {
-    const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, user.id));
+    const { user_id: _requester, agent_employee_id: _agent, ...shown } = redactActionContent(documentTextParamsForViewer(row, user.id));
     return shown;
   });
 
@@ -1563,7 +1574,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     if (result.status === 'error' && result.code === 'LEASE_LOST') {
       // The action stays claimed; recovery settles it and the card follows
       // the server status from there. No bookkeeping happens here.
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     if (result.status === 'error') {
       // A settled failure still gets its decision, Attention, receipt and
@@ -1670,7 +1681,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     if (!current) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
     if (current.approval_status === 'pending'
       || (current.approval_status === 'approved' && current.executed_at === null)) {
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     return settledApprovalResponse(c, user, current);
   }
@@ -1751,11 +1762,11 @@ async function settledApprovalResponse(c: Context, user: ActionReviewer, row: ty
   if (row.approval_status === 'approved') {
     if (row.error) return approvalFailureResponse(c, user, row.id, approvedButFailedBody(row.error, row.action, row.result));
     // M7 fix round 5: a draft tool's result as references, whenever it was stored.
-    return approvalResultResponse(c, user, row, { status: 'approved', message: 'already approved', result: draftOutcomeReferences(row.action, row.result) ?? undefined });
+    return approvalResultResponse(c, user, row, { status: 'approved', message: alreadyApprovedMessage(row.approved_by_user_id, user.id), result: draftOutcomeReferences(row.action, row.result) ?? undefined });
   }
-  if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: 'already rejected' });
-  if (row.approval_status === 'expired') return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
-  return c.json({ error: 'Action is no longer pending', code: 'INVALID_STATE' }, 409);
+  if (row.approval_status === 'rejected') return c.json({ status: 'rejected', message: ALREADY_DISMISSED_MESSAGE });
+  if (row.approval_status === 'expired') return c.json({ error: EXPIRED_APPROVAL_MESSAGE, code: 'NOT_FOUND' }, 404);
+  return c.json({ error: NOT_WAITING_APPROVAL_MESSAGE, code: 'INVALID_STATE' }, 409);
 }
 
 /**
@@ -1810,7 +1821,7 @@ async function approveOrdinaryActionLeased(
     if (recovery.kind === 'lease_lost' || lease.lost) {
       // Claimed and not settled: recovery settles it later. Answer before any
       // settled-state response or bookkeeping.
-      return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+      return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
     }
     if (recovery.kind === 'not_interrupted') {
       // Repairs bookkeeping that a crash after the outcome write left undone.
@@ -1868,11 +1879,11 @@ async function ownedApprovalResponse(
   if (outcome.kind === 'lease_lost') {
     // Nothing was recorded; recovery settles the action once it can tell
     // this request is gone.
-    return c.json({ status: 'executing', message: 'execution is already in progress' }, 202);
+    return c.json({ status: 'executing', message: ALREADY_RUNNING_MESSAGE }, 202);
   }
   if (outcome.kind === 'superseded') {
     return c.json({
-      error: 'This approval was settled by another request while it ran',
+      error: SUPERSEDED_APPROVAL_MESSAGE,
       code: 'APPROVAL_SUPERSEDED',
     }, 409);
   }
@@ -2014,21 +2025,21 @@ export async function rejectActionAsReviewer(
       resolution: result.status,
       ...await resolutionActor(actionId, user, result, 'rejected'),
     });
-    return c.json({ status: result.status });
+    return c.json({ status: result.status, ...('decidedElsewhere' in result && result.decidedElsewhere ? { message: result.message } : {}) });
   }
 
   if (action.approval_status === 'rejected') {
     await recordRejectedActionDecisionContext(action, user.id);
-    return c.json({ success: true, status: 'rejected', message: 'already rejected' });
+    return c.json({ success: true, status: 'rejected', message: ALREADY_DISMISSED_MESSAGE });
   }
   if (action.approval_status === 'approved') {
-    return c.json({ success: true, status: 'approved', message: 'already approved - cannot reject after approval' });
+    return c.json({ success: true, status: 'approved', message: alreadyApprovedMessage(action.approved_by_user_id, user.id, true) });
   }
   if (action.approval_status === 'expired') {
-    return c.json({ error: 'Action has expired', code: 'NOT_FOUND' }, 404);
+    return c.json({ error: EXPIRED_APPROVAL_MESSAGE, code: 'NOT_FOUND' }, 404);
   }
   if (action.approval_status !== 'pending') {
-    return c.json({ error: 'Action is not pending', code: 'INVALID_STATE' }, 409);
+    return c.json({ error: NOT_WAITING_APPROVAL_MESSAGE, code: 'INVALID_STATE' }, 409);
   }
 
   // A bulk create and a task link keep the digests of their key and content, so the same call hears that it was rejected.
@@ -2076,7 +2087,11 @@ export async function rejectActionAsReviewer(
   if (!updatedAction) {
     const latest = await loadReviewableAction(actionId, user);
     if (!latest || latest.approval_status === 'pending') return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-    return c.json({ error: 'Action is no longer pending', code: 'INVALID_STATE' }, 409);
+    const error = latest.approval_status === 'approved' ? alreadyApprovedMessage(latest.approved_by_user_id, user.id, true)
+      : latest.approval_status === 'rejected' ? ALREADY_DISMISSED_MESSAGE
+      : latest.approval_status === 'expired' ? EXPIRED_APPROVAL_MESSAGE
+      : NOT_WAITING_APPROVAL_MESSAGE;
+    return c.json({ error, code: 'INVALID_STATE' }, 409);
   }
   await recordActionApproverDecision({
     orgId: user.org_id,
@@ -2359,7 +2374,9 @@ agentRoutes.get('/actions', async (c) => {
   `)).rows as Listed[]);
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(await withApprovalReviewFacts(user, rows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))), answers));
+  // Whose account it ran on and who approved it are people, not told to a guest by an id either.
+  const people = isGuestRole(user.role) ? { user_id: null, approved_by_user_id: null } : {};
+  return c.json(await withApprovalReviewFacts(user, rows.map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, user.id)), ...people })), answers));
 });
 
 // One action as it is now, with its facts and its receipt, to the people the
@@ -2458,7 +2475,9 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   }
 
   // Resolve approver + proposer display names so the viewer doesn't have
-  // to probe /api/members separately.
+  // to probe /api/members separately. A guest is told the approver and the
+  // agent only when they share a space with them (lib/people-visibility.ts).
+  const told = await receiptTold(user, receiptForViewer(receipt));
   let approver_name: string | null = null;
   if (receipt.approver_id) {
     const [u] = await db
@@ -2466,7 +2485,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
       .from(users)
       .where(eq(users.id, receipt.approver_id))
       .limit(1);
-    approver_name = u?.name ?? null;
+    approver_name = told.approver ? u?.name ?? null : 'A collaborator';
   }
   let proposer_name: string | null = null;
   if (receipt.employee_id) {
@@ -2475,7 +2494,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
       .from(agentEmployees)
       .where(eq(agentEmployees.id, receipt.employee_id))
       .limit(1);
-    proposer_name = e?.name ?? null;
+    proposer_name = told.proposer ? e?.name ?? null : 'Connected agent';
   }
 
   const { verifyReceipt } = await import('../lib/receipts.js');
@@ -2487,7 +2506,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
     // whenever it was signed (verified above from the stored row). D-003's
     // redaction applies last, so it always wins.
     receipt: redactReceiptContent({
-      ...receiptForViewer(receipt),
+      ...told.receipt,
       approver_name,
       proposer_name,
     }, (await contentVisibleActionIds(user, [actionId])).has(actionId)),

@@ -897,14 +897,14 @@ export function SpaceChat({
 
   const togglePinForMessage = async (msg: Message) => {
     const pin = !msg.is_pinned;
-    const { done, said, paused } = pin
+    const { done, said, paused, archived } = pin
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
     if (done) {
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
     }
-    ended(done, `message-pin:${msg.id}`, paused && said ? said : pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    ended(done, `message-pin:${msg.id}`, (paused || archived) && said ? said : pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   // The times of "Remind me" are closed again when the menu opens the next time.

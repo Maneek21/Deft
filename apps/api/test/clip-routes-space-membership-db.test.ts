@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
@@ -264,3 +264,43 @@ for (const route of Object.keys(CASES).sort()) {
     }
   });
 }
+
+test('POST /: space context must match the target space; outsider still gets 403', async () => {
+  const formWith = (spaceId: string | null, contextId: string) => {
+    const form = new FormData();
+    form.append('file', new File([Buffer.from('uploaded clip')], 'clip.webm', { type: 'audio/webm' }));
+    form.append('context_type', 'space');
+    form.append('context_id', contextId);
+    if (spaceId !== null) form.append('space_id', spaceId);
+    form.append('duration', '3');
+    return form;
+  };
+  const messageCount = async () => Number((await db.execute(sql`SELECT count(*)::int AS n FROM messages WHERE org_id = ${orgId}`)).rows[0]!.n);
+
+  // people.creator belongs to both spaces.secret and spaces.open.
+  const clipsBefore = await clipCount();
+  const messagesBefore = await messageCount();
+  const filesBefore = new Set(await readdir(CLIP_DIR));
+
+  const mismatched = await call(people.creator, 'POST', '/api/clips', formWith(spaces.secret, spaces.open));
+  assert.equal(mismatched.status, 400, mismatched.text);
+  assert.deepEqual(mismatched.json, { error: 'Clip context is not in this space', code: 'VALIDATION_ERROR' });
+  assert.equal(await clipCount(), clipsBefore, 'no clip row written');
+  assert.equal(await messageCount(), messagesBefore, 'no message written');
+  assert.deepEqual(await readdir(CLIP_DIR), [...filesBefore], 'no clip file written');
+
+  // Outsider posting to spaces.secret with another context still gets 403 first.
+  const outsider = await call(people.member, 'POST', '/api/clips', formWith(spaces.secret, spaces.other));
+  assert.equal(outsider.status, 403, outsider.text);
+  assert.equal(outsider.json?.code, 'FORBIDDEN');
+
+  // Matching space_id and context_id succeeds.
+  const same = await call(people.creator, 'POST', '/api/clips', formWith(spaces.secret, spaces.secret));
+  assert.equal(same.status, 201, same.text);
+  assert.ok(same.json?.id, same.text);
+
+  // Omitting space_id (context_id is the target room) succeeds.
+  const noSpaceId = await call(people.creator, 'POST', '/api/clips', formWith(null, spaces.secret));
+  assert.equal(noSpaceId.status, 201, noSpaceId.text);
+  assert.ok(noSpaceId.json?.id, noSpaceId.text);
+});

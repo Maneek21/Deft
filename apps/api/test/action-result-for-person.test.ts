@@ -87,3 +87,18 @@ test('an action with an error and its receipt follow the same request for a pers
   assert.equal(documentTextParamsForViewer(row, 'member', 'agent'), row);
   assert.equal(receipt.result_json, task);
 });
+
+test('the text of a Knowledge page stands on a request only when the request changed it', () => {
+  const page = { content: 'First words', version: 1 };
+  const shown = (content: string, after?: { content: string; version: number }) => {
+    const row = { action: 'wiki_write', params: { slug: 'notes', content }, before_state: page, ...(after ? { after_state: after } : {}) };
+    const { before_state, after_state } = documentTextParamsForViewer(row, 'member') as { before_state: unknown; after_state?: unknown };
+    return [before_state, after_state];
+  };
+  assert.deepEqual(shown('New words', { content: 'New words', version: 2 }), [page, { content: 'New words', version: 2 }]);
+  assert.deepEqual(shown('New words'), [page, undefined], 'before the decision as well');
+  assert.deepEqual(shown('   ', { content: 'First words', version: 2 }), [{ version: 1 }, { version: 2 }], 'blank text, the page as it was');
+  assert.deepEqual(shown('   '), [{ version: 1 }, undefined]);
+  assert.deepEqual(shown('', { content: 'First words', version: 2 }), [{ version: 1 }, { version: 2 }], 'no text asked for');
+  assert.deepEqual(shown('   ', { content: '   ', version: 2 }), [page, { content: '   ', version: 2 }], 'the page was cleared');
+});

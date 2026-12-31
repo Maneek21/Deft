@@ -178,6 +178,11 @@ test('who reads an answer changes its words, not what is prepared', { skip }, as
       assert.doesNotMatch(prepared.summary!, /new project/);
     }
   }
+  // Nobody gives a guest the reason in a direct message, so they are not sent there.
+  for (const [asker, said] of [[member, "I can't prepare this plan as it is. Ask me in a direct message and I can say why."], [guest, "I can't prepare this plan as it is."]] as const) {
+    const messageId = await csvMessage(asker, rooms.withGuest, PLAN, plan('Harbour', 'OTH'));
+    assert.equal((await compileMessageWorkspacePlanImport({ orgId: org, actorUserId: asker, messageId, promptContent: PLAN, readers: others[0] }))?.clarification, said);
+  }
   const messageId = await csvMessage(member, rooms.withGuest, EITHER, 'Name\nFirst\n');
   for (const audience of others) {
     const draft = await compileMessageModuleCsvImport({ orgId: org, userId: member, messageId, promptContent: EITHER, audience });

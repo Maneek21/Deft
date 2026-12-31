@@ -53,6 +53,8 @@ export const documentCapabilitiesKey = (scope: SessionScope) => scoped(scope, '/
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);
+export const docFolderContentsKey = (scope: SessionScope, folderId: string) =>
+  scoped(scope, `/api/doc-folders/${enc(folderId)}/contents`);
 /** Owners and admins only: the private drives with no manager (U11's Settings → Drives). Callers pass null for anyone else. */
 export const withoutManagerKey = (scope: SessionScope) => scoped(scope, '/api/drives/without-manager');
 
@@ -65,12 +67,14 @@ export function documentVersionPages(scope: SessionScope, documentId: string) {
   };
 }
 
-/** The fetcher for a scoped key: GET of the path it names. A refusal throws HttpError with its status. */
+/** The fetcher for a scoped key: GET of the path it names. A refusal throws HttpError with its status and code. */
 export async function fetchScopedJson<T>(key: string): Promise<T> {
   const res = await api.get(sessionSWRPath(key));
   if (!res.ok) {
-    const body = await res.json().catch(() => null) as { error?: unknown } | null;
-    throw new HttpError(res.status, typeof body?.error === 'string' && body.error.trim() ? body.error : `Request failed (${res.status})`);
+    const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+    const message = typeof body?.error === 'string' && body.error.trim() ? body.error : `Request failed (${res.status})`;
+    const code = typeof body?.code === 'string' ? body.code : null;
+    throw new HttpError(res.status, message, code);
   }
   return res.json() as Promise<T>;
 }

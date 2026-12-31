@@ -73,6 +73,8 @@ test('a new title revalidates the tree of its drive, which the sidebar and the d
 });
 
 test('losing access (self-removal) shows no access; a self-downgrade drops the controls', () => {
+  assert.equal(new HttpError(404, 'Drive not found').code, null);
+  assert.equal(new HttpError(503, 'Paused', 'PAUSED').code, 'PAUSED');
   assert.equal(isNoAccess(new HttpError(404, 'Drive not found')), true);
   assert.equal(isNoAccess(new HttpError(403, 'no')), true);
   assert.equal(isNoAccess(new HttpError(500, 'no')), false);

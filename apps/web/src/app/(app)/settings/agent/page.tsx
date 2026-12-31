@@ -6,6 +6,7 @@ import { AppDialog, useOverlayDismiss } from '@/components/overlay-primitives';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { LoadFailed } from '@/components/load-failed';
 import { agentStateLabel } from '@/lib/agent-state';
+import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { read, send } from '@/lib/settings-request';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useToast } from '@/components/toast';
@@ -61,6 +62,9 @@ type Action = {
   created_at: string;
   user_id: string;
   agent_employee_id?: string | null;
+  /** Who asked, said by the server also where it does not say which agent it was. */
+  proposer?: string;
+  requested_by_name?: string | null;
   source?: string | null;
   error?: string | null;
   has_receipt?: boolean;
@@ -658,7 +662,8 @@ export default function AgentSettingsPage() {
         <div className="space-y-1.5">
           {actions.map((a) => {
             const emp = a.agent_employee_id ? employeeById.get(a.agent_employee_id) : undefined;
-            const sourceLabel = emp?.name ?? (a.agent_employee_id ? 'Employee' : 'Defty');
+            const byAgent = Boolean(emp) || a.proposer === 'employee';
+            const sourceLabel = emp?.name ?? getAgentActionProposerName(a);
             return (
               <div
                 key={a.id}
@@ -667,10 +672,10 @@ export default function AgentSettingsPage() {
                 <span
                   className="min-w-0 text-[11px] px-2 py-0.5 rounded-full font-medium [overflow-wrap:anywhere]"
                   style={{
-                    background: a.agent_employee_id
+                    background: byAgent
                       ? PROPOSER_STYLE.employee.bg
                       : PROPOSER_STYLE.defty.bg,
-                    color: a.agent_employee_id
+                    color: byAgent
                       ? PROPOSER_STYLE.employee.fg
                       : PROPOSER_STYLE.defty.fg,
                   }}

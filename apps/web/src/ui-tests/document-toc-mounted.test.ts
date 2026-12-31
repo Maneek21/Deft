@@ -2234,3 +2234,174 @@ for (const slashSpec of [
     assert.deepEqual(errors, []);
   });
 }
+
+test('mounted: deleting the focused heading moves keyboard focus to next, then previous, then list, without stealing editor focus', { timeout: 60_000 }, async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  const nav = page.locator('[data-toc-nav]');
+  const makeDoc = (headings: Array<[string, string]>) => ({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-focus-keep' } },
+      { type: 'paragraph', attrs: { id: 'p-edit' }, content: [{ type: 'text', text: 'Body copy' }] },
+      ...headings.map(([id, text]) => ({
+        type: 'heading',
+        attrs: { id, level: 2 },
+        content: [{ type: 'text', text }],
+      })),
+    ],
+  });
+
+  await evalBounded(page, (initialDoc: any) => (window as any).mountLive({ initialDoc, editable: true }), makeDoc([
+    ['h-a', 'Alpha'],
+    ['h-b', 'Beta'],
+    ['h-c', 'Gamma'],
+  ]));
+  await waitFor(nav.locator('button', { hasText: 'Gamma' }), undefined, 'initial three headings mounted');
+
+  // 1. Focus middle entry (Beta); peer deletes Beta -> focus moves to next entry (Gamma).
+  await focusEl(nav.locator('button', { hasText: 'Beta' }), 'focus middle entry Beta');
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-a', 'Alpha'],
+    ['h-c', 'Gamma'],
+  ]));
+  await page.waitForFunction(() => document.querySelectorAll('[data-toc-nav] button').length === 2);
+  await nextFrames(page);
+  const afterMiddle = await evalBounded(page, () => ({
+    tag: document.activeElement?.tagName ?? null,
+    text: document.activeElement?.textContent ?? null,
+    inNav: Boolean(document.querySelector('[data-toc-nav]')?.contains(document.activeElement)),
+  }));
+  assert.deepEqual(afterMiddle, { tag: 'BUTTON', text: 'Gamma', inNav: true });
+
+  // 2. Focus is on last entry (Gamma); peer deletes Gamma -> focus moves to previous entry (Alpha).
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-a', 'Alpha'],
+  ]));
+  await page.waitForFunction(() => document.querySelectorAll('[data-toc-nav] button').length === 1);
+  await nextFrames(page);
+  const afterLast = await evalBounded(page, () => ({
+    tag: document.activeElement?.tagName ?? null,
+    text: document.activeElement?.textContent ?? null,
+    inNav: Boolean(document.querySelector('[data-toc-nav]')?.contains(document.activeElement)),
+  }));
+  assert.deepEqual(afterLast, { tag: 'BUTTON', text: 'Alpha', inNav: true });
+
+  // 3. Focus is on the only entry (Alpha); peer deletes Alpha -> focus moves to the list (<nav>).
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([]));
+  await page.waitForFunction(() => document.querySelectorAll('[data-toc-nav] button').length === 0);
+  await nextFrames(page);
+  const afterOnly = await evalBounded(page, () => ({
+    isNav: document.activeElement === document.querySelector('[data-toc-nav]'),
+  }));
+  assert.equal(afterOnly.isNav, true, 'focus lands on the contents nav when no headings remain');
+  await evalBounded(page, () => { (window as any).editor.commands.focus('start'); });
+  await nextFrames(page);
+  assert.equal(await nav.getAttribute('tabindex'), null, 'the list takes no focus from a click afterwards');
+
+  // Several headings go at once, the focused one and one above it: the focus moves to the next entry that stays.
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-f', 'Zeta'], ['h-g', 'Eta'], ['h-h', 'Theta'], ['h-i', 'Iota'],
+  ]));
+  await waitFor(nav.locator('button', { hasText: 'Iota' }), undefined, 'four headings');
+  await focusEl(nav.locator('button').nth(1), 'focus the second entry');
+  assert.equal(await evalBounded(page, () => document.activeElement?.textContent ?? null), 'Eta');
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-h', 'Theta'], ['h-i', 'Iota'],
+  ]));
+  await page.waitForFunction(() => document.querySelectorAll('[data-toc-nav] button').length === 2);
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => document.activeElement?.textContent ?? null), 'Theta');
+
+  // 4. Focus in the editor body: peer deletes a heading -> editor keeps focus.
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-d', 'Delta'],
+    ['h-e', 'Epsilon'],
+  ]));
+  await waitFor(nav.locator('button', { hasText: 'Epsilon' }), undefined, 're-added headings');
+  await evalBounded(page, () => { (window as any).editor.commands.focus('start'); });
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => Boolean(document.querySelector('.ProseMirror')?.contains(document.activeElement)
+    && !document.querySelector('[data-toc-nav]')?.contains(document.activeElement))), true, 'the editor has the focus before the change');
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([
+    ['h-e', 'Epsilon'],
+  ]));
+  await page.waitForFunction(() => document.querySelectorAll('[data-toc-nav] button').length === 1);
+  await nextFrames(page);
+  const inEditor = await evalBounded(page, () => ({
+    inEditor: Boolean(document.querySelector('.ProseMirror')?.contains(document.activeElement)),
+    inNav: Boolean(document.querySelector('[data-toc-nav]')?.contains(document.activeElement)),
+  }));
+  assert.deepEqual(inEditor, { inEditor: true, inNav: false });
+
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('mounted: keyboard focus stays with its heading when entries move, and goes by the last of two quick changes', { timeout: 60_000 }, async (t) => {
+  const { page, errors, outgoingRequests } = await openPage(t);
+  const nav = page.locator('[data-toc-nav]');
+  const makeDoc = (headings: Array<[string | null, string]>, above = 1) => ({
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents', attrs: { id: 'toc-focus-move' } },
+      ...Array.from({ length: above }, (_, n) => ({ type: 'paragraph', attrs: { id: `p-${n}` }, content: [{ type: 'text', text: 'Body copy' }] })),
+      { type: 'details', attrs: { id: 'fold', open: true }, content: [
+        { type: 'detailsSummary', content: [{ type: 'text', text: 'Fold' }] },
+        { type: 'detailsContent', content: [{ type: 'paragraph', attrs: { id: 'p-fold' }, content: [{ type: 'text', text: 'Inside' }] }] },
+      ] },
+      ...headings.map(([id, text]) => ({ type: 'heading', attrs: { id, level: 2 }, content: [{ type: 'text', text }] })),
+    ],
+  });
+  const focused = () => evalBounded(page, () => {
+    const inNav = document.querySelector('[data-toc-nav]')?.contains(document.activeElement);
+    return inNav ? document.activeElement!.textContent : `outside: ${document.activeElement?.tagName}`;
+  });
+  // Both changes are read by the list before it is drawn again: a fold that changes its class is read at once.
+  const applyBothBeforeOneRender = (first: any, second: any) => evalBounded(page, async ([one, two]: any) => {
+    const nav = document.querySelector('[data-toc-nav]')!;
+    const texts = () => [...nav.querySelectorAll('button')].map((el) => el.textContent).join();
+    const before = texts();
+    for (const [doc, mark] of [[one, 'mark-one'], [two, 'mark-two']]) {
+      (window as any).applyPeerDoc(doc);
+      document.querySelector('.deft-toggle')!.classList.add(mark);
+      for (let n = 0; n < 5; n += 1) await Promise.resolve();
+    }
+    return texts() === before;
+  }, [first, second]);
+
+  const all: Array<[string, string]> = [['h-a', 'Alpha'], ['h-b', 'Beta'], ['h-c', 'Gamma'], ['h-d', 'Delta']];
+  await evalBounded(page, (initialDoc: any) => (window as any).mountLive({ initialDoc, editable: true }), makeDoc(all));
+  await waitFor(nav.locator('button', { hasText: 'Delta' }), undefined, 'four headings');
+
+  // 1. The focused heading goes and comes back before the list is drawn: the focus never leaves it.
+  await focusEl(nav.locator('button').nth(1), 'focus Beta');
+  assert.equal(await applyBothBeforeOneRender(makeDoc(all.filter(([, text]) => text !== 'Beta')), makeDoc(all)), true, 'no render between the changes');
+  await waitFramesMs(page, 220);
+  const cameBack = await focused();
+
+  // 2. The focused heading goes, then the one after it: the focus goes to the next one that is still there.
+  await focusEl(nav.locator('button').nth(1), 'focus Beta again');
+  assert.equal(await applyBothBeforeOneRender(makeDoc(all.filter(([, text]) => text !== 'Beta')), makeDoc([all[0]!, all[3]!])), true, 'no render between the changes');
+  await waitFramesMs(page, 220);
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Alpha', 'Delta']);
+  const bothWent = await focused();
+
+  // 3. Headings that share an id are told apart by place: with more text above, the focus stays with the same heading.
+  const twins: Array<[string, string]> = [['h-twin', 'First twin'], ['h-twin', 'Second twin'], ['h-z', 'Last']];
+  await evalBounded(page, (initialDoc: any) => (window as any).mountLive({ initialDoc, editable: false }), makeDoc(twins));
+  await waitFor(nav.locator('button', { hasText: 'Second twin' }), undefined, 'two headings with one id');
+  await focusEl(nav.locator('button').nth(1), 'focus the second twin');
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc(twins, 2));
+  await waitFramesMs(page, 220);
+  const moved = await focused();
+
+  // 4. Another heading takes the place of the focused one: the focus goes to the next one of the old entries.
+  await focusEl(nav.locator('button').nth(0), 'focus the first twin');
+  await evalBounded(page, (nextDoc: any) => (window as any).applyPeerDoc(nextDoc), makeDoc([[null, 'Newcomer'], ...twins.slice(1)], 2));
+  await waitFramesMs(page, 220);
+  assert.deepEqual(await allTexts(nav.locator('button')), ['Newcomer', 'Second twin', 'Last']);
+  assert.deepEqual({ cameBack, bothWent, moved, replaced: await focused() }, { cameBack: 'Beta', bothWent: 'Delta', moved: 'Second twin', replaced: 'Second twin' });
+
+  assert.deepEqual(outgoingRequests, []);
+  assert.deepEqual(errors, []);
+});

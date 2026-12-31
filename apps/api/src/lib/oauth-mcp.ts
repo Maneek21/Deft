@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, arrayOverlaps, eq, inArray, isNull } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
@@ -140,7 +140,8 @@ export async function withApprovalScopeGuard<T>(
     if (!membership) throw new OAuthMcpError(400, 'invalid_grant', 'Workspace membership ended');
     if ((needsReviewer && !canReview(membership.role))
       || (checkRole && input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
-      throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
+      // For a connection there is already, the word that makes an app ask the person to connect again.
+      throw new OAuthMcpError(400, input.grantId ? 'invalid_grant' : 'invalid_scope', 'Review permissions again for your current workspace role.');
     }
     // An exchange or refresh may have read the grant before promotion.
     // Keep it live under the membership lock until both token rows exist.
@@ -461,6 +462,13 @@ export async function issueTokensForGrant(
   const accessExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await withApprovalScopeGuard({ orgId, userId, scopes, grantId }, async tx => {
+    if (rotatedFromRefreshTokenId) {
+      const [spent] = await tx.update(oauthRefreshTokens)
+        .set({ revoked_at: new Date() })
+        .where(and(eq(oauthRefreshTokens.id, rotatedFromRefreshTokenId), isNull(oauthRefreshTokens.revoked_at)))
+        .returning({ id: oauthRefreshTokens.id });
+      if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Invalid refresh token');
+    }
     await tx.insert(oauthAccessTokens).values({
       token_hash: sha256(accessToken),
       grant_id: grantId,
@@ -507,7 +515,6 @@ export async function refreshOAuthAccessToken(params: {
   if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
-  await db.update(oauthRefreshTokens).set({ revoked_at: new Date() }).where(eq(oauthRefreshTokens.id, refresh.id));
   return issueTokensForGrant(grant.id, grant.org_id, grant.user_id, grant.client_id, resource, grant.scopes, refresh.id);
 }
 
@@ -630,8 +637,50 @@ export async function revokeGrantsInTx(
   return true;
 }
 
+/** The account before its connections, in the order of a role change (lib/membership-guard.ts): the audit line refers to it. */
+const holdAccount = (tx: Pick<typeof db, 'select'>, userId: string) =>
+  tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
+
 export async function revokeGrant(grantId: string, orgId: string, userId: string) {
-  return db.transaction(tx => revokeGrantsInTx(tx, orgId, userId, { grantId }));
+  return db.transaction(async tx => {
+    await holdAccount(tx, userId);
+    return revokeGrantsInTx(tx, orgId, userId, { grantId });
+  });
+}
+
+/**
+ * End what `token` belongs to: a live refresh token and the newest access token end the whole connection, an earlier
+ * access token only itself, a spent refresh token or an unknown one nothing. Which of these it is, is read before the
+ * connection is held, so a renewal that gets in between ends with the rest.
+ */
+export async function revokeOAuthToken(token: string): Promise<void> {
+  if (!token) return;
+  const tokenHash = sha256(token);
+  await db.transaction(async (tx) => {
+    const [refresh] = await tx.select({ grant_id: oauthRefreshTokens.grant_id, revoked_at: oauthRefreshTokens.revoked_at })
+      .from(oauthRefreshTokens).where(eq(oauthRefreshTokens.token_hash, tokenHash)).limit(1);
+    if (refresh?.revoked_at) return;
+    const [access] = refresh ? [] : await tx.select({
+      id: oauthAccessTokens.id,
+      grant_id: oauthAccessTokens.grant_id,
+      // Compared in PostgreSQL: a JS Date cuts the microseconds off.
+      earlier: sql<boolean>`EXISTS (SELECT 1 FROM ${oauthAccessTokens} newer
+        WHERE newer.grant_id = "oauth_access_tokens"."grant_id" AND newer.created_at > "oauth_access_tokens"."created_at")`,
+    }).from(oauthAccessTokens).where(eq(oauthAccessTokens.token_hash, tokenHash)).limit(1);
+    if (access?.earlier) {
+      const now = new Date();
+      await tx.update(oauthAccessTokens).set({ revoked_at: now, updated_at: now })
+        .where(and(eq(oauthAccessTokens.id, access.id), isNull(oauthAccessTokens.revoked_at)));
+      return;
+    }
+    const grantId = (refresh ?? access)?.grant_id;
+    if (!grantId) return;
+    const [grant] = await tx.select({ org_id: oauthGrants.org_id, user_id: oauthGrants.user_id })
+      .from(oauthGrants).where(eq(oauthGrants.id, grantId)).limit(1);
+    if (!grant) return;
+    await holdAccount(tx, grant.user_id);
+    await revokeGrantsInTx(tx, grant.org_id, grant.user_id, { grantId });
+  });
 }
 
 export function metadataUrls() {

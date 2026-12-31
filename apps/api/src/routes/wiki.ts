@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, gte, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
+import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { alias } from 'drizzle-orm/pg-core';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
@@ -740,7 +741,7 @@ wikiRoutes.get('/export', async (c) => {
     if (format === 'csv') {
       const header = 'id,title,type,scope,confidence,version,summary,content,created_at,updated_at\n';
       const rows = pages.map(p => {
-        const escape = (s: string | null) => s ? `"${s.replace(/"/g, '""')}"` : '""';
+        const escape = (s: string | null) => escapeCsvField(neutralizeCsvCell(s ?? ''));
         return `${p.id},${escape(p.title)},${p.type},${p.scope},${p.confidence},${p.version},${escape(p.summary)},${escape(p.content)},${p.created_at?.toISOString?.() || p.created_at},${p.updated_at?.toISOString?.() || p.updated_at}`;
       }).join('\n');
       return new Response(header + rows, {

@@ -5,7 +5,7 @@ import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
-import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
+import { tasks, taskAssignees, projects, users, orgs, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
 import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
@@ -347,6 +347,8 @@ dashboardRoutes.get('/', async (c) => {
             // Where a capture came from, for its link below. Of any other action these are part of its content.
             source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
             source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
+            // Which agent it is, for `listWithContent`.
+            agent_employee_id: agentActions.agent_employee_id,
             employee_name: agentEmployees.name,
             employee_slug: agentEmployees.slug,
           })
@@ -356,7 +358,7 @@ dashboardRoutes.get('/', async (c) => {
             .orderBy(desc(agentActions.created_at), desc(agentActions.id))
             .limit(12),
         }));
-        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, ...row }) => redactActionContent(row)), answers));
         return shown;
       },
       recentDecisions: async () => {
@@ -383,23 +385,29 @@ dashboardRoutes.get('/', async (c) => {
       },
       // 9. Today's standup
       // The org standup is withheld from guests, matching POST /standup (S4-e).
+      // It is written once per workspace day (standup-automation.ts), so it is today's when it is from the workspace's
+      // day or from the viewer's own. The newest one the viewer may read: an older kind belongs to one person only.
       standup: async (): Promise<{ summary: string; date: string; generator?: string; model?: string | null } | null> => {
         if (!isWorkspaceMember(user.role)) return null;
         try {
-          const [todayStandup] = await db
-            .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by })
+          // Longer than any day, also one on which the clocks change.
+          const around = 48 * 60 * 60 * 1000;
+          const near = await db
+            .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by, zone: orgs.timezone })
             .from(standups)
+            .innerJoin(orgs, eq(orgs.id, standups.org_id))
             .where(
               and(
                 eq(standups.org_id, user.org_id),
-                gte(standups.date, todayStart),
-                lt(standups.date, todayEnd),
+                gte(standups.date, new Date(now.getTime() - around)),
+                lt(standups.date, new Date(now.getTime() + around)),
               ),
             )
-            .orderBy(desc(standups.created_at))
-            .limit(1);
+            .orderBy(desc(standups.created_at), desc(standups.id));
+          const todayStandup = near.find((standup) => standupReadableBy(standup, user)
+            && [viewerTz, standup.zone ?? ''].some((zone) => calendarDayInZone(zone, 0, standup.date) === calendarDayInZone(zone, 0, now)));
 
-          if (todayStandup && standupReadableBy(todayStandup, user)) {
+          if (todayStandup) {
             const rawData = todayStandup.raw_data as Record<string, unknown> | null;
             return {
               summary: todayStandup.summary,
@@ -430,11 +438,13 @@ dashboardRoutes.get('/', async (c) => {
             ))
             .orderBy(events.timestamp)
             .limit(DAYS_ROW_LIMIT);
-          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
-          const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...await withMeetingChannels({orgId:user.org_id,userId:user.id},calendarEvents),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          calendarEvents = await withMeetingChannels(
+            { orgId: user.org_id, userId: user.id },
+            await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating))),
+          );
+          calendarEvents = [...calendarEvents, ...await readEmailCalendarOccurrences(db, { org_id: user.org_id, owner_user_id: user.id, from: todayStart, to: todayEnd })];
         } catch {}
-        return calendarEvents;
+        return calendarEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).slice(0, 10);
       },
     }));
     const myWork = [];

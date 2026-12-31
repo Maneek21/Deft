@@ -312,7 +312,7 @@ export async function decideApproval(group: string, action: AgentAction, decisio
   // What ran on the spot answers `success` and its result, and no status (routes/agent.ts ownedApprovalResponse).
   const status = body.status ?? body.approval_status ?? (body.success === false ? 'failed' : decision === 'approve' ? 'approved' : 'rejected');
   const opposite = decision === 'approve' ? status === 'rejected' : ['approved', 'failed', 'executing'].includes(String(status));
-  if (opposite || (typeof body.message === 'string' && /^already\b/.test(body.message))) {
+  if (opposite || (status !== 'executing' && typeof body.message === 'string' && /^(?:already|Someone else has already|This request (?:is|was) already)\b/.test(body.message))) {
     const now = await reread();
     return finish(now === null || now === 'gone' || now.approval_status === 'pending'
       ? { status: 'unknown', decision_note: DECIDED }
