@@ -15,6 +15,7 @@ import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
 import { timeRoutes } from '../src/routes/time.js';
+import { timeExportReads } from '../src/lib/task-time.js';
 
 const DATABASE_URL = safeTestDatabaseUrl();
 if (!DATABASE_URL) throw new Error('This test needs a disposable DEFT_TEST_DATABASE_URL');
@@ -621,4 +622,66 @@ test('the sign-offs in the answer of a task are of the same moment as its text',
   assert.ok(changed);
   const [request] = body.sign_offs.requests;
   assert.deepEqual([body.title, request.version === body.text_version, request.changed, request.can_answer], ['Plan the site', true, null, true]);
+});
+
+test('an hours export is refused if the person loses a role or led project while rows are read, while gaining a room still succeeds', async (t) => {
+  await log(P.member, T.web1, 60);
+  const auditCount = async (userId: string) =>
+    Number((await q(`SELECT count(*) FROM audit_log WHERE org_id = $1 AND actor_id = $2 AND action = 'hours.exported'`, [org, userId]))[0].count);
+  const origTimeRows = timeExportReads.timeRows;
+  const runWhileReading = async (meanwhile: () => Promise<unknown>, run: () => Promise<ReturnType<typeof file>>) => {
+    let did = false;
+    t.mock.method(timeExportReads, 'timeRows', async (...args: Parameters<typeof origTimeRows>) => {
+      if (!did) {
+        did = true;
+        await meanwhile();
+      }
+      return origTimeRows(...args);
+    });
+    try {
+      const res = await run();
+      assert.equal(did, true, 'change ran while rows were being read');
+      return res;
+    } finally {
+      t.mock.restoreAll();
+    }
+  };
+
+  try {
+    // 1. Admin demoted to member mid-export: refused with 409 CONFLICT, no audit entry.
+    const adminBefore = await auditCount(P.admin);
+    const demoted = await runWhileReading(
+      () => role(P.admin, 'member'),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(demoted.status, 409, demoted.text);
+    assert.equal(JSON.parse(demoted.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.admin), adminBefore);
+    await role(P.admin, 'admin');
+
+    // 2. Project lead removed from lead_id mid-export: refused with 409 CONFLICT, no audit entry.
+    const leadBefore = await auditCount(P.lead);
+    const unled = await runWhileReading(
+      () => q('UPDATE projects SET lead_id = NULL WHERE id = $1', [web]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(unled.status, 409, unled.text);
+    assert.equal(JSON.parse(unled.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.lead), leadBefore);
+    await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.lead]);
+
+    // 3. Member gains another room mid-export: still handed over.
+    const memberBefore = await auditCount(P.member);
+    const gained = await runWhileReading(
+      () => q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`gain-${tag}`, room, P.member]),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(gained.status, 200, gained.text);
+    assert.equal(gained.lines.length, 2);
+    assert.equal(await auditCount(P.member), memberBefore + 1);
+  } finally {
+    await role(P.admin, 'admin');
+    await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.lead]);
+    await q('DELETE FROM space_members WHERE id = $1', [`gain-${tag}`]);
+  }
 });

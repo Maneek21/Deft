@@ -3,7 +3,7 @@
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { isPausedStart } from './paused-start.js';
-import { csvLine, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
+import { csvLine, exportAccess, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
 import { timeExportReads, type TimeQuery, type TimeRow, type TimeViewer } from './task-time.js';
 
 export const TIME_EXPORT_MAX_ROWS = 100_000;
@@ -17,7 +17,8 @@ const csvRow = ({ day, person, project, task, minutes, note }: TimeRow) => csvLi
 
 export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(viewer.id, signal, async (out) => {
-    const { rows, projectName } = await db.transaction(async (tx) => {
+    const { rows, projectName, atStart } = await db.transaction(async (tx) => {
+      const atStart = await exportAccess(tx, viewer, query.project_id);
       const { projectName } = await timeExportReads.requireScope(tx, viewer, query);
       const ids = await timeExportReads.chosenIds(tx, timeExportReads.chosenTimeSql(viewer, query), TIME_EXPORT_MAX_ROWS + 1);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'There are no hours to download. Choose another period.');
@@ -32,10 +33,10 @@ export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal
         // Read in the same snapshot as the order, so each is there.
         await out.appendFile(page.map((id) => csvRow(found.get(id)!)).join(''));
       }
-      return { rows: ids.length, projectName };
+      return { rows: ids.length, projectName, atStart };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    await stillAskedFor(viewer, signal);
+    await stillAskedFor(viewer, signal, atStart, query.project_id);
     // As for tasks: no file leaves without its entry, and a paused install writes none.
     if (!isPausedStart()) await logAuditEvent({
       orgId: viewer.org_id, actorType: 'user', actorId: viewer.id, action: 'hours.exported',

@@ -482,3 +482,58 @@ test('10,000 rows are exported whole; one more is refused with advice', async (t
   assert.equal(body.code, 'EXPORT_TOO_LARGE');
   assert.match(body.error, /10,000.*filter/i);
 });
+
+test('a task export is refused if the person loses a role or room while rows are read, while gaining a room still succeeds', async () => {
+  const extraRoom = randomUUID();
+  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'csv extra room', 'private', $3)`, [extraRoom, org, owner]);
+  const memberAuditsBefore = (await audits(member)).length;
+  const guestAuditsBefore = (await audits(guest)).length;
+  try {
+    // 1. Lower role mid-export (member -> guest): refused with 409 CONFLICT, no audit entry.
+    await holdingLabels(async ({ waiting, letGo }) => {
+      const running = get('member', `project_id=${project}`);
+      await waiting(1);
+      await c.query(`UPDATE org_members SET role = 'guest' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+      await letGo();
+      const res = await running;
+      assert.equal(res.status, 409);
+      assert.equal((await res.json() as { code: string }).code, 'CONFLICT');
+    });
+    assert.equal((await audits(member)).length, memberAuditsBefore, 'refused export writes no audit entry');
+    await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+
+    // 2. Fewer rooms mid-export (guest leaves room linked to project): refused with 409 CONFLICT, no audit entry.
+    await holdingLabels(async ({ waiting, letGo }) => {
+      const running = get('guest', `project_id=${project}`);
+      await waiting(1);
+      await c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, guest]);
+      await letGo();
+      const res = await running;
+      assert.equal(res.status, 409);
+      assert.equal((await res.json() as { code: string }).code, 'CONFLICT');
+    });
+    assert.equal((await audits(guest)).length, guestAuditsBefore, 'refused guest export writes no audit entry');
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, guest]);
+
+    // 3. More rooms mid-export (guest gains another room): still handed over.
+    await holdingLabels(async ({ waiting, letGo }) => {
+      const running = get('guest', `project_id=${project}`);
+      await waiting(1);
+      await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [extraRoom, guest]);
+      await letGo();
+      const rows = await rowsOf(await running);
+      assert.ok(rows.length > 0);
+    });
+    assert.equal((await audits(guest)).length, guestAuditsBefore + 1);
+  } finally {
+    await c.query(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, member]);
+    await c.query(`DELETE FROM space_members WHERE space_id = $1`, [extraRoom]);
+    await c.query(`DELETE FROM spaces WHERE id = $1`, [extraRoom]);
+    await c.query(
+      `INSERT INTO space_members (id, space_id, user_id)
+       SELECT gen_random_uuid()::text, $1, $2
+       WHERE NOT EXISTS (SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2)`,
+      [room, guest],
+    );
+  }
+});
