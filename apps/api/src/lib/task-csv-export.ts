@@ -16,6 +16,7 @@ import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { contentDispositionAttachment } from './impex-image.js';
 import { nameOrderSql } from './name-order.js';
+import { getActiveOrgMembership, type OrgRole } from './org-membership.js';
 import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { additionalAssigneesByTask } from './task-additional-assignees.js';
@@ -37,7 +38,7 @@ const WAIT_FOR_TURN_MS = 3_000;
 export const TASK_EXPORT_RETRY_SECONDS = 5;
 
 export class TaskExportError extends Error {
-  constructor(readonly status: 404 | 409 | 422 | 503, readonly code: string, message: string) {
+  constructor(readonly status: 403 | 404 | 409 | 422 | 503, readonly code: string, message: string) {
     super(message);
     this.name = 'TaskExportError';
   }
@@ -111,6 +112,14 @@ export async function makeCsvFile(userId: string, signal: AbortSignal | undefine
   }
 }
 
+/** Asked once a file is made, before its entry is written: somebody still waits for it, and is still of the workspace. Answers what they are there now. */
+export async function stillAskedFor(user: Viewer, signal: AbortSignal | undefined): Promise<OrgRole> {
+  signal?.throwIfAborted();
+  const membership = await getActiveOrgMembership(user.org_id, user.id);
+  if (!membership) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
+  return membership.role;
+}
+
 export function csvFileResponse(file: TaskCsvFile): Response {
   return new Response(file.body, {
     headers: {
@@ -139,8 +148,8 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       return { rows: ids.length, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // Nobody waits for the file any more: it is not sent, so there is no entry.
-    signal?.throwIfAborted();
+    // What is not sent has no entry.
+    await stillAskedFor(user, signal);
     // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
     if (!isPausedStart()) await logAuditEvent({
