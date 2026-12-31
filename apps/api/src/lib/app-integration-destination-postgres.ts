@@ -1,4 +1,4 @@
-import {and,eq} from 'drizzle-orm';
+import {and,eq,sql} from 'drizzle-orm';
 import {orgMembers,spaces,spaceMembers,wikiPages,messages,tasks} from '@deft/db/schema';
 import {documents} from '@deft/db/documents';
 import {appIntegrationDestinationReceipts as receipts} from '../../../../packages/db/src/app-integration-destination-schema.js';
@@ -13,6 +13,9 @@ import {AppIntegrationSourceIdentitySchema} from '../../../../packages/app-kit/s
 const deny=()=>new Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
 const escape=(v:string)=>v.replace(/[&<>"'\[\]]/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','[':'&#91;',']':'&#93;'}[c]!));
 const where=(caller:AppIntegrationSourceCaller,id:string)=>and(eq(receipts.org_id,caller.org_id),eq(receipts.owner_user_id,caller.user_id),eq(receipts.request_id,id));
+/** The rooms a transaction holds. Whoever joins, leaves or changes a seat waits for the room (trigger on space_members), so
+ * with it held the seats stand still, and reading them again must not wait for the seat of somebody who waits for the room. */
+const heldRooms=new WeakMap<object,Set<string>>();
 /** Concrete constructors and receipts share the caller's transaction. No native
  * Email rows, provider credentials or copied App ID in Chat foreign keys.
  * A `document` (or legacy `note`) destination is a document since notes moved
@@ -23,15 +26,25 @@ export function appIntegrationDestinationPostgres(input:{
 }):Pick<AppIntegrationDestinationPorts<Tx>,'audience'|'receipt'|'reserve'|'complete'|'create'|'visibleResult'>{return {
  async audience(tx,caller,destination,taskDetails){
   if(destination.kind==='task'){if(!input.task)throw deny();return input.task.audience(tx,caller,destination,taskDetails);}
-  const members=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version,role:orgMembers.role}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true))).for('share');members.sort((a,b)=>a.id.localeCompare(b.id));
+  const held=destination.space_id!==null&&heldRooms.get(tx)?.has(destination.space_id);
+  // What only the caller sees asks for nobody else.
+  const alone=destination.space_id===null&&(destination.kind==='document'||destination.kind==='note'&&destination.visibility==='private');
+  const everyone=tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version,role:orgMembers.role}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true),alone?eq(orgMembers.user_id,caller.user_id):undefined));
+  const members=held?await everyone:await everyone.for('share');members.sort((a,b)=>a.id.localeCompare(b.id));
   if(!members.some(row=>row.user_id===caller.user_id&&row.role!=='guest'))throw deny();
   // A private document is the caller's; an org note (Shared notes) is read by owners, admins and members, never guests.
   if(destination.kind==='document'&&destination.space_id===null)return {visibility:'private',label:'Only you',member_count:1,identity:members.filter(m=>m.user_id===caller.user_id)};
   if(destination.kind==='note'&&destination.visibility!=='space'){const readers=members.filter(m=>m.role!=='guest');return {visibility:destination.visibility,label:destination.visibility==='private'?'Only you':'Organization members',member_count:destination.visibility==='private'?1:readers.length,identity:destination.visibility==='private'?members.filter(m=>m.user_id===caller.user_id):readers};}
-  const id=destination.space_id!;const [space]=await tx.select({id:spaces.id,name:spaces.name,archived:spaces.is_archived}).from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,id))).for('share');if(!space||space.archived)throw deny();
-  const rows=await tx.select({id:spaceMembers.id,user_id:spaceMembers.user_id,joined_at:spaceMembers.joined_at}).from(spaceMembers).where(eq(spaceMembers.space_id,id)).for('share');const active=rows.filter(m=>members.some(o=>o.user_id===m.user_id)).sort((a,b)=>a.id.localeCompare(b.id));if(!active.some(m=>m.user_id===caller.user_id))throw deny();
+  const id=destination.space_id!;
+  // People's seats before their agents', as a removal takes them (space-seats.ts).
+  if(!held){const seats=await tx.select({user_id:spaceMembers.user_id}).from(spaceMembers).where(eq(spaceMembers.space_id,id)).orderBy(sql`(SELECT seat_user.kind = 'agent' FROM users seat_user WHERE seat_user.id = ${spaceMembers.user_id})`,spaceMembers.id).for('share');if(!seats.some(m=>m.user_id===caller.user_id))throw deny();}
+  // The room comes last, as in chat, and a chat room at once as strongly as the message needs it: two transfers into one room wait here, not for each other later. The account is not locked here: the source check already holds the membership, and a removal takes the account first.
+  const [space]=await tx.select({id:spaces.id,name:spaces.name,archived:spaces.is_archived}).from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,id))).for(destination.kind==='chat'?'update':'share');if(!space||space.archived)throw deny();
+  heldRooms.set(tx,(heldRooms.get(tx)??new Set()).add(id));
+  // Read with the room held: who joined it, or the workspace too, while this waited is counted.
+  const active=await tx.select({id:spaceMembers.id,user_id:spaceMembers.user_id,joined_at:spaceMembers.joined_at,version:orgMembers.app_run_authorization_version}).from(spaceMembers).innerJoin(orgMembers,and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,spaceMembers.user_id),eq(orgMembers.is_active,true))).where(eq(spaceMembers.space_id,id));active.sort((a,b)=>a.id.localeCompare(b.id));if(!active.some(m=>m.user_id===caller.user_id))throw deny();
   if(destination.kind==='chat')await assertNativeChatForwardDestination(tx,{id:caller.user_id,org_id:caller.org_id},id);
-  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:{space,members:active.map(m=>({...m,joined_at:m.joined_at.toISOString(),version:members.find(o=>o.user_id===m.user_id)!.version}))}};
+  return {visibility:'space',label:space.name+' members',member_count:active.length,identity:{space,members:active.map(m=>({...m,joined_at:m.joined_at.toISOString()}))}};
  },
  async receipt(tx,caller,id){const [row]=await tx.select().from(receipts).where(where(caller,id)).limit(1);if(!row?.result)return null;return {request_digest:row.request_digest,source:AppIntegrationSourceIdentitySchema.parse(row.source),destination:row.destination as import('../../../../packages/app-kit/src/app-integration-destination.js').AppIntegrationDestination,result:row.result as DestinationResult};},
  async reserve(tx,caller,value){const rows=await tx.insert(receipts).values({org_id:caller.org_id,owner_user_id:caller.user_id,...value,source:value.source}).onConflictDoNothing().returning({id:receipts.request_id});return rows.length===1;},
