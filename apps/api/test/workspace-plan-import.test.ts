@@ -21,6 +21,7 @@ const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 let orgId = '';
 let humanUserId = '';
 let agentUserId = '';
+let guestUserId = '';
 let employeeId = '';
 let spaceId = '';
 let messageId = '';
@@ -102,17 +103,20 @@ before(async () => {
     const users = await client.query<{ id: string; name: string }>(
       `INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES
         (gen_random_uuid()::text, $1, 'Plan Human', 'human', false, true),
-        (gen_random_uuid()::text, $2, 'Plan Agent', 'agent', true, true)
+        (gen_random_uuid()::text, $2, 'Plan Agent', 'agent', true, true),
+        (gen_random_uuid()::text, $3, 'Plan Guest', 'human', false, true)
        RETURNING id, name`,
-      [`plan-human-${suffix}@test.local`, `plan-agent-${suffix}@test.local`],
+      [`plan-human-${suffix}@test.local`, `plan-agent-${suffix}@test.local`, `plan-guest-${suffix}@test.local`],
     );
     humanUserId = users.rows.find((row) => row.name === 'Plan Human')!.id;
     agentUserId = users.rows.find((row) => row.name === 'Plan Agent')!.id;
+    guestUserId = users.rows.find((row) => row.name === 'Plan Guest')!.id;
     await client.query(
       `INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES
         (gen_random_uuid()::text, $1, $2, 'owner', true),
-        (gen_random_uuid()::text, $1, $3, 'member', true)`,
-      [orgId, humanUserId, agentUserId],
+        (gen_random_uuid()::text, $1, $3, 'member', true),
+        (gen_random_uuid()::text, $1, $4, 'guest', true)`,
+      [orgId, humanUserId, agentUserId, guestUserId],
     );
     const space = await client.query<{ id: string }>(
       `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (gen_random_uuid()::text, $1, $2, 'public', $3) RETURNING id`,
@@ -187,7 +191,7 @@ after(async () => {
     await client.query(`DELETE FROM spaces WHERE org_id = $1`, [orgId]);
     await client.query(`DELETE FROM projects WHERE org_id = $1`, [orgId]);
     await client.query(`DELETE FROM org_members WHERE org_id = $1`, [orgId]);
-    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [[humanUserId, agentUserId]]);
+    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [[humanUserId, agentUserId, guestUserId]]);
     await client.query(`DELETE FROM orgs WHERE id = $1`, [orgId]);
   });
 });
@@ -321,12 +325,12 @@ test('a plan that names one of two projects of one name says so, also when the a
       assert.deepEqual(draft?.actions, [], scope);
       assert.match(draft?.clarification ?? '', /ambiguous; use one active exact name and prefix/);
     }
-    // An agent with neither gets what a name that nobody has gets.
+    // Where an agent works in neither, no third one is made and nothing is said of the two.
     const neither = await ask(randomUUID());
+    assert.deepEqual(neither?.actions, []);
+    assert.match(neither?.clarification ?? '', /can't prepare this plan as it is/);
     await content(rows('Nobody has this', ''));
-    const nobody = await ask(randomUUID());
-    assert.deepEqual([neither?.actions.length, neither?.clarification], [1, nobody?.clarification]);
-    assert.equal(nobody?.actions.length, 1);
+    assert.equal((await ask(randomUUID()))?.actions.length, 1);
     // The prefix says which one is meant, and only that one is taken.
     await content(rows('Existing Plan', 'EX'));
     assert.equal((await ask(existingProjectId))?.actions.length, 1);
@@ -339,6 +343,78 @@ test('a plan that names one of two projects of one name says so, also when the a
     await content(before);
     await withClient((client) => client.query('DELETE FROM projects WHERE id = $1', [other]));
   }
+});
+
+/** Runs `work` with another table in the file, and puts the old one back. */
+async function withRows(work: (content: (...rows: string[]) => Promise<unknown>) => Promise<void>): Promise<void> {
+  const before = (await withClient((client) => client.query<{ content: string }>('SELECT content FROM attachment_derivatives WHERE file_id = $1', [fileId]))).rows[0]!.content;
+  const write = (text: string) => withClient((client) => client.query('UPDATE attachment_derivatives SET content = $2 WHERE file_id = $1', [fileId, text]));
+  try {
+    await work((...rows) => write(['Project,Project Prefix,Task,Assignee', ...rows].join('\n')));
+  } finally {
+    await write(before);
+  }
+}
+
+test('an agent makes no second project of a name, whoever reads along', async () => {
+  const plan = async (readerIds: string[], narrowReaderIds: string[]) => {
+    const result = await workspacePlanImport({ caller_employee_slug: employeeContext().employee_slug, message_id: messageId, attachment_id: fileId }, {
+      ...employeeContext(),
+      room: { lookups: 'members', audience: { orgId, conversationId: spaceId, askerId: agentUserId, shared: true, readerIds, narrowReaderIds, agentProjectScopes: [] } },
+    });
+    const text = result.content[0]?.text ?? '';
+    return result.isError ? { refused: text } : { projects: JSON.parse(text).preview.projects as Array<{ prefix: string; create_project: boolean }>, summary: String(JSON.parse(text).summary) };
+  };
+  const withGuest = () => plan([agentUserId, guestUserId, humanUserId], [agentUserId, guestUserId]);
+  const members = () => plan([agentUserId, humanUserId], [agentUserId]);
+  await withRows(async (content) => {
+    // The agent itself reads its answer too, and that hides nothing from the members it works with.
+    await content('Existing Plan,,First step,');
+    assert.deepEqual((await members()).projects?.map(({ prefix, create_project }) => [prefix, create_project]), [['EX', false]]);
+    await content('Existing Plan,OTH,First step,');
+    assert.match((await members()).refused ?? '', /prefix does not match existing project EX/);
+    // Where a guest reads along, whatever is wrong is said in the same words.
+    const said = new Set<string>();
+    for (const row of ['Existing Plan,,First step,', 'Existing Plan,OTH,First step,', 'Existing Plan,EX,First step,', 'Another Name,EX,First step,', 'Another Name,ANO,First step,Nobody']) {
+      await content(row);
+      const { refused } = await withGuest();
+      assert.ok(refused, row);
+      said.add(refused);
+    }
+    assert.equal(said.size, 1);
+    assert.match([...said][0]!, /can't be prepared in this conversation.*direct message/);
+    // A name and a prefix that nobody has are prepared there as everywhere.
+    await content('Another Name,ANO,First step,');
+    const prepared = await withGuest();
+    assert.deepEqual(prepared.projects?.map(({ prefix, create_project }) => [prefix, create_project]), [['ANO', true]]);
+  });
+});
+
+test('a prepared project whose name was taken meanwhile is not made', async () => {
+  const count = async () => (await withClient((client) => client.query<{ projects: number; tasks: number }>(`SELECT
+    (SELECT count(*)::int FROM projects WHERE org_id = $1) AS projects, (SELECT count(*)::int FROM tasks WHERE org_id = $1) AS tasks`, [orgId]))).rows[0]!;
+  await withRows(async (content) => {
+    await content('Taken Later,TKN,First step,');
+    const draft = await compileMessageWorkspacePlanImport({
+      orgId, actorUserId: humanUserId, messageId, attachmentId: fileId, promptContent: 'Import this project and task plan', force: true,
+    });
+    const { params } = draft!.actions[0]!;
+    const [actionId, other] = await withClient(async (client) => [
+      (await client.query<{ id: string }>(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, approved_at)
+        VALUES (gen_random_uuid()::text, $1, $2, 'deterministic_workspace_plan_import', $3, $4::jsonb, 'full', 'approved', now()) RETURNING id`,
+      [orgId, humanUserId, WORKSPACE_PLAN_IMPORT_ACTION, JSON.stringify(params)])).rows[0]!.id,
+      (await client.query<{ id: string }>(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter)
+        VALUES (gen_random_uuid()::text, $1, 'taken LATER', 'LTR', $2, 0) RETURNING id`, [orgId, humanUserId])).rows[0]!.id]);
+    try {
+      const before = await count();
+      const executed = await executeAction(actionId, WORKSPACE_PLAN_IMPORT_ACTION, params, orgId, humanUserId);
+      assert.equal(executed.success, false);
+      assert.match(executed.error ?? '', /name 'Taken Later' is no longer available/);
+      assert.deepEqual(await count(), before);
+    } finally {
+      await withClient((client) => client.query('DELETE FROM projects WHERE id = $1 OR (org_id = $2 AND prefix = $3)', [other, orgId, 'TKN']));
+    }
+  });
 });
 
 test('a plan for a project that exists says of it only what the file says', async () => {

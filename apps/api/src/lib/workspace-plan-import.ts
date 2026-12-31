@@ -377,6 +377,9 @@ async function planAuthor(orgId: string, messageId: string, executor: Pick<typeo
   return message.author;
 }
 
+/** A project that somebody who reads the answer does not see is in the way. The answer says no more than that. */
+class HeldBackPlanError extends Error {}
+
 async function resolveWorkspacePlan(params: {
   audience?: DeftyAudience;
   orgId: string;
@@ -469,6 +472,9 @@ async function resolveWorkspacePlan(params: {
       if (!/^[A-Z0-9]{2,6}$/.test(prefix)) {
         throw new Error(`Project '${first.projectName}' needs a unique 2-6 character alphanumeric prefix`);
       }
+      // One of this name, or with this prefix, that not every reader sees: neither made a second time nor told.
+      if (currentProjects.some((project) => normalizeIdentity(project.name) === projectKey
+        || (!project.visible && project.prefix.toUpperCase() === prefix))) throw new HeldBackPlanError();
       if (reservedPrefixes.has(prefix)) throw new Error(`Project prefix ${prefix} is already in use`);
       reservedPrefixes.add(prefix);
       projectId = stableUuid(`${params.sourceSeed}:project:${projectKey}:${prefix}`);
@@ -527,6 +533,7 @@ export async function compileMessageWorkspacePlanImport(params: {
   if (!params.force && !workspacePlanIntent(params.promptContent)) return null;
   const named = onlyMembersRead(params.readers);
   let fileRead = false;
+  let importer = params.actorUserId;
   try {
     const { file, table } = await readPlanAttachment({
       orgId: params.orgId,
@@ -536,12 +543,13 @@ export async function compileMessageWorkspacePlanImport(params: {
       employeeId: params.employeeId,
     });
     fileRead = true;
+    if (params.employeeId) importer = await planAuthor(params.orgId, params.messageId);
     const sourceSeed = `${params.orgId}:${params.messageId}:${file.id}:${file.content_sha256}`;
     const planProjects = await resolveWorkspacePlan({
       audience: params.audience,
       orgId: params.orgId,
       employeeId: params.employeeId,
-      actorUserId: params.employeeId ? await planAuthor(params.orgId, params.messageId) : params.actorUserId,
+      actorUserId: importer,
       sourceSeed,
       table,
     });
@@ -588,7 +596,14 @@ export async function compileMessageWorkspacePlanImport(params: {
     };
   } catch (error) {
     // The file is in the room. The projects and people it was compared with are not for everybody who reads along.
-    if (fileRead && !named) return clarificationDraft("I can't prepare this plan as it is. Ask me in a direct message and I can say why.");
+    if (fileRead && (!named || error instanceof HeldBackPlanError)) {
+      // A guest gets no reason in a direct message either.
+      const { guest } = await peopleViewer(params.orgId, importer);
+      const [refusal, elsewhere] = params.employeeId
+        ? ["This plan can't be prepared in this conversation.", ' Ask for it in a direct message to get the reason.']
+        : ["I can't prepare this plan as it is.", ' Ask me in a direct message and I can say why.'];
+      return clarificationDraft(guest ? refusal : refusal + elsewhere);
+    }
     return clarificationDraft(error instanceof Error ? error.message : 'The workspace plan could not be validated.');
   }
 }
@@ -740,6 +755,9 @@ export async function executeWorkspacePlanImport(params: {
       if (project.create_project) {
         if (byId || current.some((candidate) => candidate.prefix.toUpperCase() === project.prefix.toUpperCase())) {
           throw new Error(`Project prefix ${project.prefix} is no longer available`);
+        }
+        if (current.some((candidate) => normalizeIdentity(candidate.name) === normalizeIdentity(project.name))) {
+          throw new Error(`Project name '${project.name}' is no longer available. Prepare the plan again`);
         }
       } else if (
         !byId
