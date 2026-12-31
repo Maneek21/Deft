@@ -785,7 +785,7 @@ test('a task card counts the person a rule of the project hands the new task to'
     // A rule made after the card was read: it is read again before anything is made.
     const review = await svc.review(callerA, input());
     await rule('task.created');
-    await assert.rejects(svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: review.review_digest }), /APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED/);
+    await assert.rejects(svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: review.review_digest }), /APP_INTEGRATION_DESTINATION_REVIEW_CHANGED/);
     assert.equal((await admin.query('SELECT 1 FROM tasks WHERE project_id = $1', [projectId])).rowCount, 0);
     const again = await svc.review(callerA, input());
     const created = await svc.commit(callerA, { ...input(), request_id: randomUUID(), review_digest: again.review_digest });
