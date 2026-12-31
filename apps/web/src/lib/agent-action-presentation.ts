@@ -20,6 +20,8 @@ export type AgentActionForPresentation = {
   requested_by_name?: string | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
   connected_tool?: boolean;
+  /** The server left out what it holds: a field that is missing says nothing then. */
+  content_redacted?: boolean;
   created_at?: string;
   /** Where it lands, as the server says. Absent from a server that does not say. */
   target?: ApprovalTarget | null;
@@ -764,9 +766,9 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     }
     case 'delete_task': return [`delete ${task}`, 'Delete task'];
     case 'update_task_status': return [`move ${task}`, 'Update task'];
-    case 'assign_task': return [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
+    case 'assign_task': return action.content_redacted ? [`change who has ${task}`, 'Change assignee'] : [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
     case 'comment_on_task': case 'add_task_comment': return [`comment on ${task}${into('in')}`, 'Post comment'];
-    case 'set_due_date': return [params.due_date ? `set when ${task} is due` : `clear when ${task} is due`, params.due_date ? 'Set due date' : 'Clear due date'];
+    case 'set_due_date': return action.content_redacted ? [`change when ${task} is due`, 'Change due date'] : [params.due_date ? `set when ${task} is due` : `clear when ${task} is due`, params.due_date ? 'Set due date' : 'Clear due date'];
     case 'set_priority': return [`set the priority of ${task}`, 'Set priority'];
     case 'add_label': return [`label ${task}`, 'Add label'];
     case 'close_task': return [`close ${task}`, 'Close task'];
@@ -792,7 +794,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'link_decision_to_tasks': return [`link a decision to ${listed(params.task_ids) || 'tasks'}`, 'Link decision'];
     case 'mark_decision_implemented': return ['mark a decision as done', 'Mark as done'];
     case 'create_note': return [`save a note${target?.kind === 'space' && place ? ` in #${place}` : into('in')}`, 'Save note'];
-    case 'create_document': return [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];
+    case 'create_document': return action.content_redacted ? [`create a document or a sheet${into('in')}`, 'Create'] : [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];
     case 'edit_document': return [`change ${place || 'a document'}`, 'Accept'];
     case 'comment_on_document': return [`comment on ${place || 'a document'}`, 'Post comment'];
     case 'write_sheet_cells': return ['change a sheet', 'Change sheet'];

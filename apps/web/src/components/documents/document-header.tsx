@@ -18,9 +18,9 @@
 // On a phone (170) the people here show on the page, in the line under the title, because the bar has no room for them.
 // Once the title is in the bar, the place above it is an arrow back and History is in the ⋯ menu, so the title can be read.
 
-import { Fragment, useRef, useState } from 'react';
+import { Fragment, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Download, FileDown, History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Printer, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, FileDown, History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Presentation, Printer, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useIsPhone } from '@/hooks/use-is-phone';
@@ -206,6 +206,7 @@ export function documentMenuItems(i: {
   canEdit: boolean; isTemplate: boolean; templateListed: boolean;
   isSpreadsheet?: boolean;
   exportEnabled?: boolean;
+  onPresent?: () => void;
   onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
   /** Where the bar has no room for the History button. */
   onHistory?: () => void;
@@ -221,6 +222,7 @@ export function documentMenuItems(i: {
   return [
     ...(i.onHistory ? [{ label: 'History', icon: <History size={14} />, onSelect: i.onHistory }] : []),
     { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
+    ...(i.onPresent && !i.isSpreadsheet ? [{ label: 'Present', icon: <Presentation size={14} />, onSelect: i.onPresent }] : []),
     ...exportItems,
     ...(i.canEdit ? [
       { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove, ...(exportItems.length > 0 ? { separatorBefore: true } : {}) },
@@ -234,8 +236,8 @@ export function documentMenuItems(i: {
 
 export function DocumentHeader({
   title, titleInBar = true, breadcrumb, role, guest, driveKind, presence, status, isTemplate, isSpreadsheet = false, exportEnabled = false,
-  onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
-  onExportMarkdown, onExportDocx, onPrintPdf,
+  onHistory, onComments, onShare, onCopyLink, onPresent, onMove, onToggleTemplate, onDelete,
+  onExportMarkdown, onExportDocx, onPrintPdf, moreButtonRef,
 }: {
   title: string;
   /** Shows the title in the bar. False while the page's own title is in view, so it shows once (170). */
@@ -259,14 +261,17 @@ export function DocumentHeader({
   onComments?: () => void;
   onShare: () => void;
   onCopyLink: () => void;
+  onPresent?: () => void;
   onMove: () => void;
   onToggleTemplate: () => void;
   onDelete: () => void;
   onExportMarkdown?: () => void;
   onExportDocx?: () => void;
   onPrintPdf?: () => void;
+  moreButtonRef?: RefObject<HTMLButtonElement | null>;
 }) {
-  const moreRef = useRef<HTMLButtonElement>(null);
+  const ownMoreRef = useRef<HTMLButtonElement>(null);
+  const moreRef = moreButtonRef ?? ownMoreRef;
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
   const history = canSeeHistory(role, guest);
@@ -276,7 +281,7 @@ export function DocumentHeader({
   const tight = phone && titleInBar;
   const items = documentMenuItems({
     canEdit, isTemplate, templateListed: templatesListedIn(driveKind), isSpreadsheet, exportEnabled,
-    onCopyLink, onMove, onToggleTemplate, onDelete, onExportMarkdown, onExportDocx, onPrintPdf,
+    onCopyLink, onPresent, onMove, onToggleTemplate, onDelete, onExportMarkdown, onExportDocx, onPrintPdf,
     onHistory: tight && history ? onHistory : undefined,
   });
   // The shared buttons (U1): at least 44×44 on touch and below 720 px. Share is the larger one, as drawn (170).

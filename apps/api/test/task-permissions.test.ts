@@ -7,28 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDeleteTask } from '../src/lib/task-permissions.js';
 import {
+  ENGINEERING_DEFAULTS,
   isValidTransition,
   type ProjectResolvedConfig,
 } from '../src/lib/task-status-machine.js';
 
-const ENGINEERING_CONFIG: ProjectResolvedConfig = {
-  statuses: [
-    { id: 'backlog', label: 'Backlog', color: '#6b7280', order: 0 },
-    { id: 'todo', label: 'To Do', color: '#3b82f6', order: 1 },
-    { id: 'in_progress', label: 'In Progress', color: '#f59e0b', order: 2 },
-    { id: 'in_review', label: 'In Review', color: '#8b5cf6', order: 3 },
-    { id: 'done', label: 'Done', color: '#10b981', order: 4 },
-    { id: 'cancelled', label: 'Cancelled', color: '#ef4444', order: 5 },
-  ],
-  allowed_transitions: {
-    backlog: ['todo', 'in_progress', 'done', 'cancelled'],
-    todo: ['in_progress', 'done', 'backlog', 'cancelled'],
-    in_progress: ['in_review', 'done', 'backlog', 'cancelled'],
-    in_review: ['in_progress', 'done', 'cancelled'],
-    done: ['in_progress', 'backlog'],
-    cancelled: ['backlog'],
-  },
-};
+const ENGINEERING_CONFIG = ENGINEERING_DEFAULTS;
 
 const MARKETING_CONFIG: ProjectResolvedConfig = {
   statuses: [
@@ -138,8 +122,16 @@ test('isValidTransition Engineering: cancelled -> backlog allowed', () => {
   assert.equal(isValidTransition('cancelled', 'backlog', ENGINEERING_CONFIG), true);
 });
 
-test('isValidTransition Engineering: cancelled -> todo disallowed', () => {
-  assert.equal(isValidTransition('cancelled', 'todo', ENGINEERING_CONFIG), false);
+test('isValidTransition Engineering: cancelled -> todo and in_progress allowed, in_review disallowed', () => {
+  assert.equal(isValidTransition('cancelled', 'todo', ENGINEERING_CONFIG), true);
+  assert.equal(isValidTransition('cancelled', 'in_progress', ENGINEERING_CONFIG), true);
+  assert.equal(isValidTransition('cancelled', 'in_review', ENGINEERING_CONFIG), false);
+});
+
+test('isValidTransition Engineering: in_progress, in_review, and done -> todo allowed', () => {
+  assert.equal(isValidTransition('in_progress', 'todo', ENGINEERING_CONFIG), true);
+  assert.equal(isValidTransition('in_review', 'todo', ENGINEERING_CONFIG), true);
+  assert.equal(isValidTransition('done', 'todo', ENGINEERING_CONFIG), true);
 });
 
 test('isValidTransition Engineering: unknown target status is invalid', () => {

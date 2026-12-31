@@ -27,7 +27,7 @@ import { reserveTaskNumberRange } from './task-numbering.js';
 import { newTaskPlaces } from './task-place.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { assertStillAssignable, resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { onlyMembersRead, projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
 import { peopleViewer } from './people-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
@@ -514,6 +514,8 @@ function clarificationDraft(question: string): CompiledActionDraft {
 
 export async function compileMessageWorkspacePlanImport(params: {
   audience?: DeftyAudience;
+  /** Who reads the answer. Only its words go by it: what the plan matches and what is prepared stay the same. */
+  readers?: DeftyAudience | null;
   orgId: string;
   actorUserId: string;
   messageId: string;
@@ -523,6 +525,8 @@ export async function compileMessageWorkspacePlanImport(params: {
   force?: boolean;
 }): Promise<CompiledActionDraft | null> {
   if (!params.force && !workspacePlanIntent(params.promptContent)) return null;
+  const named = onlyMembersRead(params.readers);
+  let fileRead = false;
   try {
     const { file, table } = await readPlanAttachment({
       orgId: params.orgId,
@@ -531,6 +535,7 @@ export async function compileMessageWorkspacePlanImport(params: {
       attachmentId: params.attachmentId,
       employeeId: params.employeeId,
     });
+    fileRead = true;
     const sourceSeed = `${params.orgId}:${params.messageId}:${file.id}:${file.content_sha256}`;
     const planProjects = await resolveWorkspacePlan({
       audience: params.audience,
@@ -554,7 +559,7 @@ export async function compileMessageWorkspacePlanImport(params: {
     WorkspacePlanImportParamsSchema.parse(actionParams);
     const taskCount = planProjects.reduce((count, project) => count + project.tasks.length, 0);
     const newProjectCount = planProjects.filter((project) => project.create_project).length;
-    const summary = `I prepared ${taskCount} task${taskCount === 1 ? '' : 's'} across ${planProjects.length} project${planProjects.length === 1 ? '' : 's'} from ${file.filename} for full review${newProjectCount ? `, including ${newProjectCount} new project${newProjectCount === 1 ? '' : 's'}` : ''}.`;
+    const summary = `I prepared ${taskCount} task${taskCount === 1 ? '' : 's'} across ${planProjects.length} project${planProjects.length === 1 ? '' : 's'} from ${file.filename} for full review${named && newProjectCount ? `, including ${newProjectCount} new project${newProjectCount === 1 ? '' : 's'}` : ''}.`;
     const baseAction: ProposedAgentAction = {
       action: WORKSPACE_PLAN_IMPORT_ACTION,
       params: actionParams,
@@ -582,6 +587,8 @@ export async function compileMessageWorkspacePlanImport(params: {
       metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'deterministic:workspace-plan-import' },
     };
   } catch (error) {
+    // The file is in the room. The projects and people it was compared with are not for everybody who reads along.
+    if (fileRead && !named) return clarificationDraft("I can't prepare this plan as it is. Ask me in a direct message and I can say why.");
     return clarificationDraft(error instanceof Error ? error.message : 'The workspace plan could not be validated.');
   }
 }

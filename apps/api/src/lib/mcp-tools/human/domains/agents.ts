@@ -1,6 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
-import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../../../agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer, personalAgentForOthers } from '../../../agent-diagnostics.js';
+import { employeeOwnerSql } from '../../../agent-owner-rule.js';
+import { isPersonalAgentSql } from '../../../personal-agent-rule.js';
 import { currentDailyUsage } from '../../../agent-daily-limit.js';
 import { changeAgentState } from '../../../agent-state.js';
 import { agentEmployees } from '@deft/db/schema';
@@ -18,11 +20,16 @@ function employeeFields(ctx: HumanToolContext) {
     unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
     certification_status: agentEmployees.certification_status, last_mcp_call_at: agentEmployees.last_mcp_call_at,
     last_work_outcome_at: agentEmployees.last_work_outcome_at,
+    // For personalAgentForOthers only; the answer does not have them. Whose it is stays, as on its page, while personal agents are off.
+    personal_agent: isPersonalAgentSql(agentEmployees.heartbeat_overrides), owner_user_id: employeeOwnerSql(ctx.org_id),
   };
 }
 
-const forViewer = (viewer: PeopleViewer) => <T extends { id: string; canUse: boolean }>(row: T) =>
-  agentForGuest({ ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` }, viewer);
+const forViewer = (viewer: PeopleViewer, ctx: HumanToolContext) => <T extends { id: string; canUse: boolean; owner_user_id: string | null }>({ owner_user_id, ...row }: T) => {
+  const { personal_agent: _personal, access_profile: _owner, ...told } = personalAgentForOthers(
+    { personal_agent: false, ...agentForViewer(row), access_profile: { owner_user_id } }, { id: ctx.user_id, role: ctx.role });
+  return agentForGuest({ ...told, url: `/settings/agent-employees/${row.id}` }, viewer);
+};
 
 export async function humanAgentEmployeeList(args: { include_paused?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
@@ -32,7 +39,7 @@ export async function humanAgentEmployeeList(args: { include_paused?: boolean; l
     eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     args.include_paused ? sql`true` : eq(agentEmployees.is_active, true), personVisibleSql(viewer, agentEmployees.user_id),
   )).orderBy(agentEmployees.name).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map(forViewer(viewer)));
+  return textResult(rows.map(forViewer(viewer, ctx)));
 }
 
 export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -47,7 +54,7 @@ export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx:
     eq(agentEmployees.id, args.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     personVisibleSql(viewer, agentEmployees.user_id),
   )).limit(1);
-  return row ? textResult(forViewer(viewer)(row)) : errorResult('Agent employee not found');
+  return row ? textResult(forViewer(viewer, ctx)(row)) : errorResult('Agent employee not found');
 }
 
 export async function humanAgentEmployeeUpdateState(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {

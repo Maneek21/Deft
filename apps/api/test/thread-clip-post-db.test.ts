@@ -227,8 +227,8 @@ test('POST /api/clips denies thread clip in an archived space', async () => {
     contextId: messageIds.archivedRoot,
     parentId: messageIds.archivedRoot,
   });
-  assert.equal(res.status, 403, res.text);
-  assert.equal(res.json?.code, 'FORBIDDEN');
+  assert.equal(res.status, 409, res.text);
+  assert.equal(res.json?.code, 'SPACE_ARCHIVED');
   assert.deepEqual(await counts(), beforeCounts);
 });
 
