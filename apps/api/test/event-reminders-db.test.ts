@@ -771,3 +771,63 @@ test('a reminder that comes late says when it was due, on the clock of the perso
   const hour = Number(shown.slice(11, 13));
   assert.match(rows[1].body, new RegExp(`^Was due \\w{3}, \\w{3} ${Number(shown.slice(8, 10))}, ${hour % 12 || 12}:${shown.slice(14, 16)}\\s${hour < 12 ? 'AM' : 'PM'}$`));
 });
+
+test('after a three-day pause, a one-day-before reminder of an all-day daily event speaks of tomorrow and never twice for the same day', opts, async () => {
+  const { member } = fx.people;
+  const day = wholeDay();
+  const dayOf = (offset: number) => new Date(day.getTime() + offset * DAY);
+  const dayLink = (offset: number) => `/calendar?view=day&date=${dayOf(offset).toISOString().slice(0, 10)}`;
+
+  // 1. Native all-day daily event in UTC: server off for three days past the first occurrence.
+  const event = await allDay(day, everyDay);
+  await remind(member, event, 1440);
+  const [firstJob] = await waiting();
+  assert.equal(firstJob!.data.remindAt, dayOf(-1).toISOString());
+
+  const threeDaysOn = dayOf(3).getTime() + 10 * HOUR;
+  await fire(firstJob, threeDaysOn);
+  assert.deepEqual((await notices()).map((row) => row.link), [dayLink(4)], 'first reminder after pause speaks of tomorrow, not today');
+  assert.deepEqual(await due(), [dayOf(4).toISOString()], 'next reminder waits for tomorrow midnight (for day+5)');
+
+  // Re-running the same job sends nothing more.
+  mock.timers.enable({ apis: ['Date'], now: threeDaysOn });
+  await eventReminderFireHandler({ data: firstJob!.data } as never);
+  mock.timers.reset();
+  assert.equal((await notices()).length, 1);
+
+  // The following day's reminder speaks of day+5, never day+4 again.
+  await fire(undefined, dayOf(4).getTime() + 1_000);
+  assert.deepEqual((await notices()).map((row) => row.link), [dayLink(4), dayLink(5)]);
+  assert.deepEqual(await due(), [dayOf(5).toISOString()]);
+
+  // 2. Non-UTC timezone (Asia/Tokyo): 07:00 JST on day+3 (still day+2 in UTC) reminds of day+4 in Tokyo.
+  await zoneOf(member, 'Asia/Tokyo');
+  const east = await allDay(day, everyDay);
+  await remind(member, east, 1440);
+  const eastAt = (await own(member, east)).next_at;
+  const eastJob = (await waiting()).find((job) => job.data.remindAt === eastAt)!;
+  await fire(eastJob, dayOf(3).getTime() - 2 * HOUR);
+  assert.deepEqual((await notices()).map((row) => row.link), [dayLink(4), dayLink(5), dayLink(4)]);
+  assert.equal(clock((await own(member, east)).next_at, 'Asia/Tokyo'), midnight(dayOf(4)));
+
+  // 3. Subscribed ICS all-day daily event in UTC: clock three days on reminds of tomorrow (day+4).
+  await zoneOf(member, 'UTC');
+  const calendar = await subscribe();
+  const plain = (d: Date) => d.toISOString().slice(0, 10).replaceAll('-', '');
+  await calendar.read([
+    'BEGIN:VEVENT', 'UID:daily-allday-1d', 'SUMMARY:Daily all-day',
+    `DTSTART;VALUE=DATE:${plain(day)}`, 'RRULE:FREQ=DAILY;COUNT=7', 'END:VEVENT',
+  ]);
+  const feedId = await calendar.idOf('daily-allday-1d');
+  await remind(member, feedId, 1440);
+  const feedAt = (await own(member, feedId)).next_at;
+  const feedJob = (await waiting()).find((job) => job.data.remindAt === feedAt)!;
+  await fire(feedJob, threeDaysOn);
+  assert.deepEqual((await notices()).at(-1), {
+    user_id: member,
+    title: 'Daily all-day',
+    body: new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(dayOf(4)),
+    link: dayLink(4),
+  });
+  assert.equal((await own(member, feedId)).next_at, dayOf(4).toISOString());
+});
