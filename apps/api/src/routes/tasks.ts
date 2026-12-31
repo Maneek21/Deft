@@ -2723,12 +2723,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null;
-      if (lockParentAssigneeId) {
-        await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
-      } else {
-        await holdAccount(tx, user.id);
-      }
+      await holdAccountsForTaskParent(tx, user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null);
       if (parentRequested) {
         await lockTaskParentHierarchy(tx, user.org_id);
       }
@@ -2835,7 +2830,9 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
           assigneeActuallyChanged = false;
           const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
           if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
-        } else if (keptOnly) {
+        } else if (keptOnly || (updateData.assignee_id
+          // Asked again: they may have left, or be closed to this person, while this waited.
+          && !(await resolveAssignableAssigneeId(updateData.assignee_id, user.org_id, { visibleTo: user.id }, tx)))) {
           assigneeRefused = true;
           return null;
         } else {
@@ -2929,7 +2926,10 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
-    if (assigneeRefused && keptOnly) return c.json(keptOnly.body, keptOnly.status);
+    if (assigneeRefused) {
+      const refusal = keptOnly ?? await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
+      return c.json(refusal.body, refusal.status);
+    }
     if (noChange) return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     if (invalidStatusTransition.value) {
       return c.json({

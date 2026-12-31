@@ -504,3 +504,33 @@ test('POST /:id/assignees refuses an agent once the caller has left its team whi
     await fx.client.query('DELETE FROM teams WHERE id = $1', [team]);
   }
 });
+
+test('PATCH /:id refuses an assignee who leaves the workspace while it waits, and changes nothing', { skip, timeout: 60_000 }, async () => {
+  const { owner } = fx.people;
+  const leaver = await fx.addPerson();
+  await fx.client.query("UPDATE tasks SET assignee_id = $1, status = 'todo' WHERE id = $2", [owner, taskId]);
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [leaver]);
+    await holder.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, leaver]);
+
+    const patch = fx.request(owner, 'PATCH', `/api/tasks/${taskId}`, { assignee_id: leaver, status: 'in_progress' });
+    assert.ok((await Promise.race([waitForBlockedPid(holderPid), patch.then(() => null)])) !== null, 'the change waits for the account');
+    // The account comes first: the task is still free.
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE NOWAIT', [taskId]);
+    await holder.query('COMMIT');
+
+    const late = await patch;
+    const fresh = await fx.request(owner, 'PATCH', `/api/tasks/${taskId}`, { assignee_id: leaver, status: 'in_progress' });
+    assert.equal(late.status, 400, await late.clone().text());
+    assert.deepEqual(await late.json(), await fresh.json());
+    const [row] = (await fx.client.query('SELECT assignee_id, status FROM tasks WHERE id = $1', [taskId])).rows;
+    assert.deepEqual(row, { assignee_id: owner, status: 'todo' });
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+});

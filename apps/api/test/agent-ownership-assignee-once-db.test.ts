@@ -208,8 +208,8 @@ test('member handover and agent takeover lock tasks in ascending ID order so con
     assert.equal(removeRes.status, 200, JSON.stringify(removeRes.body));
     const removeSql = queryTextsSince(beforeRemove);
     assert.ok(
-      removeSql.some((s) => /from\s+"tasks"/i.test(s) && /order by\s+"tasks"\."id"/i.test(s) && /for update/i.test(s)),
-      'member handover must lock tasks in ascending ID order with FOR UPDATE before updating',
+      removeSql.some((s) => /from\s+"tasks"/i.test(s) && /order by\s+"tasks"\."id"/i.test(s) && /for no key update/i.test(s)),
+      'member handover must lock tasks in ascending ID order with FOR NO KEY UPDATE before updating',
     );
 
     // 2. Agent takeover: same opposite physical vs ID order.
@@ -241,14 +241,46 @@ test('member handover and agent takeover lock tasks in ascending ID order so con
     assert.equal(takeOverRes.status, 200, JSON.stringify(takeOverRes.body));
     const takeOverSql = queryTextsSince(beforeTakeOver);
     assert.ok(
-      takeOverSql.some((s) => /from\s+"tasks"/i.test(s) && /order by\s+"tasks"\."id"/i.test(s) && /for update/i.test(s)),
-      'agent takeover must lock tasks in ascending ID order with FOR UPDATE before updating',
+      takeOverSql.some((s) => /from\s+"tasks"/i.test(s) && /order by\s+"tasks"\."id"/i.test(s) && /for no key update/i.test(s)),
+      'agent takeover must lock tasks in ascending ID order with FOR NO KEY UPDATE before updating',
     );
 
     const live = await as(owner, 'GET', `/api/agent-employees/${agent.id}`);
     if (live.body?.user_id) extraUsers.push(live.body.user_id as string);
   } finally {
     spy.mock.restore();
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await probe.end();
+  }
+});
+
+test('a member handover lets a subtask be added to a task it holds', options, async () => {
+  const leaver = await ws.person('Leading Leaver', 'member');
+  const taskId = await ws.task(owner);
+  const [{ project_id: projectId }] = await rowsOf<{ project_id: string }>(sql`SELECT project_id FROM tasks WHERE id = ${taskId}`);
+  await db.execute(sql`UPDATE tasks SET assignee_id = ${leaver} WHERE id = ${taskId}`);
+  await db.execute(sql`UPDATE projects SET lead_id = ${leaver} WHERE id = ${projectId}`);
+  const probe = new pg.Client({ connectionString: dbUrl! });
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await probe.connect();
+  await holder.connect();
+  try {
+    // Whoever makes the next repeating subtask holds the project for its number, then names the parent task.
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
+
+    const removal = as(owner, 'DELETE', `/api/members/${leaver}`, { replacement_user_id: owner });
+    assert.ok((await Promise.race([waitForBlockedPid(probe, holderPid), removal.then(() => null)])) !== null, 'the handover waits for the project');
+    await assert.rejects(probe.query('SELECT id FROM tasks WHERE id = $1 FOR NO KEY UPDATE NOWAIT', [taskId]), { code: '55P03' }, 'it holds the task');
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR KEY SHARE NOWAIT', [taskId]);
+    await holder.query('COMMIT');
+
+    const answer = await removal;
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.equal((await rowsOf<{ assignee_id: string }>(sql`SELECT assignee_id FROM tasks WHERE id = ${taskId}`))[0]?.assignee_id, owner);
+  } finally {
     await holder.query('ROLLBACK').catch(() => undefined);
     await holder.end();
     await probe.end();

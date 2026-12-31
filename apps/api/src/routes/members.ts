@@ -512,7 +512,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .orderBy(tasks.id)
-    .for('update');
+    .for('no key update');
   const lockedTaskIds = lockedTaskRows.map((row) => row.id);
   const reassignedTasks = lockedTaskIds.length > 0
     ? await tx

@@ -317,10 +317,14 @@ async function transferTasks(
     or(sql`(${viewers}) ? ${oldId}`, and(open, eq(tasks.assignee_id, oldId))));
   const primaryTarget = and(open, eq(tasks.assignee_id, oldId));
   // Lock all affected task rows in ascending ID order before updating so concurrent handovers serialize cleanly.
+  // Both targets in one condition: who may see a task is the expensive part, and is asked once, of these tasks only.
   const lockedTasks = await tx.select({ id: tasks.id }).from(tasks)
-    .where(or(restrictedTarget, primaryTarget))
+    .where(and(visible, or(
+      and(notInArray(tasks.status, ['done', 'cancelled']), eq(tasks.assignee_id, oldId)),
+      and(sql`${tasks.metadata}->>'visibility' = 'restricted'`, sql`(${viewers}) ? ${oldId}`),
+    )))
     .orderBy(tasks.id)
-    .for('update');
+    .for('no key update');
   const lockedTaskIds = lockedTasks.map((row) => row.id);
   if (lockedTaskIds.length > 0) {
     await tx.update(tasks).set({

@@ -2261,6 +2261,10 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId]);
       }
       const check = await checkUndo(tx, undoKind, claimed, true);
+      // Asked again with everything held: this person may have been removed, or lost the task, while the undo waited.
+      if (!(await canUndoAgentAction(user, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+        throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
+      }
       if (!check.ok) throw new UndoRefusal(check);
       const [targetId, ...subtaskIds] = check.ids;
       const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({

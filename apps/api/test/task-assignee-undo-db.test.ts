@@ -283,3 +283,31 @@ test('undoing assign_task refuses when the former primary is someone else person
     await fx.client.query('DELETE FROM users WHERE id = $1', [agentUserId]);
   }
 });
+
+test('undoing assign_task answers as for a missing action when the caller is removed while the undo waits', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const caller = await fx.addPerson({ role: 'admin' });
+  const taskId = await makeTask(owner, []);
+  const actionId = await runAssignTaskAction(taskId, member, caller);
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [caller]);
+    await holder.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, caller]);
+
+    const undo = fx.request(caller, 'POST', `/api/agent/actions/${actionId}/undo`);
+    assert.equal(await Promise.race([waitUntilBlockedBy(holderPid), undo.then(() => false)]), true, 'the undo waits for the account');
+    await holder.query('COMMIT');
+
+    const answer = await undo;
+    assert.equal(answer.status, 404, await answer.clone().text());
+    assert.deepEqual(await assigneeState(taskId), { primary: member, extras: [] });
+    const [action] = (await fx.client.query('SELECT undone_at FROM agent_actions WHERE id = $1', [actionId])).rows;
+    assert.equal(action?.undone_at, null);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+});
