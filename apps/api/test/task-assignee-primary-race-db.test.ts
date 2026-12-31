@@ -505,6 +505,40 @@ test('POST /:id/assignees refuses an agent once the caller has left its team whi
   }
 });
 
+test('POST /:id/assignees refuses an agent that is resumed while it waits and is not shared with the caller', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  const employee = randomUUID();
+  const team = randomUUID();
+  const agent = await fx.addPerson({ kind: 'agent', agentEmployeeId: employee });
+  await fx.client.query("INSERT INTO teams (id, org_id, name, handle, created_by) VALUES ($1, $2, 'Crew', $3, $4)", [team, fx.orgId, `crew-${team.slice(0, 6)}`, owner]);
+  await fx.client.query('UPDATE agent_employees SET is_active = false, heartbeat_overrides = $2 WHERE id = $1',
+    [employee, JSON.stringify({ access_policy: { preset: 'team', allowed_user_ids: [], allowed_team_ids: [team] } })]);
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  const add = () => fx.request(member, 'POST', `/api/tasks/${taskId}/assignees`, { user_id: agent });
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('UPDATE agent_employees SET is_active = true WHERE id = $1', [employee]);
+    const waiting = add();
+    assert.ok((await Promise.race([waitForBlockedPid(holderPid), waiting.then(() => null)])) !== null, 'the request waits for the task');
+    await holder.query('COMMIT');
+
+    const late = await waiting;
+    const fresh = await add();
+    assert.equal(late.status, 403, await late.clone().text());
+    assert.deepEqual(await late.json(), await fresh.json());
+    assert.equal((await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1', [taskId])).rows.length, 0);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+    await fx.client.query('DELETE FROM teams WHERE id = $1', [team]);
+  }
+});
+
 test('PATCH /:id refuses an assignee who leaves the workspace while it waits, and changes nothing', { skip, timeout: 60_000 }, async () => {
   const { owner } = fx.people;
   const leaver = await fx.addPerson();

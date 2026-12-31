@@ -2261,8 +2261,10 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId]);
       }
       const check = await checkUndo(tx, undoKind, claimed, true);
-      // Asked again with everything held: this person may have been removed, or lost the task, while the undo waited.
-      if (!(await canUndoAgentAction(user, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+      // Asked again with everything held: this person may have been removed, got another role, or lost the task, while the undo waited.
+      const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true))).limit(1);
+      if (!membership || !(await canUndoAgentAction({ ...user, role: membership.role }, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
         throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
       }
       if (!check.ok) throw new UndoRefusal(check);

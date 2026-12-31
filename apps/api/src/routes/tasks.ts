@@ -1133,8 +1133,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
       const hint = asked && (await accessHints(await peopleViewer(user.org_id, user.id), [asked])).get(asked.id);
       return hint ? c.json({ error: agentAccessLine(asked.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403) : null;
     };
-    const agent = await agentNow(db);
-    const refused = await agentRefusal(agent);
+    const refused = await agentRefusal(await agentNow(db));
     if (refused) return refused;
 
     const outcome = await db.transaction(async (tx) => {
@@ -1151,9 +1150,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (!(await resolveAssignableAssigneeId(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
         return 'unassignable' as const;
       }
-      // Whether this person may ask the agent can have changed while this waited, too.
-      const stillAgent = agent && await agentNow(tx);
-      if (stillAgent && !(await canActorInvokeEmployee(user.org_id, stillAgent, user.id, tx))) return 'unassignable' as const;
+      // Whether this person may ask the agent, and whether it runs at all, can have changed while this waited, too.
+      const agent = await agentNow(tx);
+      if (agent && !(await canActorInvokeEmployee(user.org_id, agent, user.id, tx))) return 'agent_refused' as const;
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
@@ -1176,8 +1175,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
         code: 'ALREADY_PRIMARY_ASSIGNEE',
       }, 409);
     }
-    if (outcome === 'unassignable') {
-      const agentSays = await agentRefusal(await agentNow(db));
+    if (outcome === 'agent_refused' || outcome === 'unassignable') {
+      const agentSays = outcome === 'agent_refused' ? await agentRefusal(await agentNow(db)) : null;
       if (agentSays) return agentSays;
       const refusal = await assigneeRefusal(assigneeId, user.org_id, { visibleTo: user.id }, unknownAssignee);
       return c.json(refusal.body, refusal.status);
