@@ -810,23 +810,23 @@ export function SpaceChat({
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
-    if (res.ok) {
+    const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg)));
+    if (done) {
       refreshKnowledgeDots();
       say(knowledgeSavedNotice(messageHasAttachments(msg)));
     }
-    ended(res.ok, `message-knowledge:${msg.id}`, 'Failed to save knowledge');
+    ended(done, `message-knowledge:${msg.id}`, paused && said ? said : 'Failed to save knowledge');
   };
 
   const captureRecentDiscussion = async () => {
     if (capturingDiscussion) return;
     setCapturingDiscussion(true);
     try {
-      const res = await api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
+      const { done, said, paused } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
         lookback_minutes: 120,
-      });
-      if (res.ok) say('Discussion capture queued');
-      ended(res.ok, `discussion-capture:${spaceId}`, 'Failed to queue discussion capture');
+      }));
+      if (done) say('Discussion capture queued');
+      ended(done, `discussion-capture:${spaceId}`, paused && said ? said : 'Failed to queue discussion capture');
     } finally {
       setCapturingDiscussion(false);
     }
