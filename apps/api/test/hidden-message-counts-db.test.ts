@@ -214,22 +214,33 @@ test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and
   assert.deepEqual((await client.query('SELECT user_id FROM notifications WHERE org_id = $1', [org])).rows, [], 'no notice of a later reply');
 });
 
-test('unread count query plan on a room with 4,000 messages uses the top-level unread index', { skip }, async (t) => {
+test('the unread count of a room with 4,000 messages reads what is new, not what was read', { skip }, async (t) => {
+  // As in a real workspace the room's messages lie between those of other rooms.
+  await client.query(`INSERT INTO spaces(id,org_id,name,type,is_archived)
+    SELECT $1 || '-' || n, $2, 'neighbour ' || n, 'public', false FROM generate_series(0, 6) n`, [`next-${run}`, org]);
   await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,metadata,created_at)
-    SELECT $1 || '-' || n, $2, $3, $4,
+    SELECT $1 || '-' || n || room.mark, $2, room.id, $4,
       CASE WHEN n > 3990 THEN '' ELSE 'msg ' || n END,
       CASE WHEN n > 3990 THEN '{"kind":"tool_result","hidden":true}'::jsonb ELSE NULL END,
       timestamp '2026-01-01 00:00:00' + n * interval '1 minute'
-    FROM generate_series(1, 4000) n`, [`m-${run}`, org, bigRoom, bob]);
-  await client.query('ANALYZE messages');
-  await client.query('ANALYZE space_members');
+    FROM generate_series(1, 4000) n, LATERAL (VALUES ($3::text, ''), ($5::text || '-' || (n % 7), '-next')) room(id, mark)
+    ORDER BY n`, [`m-${run}`, org, bigRoom, bob, `next-${run}`]);
+  for (const table of ['messages', 'spaces', 'space_members']) await client.query(`ANALYZE ${table}`);
 
   const badges = await get(alice, '/api/spaces/unread') as Array<{ space_id: string; unread: number }>;
+  assert.equal(badges.find((r) => r.space_id === bigRoom)?.unread, 40, '40 visible unread messages, without the 10 hidden ones');
+
+  type Plan = { 'Node Type': string; 'Relation Name'?: string; 'Actual Loops': number; Plans?: Plan[]; [key: string]: unknown };
   const stmt = seen[0]!;
-  const explain = await client.query(`EXPLAIN (ANALYZE, BUFFERS) ${stmt.text}`, stmt.values);
-  t.diagnostic(`EXPLAIN (ANALYZE, BUFFERS) on 4,000-message room:\n${explain.rows.map((r) => r['QUERY PLAN']).join('\n')}`);
-  const planText = explain.rows.map((r) => r['QUERY PLAN']).join('\n');
-  assert.match(planText, /message_top_level_org_space_created_idx/, 'uses top-level unread index');
-  const bigCount = badges.find((r) => r.space_id === bigRoom)?.unread;
-  assert.equal(bigCount, 40, '4,000-message room counts 40 visible unread messages and excludes 10 hidden ones');
+  const explain = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${stmt.text}`, stmt.values);
+  const root = explain.rows[0]['QUERY PLAN'][0].Plan as Plan;
+  t.diagnostic(JSON.stringify(root));
+  const reads: Plan[] = [];
+  const walk = (node: Plan) => { if (node['Relation Name'] === 'messages') reads.push(node); node.Plans?.forEach(walk); };
+  walk(root);
+  assert.ok(reads.length > 0, 'the plan reads messages');
+  assert.deepEqual(reads.filter((node) => node['Node Type'] === 'Seq Scan'), [], 'the table is not read from end to end');
+  const rows = reads.reduce((sum, node) => sum + node['Actual Loops']
+    * (Number(node['Actual Rows']) + Number(node['Rows Removed by Filter'] ?? 0) + Number(node['Rows Removed by Index Recheck'] ?? 0)), 0);
+  assert.ok(rows < 400, `50 of the room's 4,000 messages are new; the count looked at ${rows}`);
 });
