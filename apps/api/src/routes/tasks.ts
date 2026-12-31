@@ -3505,11 +3505,13 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    const { slug } = await c.req.json();
-    if (!slug) return c.json({ error: 'slug required', code: 'VALIDATION_ERROR' }, 400);
+    const parsed = z.object({ slug: z.string().regex(/\S/) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'slug required', code: 'VALIDATION_ERROR' }, 400);
+    const { slug } = parsed.data;
 
     const task = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    if (slug.includes('\0')) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
 
     // Find a wiki page visible to this caller.
     const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
