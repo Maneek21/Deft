@@ -34,7 +34,7 @@ export type AdditionalAssigneesActor = Readonly<{
   audience?: DeftyAudience | null;
   projectIds?: readonly string[] | null;
   context?: Context;
-  includeTemplates?: boolean;
+  includeTemplateTaskId?: string | null;
   hydrateAvatars?: boolean;
 }>;
 
@@ -137,10 +137,15 @@ export async function loadVisibleTaskAssigneeRows(
     OR COALESCE((SELECT true FROM ${projects} led_project
       WHERE led_project.id = ${tasks.project_id} AND led_project.lead_id = ${actor.userId}), false)
   ), false)`;
+  const includeTemplateId = typeof actor.includeTemplateTaskId === 'string' && actor.includeTemplateTaskId.length > 0
+    ? actor.includeTemplateTaskId
+    : null;
   const taskConditions: SQL[] = [
     eq(tasks.org_id, actor.orgId),
     eq(tasks.is_deleted, false),
-    ...(actor.includeTemplates ? [] : [eq(tasks.is_template, false)]),
+    includeTemplateId
+      ? sql`(${tasks.is_template} = false OR ${tasks.id} = ${includeTemplateId})`
+      : eq(tasks.is_template, false),
     taskVisible,
   ];
   if (scopedProjects !== null) {
@@ -301,7 +306,7 @@ export async function compactAdditionalAssigneesByTask(
       userId: actor.userId,
       audience: actor.audience,
       projectIds: actor.projectIds,
-      includeTemplates: actor.includeTemplates,
+      includeTemplateTaskId: actor.includeTemplateTaskId,
     },
     executor,
   );

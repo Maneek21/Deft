@@ -1087,6 +1087,7 @@ test('DELETE /api/tasks/:id/assignees/:userId still removes hidden inactive and 
 
 test('opening a template task by ID returns visible co-assignees while hiding inactive, invisible, restricted, and foreign rows', { skip, timeout: 30_000 }, async () => {
   const templateVisible = randomUUID();
+  const templateSubtask = randomUUID();
   const templateRestricted = randomUUID();
   const templateForeignProj = randomUUID();
   const templateForeign = randomUUID();
@@ -1098,15 +1099,17 @@ test('opening a template task by ID returns visible co-assignees while hiding in
     [templateForeignProj, otherOrgId, `F${run.slice(0, 3).toUpperCase()}`, foreignUser],
   );
   await q(
-    `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata)
+    `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata, parent_task_id)
      VALUES
-       ($1, $2, $3, 91, $4, 'todo', 'p2', $5, $5, false, true, 91, NULL),
-       ($6, $2, $3, 92, $7, 'todo', 'p2', $5, $5, false, true, 92, $8),
-       ($9, $10, $11, 1, $12, 'todo', 'p2', $13, $13, false, true, 1, NULL)`,
+       ($1, $2, $3, 91, $4, 'todo', 'p2', $5, $5, false, true, 91, NULL, NULL),
+       ($6, $2, $3, 92, $7, 'todo', 'p2', $5, $5, false, true, 92, $8, NULL),
+       ($9, $10, $11, 1, $12, 'todo', 'p2', $13, $13, false, true, 1, NULL, NULL),
+       ($14, $2, $3, 93, $15, 'todo', 'p2', $5, $5, false, true, 93, NULL, $1)`,
     [
       templateVisible, orgId, projVisible, templateTitle, owner,
       templateRestricted, `RestrictedTemplate-${run}`, JSON.stringify({ visibility: 'restricted', visible_user_ids: [owner] }),
       templateForeign, otherOrgId, templateForeignProj, `ForeignTemplate-${run}`, foreignUser,
+      templateSubtask, `NestedTemplate-${run}`,
     ],
   );
   const baseTime = Date.parse('2026-05-02T10:00:00.000Z');
@@ -1119,6 +1122,7 @@ test('opening a template task by ID returns visible co-assignees while hiding in
     [`jt-05-${run}`, templateVisible, foreignUser],
     [`jt-06-${run}`, templateVisible, pausedAgent],
     [`jt-07-${run}`, templateVisible, unhealthyAgent],
+    [`jt-sub-${run}`, templateSubtask, peer],
     [`jt-r1-${run}`, templateRestricted, peer],
     [`jt-f1-${run}`, templateForeign, foreignUser],
   ].entries()) {
@@ -1171,6 +1175,13 @@ test('opening a template task by ID returns visible co-assignees while hiding in
       memberDetail.body.additional_assignees.map((a: any) => a.user_id),
       [peer, agentOnly, stranger],
     );
+    const nestedSubtask = memberDetail.body.subtasks.find((s: any) => s.id === templateSubtask);
+    assert.ok(nestedSubtask, 'nested template subtask appears in parent subtasks list');
+    assert.deepEqual(
+      nestedSubtask.additional_assignees,
+      [],
+      'template exception must stay scoped to the requested task id, not subtasks',
+    );
     const guestDetail = await getJson(guest, `/api/tasks/${templateVisible}`, undefined, 'member');
     assert.equal(guestDetail.status, 200);
     assert.deepEqual(guestDetail.body.additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
@@ -1194,14 +1205,14 @@ test('opening a template task by ID returns visible co-assignees while hiding in
     assert.equal(board.body.some((t: any) => t.id === templateVisible), false);
     const projectList = await getJson(member, `/api/tasks/project/${projVisible}`);
     assert.equal(projectList.body.some((t: any) => t.id === templateVisible), false);
+    // Pre-existing search query returns the template row, while the default co-assignee batch still withholds its template co-assignees.
     const search = await getJson(member, `/api/tasks/search?q=${encodeURIComponent(templateTitle)}`);
     const searchHit = search.body.find((t: any) => t.id === templateVisible);
-    if (searchHit) {
-      assert.deepEqual(searchHit.additional_assignees, [], 'default search batch excludes template co-assignees');
-    }
+    assert.ok(searchHit, 'search returns matching template row under existing search query');
+    assert.deepEqual(searchHit.additional_assignees, [], 'default search batch excludes template co-assignees');
   } finally {
-    await q('DELETE FROM task_assignees WHERE task_id = ANY($1::text[])', [[templateVisible, templateRestricted, templateForeign]]);
-    await q('DELETE FROM tasks WHERE id = ANY($1::text[])', [[templateVisible, templateRestricted, templateForeign]]);
+    await q('DELETE FROM task_assignees WHERE task_id = ANY($1::text[])', [[templateVisible, templateSubtask, templateRestricted, templateForeign]]);
+    await q('DELETE FROM tasks WHERE id = ANY($1::text[])', [[templateSubtask, templateVisible, templateRestricted, templateForeign]]);
     await q('DELETE FROM projects WHERE id = $1', [templateForeignProj]);
   }
 });

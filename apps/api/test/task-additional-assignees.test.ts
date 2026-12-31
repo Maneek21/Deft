@@ -246,11 +246,13 @@ test('batch query compiles materialized CTEs, visibility, active membership, gue
   // Distinct task IDs only (2, not 3).
   assert.ok(compiled.params.some((param) => Array.isArray(param) && param.length === 2 && param[0] === 'task-1' && param[1] === 'task-2'));
 
-  // Opt-in includeTemplates omits only the is_template filter while keeping org, live, and visibility bounds.
-  await loadVisibleTaskAssigneeRows(['tpl-1'], { ...ACTOR, includeTemplates: true }, executor);
+  // Opt-in includeTemplateTaskId scopes the template exception strictly to the single requested task ID.
+  await loadVisibleTaskAssigneeRows(['tpl-1', 'tpl-sub'], { ...ACTOR, includeTemplateTaskId: 'tpl-1' }, executor);
   assert.equal(calls.length, 2);
-  const templateQuery = dialect.sqlToQuery(calls[1] as any).sql.toLowerCase();
-  assert.doesNotMatch(templateQuery, /"tasks"\."is_template"/);
+  const templateCompiled = dialect.sqlToQuery(calls[1] as any);
+  const templateQuery = templateCompiled.sql.toLowerCase();
+  assert.match(templateQuery, /\("tasks"\."is_template" = false or "tasks"\."id" = \$\d+\)/);
+  assert.ok(templateCompiled.params.includes('tpl-1'));
   assert.match(templateQuery, /"tasks"\."org_id" = \$\d+/);
   assert.match(templateQuery, /"tasks"\."is_deleted" = \$\d+/);
   assert.match(templateQuery, /"org_members"/);

@@ -1199,7 +1199,7 @@ taskRoutes.get('/:id/assignees', async (c) => {
       orgId: user.org_id,
       userId: user.id,
       context: c,
-      includeTemplates: true,
+      includeTemplateTaskId: taskId,
     });
     return c.json({ assignees });
   } catch (err) {
@@ -1461,7 +1461,7 @@ taskRoutes.get('/:id', async (c) => {
 
       const additionalMap = await additionalAssigneesByTask(
         [task.id, ...subtasks.map((subtask) => subtask.id)],
-        { orgId: user.org_id, userId: user.id, context: c, includeTemplates: task.is_template },
+        { orgId: user.org_id, userId: user.id, context: c, includeTemplateTaskId: task.is_template ? task.id : null },
       );
 
       // Fetch source message if any
