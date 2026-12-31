@@ -659,12 +659,14 @@ export function CustomEmojiImage({
   sessionScope,
   role,
   inline = false,
+  isReaction = false,
 }: {
   emoji: CustomEmojiItem;
   size?: 18 | 20;
   sessionScope: string | null;
   role: string | undefined;
   inline?: boolean;
+  isReaction?: boolean;
 }) {
   const roleAllowed = isActiveNonGuestRole(role);
   const isAllowed =
@@ -767,6 +769,7 @@ export function CustomEmojiImage({
       <img
         src={loadedUrl}
         alt={`:${emoji.name}:`}
+        data-custom-emoji-reaction={isReaction ? '' : undefined}
         width={size}
         height={size}
         draggable={false}
@@ -786,6 +789,7 @@ export function CustomEmojiImage({
     <img
       src={loadedUrl}
       alt={`:${emoji.name}:`}
+      data-custom-emoji-reaction={isReaction ? '' : undefined}
       width={size}
       height={size}
       draggable={false}
@@ -842,6 +846,7 @@ export function CustomEmojiReaction({
       size={size}
       sessionScope={sessionScope}
       role={role}
+      isReaction
     />
   ) : (
     <UnavailableCustomEmoji size={size} />

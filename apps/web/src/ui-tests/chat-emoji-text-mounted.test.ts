@@ -2642,7 +2642,6 @@ test('triple-click selects across inline custom emoji ("Copy :party_fox: tail") 
 });
 
 test('copy handler covers cross-message selection in room and thread, leaves non-emoji selections native, and preserves mixed mention/link/list/paragraph formatting', async (t) => {
-  // Edge case 1a: Room cross-message drag from a message WITHOUT an emoji into a message WITH an emoji.
   // Edge case 1a: Room cross-message drag from a message WITHOUT an emoji into a message WITH an emoji,
   // spanning a blob user_avatar, a custom-emoji reaction, a transparent row wrapper, and a [hidden] placeholder.
   const roomMessages = [
@@ -3328,5 +3327,117 @@ test('copy preserves empty table cells, enclosing inline formatting through span
   assert.ok(!/style=""/i.test(deepClip.html), `empty style attribute is removed (got: ${deepClip.html})`);
   assertCleanClipboardHtml(deepClip.html, 'deeply nested wrappers copy');
   assert.ok(deepElapsedMs < 5_000, `45 nested wrappers completed promptly (${deepElapsedMs}ms)`);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('cross-message copy removes clickable ProtectedImage blob attachments even with shortcode alt while preserving CustomEmojiReaction chips', async (t) => {
+  const roomMessages = [
+    makeRoomMessage('m-att-start', '<p>Attachment start</p>', 0, {
+      files: [
+        {
+          id: 'f-fox-attachment',
+          url: '/api/files/f-fox-attachment',
+          name: ':party_fox:',
+          type: 'image/png',
+          size: VALID_PNG_A.length,
+        },
+      ],
+      reactions: [{ emoji: 'custom:ce-parrot', count: 3, users: ['u-member'] }],
+    }),
+    makeRoomMessage('m-att-end', '<p>End :parrot: message</p>', 600),
+  ];
+  const baseHandler = createRoomThreadRouteHandler({
+    messages: roomMessages,
+    catalog: [FOX_V1, PARROT, PARROT_SHORT],
+    posted: [],
+  });
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: { surface: 'room' },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/files/f-fox-attachment' && route.request().method() === 'GET') {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return baseHandler(route, url);
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const attachmentImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-start"] button img[alt=":party_fox:"]',
+    );
+    const reactionImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-start"] button img[data-custom-emoji-reaction][alt=":own_parrot:"]',
+    );
+    const inlineImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-end"] .message-content img[alt=":parrot:"]',
+    );
+    return Boolean(
+      attachmentImg?.getAttribute('src')?.startsWith('blob:') &&
+      reactionImg?.getAttribute('src')?.startsWith('blob:') &&
+      inlineImg?.getAttribute('src')?.startsWith('blob:'),
+    );
+  });
+
+  const markerState = await evalBounded(page, () => {
+    const attachmentImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-start"] button img[alt=":party_fox:"]',
+    );
+    const reactionImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-start"] button img[alt=":own_parrot:"]',
+    );
+    const inlineImg = document.querySelector<HTMLImageElement>(
+      '[data-message-id="m-att-end"] .message-content img[alt=":parrot:"]',
+    );
+    return {
+      attachmentHasMarker: attachmentImg?.hasAttribute('data-custom-emoji-reaction') ?? null,
+      reactionHasMarker: reactionImg?.hasAttribute('data-custom-emoji-reaction') ?? null,
+      inlineHasMarker: inlineImg?.hasAttribute('data-custom-emoji-reaction') ?? null,
+    };
+  });
+  assert.deepEqual(markerState, {
+    attachmentHasMarker: false,
+    reactionHasMarker: true,
+    inlineHasMarker: false,
+  });
+
+  await evalBounded(page, () => {
+    const startP = document.querySelector('[data-message-id="m-att-start"] .message-content p')!;
+    const endP = document.querySelector('[data-message-id="m-att-end"] .message-content p')!;
+    const range = document.createRange();
+    range.setStart(startP.firstChild!, 0);
+    range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+
+  const clip = await copyAndPasteIntoComposer(page);
+  assert.equal(clip.defaultPrevented, true, 'cross-message copy handled custom emoji');
+  assert.ok(
+    !clip.plain.includes(':party_fox:'),
+    `clickable attachment alt=":party_fox:" must not become shortcode in text/plain (got: ${JSON.stringify(clip.plain)})`,
+  );
+  assert.ok(
+    !clip.html.includes(':party_fox:'),
+    `clickable attachment alt=":party_fox:" must not become shortcode in text/html (got: ${clip.html})`,
+  );
+  assert.ok(
+    clip.plain.includes(':own_parrot:'),
+    `real CustomEmojiReaction chip must be preserved as :own_parrot: in text/plain (got: ${JSON.stringify(clip.plain)})`,
+  );
+  assert.ok(
+    clip.html.includes(':own_parrot:'),
+    `real CustomEmojiReaction chip must be preserved as :own_parrot: in text/html (got: ${clip.html})`,
+  );
+  assert.ok(
+    clip.plain.includes('Attachment start') && clip.plain.includes('End :parrot: message'),
+    `cross-message plain text preserves start and end messages (got: ${JSON.stringify(clip.plain)})`,
+  );
+  assert.ok(!/blob:/i.test(clip.plain), `text/plain contains zero blob: URLs (got: ${JSON.stringify(clip.plain)})`);
+  assertCleanClipboardHtml(clip.html, 'clickable attachment vs CustomEmojiReaction copy');
   assert.deepEqual(pageErrors, []);
 });

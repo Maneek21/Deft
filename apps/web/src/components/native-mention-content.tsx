@@ -11,7 +11,6 @@ import {
   findPlainUrlRanges,
   hasCustomShortcodeCandidate,
   INLINE_CUSTOM_EMOJI_CLASS,
-  isInsideRanges,
   isUsableCustomEmojiContext,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   splitCustomEmojiText,
@@ -127,10 +126,14 @@ export function NativeMentionContent({
     for (const textNode of textNodes) {
       const rawText = textNode.nodeValue ?? '';
       const urlRanges = findPlainUrlRanges(rawText);
+      let urlIdx = 0;
       for (const match of rawText.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
         const start = match.index!;
         const end = start + match[0].length;
-        if (urlRanges.length > 0 && isInsideRanges(start, end, urlRanges)) {
+        while (urlIdx < urlRanges.length && urlRanges[urlIdx]![1] <= start) {
+          urlIdx += 1;
+        }
+        if (urlIdx < urlRanges.length && urlRanges[urlIdx]![0] < end) {
           continue;
         }
         const name = match[1]!;

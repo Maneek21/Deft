@@ -166,10 +166,14 @@ export function hasCustomShortcodeCandidate(text: string): boolean {
   if (urlRanges.length === 0) {
     return SHORTCODE_TEST_RE.test(text);
   }
+  let urlIdx = 0;
   for (const match of text.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
     const start = match.index!;
     const end = start + match[0].length;
-    if (!isInsideRanges(start, end, urlRanges)) {
+    while (urlIdx < urlRanges.length && urlRanges[urlIdx]![1] <= start) {
+      urlIdx += 1;
+    }
+    if (urlIdx >= urlRanges.length || urlRanges[urlIdx]![0] >= end) {
       return true;
     }
   }
@@ -262,13 +266,17 @@ export function splitCustomEmojiText(
   const parts: CustomEmojiTextPart[] = [];
   let offset = 0;
   let matched = 0;
+  let urlIdx = 0;
   for (const match of text.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
     if (matched >= maxCount) {
       break;
     }
     const start = match.index!;
     const end = start + match[0].length;
-    if (urlRanges.length > 0 && isInsideRanges(start, end, urlRanges)) {
+    while (urlIdx < urlRanges.length && urlRanges[urlIdx]![1] <= start) {
+      urlIdx += 1;
+    }
+    if (urlIdx < urlRanges.length && urlRanges[urlIdx]![0] < end) {
       continue;
     }
     const item = byName.get(match[1]!);
@@ -315,143 +323,49 @@ function isInterBlockWhitespace(node: Text): boolean {
   return prevIsBlockOrEdge && nextIsBlockOrEdge && (isBlockElement(prev) || isBlockElement(next));
 }
 
-function isEmptyBoundaryElement(node: Node): boolean {
-  if (node.nodeType !== Node.ELEMENT_NODE) {
-    return false;
-  }
-  const el = node as Element;
+function isIntrinsicBoundaryContent(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
-  if (tag === 'br' || tag === 'img' || tag === 'hr' || tag === 'td' || tag === 'th') {
-    return false;
-  }
-  if (el.hasAttribute('data-custom-emoji')) {
-    return false;
-  }
-  if (el.querySelector('img, br, hr, td, th, [data-custom-emoji]')) {
-    return false;
-  }
-  return (el.textContent ?? '').length === 0;
+  return (
+    tag === 'br' ||
+    tag === 'img' ||
+    tag === 'hr' ||
+    tag === 'td' ||
+    tag === 'th' ||
+    el.hasAttribute('data-custom-emoji')
+  );
 }
 
-function isDirectlyRemovableBoundaryNode(node: Node): boolean {
-  if (node.nodeType === Node.TEXT_NODE) {
-    return isInterBlockWhitespace(node as Text);
-  }
-  return node.nodeType === Node.ELEMENT_NODE && isEmptyBoundaryElement(node);
-}
-
-function pruneEmptyBoundaryNodes(
-  root: Element,
-  edge: 'start' | 'end' | 'both' = 'both',
-): void {
-  const pruneSide = (side: 'firstChild' | 'lastChild', mode: 'start' | 'end'): void => {
-    while (root[side]) {
-      const child = root[side]!;
-      if (isDirectlyRemovableBoundaryNode(child)) {
-        root.removeChild(child);
+function pruneEdge(parent: Element, edge: 'start' | 'end'): void {
+  const side = edge === 'start' ? 'firstChild' : 'lastChild';
+  while (parent[side]) {
+    const child = parent[side]!;
+    if (child.nodeType === Node.TEXT_NODE) {
+      if (isInterBlockWhitespace(child as Text) || (child.nodeValue ?? '').length === 0) {
+        parent.removeChild(child);
         continue;
-      }
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as Element;
-        pruneEmptyBoundaryNodes(el, mode);
-        if (isEmptyBoundaryElement(el)) {
-          root.removeChild(el);
-          continue;
-        }
       }
       break;
     }
-  };
-
-  if (edge === 'start') {
-    pruneSide('firstChild', 'start');
-    return;
-  }
-  if (edge === 'end') {
-    pruneSide('lastChild', 'end');
-    return;
-  }
-
-  while (root.firstChild && isDirectlyRemovableBoundaryNode(root.firstChild)) {
-    root.removeChild(root.firstChild);
-  }
-  while (root.lastChild && isDirectlyRemovableBoundaryNode(root.lastChild)) {
-    root.removeChild(root.lastChild);
-  }
-  if (!root.firstChild) {
-    return;
-  }
-  if (root.firstChild === root.lastChild) {
-    const only = root.firstChild;
-    if (only.nodeType === Node.ELEMENT_NODE) {
-      const el = only as Element;
-      pruneEmptyBoundaryNodes(el, 'both');
-      if (isEmptyBoundaryElement(el)) {
-        root.removeChild(el);
-      }
-    }
-    return;
-  }
-
-  while (root.firstChild && root.firstChild !== root.lastChild) {
-    const child = root.firstChild;
-    if (isDirectlyRemovableBoundaryNode(child)) {
-      root.removeChild(child);
+    if (child.nodeType !== Node.ELEMENT_NODE) {
+      parent.removeChild(child);
       continue;
     }
-    if (child.nodeType === Node.ELEMENT_NODE) {
-      const el = child as Element;
-      pruneEmptyBoundaryNodes(el, 'start');
-      if (isEmptyBoundaryElement(el)) {
-        root.removeChild(el);
-        continue;
-      }
+    const el = child as Element;
+    if (isIntrinsicBoundaryContent(el)) {
+      break;
+    }
+    pruneEdge(el, edge);
+    if (el.firstChild === null) {
+      parent.removeChild(el);
+      continue;
     }
     break;
   }
+}
 
-  if (!root.firstChild) {
-    return;
-  }
-  if (root.firstChild === root.lastChild) {
-    const only = root.firstChild;
-    if (only.nodeType === Node.ELEMENT_NODE) {
-      const el = only as Element;
-      pruneEmptyBoundaryNodes(el, 'both');
-      if (isEmptyBoundaryElement(el)) {
-        root.removeChild(el);
-      }
-    }
-    return;
-  }
-
-  while (root.lastChild && root.firstChild !== root.lastChild) {
-    const child = root.lastChild;
-    if (isDirectlyRemovableBoundaryNode(child)) {
-      root.removeChild(child);
-      continue;
-    }
-    if (child.nodeType === Node.ELEMENT_NODE) {
-      const el = child as Element;
-      pruneEmptyBoundaryNodes(el, 'end');
-      if (isEmptyBoundaryElement(el)) {
-        root.removeChild(el);
-        continue;
-      }
-    }
-    break;
-  }
-
-  if (root.firstChild && root.firstChild === root.lastChild) {
-    const only = root.firstChild;
-    if (only.nodeType === Node.ELEMENT_NODE) {
-      const el = only as Element;
-      pruneEmptyBoundaryNodes(el, 'end');
-      if (isEmptyBoundaryElement(el)) {
-        root.removeChild(el);
-      }
-    }
-  }
+function pruneEmptyBoundaryNodes(root: Element): void {
+  pruneEdge(root, 'start');
+  pruneEdge(root, 'end');
 }
 
 function closestCustomEmoji(node: Node | null): HTMLElement | null {
@@ -927,7 +841,11 @@ export function handleCustomEmojiCopy(
     if (!/^blob:/i.test(rawSrc)) {
       continue;
     }
-    if (img.closest('button, [data-reaction-token]') && REACTION_SHORTCODE_ALT_RE.test(img.alt)) {
+    if (
+      (img.hasAttribute('data-custom-emoji-reaction') ||
+        img.closest('[data-reaction-token]') !== null) &&
+      REACTION_SHORTCODE_ALT_RE.test(img.alt)
+    ) {
       img.replaceWith(doc.createTextNode(img.alt));
     } else {
       img.remove();
