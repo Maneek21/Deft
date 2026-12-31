@@ -605,3 +605,31 @@ test('the tasks of a file keep its order after a task whose place is very large'
   assert.deepEqual(rows.map((row) => row.title), ['Older', 'Plan', 'Draft', 'Ship']);
   assert.equal(new Set(rows.map((row) => row.sort_order)).size, 4);
 });
+
+test('undo does not keep an imported task for a deleted subtask', async () => {
+  const done = (await bring(P.member, 'Title\nParent')).body.import;
+  const [parentTask] = await live();
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, parent_task_id, is_deleted)
+     VALUES ($1, $2, $3, 99, 'Gone child', $4, $5, true)`,
+    [id(), org, project, P.second, parentTask.id],
+  );
+  const undone = await undo(P.member, done.id);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0 });
+  assert.deepEqual(await live(), []);
+});
+
+test('undo does not keep an imported task for a subtask of another workspace', async () => {
+  const done = (await bring(P.member, 'Title\nParent')).body.import;
+  const [parentTask] = await live();
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, parent_task_id, is_deleted)
+     VALUES ($1, $2, $3, 99, 'Foreign child', $4, $5, false)`,
+    [id(), otherOrg, otherProject, P.outsider, parentTask.id],
+  );
+  const undone = await undo(P.member, done.id);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual(undone.body.import.undone, { removed: 1, kept: 0 });
+  assert.deepEqual(await live(), []);
+});

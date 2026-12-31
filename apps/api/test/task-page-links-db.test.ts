@@ -241,3 +241,53 @@ test('a deleted page is linked by nobody', async () => {
   }
   assert.deepEqual(await citationsFor(taskId, deletedPage.id), []);
 });
+
+test('non-JSON bodies, non-text or empty slugs, and slugs with a zero character get plain refusals in task-then-page order', async () => {
+  const sendRaw = async (viewer: string, path: string, rawBody: string) => {
+    const res = await app(viewer).request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: rawBody,
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { status: res.status, text, body: json };
+  };
+
+  for (const raw of ['{not json', '', 'null', '[]', '123']) {
+    const res = await sendRaw(member, `/api/tasks/${taskId}/wiki-links`, raw);
+    assert.equal(res.status, 400, `raw body ${JSON.stringify(raw)}: ${res.text}`);
+    assert.equal(res.body?.code, 'VALIDATION_ERROR', raw);
+  }
+
+  for (const bad of [{}, { slug: null }, { slug: '' }, { slug: '   ' }, { slug: 123 }, { slug: true }, { slug: ['x'] }, { slug: { a: 1 } }]) {
+    const res = await call(member, 'POST', `/api/tasks/${taskId}/wiki-links`, bad);
+    assert.equal(res.status, 400, `bad slug ${JSON.stringify(bad)}: ${res.text}`);
+    assert.deepEqual(res.body, { error: 'slug required', code: 'VALIDATION_ERROR' }, JSON.stringify(bad));
+  }
+
+  for (const zeroSlug of ['abc\0def', '\0']) {
+    const res = await call(member, 'POST', `/api/tasks/${taskId}/wiki-links`, { slug: zeroSlug });
+    assert.equal(res.status, 404, `zero char slug ${JSON.stringify(zeroSlug)}: ${res.text}`);
+    assert.deepEqual(res.body, { error: 'Wiki page not found', code: 'NOT_FOUND' }, JSON.stringify(zeroSlug));
+  }
+
+  // Task visibility still runs before the page check: a hidden task answers Task not found even for a zero-character slug.
+  const restrictedTaskId = randomUUID();
+  await c.query(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status, metadata) VALUES ($1, $2, $3, 3, 'tpl restricted', $4, 'todo', '{"visibility":"restricted"}'::jsonb)`,
+    [restrictedTaskId, org, projectId, member],
+  );
+  const memberZero = await call(member, 'POST', `/api/tasks/${restrictedTaskId}/wiki-links`, { slug: 'abc\0def' });
+  assert.equal(memberZero.status, 404, memberZero.text);
+  assert.deepEqual(memberZero.body, { error: 'Wiki page not found', code: 'NOT_FOUND' });
+
+  const guestPlain = await call(guest, 'POST', `/api/tasks/${restrictedTaskId}/wiki-links`, { slug: roomPage.slug });
+  const guestZero = await call(guest, 'POST', `/api/tasks/${restrictedTaskId}/wiki-links`, { slug: 'abc\0def' });
+  const guestUnknown = await call(guest, 'POST', `/api/tasks/${randomUUID()}/wiki-links`, { slug: 'abc\0def' });
+  assert.equal(guestZero.status, 404, guestZero.text);
+  assert.deepEqual(guestZero.body, { error: 'Task not found', code: 'NOT_FOUND' });
+  assert.deepEqual(guestZero.body, guestPlain.body);
+  assert.deepEqual(guestZero.body, guestUnknown.body);
+});

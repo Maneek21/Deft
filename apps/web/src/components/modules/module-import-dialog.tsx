@@ -13,7 +13,11 @@ type Preview = { preview_digest: string; new_count: number; skipped_count: numbe
   rows: { index: number; state: string; issues: string[]; matches: { id: string; label: string; archived: boolean }[] }[] };
 type ImportInput = { collection_key: string; match_field: string; expected_manifest_digest: string | null; rows: Record<string, unknown>[] };
 
-export function ModuleImportDialog({ installedModule, collection }: { installedModule: ModuleInstallation; collection: ModuleCollection }) {
+export function hasModuleCsvImport(collection: ModuleCollection): boolean {
+  return collection.fields.some((field) => ['text', 'email', 'phone'].includes(field.type));
+}
+
+export function ModuleImportDialog({ installedModule, collection, onOpen }: { installedModule: ModuleInstallation; collection: ModuleCollection; onOpen?: () => void }) {
   const [open, setOpen] = useState(false), [headers, setHeaders] = useState<string[]>([]), [rows, setRows] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<string[]>([]);
   const heldReason = useModulePageHold(open && rows.length > 0);
@@ -26,7 +30,7 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
   const invalidate = () => { setPreview(null); setInput(null); setResult(null); setError(null); setIntent(crypto.randomUUID()); };
   if (!matchFields.length) return null;
   return <>
-    <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setOpen(true)}>Import CSV</button>
+    <button type="button" className="deft-btn deft-btn-secondary" onClick={() => { onOpen?.(); setOpen(true); }}>Import CSV</button>
     <AppDialog open={open} onClose={() => { if (!busy) setOpen(false); }} width={900} title={`Import ${collection.name.toLowerCase()}`} footer={<button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={() => setOpen(false)}>Close import</button>}>
       <div className="space-y-4">
         <p className="text-sm">The import reads up to 100 rows at a time, so split a bigger exported file first, with the header row in each part. Existing matches, including archived records, are skipped; their data and relationships stay unchanged. Separate tags and multiple choices with semicolons. People and links are in an exported file but are not read back: link related records and assign owners after import.</p>

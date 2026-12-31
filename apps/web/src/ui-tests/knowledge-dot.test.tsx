@@ -173,7 +173,7 @@ test('the channel and the thread draw the dot from the same read, and a document
   assert.equal([...chat.matchAll(/data-phone-room="" className="float-right h-10 w-8 md:hidden"/g)].length, 2, 'the phone corner is the same with a dot');
   assert.doesNotMatch(chat, /KnowledgeDotSlot|data-knowledge-room/);
   assert.match(chat, /label=\{knowledgeOpenLabel\(mark\)\}\s*href=\{knowledgeHref\(mark\.slug\)\}/, 'the sheet opens the page first');
-  assert.match(chat, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'Save to Knowledge reads the dots again at once');
+  assert.match(chat, /if \(done\) \{\s*refreshKnowledgeDots\(\);/, 'Save to Knowledge reads the dots again at once');
   assert.doesNotMatch(chat, /work-intents|refreshKnowledgeReceipts/);
   const thread = source('../components/thread-panel.tsx');
   assert.match(thread, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);

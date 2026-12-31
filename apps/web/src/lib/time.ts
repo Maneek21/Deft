@@ -197,22 +197,13 @@ export function formatRelativeCompact(iso: string): string {
 // "Today" / "Yesterday" / "Friday, Mar 28"
 export function formatDayLabel(iso: string): string {
   const date = parseDate(iso);
-  const now = new Date();
+  const dateKey = dateKeyInUserTimezone(date);
+  const todayKey = dateKeyInUserTimezone(new Date());
 
-  // Convert both to the user's timezone for day comparison
-  const fmt = formatter({
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    timeZone: userTimezone,
-  });
-  const dateStr = fmt.format(date);
-  const nowStr = fmt.format(now);
+  if (dateKey === todayKey) return 'Today';
 
-  if (dateStr === nowStr) return 'Today';
-
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = fmt.format(yesterday);
-  if (dateStr === yesterdayStr) return 'Yesterday';
+  const yesterdayKey = new Date(Date.parse(todayKey) - 86_400_000).toISOString().slice(0, 10);
+  if (dateKey === yesterdayKey) return 'Yesterday';
 
   return formatter({
     weekday: 'long',
