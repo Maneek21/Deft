@@ -24,6 +24,7 @@ const peer = randomUUID();
 const archivedPeer = randomUUID();
 const stranger = randomUUID();
 const guest = randomUUID();
+const idleMember = randomUUID();
 const inactiveUser = randomUUID();
 const foreignUser = randomUUID();
 const agentOnly = randomUUID();
@@ -34,7 +35,7 @@ const unhealthyAgent = randomUUID();
 const unhealthyAgentEmp = randomUUID();
 
 const allUsers = [
-  owner, member, peer, archivedPeer, stranger, guest,
+  owner, member, peer, archivedPeer, stranger, guest, idleMember,
   inactiveUser, foreignUser, agentOnly, pausedAgent, unhealthyAgent,
 ];
 
@@ -82,20 +83,47 @@ let client: pg.Client;
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
 
 const JUNCTION_BATCH_SQL = /from "task_assignees"\s+inner join "tasks"/i;
+const READ_ONLY_SQL = /^\s*(?:select|with)\b/i;
+const READ_ONLY_SNAPSHOT_BEGIN = /^\s*begin\s+isolation\s+level\s+repeatable\s+read\s+read\s+only\s*$/i;
+const READ_ONLY_SNAPSHOT_COMMIT = /^\s*commit\s*$/i;
 
-async function countJunctionQueries<T>(fn: () => Promise<T>): Promise<{ result: T; junctionQueries: number }> {
+function assertReadOnlyStatements(statements: readonly string[], allowReadOnlySnapshot: boolean) {
+  assert.ok(statements.length > 0, 'expected at least one non-fixture SQL statement');
+  let openReadOnlySnapshots = 0;
+  for (const stmt of statements) {
+    if (READ_ONLY_SQL.test(stmt)) continue;
+    if (allowReadOnlySnapshot && READ_ONLY_SNAPSHOT_BEGIN.test(stmt)) {
+      openReadOnlySnapshots += 1;
+      continue;
+    }
+    if (allowReadOnlySnapshot && openReadOnlySnapshots > 0 && READ_ONLY_SNAPSHOT_COMMIT.test(stmt)) {
+      openReadOnlySnapshots -= 1;
+      continue;
+    }
+    assert.match(stmt, READ_ONLY_SQL, `unexpected non-read SQL statement: ${stmt}`);
+  }
+  assert.equal(openReadOnlySnapshots, 0, 'read-only snapshot transaction was not closed');
+}
+
+async function countJunctionQueries<T>(
+  fn: () => Promise<T>,
+  options: { allowReadOnlySnapshot?: boolean } = {},
+): Promise<{ result: T; junctionQueries: number; statements: string[] }> {
   let junctionQueries = 0;
+  const statements: string[] = [];
   const original = pg.Client.prototype.query as (...args: any[]) => any;
   pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
     const sqlText: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
-    if (this !== client && !sqlText.startsWith('SET jit') && JUNCTION_BATCH_SQL.test(sqlText)) {
-      junctionQueries += 1;
+    if (this !== client && !sqlText.startsWith('SET jit')) {
+      statements.push(sqlText);
+      if (JUNCTION_BATCH_SQL.test(sqlText)) junctionQueries += 1;
     }
     return original.apply(this, args);
   } as never;
   try {
     const result = await fn();
-    return { result, junctionQueries };
+    assertReadOnlyStatements(statements, options.allowReadOnlySnapshot === true);
+    return { result, junctionQueries, statements };
   } finally {
     pg.Client.prototype.query = original as never;
   }
@@ -150,6 +178,7 @@ before(async () => {
     [archivedPeer, `archpeer-${run}@test.local`, `ArchivedPeer ${run}`, 'human', false, 'https://cdn.test/arch.png'],
     [stranger, `stranger-${run}@test.local`, hiddenMarkers.strangerName, 'human', false, null],
     [guest, `guest-${run}@test.local`, `Guest ${run}`, 'human', false, null],
+    [idleMember, `idle-${run}@test.local`, `Idle ${run}`, 'human', false, null],
     [inactiveUser, `inactive-${run}@test.local`, hiddenMarkers.inactiveName, 'human', false, null],
     [foreignUser, `foreign-${run}@test.local`, hiddenMarkers.foreignName, 'human', false, null],
     [agentOnly, `agentonly-${run}@test.local`, `AgentOnly ${run}`, 'agent', true, null],
@@ -170,6 +199,7 @@ before(async () => {
     [orgId, archivedPeer, 'member', true],
     [orgId, stranger, 'member', true],
     [orgId, guest, 'guest', true],
+    [orgId, idleMember, 'member', true],
     [orgId, inactiveUser, 'member', false],
     [orgId, pausedAgent, 'member', true],
     [otherOrgId, foreignUser, 'member', true],
@@ -234,7 +264,7 @@ before(async () => {
     assigneeId: string | null; parentId?: string | null; dueDate?: string | null; deleted?: boolean; metadata?: unknown;
   }) => q(
     `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, parent_task_id, due_date, is_deleted, is_template, sort_order, metadata)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false, $4, $13)`,
+     VALUES ($1, $2, $3, $4::int, $5, $6, $7, $8, $9, $10, $11, $12, false, $4::real, $13)`,
     [
       params.id, orgId, params.projectId ?? projVisible, params.number, params.title,
       params.status ?? 'todo', params.priority ?? 'p2', params.assigneeId, owner,
@@ -357,91 +387,113 @@ test('all REST task read routes hydrate additional_assignees with exact order, a
     }
   };
 
-  // 1. /api/tasks/my (self, ?ids= refresh, and ?person= as owner)
-  const myRes = await getJson(member, '/api/tasks/my');
-  assert.equal(myRes.status, 200);
-  assertCleanForMember('GET /api/tasks/my', myRes.text);
-  const myMixed = myRes.body.find((t: any) => t.id === taskMixed);
-  assert.deepEqual(myMixed.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
-  assert.equal(myMixed.additional_assignees.find((a: any) => a.user_id === agentOnly).user_kind, 'agent');
-  assert.equal(myMixed.additional_assignees.find((a: any) => a.user_id === peer).user_avatar, peerPhoto);
-  assert.deepEqual(myRes.body.find((t: any) => t.id === taskEmpty).additional_assignees, []);
-  assert.deepEqual(myRes.body.find((t: any) => t.id === taskDueWeek).additional_assignees.map((a: any) => a.user_id), [member, peer]);
+  // 1-5 & 7. All non-dashboard REST reads run strictly read-only SELECT/WITH SQL.
+  await countJunctionQueries(async () => {
+    // 1. /api/tasks/my (self, ?ids= refresh, and ?person= as owner)
+    const myRes = await getJson(member, '/api/tasks/my');
+    assert.equal(myRes.status, 200);
+    assertCleanForMember('GET /api/tasks/my', myRes.text);
+    const myMixed = myRes.body.find((t: any) => t.id === taskMixed);
+    assert.deepEqual(myMixed.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    assert.equal(myMixed.additional_assignees.find((a: any) => a.user_id === agentOnly).user_kind, 'agent');
+    assert.equal(myMixed.additional_assignees.find((a: any) => a.user_id === peer).user_avatar, peerPhoto);
+    assert.deepEqual(myRes.body.find((t: any) => t.id === taskEmpty).additional_assignees, []);
+    assert.deepEqual(myRes.body.find((t: any) => t.id === taskDueWeek).additional_assignees.map((a: any) => a.user_id), [member, peer]);
 
-  const myIdsRes = await getJson(member, `/api/tasks/my?ids=${taskMixed}`);
-  assert.equal(myIdsRes.status, 200);
-  assert.equal(myIdsRes.body.length, 1);
-  assert.deepEqual(myIdsRes.body[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    const myIdsRes = await getJson(member, `/api/tasks/my?ids=${taskMixed}`);
+    assert.equal(myIdsRes.status, 200);
+    assert.equal(myIdsRes.body.length, 1);
+    assert.deepEqual(myIdsRes.body[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
 
-  const myPersonRes = await getJson(owner, `/api/tasks/my?person=${peer}&ids=${taskMixed}`, undefined, 'owner');
-  assert.equal(myPersonRes.status, 200);
-  assert.equal(myPersonRes.body.length, 1);
-  assert.deepEqual(myPersonRes.body[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    const myPersonRes = await getJson(owner, `/api/tasks/my?person=${peer}&ids=${taskMixed}`, undefined, 'owner');
+    assert.equal(myPersonRes.status, 200);
+    assert.equal(myPersonRes.body.length, 1);
+    assert.deepEqual(myPersonRes.body[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
 
-  // 2. Both project task routes (/api/tasks/project/:projectId and /api/projects/:id/tasks)
-  for (const path of [`/api/tasks/project/${projVisible}`, `/api/projects/${projVisible}/tasks`]) {
-    const res = await getJson(member, path);
-    assert.equal(res.status, 200, path);
-    assertCleanForMember(path, res.text);
-    const mixed = res.body.find((t: any) => t.id === taskMixed);
-    const noPrimary = res.body.find((t: any) => t.id === taskNoPrimary);
-    const empty = res.body.find((t: any) => t.id === taskEmpty);
-    assert.deepEqual(mixed.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed, path);
-    assert.deepEqual(noPrimary.additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger], path);
-    assert.deepEqual(empty.additional_assignees, [], path);
+    // 2. Both project task routes (/api/tasks/project/:projectId and /api/projects/:id/tasks)
+    for (const path of [`/api/tasks/project/${projVisible}`, `/api/projects/${projVisible}/tasks`]) {
+      const res = await getJson(member, path);
+      assert.equal(res.status, 200, path);
+      assertCleanForMember(path, res.text);
+      const mixed = res.body.find((t: any) => t.id === taskMixed);
+      const noPrimary = res.body.find((t: any) => t.id === taskNoPrimary);
+      const empty = res.body.find((t: any) => t.id === taskEmpty);
+      assert.deepEqual(mixed.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed, path);
+      assert.deepEqual(noPrimary.additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger], path);
+      assert.deepEqual(empty.additional_assignees, [], path);
 
-    // Verify Accept: ...;avatars=address resolves avatar URLs without raw base64 payloads.
-    const addrRes = await getJson(member, path, 'application/json;avatars=address');
-    assert.equal(addrRes.status, 200);
-    assert.equal(addrRes.text.includes('data:image/png;base64,'), false, `${path} raw photo leaked in address mode`);
-    const addrMixed = addrRes.body.find((t: any) => t.id === taskMixed);
-    assert.equal(addrMixed.additional_assignees.find((a: any) => a.user_id === peer).user_avatar, avatarAddressOf(peer, peerPhoto));
-  }
+      // Verify Accept: ...;avatars=address resolves avatar URLs without raw base64 payloads.
+      const addrRes = await getJson(member, path, 'application/json;avatars=address');
+      assert.equal(addrRes.status, 200);
+      assert.equal(addrRes.text.includes('data:image/png;base64,'), false, `${path} raw photo leaked in address mode`);
+      const addrMixed = addrRes.body.find((t: any) => t.id === taskMixed);
+      assert.equal(addrMixed.additional_assignees.find((a: any) => a.user_id === peer).user_avatar, avatarAddressOf(peer, peerPhoto));
+    }
 
-  // 3. Sliced table pages (/api/tasks/table)
-  const page1 = await getJson(member, `/api/tasks/table?project_id=${projVisible}&sort=number:asc:last&page_size=2`);
-  assert.equal(page1.status, 200);
-  assertCleanForMember('table page 1', page1.text);
-  assert.equal(page1.body.data.length, 2);
-  assert.ok(page1.body.next_cursor);
-  assert.deepEqual(page1.body.data[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
-  assert.deepEqual(page1.body.data[1].additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger]);
+    // 3. Sliced table pages (/api/tasks/table)
+    const page1 = await getJson(member, `/api/tasks/table?project_id=${projVisible}&sort=number:asc:last&page_size=2`);
+    assert.equal(page1.status, 200);
+    assertCleanForMember('table page 1', page1.text);
+    assert.equal(page1.body.data.length, 2);
+    assert.ok(page1.body.next_cursor);
+    assert.deepEqual(page1.body.data[0].additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    assert.deepEqual(page1.body.data[1].additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger]);
 
-  const page2 = await getJson(member, `/api/tasks/table?project_id=${projVisible}&sort=number:asc:last&page_size=2&cursor=${encodeURIComponent(page1.body.next_cursor)}`);
-  assert.equal(page2.status, 200);
-  assertCleanForMember('table page 2', page2.text);
-  assert.deepEqual(page2.body.data[0].additional_assignees, []);
-  assert.deepEqual(page2.body.data[1].additional_assignees.map((a: any) => a.user_id), [member, peer]);
+    const page2 = await getJson(member, `/api/tasks/table?project_id=${projVisible}&sort=number:asc:last&page_size=2&cursor=${encodeURIComponent(page1.body.next_cursor)}`);
+    assert.equal(page2.status, 200);
+    assertCleanForMember('table page 2', page2.text);
+    assert.deepEqual(page2.body.data[0].additional_assignees, []);
+    assert.deepEqual(page2.body.data[1].additional_assignees.map((a: any) => a.user_id), [member, peer]);
 
-  // 4. Task search (/api/tasks/search) & global search (/api/search) — stored primary excluded even without assignee_id in select.
-  const taskSearch = await getJson(member, `/api/tasks/search?q=${encodeURIComponent(searchToken)}`);
-  assert.equal(taskSearch.status, 200);
-  assertCleanForMember('/api/tasks/search', taskSearch.text);
-  assert.deepEqual(taskSearch.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
-  assert.deepEqual(taskSearch.body.find((t: any) => t.id === taskNoPrimary).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger]);
+    // 4. Task search (/api/tasks/search) & global search (/api/search) — stored primary excluded even without assignee_id in select.
+    const taskSearch = await getJson(member, `/api/tasks/search?q=${encodeURIComponent(searchToken)}`);
+    assert.equal(taskSearch.status, 200);
+    assertCleanForMember('/api/tasks/search', taskSearch.text);
+    assert.deepEqual(taskSearch.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    assert.deepEqual(taskSearch.body.find((t: any) => t.id === taskNoPrimary).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly, stranger]);
 
-  const globalSearch = await getJson(member, `/api/search?q=${encodeURIComponent(`${searchToken} Mixed`)}`);
-  assert.equal(globalSearch.status, 200);
-  assertCleanForMember('/api/search', globalSearch.text);
-  assert.deepEqual(globalSearch.body.tasks.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    const globalSearch = await getJson(member, `/api/search?q=${encodeURIComponent(`${searchToken} Mixed`)}`);
+    assert.equal(globalSearch.status, 200);
+    assertCleanForMember('/api/search', globalSearch.text);
+    assert.deepEqual(globalSearch.body.tasks.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
 
-  // 5. Detail + visible subtasks together & projected subtree
-  const detail = await getJson(member, `/api/tasks/${taskMixed}`);
-  assert.equal(detail.status, 200);
-  assertCleanForMember('GET /api/tasks/:id', detail.text);
-  assert.deepEqual(detail.body.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
-  const detSub = detail.body.subtasks.find((s: any) => s.id === subtaskVisible);
-  assert.deepEqual(detSub.additional_assignees.map((a: any) => a.user_id), [peer, stranger, guest]);
+    // 5. Detail + visible subtasks together & projected subtree
+    const detail = await getJson(member, `/api/tasks/${taskMixed}`);
+    assert.equal(detail.status, 200);
+    assertCleanForMember('GET /api/tasks/:id', detail.text);
+    assert.deepEqual(detail.body.additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
+    const detSub = detail.body.subtasks.find((s: any) => s.id === subtaskVisible);
+    assert.deepEqual(detSub.additional_assignees.map((a: any) => a.user_id), [peer, stranger, guest]);
 
-  const subtree = await getJson(member, `/api/tasks/${taskMixed}/subtree`);
-  assert.equal(subtree.status, 200);
-  assertCleanForMember('GET /api/tasks/:id/subtree', subtree.text);
-  assert.deepEqual(subtree.body.subtasks.find((s: any) => s.id === subtaskVisible).additional_assignees.map((a: any) => a.user_id), [peer, stranger, guest]);
-  assert.deepEqual(subtree.body.subtasks.find((s: any) => s.id === grandchildVisible).additional_assignees.map((a: any) => a.user_id), [archivedPeer, stranger]);
+    const subtree = await getJson(member, `/api/tasks/${taskMixed}/subtree`);
+    assert.equal(subtree.status, 200);
+    assertCleanForMember('GET /api/tasks/:id/subtree', subtree.text);
+    assert.deepEqual(subtree.body.subtasks.find((s: any) => s.id === subtaskVisible).additional_assignees.map((a: any) => a.user_id), [peer, stranger, guest]);
+    assert.deepEqual(subtree.body.subtasks.find((s: any) => s.id === grandchildVisible).additional_assignees.map((a: any) => a.user_id), [archivedPeer, stranger]);
 
-  // 6. Dashboard work rows hydrated once before bucketing
-  const dash = await getJson(member, '/api/dashboard?tz=UTC');
+    // 7. Standalone GET /api/tasks/:id/assignees preserves envelope, junction id, and primary duplicate.
+    const standalone = await getJson(member, `/api/tasks/${taskMixed}/assignees`, 'application/json;avatars=address');
+    assert.equal(standalone.status, 200);
+    assertCleanForMember('GET /api/tasks/:id/assignees', standalone.text);
+    assert.deepEqual(
+      standalone.body.assignees.map((a: any) => [a.id, a.user_id]),
+      [
+        [`ja-00-${run}`, member],
+        [`ja-01-${run}`, peer],
+        [`ja-02a-${run}`, archivedPeer],
+        [`ja-02b-${run}`, agentOnly],
+        [`ja-03-${run}`, stranger],
+        [`ja-04-${run}`, guest],
+      ],
+    );
+    assert.equal(standalone.body.assignees.find((a: any) => a.user_id === peer).user_avatar, avatarAddressOf(peer, peerPhoto));
+  });
+
+  // 6. Dashboard work rows hydrated once before bucketing (only read-only SQL + repeatable-read read-only snapshot).
+  const dashCall = await countJunctionQueries(() => getJson(member, '/api/dashboard?tz=UTC'), { allowReadOnlySnapshot: true });
+  const dash = dashCall.result;
   assert.equal(dash.status, 200);
+  assert.equal(dashCall.junctionQueries, 1);
   assertCleanForMember('GET /api/dashboard', dash.text);
   for (const bucket of ['my_work', 'due_today', 'in_progress'] as const) {
     const row = dash.body[bucket].find((t: any) => t.id === taskMixed);
@@ -450,23 +502,6 @@ test('all REST task read routes hydrate additional_assignees with exact order, a
   }
   assert.deepEqual(dash.body.due_this_week.find((t: any) => t.id === taskDueWeek).additional_assignees.map((a: any) => a.user_id), [member, peer]);
   assert.deepEqual(dash.body.overdue.find((t: any) => t.id === taskOverdue).additional_assignees.map((a: any) => a.user_id), [peer, guest, stranger]);
-
-  // 7. Standalone GET /api/tasks/:id/assignees preserves envelope, junction id, and primary duplicate.
-  const standalone = await getJson(member, `/api/tasks/${taskMixed}/assignees`, 'application/json;avatars=address');
-  assert.equal(standalone.status, 200);
-  assertCleanForMember('GET /api/tasks/:id/assignees', standalone.text);
-  assert.deepEqual(
-    standalone.body.assignees.map((a: any) => [a.id, a.user_id]),
-    [
-      [`ja-00-${run}`, member],
-      [`ja-01-${run}`, peer],
-      [`ja-02a-${run}`, archivedPeer],
-      [`ja-02b-${run}`, agentOnly],
-      [`ja-03-${run}`, stranger],
-      [`ja-04-${run}`, guest],
-    ],
-  );
-  assert.equal(standalone.body.assignees.find((a: any) => a.user_id === peer).user_avatar, avatarAddressOf(peer, peerPhoto));
 
   // Zero writes across all reads.
   assert.deepEqual(await rowCounts(), beforeCounts, 'reads must perform zero writes');
@@ -504,35 +539,40 @@ test('guest visibility enforces live role, self/shared/archived-shared people, r
   ];
 
   for (const path of paths) {
-    const res = await getJson(guest, path, undefined, 'member');
+    const { result: res } = await countJunctionQueries(
+      () => getJson(guest, path, undefined, 'member'),
+      { allowReadOnlySnapshot: path.startsWith('/api/dashboard') },
+    );
     assert.equal(res.status, 200, path);
     assertNoGuestLeak(path, res.text);
   }
 
-  const board = await getJson(guest, `/api/projects/${projVisible}/tasks`, undefined, 'member');
-  assert.deepEqual(board.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), guestExpectedMixed);
-  assert.deepEqual(board.body.find((t: any) => t.id === taskNoPrimary).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
+  await countJunctionQueries(async () => {
+    const board = await getJson(guest, `/api/projects/${projVisible}/tasks`, undefined, 'member');
+    assert.deepEqual(board.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), guestExpectedMixed);
+    assert.deepEqual(board.body.find((t: any) => t.id === taskNoPrimary).additional_assignees.map((a: any) => a.user_id), [peer, agentOnly]);
 
-  const detail = await getJson(guest, `/api/tasks/${taskMixed}`, undefined, 'member');
-  assert.deepEqual(detail.body.additional_assignees.map((a: any) => a.user_id), guestExpectedMixed);
-  assert.deepEqual(detail.body.subtasks.map((s: any) => s.id), [subtaskVisible]);
-  assert.deepEqual(detail.body.subtasks[0].additional_assignees.map((a: any) => a.user_id), [peer, guest]);
+    const detail = await getJson(guest, `/api/tasks/${taskMixed}`, undefined, 'member');
+    assert.deepEqual(detail.body.additional_assignees.map((a: any) => a.user_id), guestExpectedMixed);
+    assert.deepEqual(detail.body.subtasks.map((s: any) => s.id), [subtaskVisible]);
+    assert.deepEqual(detail.body.subtasks[0].additional_assignees.map((a: any) => a.user_id), [peer, guest]);
 
-  const subtree = await getJson(guest, `/api/tasks/${taskMixed}/subtree`, undefined, 'member');
-  const grandchild = subtree.body.subtasks.find((s: any) => s.id === grandchildVisible);
-  assert.equal(grandchild.parent_task_id, taskMixed, 'hidden middle parent must re-project to root');
-  assert.deepEqual(grandchild.additional_assignees.map((a: any) => a.user_id), [archivedPeer]);
+    const subtree = await getJson(guest, `/api/tasks/${taskMixed}/subtree`, undefined, 'member');
+    const grandchild = subtree.body.subtasks.find((s: any) => s.id === grandchildVisible);
+    assert.equal(grandchild.parent_task_id, taskMixed, 'hidden middle parent must re-project to root');
+    assert.deepEqual(grandchild.additional_assignees.map((a: any) => a.user_id), [archivedPeer]);
 
-  const standalone = await getJson(guest, `/api/tasks/${taskMixed}/assignees`, undefined, 'member');
-  assert.deepEqual(standalone.body.assignees.map((a: any) => a.user_id), [member, ...guestExpectedMixed]);
+    const standalone = await getJson(guest, `/api/tasks/${taskMixed}/assignees`, undefined, 'member');
+    assert.deepEqual(standalone.body.assignees.map((a: any) => a.user_id), [member, ...guestExpectedMixed]);
 
-  // Restricted watcher loss + deleted task exclusion for both member and guest.
-  for (const viewer of [member, guest]) {
-    assert.equal((await getJson(viewer, `/api/tasks/${taskRestrictedWatched}`)).status, 404);
-    assert.equal((await getJson(viewer, `/api/tasks/${taskRestrictedWatched}/assignees`)).status, 404);
-    const direct = await additionalAssigneesByTask([taskRestrictedWatched, taskDeleted], { orgId, userId: viewer });
-    assert.equal(direct.size, 0, 'watching a restricted task or querying a deleted task must yield no assignees');
-  }
+    // Restricted watcher loss + deleted task exclusion for both member and guest.
+    for (const viewer of [member, guest]) {
+      assert.equal((await getJson(viewer, `/api/tasks/${taskRestrictedWatched}`)).status, 404);
+      assert.equal((await getJson(viewer, `/api/tasks/${taskRestrictedWatched}/assignees`)).status, 404);
+      const direct = await additionalAssigneesByTask([taskRestrictedWatched, taskDeleted], { orgId, userId: viewer });
+      assert.equal(direct.size, 0, 'watching a restricted task or querying a deleted task must yield no assignees');
+    }
+  });
 });
 
 test('simultaneous viewers see fresh results immediately after sharing revocation and primary promotion with identical task sets', { skip, timeout: 30_000 }, async () => {
@@ -542,10 +582,10 @@ test('simultaneous viewers see fresh results immediately after sharing revocatio
   // 1. Revoke sharedRoom membership for peer between simultaneous reads.
   await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [sharedRoom, peer]);
   try {
-    const [guestAfter, memberAfter] = await Promise.all([
+    const { result: [guestAfter, memberAfter] } = await countJunctionQueries(() => Promise.all([
       getJson(guest, `/api/projects/${projVisible}/tasks`),
       getJson(member, `/api/projects/${projVisible}/tasks`),
-    ]);
+    ]));
     assert.deepEqual(guestAfter.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), [archivedPeer, agentOnly, guest]);
     assert.equal(guestAfter.text.includes(peer), false, 'revoked peer must disappear immediately for guest');
     assert.deepEqual(memberAfter.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), memberExpectedMixed);
@@ -558,12 +598,12 @@ test('simultaneous viewers see fresh results immediately after sharing revocatio
   // 2. Promote archivedPeer to primary (leaving junction row in place) — excluded from additional_assignees immediately, preserved in standalone GET.
   await q('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [archivedPeer, taskMixed]);
   try {
-    const [projRes, searchRes, detailRes, standaloneRes] = await Promise.all([
+    const { result: [projRes, searchRes, detailRes, standaloneRes] } = await countJunctionQueries(() => Promise.all([
       getJson(member, `/api/projects/${projVisible}/tasks`),
       getJson(member, `/api/tasks/search?q=${encodeURIComponent(`${searchToken} Mixed`)}`),
       getJson(guest, `/api/tasks/${taskMixed}`),
       getJson(member, `/api/tasks/${taskMixed}/assignees`),
-    ]);
+    ]));
     assert.deepEqual(projRes.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), [member, peer, agentOnly, stranger, guest]);
     assert.deepEqual(searchRes.body.find((t: any) => t.id === taskMixed).additional_assignees.map((a: any) => a.user_id), [member, peer, agentOnly, stranger, guest]);
     assert.deepEqual(detailRes.body.additional_assignees.map((a: any) => a.user_id), [member, peer, agentOnly, guest]);
@@ -587,6 +627,17 @@ test('batch query runs zero times when empty and exactly once for 1 task or 200 
     assert.equal(result.status, 200, path);
     assert.equal(junctionQueries, 0, `${path} with empty task set must run 0 junction queries`);
   }
+
+  // Dashboard batch query: 0 when my_work is empty, 1 when non-empty.
+  const emptyDash = await countJunctionQueries(() => getJson(idleMember, '/api/dashboard?tz=UTC'), { allowReadOnlySnapshot: true });
+  assert.equal(emptyDash.result.status, 200);
+  assert.deepEqual(emptyDash.result.body.my_work, []);
+  assert.equal(emptyDash.junctionQueries, 0, 'empty dashboard must run 0 junction queries');
+
+  const populatedDash = await countJunctionQueries(() => getJson(member, '/api/dashboard?tz=UTC'), { allowReadOnlySnapshot: true });
+  assert.equal(populatedDash.result.status, 200);
+  assert.ok(populatedDash.result.body.my_work.length > 0);
+  assert.equal(populatedDash.junctionQueries, 1, 'non-empty dashboard must run 1 junction query');
 
   // 1 task (with subtasks) -> exactly 1 junction query.
   const oneDetail = await countJunctionQueries(() => getJson(member, `/api/tasks/${taskMixed}`));

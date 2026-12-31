@@ -52,7 +52,8 @@ describe('answers for a connected agent', { skip: !safeTestDatabaseUrl() }, () =
     assert.equal(listed.length, 3);
     const rows = await db.select().from(tasks).where(eq(tasks.org_id, org));
     for (const task of listed) {
-      const { description, description_truncated, ...rest } = task;
+      const { description, description_truncated, additional_assignees, ...rest } = task;
+      assert.deepEqual(additional_assignees, []);
       const { description: stored, ...row } = JSON.parse(JSON.stringify(rows.find((each) => each.id === task.id)));
       assert.deepEqual(rest, row);
       if (task.id === long) {

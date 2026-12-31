@@ -71,7 +71,7 @@ function makeRestContext(acceptHeader?: string) {
   return { ctx: ctx as unknown as Context, headers };
 }
 
-test('empty, blank, and fail-closed project scopes skip database queries completely', async () => {
+test('empty, blank, and fail-closed project scopes skip database queries completely', { timeout: 30_000 }, async () => {
   const { executor, calls } = makeFakeExecutor([]);
   assert.deepEqual(await loadVisibleTaskAssigneeRows([], ACTOR, executor), []);
   assert.deepEqual(await loadVisibleTaskAssigneeRows(['', ''], ACTOR, executor), []);
@@ -82,7 +82,7 @@ test('empty, blank, and fail-closed project scopes skip database queries complet
   assert.equal(calls.length, 0, 'zero queries must run when task IDs or scoped projects are empty');
 });
 
-test('groupAdditionalAssignees handles empty input, null primary, primary exclusion, dedupe, ties, and grouping', () => {
+test('groupAdditionalAssignees handles empty input, null primary, primary exclusion, dedupe, ties, and grouping', { timeout: 30_000 }, () => {
   assert.equal(groupAdditionalAssignees([]).size, 0);
 
   const t1 = '2026-05-01T10:00:00.000Z';
@@ -124,7 +124,7 @@ test('groupAdditionalAssignees handles empty input, null primary, primary exclus
   }
 });
 
-test('groupAdditionalAssignees preserves database ordering when created_at is omitted', () => {
+test('groupAdditionalAssignees preserves database ordering when created_at is omitted', { timeout: 30_000 }, () => {
   const grouped = groupAdditionalAssignees([
     makeRow({ id: 'z-first-by-db', task_id: 'task-1', user_id: 'u-1' }),
     makeRow({ id: 'a-second-by-db', task_id: 'task-1', user_id: 'u-2' }),
@@ -132,7 +132,7 @@ test('groupAdditionalAssignees preserves database ordering when created_at is om
   assert.deepEqual(grouped.get('task-1')?.map((item) => item.user_id), ['u-1', 'u-2']);
 });
 
-test('standaloneTaskAssignees preserves junction id and primary duplicates while deduplicating repeated user_id', () => {
+test('standaloneTaskAssignees preserves junction id and primary duplicates while deduplicating repeated user_id', { timeout: 30_000 }, () => {
   const t1 = '2026-05-01T10:00:00.000Z';
   const rows = standaloneTaskAssignees([
     makeRow({ id: 'j-b', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', created_at: t1 }),
@@ -146,7 +146,7 @@ test('standaloneTaskAssignees preserves junction id and primary duplicates while
   ]);
 });
 
-test('tool reads force null avatars while REST reads preserve stored avatars or select NULL::text for address mode', async () => {
+test('tool reads force null avatars while REST reads preserve stored avatars or select NULL::text for address mode', { timeout: 30_000 }, async () => {
   const fixture = [
     makeRow({ id: 'j-1', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-primary', user_avatar: 'data:image/png;base64,AAA' }),
     makeRow({ id: 'j-2', task_id: 'task-1', primary_assignee_id: 'u-primary', user_id: 'u-extra', user_avatar: 'https://cdn.test/avatar.png' }),
@@ -193,7 +193,7 @@ test('tool reads force null avatars while REST reads preserve stored avatars or 
   assert.match(addrRest.headers.get('vary') ?? '', /accept/i);
 });
 
-test('batch query compiles visibility, active membership, guest, project scope, and audience predicates without task_watchers', async () => {
+test('batch query compiles visibility, active membership, guest, project scope, and audience predicates without task_watchers', { timeout: 30_000 }, async () => {
   const dialect = new PgDialect();
   const { executor, calls } = makeFakeExecutor([]);
   await loadVisibleTaskAssigneeRows(
