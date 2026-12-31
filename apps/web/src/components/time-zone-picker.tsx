@@ -87,7 +87,12 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
         onClick={show}
         onChange={(event) => {
           // The first letter typed over the closed field starts a search of its own.
-          search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
+          // Non-InputEvent dispatches (e.g. programmatic/autofill input events) fall back to event.target.value.
+          const native = event.nativeEvent;
+          const closedValue = typeof InputEvent !== 'undefined' && native instanceof InputEvent
+            ? (native.data ?? '')
+            : event.target.value;
+          search(open ? event.target.value : closedValue);
         }}
         onPaste={(event) => {
           // So does pasting over it.
@@ -105,9 +110,10 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
       <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--on-surface-variant)]" />
       {/* It floats over what follows: closing it must not move the button that is being pressed. */}
       {open && (found.length === 0 ? (
-        <p role="status" className={`${FLOATING} px-3 py-2 text-[13px] text-[var(--on-surface-variant)]`}>No time zone matches “{query}”.</p>
+        <p role="status" onClick={(event) => { event.preventDefault(); event.stopPropagation(); }} className={`${FLOATING} px-3 py-2 text-[13px] text-[var(--on-surface-variant)]`}>No time zone matches “{query}”.</p>
       ) : (
         <ul ref={listRef} id={listId} role="listbox" aria-label="Time zones"
+          onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
           // The field keeps the keyboard, so pressing in the list does not close it. The scroll bar is the list itself: stopping that press would stop the drag.
           onMouseDown={(event) => {
             if (event.target !== event.currentTarget) {
@@ -119,7 +125,8 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
           }}
           className={`${FLOATING} flex max-h-60 flex-col overflow-y-auto p-1 text-[13px] text-[var(--on-surface)]`}>
           {found.map((zone, index) => (
-            <li key={zone} id={`${listId}-${index}`} role="option" aria-selected={index === current} onClick={() => pick(zone)}
+            <li key={zone} id={`${listId}-${index}`} role="option" aria-selected={index === current}
+              onClick={(event) => { event.preventDefault(); event.stopPropagation(); pick(zone); }}
               className={`flex min-h-9 flex-shrink-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 pointer-coarse:min-h-11 ${index === current ? 'bg-[var(--surface-container-high)]' : 'hover:bg-[var(--surface-container-low)]'}`}>
               <span className="min-w-0 flex-1 truncate">{zoneLabel(zone)}</span>
               {zone === value && <><Check size={14} aria-hidden="true" className="flex-shrink-0 text-[var(--primary)]" /><span className="sr-only">Current choice</span></>}

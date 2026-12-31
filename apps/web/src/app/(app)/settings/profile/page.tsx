@@ -19,18 +19,8 @@ import { TwoStepSettings } from '@/components/two-step-settings';
 import { SignIns } from '@/components/sign-ins';
 import { firstWholeCharacters } from '@/lib/whole-characters';
 import { changedProfile, changedStatus, EMPTY_PROFILE, followAccount, profileOf, type NotificationChannels, type ProfileForm } from '@/lib/profile-form';
-
-const COMMON_TIMEZONES = [
-  'UTC',
-  'America/Los_Angeles',
-  'America/New_York',
-  'Europe/London',
-  'Europe/Berlin',
-  'Asia/Calcutta',
-  'Asia/Singapore',
-  'Asia/Tokyo',
-  'Australia/Sydney',
-];
+import { TimeZonePicker } from '@/components/time-zone-picker';
+import { currentZoneName } from '@/lib/time-zones';
 
 const AVATAR_OPTIONS = [
   '/avatars/avatar-01-human-purple.png',
@@ -98,21 +88,15 @@ export default function ProfileSettingsPage() {
   /** Two-step set-ups finished here: each ends the other sign-ins, so their list is read again. */
   const [enrolments, setEnrolments] = useState(0);
 
-  const timezoneOptions = useMemo(() => {
-    const browserTz = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
-    const supported = typeof Intl !== 'undefined'
-      ? ((Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? [])
-      : [];
-    return Array.from(new Set([browserTz, timezone, ...COMMON_TIMEZONES, ...supported].filter(Boolean))).sort();
-  }, [timezone]);
+  const normalizedTimezone = currentZoneName(timezone || 'UTC');
 
   const localTime = useMemo(() => {
     try {
-      return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: timezone || 'UTC' });
+      return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: normalizedTimezone });
     } catch {
       return 'Invalid timezone';
     }
-  }, [timezone]);
+  }, [normalizedTimezone]);
 
   useEffect(() => {
     if (!user) return;
@@ -274,7 +258,7 @@ export default function ProfileSettingsPage() {
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Title</span>
-                  <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Founder, Head Grower, Ops Lead..." className="deft-input w-full" />
+                  <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Engineering Lead, Product Designer, Ops Manager..." className="deft-input w-full" />
                 </label>
                 <EmailAddressField />
                 <div className="min-w-0 space-y-2 md:col-span-2">
@@ -336,7 +320,7 @@ export default function ProfileSettingsPage() {
                 </label>
                 <label className="space-y-1.5 md:col-span-2">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Expertise tags</span>
-                  <input value={expertiseTags} onChange={(e) => setExpertiseTags(e.target.value)} placeholder="pricing, greenhouse ops, buyer calls" className="deft-input w-full" />
+                  <input value={expertiseTags} onChange={(e) => setExpertiseTags(e.target.value)} placeholder="backend systems, product design, customer onboarding" className="deft-input w-full" />
                   <p className="text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. These are self-declared and separate from inferred expertise.</p>
                 </label>
               </div>
@@ -347,11 +331,9 @@ export default function ProfileSettingsPage() {
                 Availability and preferences
               </h2>
               <div className="grid gap-4 md:grid-cols-2">
-                <label className="space-y-1.5">
+                <label htmlFor="profile-timezone" className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Timezone</span>
-                  <select value={timezone} onChange={(e) => setTimezone(e.target.value)} className="deft-input w-full">
-                    {timezoneOptions.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
-                  </select>
+                  <TimeZonePicker id="profile-timezone" value={normalizedTimezone} onChange={setTimezone} />
                 </label>
                 <div className="flex items-end">
                   <div className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[13px]" style={{ background: 'var(--surface-container-low)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
@@ -365,7 +347,7 @@ export default function ProfileSettingsPage() {
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status text</span>
-                  <input value={statusText} onChange={(e) => setStatusText(e.target.value)} placeholder="In field checks until 2pm" className="deft-input w-full" />
+                  <input value={statusText} onChange={(e) => setStatusText(e.target.value)} placeholder="In design review until 2pm" className="deft-input w-full" />
                 </label>
                 <div className="space-y-3 md:col-span-2">
                   <div>

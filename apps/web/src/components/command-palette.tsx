@@ -271,6 +271,11 @@ export function CommandPalette() {
       },
     },
     {
+      label: 'Go to Reminders',
+      icon: Clock,
+      action: () => { go('/reminders'); close(); },
+    },
+    {
       label: 'Set status',
       icon: Smile,
       prompt: {

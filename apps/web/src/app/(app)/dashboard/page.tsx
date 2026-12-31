@@ -264,7 +264,7 @@ function EditBar({
 
 function DashboardBody() {
   const { user } = useAuth();
-  const { loading, core, widgetContext, setStandup, setStandupHandler } = useDashboardData();
+  const { loading, core, aiConfig, refreshCore, widgetContext, setStandup, setStandupHandler } = useDashboardData();
   const [standupOpen, setStandupOpen] = useState(false);
   const [standupGenerating, setStandupGenerating] = useState(false);
   const [standupError, setStandupError] = useState<string | null>(null);
@@ -311,6 +311,7 @@ function DashboardBody() {
         const res = await widgetContext.api.generateStandupResult();
         if (res.ok) {
           if (res.data) setStandup(res.data);
+          void refreshCore();
         } else if (res.status === 403) {
           setStandupForbidden(true);
           setStandupError('Only workspace members can view or generate the daily standup.');
@@ -324,7 +325,7 @@ function DashboardBody() {
       }
     }
     setStandupOpen(true);
-  }, [isGuest, core?.standup, widgetContext.api, setStandup]);
+  }, [isGuest, core?.standup, widgetContext.api, setStandup, refreshCore]);
 
   useEffect(() => {
     setStandupHandler(() => { void handleStandup(); });
@@ -483,48 +484,58 @@ function DashboardBody() {
         }
 
         /* East edge — thin vertical bar, wider hit area. */
-        .dashboard4-grid .react-resizable-handle-e {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-e {
           width: 10px !important;
           height: 40% !important;
           top: 30% !important;
           right: -2px !important;
+          margin: 0 !important;
+          transform: none !important;
           cursor: ew-resize;
         }
-        .dashboard4-grid .react-resizable-handle-e::after {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-e::after {
           content: '';
           position: absolute;
           top: 0;
           bottom: 0;
           right: 4px;
-          width: 2px;
+          left: auto;
+          width: 2px !important;
+          height: auto !important;
+          border: 0 !important;
           border-radius: 2px;
           background: var(--border-strong);
           transition: background 140ms;
         }
-        .dashboard4-grid .react-resizable-handle-e:hover::after {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-e:hover::after {
           background: var(--accent);
         }
 
         /* South edge — thin horizontal bar. */
-        .dashboard4-grid .react-resizable-handle-s {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-s {
           width: 40% !important;
           height: 10px !important;
           left: 30% !important;
           bottom: -2px !important;
+          margin: 0 !important;
+          transform: none !important;
           cursor: ns-resize;
         }
-        .dashboard4-grid .react-resizable-handle-s::after {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-s::after {
           content: '';
           position: absolute;
           left: 0;
           right: 0;
           bottom: 4px;
-          height: 2px;
+          top: auto;
+          width: auto !important;
+          height: 2px !important;
+          border: 0 !important;
           border-radius: 2px;
           background: var(--border-strong);
           transition: background 140ms;
         }
-        .dashboard4-grid .react-resizable-handle-s:hover::after {
+        .dashboard4-grid .react-grid-item > .react-resizable-handle-s:hover::after {
           background: var(--accent);
         }
 
@@ -614,7 +625,7 @@ function DashboardBody() {
 
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
       <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
-        <AIProviderBanner />
+        {!editMode && <AIProviderBanner inline initialConfig={aiConfig ?? null} />}
         <ConfirmEmailLine closable />
         <Hero
           onStandup={handleStandup}
@@ -684,12 +695,16 @@ function DashboardBody() {
                 <Sunrise size={16} strokeWidth={1.8} aria-hidden="true" className="text-[var(--outline)]" />
                 <h2 id="dashboard-standup-title" className="deft-section-title m-0 text-[var(--on-surface)]">Daily standup</h2>
                 {core?.standup && (
-                  <span className="deft-label">{formatMessageTime(core.standup.date)}</span>
-                )}
-                {core?.standup && (
-                  <span className="deft-label">
-                    {core.standup.generator === 'fallback' ? 'Basic activity summary' : 'AI synthesis'}
-                  </span>
+                  <>
+                    {' '}
+                    <span className="deft-label">{formatMessageTime(core.standup.date)}</span>
+                    {' '}
+                    <span aria-hidden="true" className="deft-label">·</span>
+                    {' '}
+                    <span className="deft-label">
+                      {core.standup.generator === 'fallback' ? 'Basic activity summary' : 'AI synthesis'}
+                    </span>
+                  </>
                 )}
               </div>
               <button

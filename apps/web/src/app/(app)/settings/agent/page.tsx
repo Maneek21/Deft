@@ -543,7 +543,7 @@ export default function AgentSettingsPage() {
                   </div>
                   {pendingCount > 0 && (
                     <Link
-                      href="/approvals"
+                      href="/inbox?tab=approvals"
                       onClick={(e) => e.stopPropagation()}
                       className="deft-control deft-control-sm deft-slim inline-flex flex-shrink-0 items-center justify-center rounded-full px-3 text-[11px] font-medium pointer-events-auto"
                       style={{

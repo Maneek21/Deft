@@ -11,6 +11,9 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
+import { api } from '@/lib/api';
+import { AI_BANNER_DISMISS_KEY, type AIProviderBannerConfig } from '@/components/ai-provider-banner';
 import { widgetApi } from './facade';
 import type {
   DashboardCore, Insights, AgentActivity, AgentEmployeeBrief,
@@ -24,6 +27,7 @@ type DashboardState = {
   loading: boolean;
   core: DashboardCore | null;
   coreError: string | null;
+  aiConfig?: AIProviderBannerConfig;
   refreshCore: () => Promise<void>;
   insights: Insights | null;
   insightsLoading: boolean;
@@ -68,10 +72,12 @@ const DEFAULT_TOKENS: WidgetContext['theme']['tokens'] = {
 
 export function DashboardDataProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const { unreadCounts, unreadCountsLoaded } = useChatContext();
   const isManager = user?.role === 'owner' || user?.role === 'admin';
 
   const [core, setCore] = useState<DashboardCore | null>(null);
   const [coreError, setCoreError] = useState<string | null>(null);
+  const [aiConfig, setAiConfig] = useState<AIProviderBannerConfig>(null);
   const [loading, setLoading] = useState(true);
   const [insights, setInsights] = useState<Insights | null>(null);
   const [insightsLoading, setInsightsLoading] = useState(true);
@@ -104,7 +110,11 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let alive = true;
-    widgetApi.getDashboardCoreResult().then((res) => {
+    const bannerDismissed = typeof window !== 'undefined' && sessionStorage.getItem(AI_BANNER_DISMISS_KEY) === '1';
+    const aiConfigPromise: Promise<AIProviderBannerConfig> = isManager && !bannerDismissed
+      ? api.get('/api/org/ai-config').then(async (r) => (r.ok ? (await r.json()) as AIProviderBannerConfig : null)).catch(() => null)
+      : Promise.resolve(null);
+    Promise.all([widgetApi.getDashboardCoreResult(), aiConfigPromise]).then(([res, cfg]) => {
       if (!alive) return;
       if (res.ok) {
         setCore(res.data);
@@ -112,6 +122,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
       } else {
         setCoreError(res.error);
       }
+      setAiConfig(cfg);
       setLoading(false);
     });
     widgetApi.getInsightsResult().then((res) => {
@@ -139,7 +150,41 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
       if (alive) setAgentEmployees(e);
     });
     return () => { alive = false; };
-  }, []);
+  }, [isManager]);
+
+  // Keep core.unread_spaces (consumed by UnreadWidget) consistent with live
+  // ChatContext unreadCounts updates (e.g. incoming messages or standup posts).
+  const unreadSignature = useMemo(() => {
+    const entries: string[] = [];
+    unreadCounts.forEach((count, spaceId) => {
+      if (count > 0) entries.push(`${spaceId}:${count}`);
+    });
+    entries.sort();
+    return entries.join(',');
+  }, [unreadCounts]);
+  const lastUnreadSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (unreadCountsLoaded === false) return;
+    if (lastUnreadSigRef.current === null) {
+      lastUnreadSigRef.current = unreadSignature;
+      return;
+    }
+    if (lastUnreadSigRef.current === unreadSignature) return;
+    lastUnreadSigRef.current = unreadSignature;
+    let alive = true;
+    const timer = setTimeout(() => {
+      widgetApi.getDashboardCoreResult().then((res) => {
+        if (alive && res.ok) {
+          setCore(res.data);
+          setCoreError(null);
+        }
+      });
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [unreadCountsLoaded, unreadSignature]);
 
   useEffect(() => {
     if (!isManager) return;
@@ -215,6 +260,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     loading,
     core,
     coreError,
+    aiConfig,
     refreshCore: loadCore,
     insights,
     insightsLoading,
@@ -236,7 +282,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     refreshAgentActivity,
     widgetContext,
   }), [
-    loading, core, coreError, loadCore,
+    loading, core, coreError, aiConfig, loadCore,
     insights, insightsLoading, insightsError,
     agentActivity, agentLoading, agentError, agentBehind, agentEmployees,
     teamHealth, teamLoading, teamError, teamWorkload, teamWorkloadError, oneonePreps,

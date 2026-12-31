@@ -102,6 +102,12 @@ const nextConfig: NextConfig = {
   // hidden frame (`frame-src`); nothing uses <base>. `object-src` is left to `default-src
   // 'self'`: PDF previews open as blob documents that inherit this policy,
   // and 'none' could block the browser's PDF viewer there.
+  async redirects() {
+    return [
+      { source: '/approvals', destination: '/inbox?tab=approvals', permanent: false },
+      { source: '/library', destination: '/settings/library', permanent: false },
+    ];
+  },
   async headers() {
     // Where a form may be sent, and what a frame may open beside the players of a document: this site and the API, for the downloads the browser saves itself (lib/your-data-download.ts).
     const siteAndApi = connectSrc.split(' ').slice(0, 2).join(' ');

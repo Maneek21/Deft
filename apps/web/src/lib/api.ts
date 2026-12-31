@@ -649,6 +649,90 @@ class ApiClient {
     noteApiResponse('POST', path, response);
     return this.answer('POST', path, response);
   }
+
+  /**
+   * Sends `file` as the raw body of a POST to `path` (never multipart), with
+   * upload progress, the signed-in session's Bearer token and `headers`.
+   * On a 401 it refreshes the session once and sends again, mirroring
+   * `upload` and `fetch` for session-anchor, cross-tab and expiry checks.
+   */
+  async sendFile(path: string, file: Blob, options: {
+    headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
+  } = {}): Promise<SentFile> {
+    if (options.signal?.aborted) return { status: 0, body: null, aborted: true };
+    if (typeof window !== 'undefined') {
+      this.accessToken = readStoredAccessToken();
+      this.refreshToken = readStoredRefreshToken();
+    }
+    const requestSessionAnchor = this.accessToken ?? this.refreshToken;
+
+    if (!this.accessToken && this.refreshToken) {
+      await this.refreshFor('POST', path);
+      if (options.signal?.aborted) return { status: 0, body: null, aborted: true };
+      const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
+      const currentRefreshToken = typeof window !== 'undefined' ? readStoredRefreshToken() : this.refreshToken;
+      this.accessToken = currentAccessToken;
+      this.refreshToken = currentRefreshToken;
+      if (hasWebSessionChanged(requestSessionAnchor, currentAccessToken, currentRefreshToken)) {
+        return { status: 401, body: null, aborted: false };
+      }
+    }
+    if (!this.accessToken && signOutWaits()) {
+      return { status: 401, body: null, aborted: false };
+    }
+
+    const attempt = (token: string | null) => new Promise<SentFile>((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_URL}${path}`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      for (const [name, value] of Object.entries(options.headers ?? {})) xhr.setRequestHeader(name, value);
+      xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+      const finish = (aborted: boolean) => {
+        let body: unknown = null;
+        try { body = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { body = null; }
+        const status = aborted ? 0 : xhr.status;
+        resolve({ status, body: aborted ? body : calmPausedBody(status, body, 'POST'), aborted });
+      };
+      xhr.onload = () => finish(false);
+      xhr.onerror = () => finish(false);
+      xhr.onabort = () => finish(true);
+      xhr.ontimeout = () => finish(false);
+      if (options.signal) {
+        if (options.signal.aborted) { finish(true); return; }
+        options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      }
+      xhr.send(file);
+    });
+
+    const requestAccessToken = this.accessToken;
+    const first = await attempt(requestAccessToken);
+    if (first.status !== 401 || first.aborted) return first;
+
+    if (hasStoredSessionChanged(requestSessionAnchor)) return first;
+    // Another request already refreshed this session: use its token before asking for one more.
+    const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
+    if (currentAccessToken && currentAccessToken !== requestAccessToken && isSameWebSession(requestSessionAnchor, currentAccessToken)) {
+      const retried = await attempt(currentAccessToken);
+      if (retried.status !== 401 || retried.aborted || hasStoredSessionChanged(requestSessionAnchor)) {
+        return retried;
+      }
+    }
+    const fresh = await this.refreshFor('POST', path);
+    if (options.signal?.aborted) return { status: 0, body: null, aborted: true };
+    if (fresh) {
+      if (!isSameWebSession(requestSessionAnchor, fresh)) return first;
+      return attempt(fresh);
+    }
+    if (hasStoredSessionChanged(requestSessionAnchor)) return first;
+    this.clearTokens({ keepDrafts: true });
+    if (typeof window !== 'undefined') {
+      console.warn('[auth] Session expired, redirecting to login');
+      const leaving = sendToLoginAfterExpiry(requestSessionAnchor);
+      if (leaving) await leaving;
+    }
+    return first;
+  }
 }
 
 export const api = new ApiClient();
@@ -666,34 +750,5 @@ export type SentFile = { status: number; body: unknown; aborted: boolean };
 export async function sendFile(path: string, file: Blob, options: {
   headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
 } = {}): Promise<SentFile> {
-  const attempt = (token: string | null) => new Promise<SentFile>((resolve) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_URL}${path}`);
-    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-    for (const [name, value] of Object.entries(options.headers ?? {})) xhr.setRequestHeader(name, value);
-    xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
-    const finish = (aborted: boolean) => {
-      let body: unknown = null;
-      try { body = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { body = null; }
-      const status = aborted ? 0 : xhr.status;
-      resolve({ status, body: aborted ? body : calmPausedBody(status, body, 'POST'), aborted });
-    };
-    xhr.onload = () => finish(false);
-    xhr.onerror = () => finish(false);
-    xhr.onabort = () => finish(true);
-    xhr.ontimeout = () => finish(false);
-    if (options.signal) {
-      if (options.signal.aborted) { finish(true); return; }
-      options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
-    }
-    xhr.send(file);
-  });
-  let token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
-  if (!token && typeof window !== 'undefined' && localStorage.getItem('deft-refresh-token')) token = await refreshAccessToken().catch(() => null);
-  const first = await attempt(token);
-  if (first.status !== 401 || first.aborted) return first;
-  const fresh = await refreshAccessToken().catch(() => null);
-  if (!fresh || !isSameWebSession(token, fresh)) return first;
-  return attempt(fresh);
+  return api.sendFile(path, file, options);
 }

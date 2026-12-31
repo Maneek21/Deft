@@ -692,13 +692,19 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
   const advancedGroup = groups.find((group) => group.advanced);
   const advancedActive = advancedGroup?.items.some((item) => isSettingsItemActive(pathname, item.href)) ?? false;
   const [advancedOpen, setAdvancedOpen] = useState(advancedActive);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (advancedActive) setAdvancedOpen(true);
   }, [advancedActive]);
 
+  useEffect(() => {
+    const active = containerRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    active?.scrollIntoView?.({ block: 'nearest' });
+  }, [pathname, advancedOpen]);
+
   return (
-    <div className="px-2 pb-4 pt-2">
+    <div ref={containerRef} className="px-2 pb-7 pt-2">
       {/* Polish2 P10: the sidebar's title, not a second eyebrow over the first group's ("YOUR ACCOUNT"). */}
       <div className="flex items-center px-2.5">
         <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
@@ -718,7 +724,7 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                     href={section.href}
                     onClick={onNav}
                     aria-current={active ? 'page' : undefined}
-                    className="deft-nav-row"
+                    className="deft-nav-row scroll-my-7"
                   >
                     <span className="min-w-0 truncate">{section.name}</span>
                   </Link>
@@ -749,7 +755,7 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                       href={section.href}
                       onClick={onNav}
                       aria-current={active ? 'page' : undefined}
-                      className="deft-nav-row"
+                      className="deft-nav-row scroll-my-7"
                     >
                       <span className="min-w-0 truncate">{section.name}</span>
                     </Link>
@@ -910,6 +916,11 @@ export function Sidebar({
       label: 'Saved messages',
       icon: <Bookmark size={14} strokeWidth={1.5} />,
       onSelect: () => setSavedOpen(true),
+    },
+    {
+      label: 'Reminders',
+      icon: <Clock size={14} strokeWidth={1.5} />,
+      onSelect: () => { handleNav(); go('/reminders'); },
     },
     {
       label: dnd ? 'Disable Do Not Disturb' : 'Do Not Disturb',
