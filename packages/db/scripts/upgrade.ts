@@ -248,7 +248,6 @@ async function applyMigration(
   checksum: string,
 ) {
   const sql = readFileSync(resolve(migrationDirectory(), migration.file), 'utf8');
-  console.log(`Applying ${migration.version}. If it is stopped before it is done, nothing of it is kept: run pnpm db:upgrade again.`);
   await client.query('BEGIN');
   try {
     await client.query(sql);
@@ -398,6 +397,10 @@ export async function runLedgeredUpgrade(
   try {
     if (!isPastHead(await readApplied(client))) {
       await convergeReviewedRelease(client);
+    }
+    const waiting = pendingTail(await readApplied(client)).length;
+    if (waiting > 0) {
+      console.log(`${waiting} to apply. Each is applied as a whole: if this is stopped, nothing of the unfinished one is kept. Run pnpm db:upgrade again to go on.`);
     }
     await applyManifestTailMigrations(client);
   } finally {
