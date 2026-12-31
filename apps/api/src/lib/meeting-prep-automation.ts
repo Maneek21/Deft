@@ -31,6 +31,7 @@ import { knownToOrganizerSql } from './event-people.js';
 import { previousMeetingNotes, type PreviousMeetingNotes } from './meeting-notes.js';
 import { readablePrepSources } from './meeting-prep-access.js';
 import { documentRoleFor } from './document-access.js';
+import { messagePreviewTexts } from './message-preview-text.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { emitToUser } from '../socket.js';
 import { eventOn, type SeriesDay } from './event-repeat.js';
@@ -196,12 +197,19 @@ async function gatherMeetingEvidence(meeting: {
         ))
         .orderBy(desc(messages.created_at))
         .limit(12);
-      for (const message of recentMessages) {
-        evidence.push({
-          source_id: `message:${message.id}`,
-          kind: 'message',
-          text: `${message.author} in #${message.space_name}: ${message.content.slice(0, 240)}`,
-        });
+      if (recentMessages.length > 0) {
+        const previews = await messagePreviewTexts(
+          { orgId: meeting.org_id, userId: meeting.user_id },
+          recentMessages.map((message) => message.content),
+          240,
+        );
+        for (const [at, message] of recentMessages.entries()) {
+          evidence.push({
+            source_id: `message:${message.id}`,
+            kind: 'message',
+            text: `${message.author} in #${message.space_name}: ${previews[at] ?? ''}`,
+          });
+        }
       }
     }
   }
