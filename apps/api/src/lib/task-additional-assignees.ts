@@ -1,13 +1,13 @@
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { projectSpaces, projects, spaceMembers, spaces, taskAssignees, tasks, users } from '@deft/db/schema';
+import { taskAssignees, tasks, users } from '@deft/db/schema';
 import { asksForAvatarAddresses, avatarInRows, withAvatars } from './avatar-address.js';
 import { db } from './db.js';
 import { personVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleLiveMemberForOrg } from './member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql } from './people-visibility-sql.js';
 import { activeInOrgSql } from './resolve-assignee.js';
-import { taskNamesPersonSql } from './task-visibility.js';
+import { visibleTaskSql } from './task-visibility.js';
 
 export type CompactAdditionalAssignee = {
   user_id: string;
@@ -129,14 +129,6 @@ export async function loadVisibleTaskAssigneeRows(
     personConditions.push(personVisibleToAudienceSql(held, users.id));
   }
 
-  const taskVisible = sql`COALESCE((
-    (coalesce(${tasks.metadata}->>'visibility', 'org') != 'restricted'
-      AND (${viewerFullView}
-        OR COALESCE(${tasks.project_id} = ANY(COALESCE((SELECT room_project_ids FROM viewer_scope), ARRAY[]::text[])), false)))
-    OR ${taskNamesPersonSql(actor.userId)}
-    OR COALESCE((SELECT true FROM ${projects} led_project
-      WHERE led_project.id = ${tasks.project_id} AND led_project.lead_id = ${actor.userId}), false)
-  ), false)`;
   const includeTemplateId = typeof actor.includeTemplateTaskId === 'string' && actor.includeTemplateTaskId.length > 0
     ? actor.includeTemplateTaskId
     : null;
@@ -146,7 +138,7 @@ export async function loadVisibleTaskAssigneeRows(
     includeTemplateId
       ? sql`(${tasks.is_template} = false OR ${tasks.id} = ${includeTemplateId})`
       : eq(tasks.is_template, false),
-    taskVisible,
+    visibleTaskSql(actor.userId, undefined, actor.orgId),
   ];
   if (scopedProjects !== null) {
     taskConditions.push(sql`${tasks.project_id} = ANY(${sql.param(scopedProjects)}::text[])`);
@@ -166,21 +158,7 @@ export async function loadVisibleTaskAssigneeRows(
       WHERE ${taskAssignees.task_id} = ANY(${sql.param(ids)}::text[])
     ),
     viewer_scope AS MATERIALIZED (
-      SELECT
-        v.full_view,
-        CASE WHEN v.full_view THEN ARRAY[]::text[]
-        ELSE ARRAY(
-          SELECT DISTINCT member_link.project_id
-          FROM ${projectSpaces} member_link
-          INNER JOIN ${spaceMembers} member_space_member
-            ON member_space_member.space_id = member_link.space_id
-           AND member_space_member.user_id = ${actor.userId}
-          INNER JOIN ${spaces} member_space
-            ON member_space.id = member_link.space_id
-           AND member_space.org_id = ${actor.orgId}
-          WHERE member_link.project_id IS NOT NULL
-        ) END AS room_project_ids
-      FROM (SELECT ${fullWorkspaceViewSql(actor.userId, sql`${actor.orgId}`)} AS full_view) v
+      SELECT ${fullWorkspaceViewSql(actor.userId, sql`${actor.orgId}`)} AS full_view
       WHERE EXISTS (SELECT 1 FROM candidate_links)
     ),
     visible_people AS MATERIALIZED (
