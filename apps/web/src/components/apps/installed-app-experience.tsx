@@ -1166,7 +1166,10 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
     };
     void attachBootstrap();
     const checkConnection = () => { void connection.check(); };
-    const poll = setInterval(checkConnection, 5000);
+    const poll = setInterval(() => {
+      if (document.hidden) return;
+      checkConnection();
+    }, 5000);
     addEventListener('online', checkConnection);
     const onStorage = (event: StorageEvent) => {
       if (event.key === 'deft-access-token' || event.key === 'deft-refresh-token') {

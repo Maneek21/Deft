@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import {
   getAppRunResult,
@@ -30,11 +30,19 @@ export function useAppActions(resourceRef: ResourceRef | null, enabled = true) {
 
 export function useAppRun(runId: string | null) {
   const { sessionCacheScope } = useAuth();
-  return useSWR(sessionSWRKey(sessionCacheScope, runId ? `/api/app-runs/${encodeURIComponent(runId)}` : null), () => inspectAppRun(runId!), {
+  // SWR 2.5 only re-evaluates refreshInterval when its value changes, so derive
+  // a numeric interval from the latest state rather than hoisting a static fn.
+  const [terminalRunId, setTerminalRunId] = useState<string | null>(null);
+  const swr = useSWR(sessionSWRKey(sessionCacheScope, runId ? `/api/app-runs/${encodeURIComponent(runId)}` : null), () => inspectAppRun(runId!), {
     revalidateOnFocus: true,
     revalidateOnReconnect: true,
-    refreshInterval: (latest) => latest && isTerminalAppRun(latest.state) ? 0 : 2_000,
+    refreshInterval: runId && terminalRunId !== runId ? 2_000 : 0,
   });
+  const isTerminal = swr.data ? isTerminalAppRun(swr.data.state) : false;
+  useEffect(() => {
+    if (runId && isTerminal) setTerminalRunId(runId);
+  }, [runId, isTerminal]);
+  return swr;
 }
 
 export function useAppRunResult(runId: string | null, enabled: boolean) {

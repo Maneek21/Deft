@@ -60,7 +60,7 @@ import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
 import { workRecordHandoffModelFromApi, type ApiWorkRecord } from '@/lib/external-decision-ui';
 import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
-import { useEditorNames } from './documents/space-docs-tab';
+import { useEditorNames } from './documents/use-editor-names';
 import { ProtectedDownload } from './protected-file';
 import { TaskSignOff, type SignOffAnswer } from './task-sign-off';
 import type { TaskHours } from '@/lib/hours';

@@ -47,7 +47,7 @@ function listsNoApps(data: unknown): boolean {
 function useInstalledApps(enabled: boolean) {
   const { sessionCacheScope } = useAuth();
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, APPS_ENABLED && enabled ? '/api/apps' : null), fetchAppsJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
     revalidateOnReconnect: true,
   });
   const [check, setCheck] = useState<'none' | 'ready' | 'failed'>(normalize ? 'ready' : 'none');
@@ -76,7 +76,10 @@ function useInstalledApps(enabled: boolean) {
 export function useAppNavigation(enabled = true) {
   const { sessionCacheScope } = useAuth();
   const installed = useInstalledApps(enabled);
-  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, APPS_ENABLED && enabled ? '/api/apps/navigation' : null), fetchAppsJson);
+  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, APPS_ENABLED && enabled ? '/api/apps/navigation' : null), fetchAppsJson, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: true,
+  });
   const navigation = useMemo(() => {
     const value = swr.data as { navigation?: unknown } | undefined;
     const modules = Array.isArray(value?.navigation) ? value.navigation as AppNavigationResponseItem[] : [];

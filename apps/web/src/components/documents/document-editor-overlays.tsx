@@ -166,39 +166,66 @@ export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }:
   }, [editor]);
   useEffect(() => {
     const dom = editor.view.dom;
+    let frame = 0;
+    let lastPoint: { left: number; top: number } | null = null;
     const clear = () => {
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
     };
+    const cancelFrame = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
     const leave = () => {
+      cancelFrame();
+      lastPoint = null;
       clear();
       current.current = null;
       setHovered(null);
     };
-    const move = (event: MouseEvent) => {
-      if (editor.isDestroyed) return;
-      // Fix round 1: `inside` is the position before the node under the pointer, at depth 0 for an ordinary paragraph;
-      // topBlockAt handles that and a block's text alike.
-      const target = topBlockAt(editor.state.doc, editor.view.posAtCoords({ left: event.clientX, top: event.clientY }));
-      const blockId = target?.blockId ?? null;
-      if (blockId === current.current) return;
+    const scheduleHover = () => {
+      frame = 0;
+      if (editor.isDestroyed || !lastPoint) return;
+      const point = lastPoint;
       clear();
-      current.current = blockId;
-      setHovered(null);
-      if (!target) return;
       timer.current = window.setTimeout(() => {
+        timer.current = null;
         if (editor.isDestroyed) return;
+        // Fix round 1: `inside` is the position before the node under the pointer, at depth 0 for an ordinary paragraph;
+        // topBlockAt handles that and a block's text alike.
+        const target = topBlockAt(editor.state.doc, editor.view.posAtCoords(point));
+        const blockId = target?.blockId ?? null;
+        if (!target) {
+          if (current.current !== null) {
+            current.current = null;
+            setHovered(null);
+          }
+          return;
+        }
+        if (blockId === current.current) return;
+        current.current = blockId;
         const element = editor.view.nodeDOM(target.before);
-        if (!(element instanceof HTMLElement)) return;
+        if (!(element instanceof HTMLElement)) {
+          setHovered(null);
+          return;
+        }
         checkRef.current?.();
         const box = element.getBoundingClientRect();
         setHovered({ blockId: target.blockId, top: box.top, left: box.left });
       }, HOVER_DELAY_MS);
     };
-    dom.addEventListener('mousemove', move);
+    const move = (event: MouseEvent) => {
+      if (editor.isDestroyed) return;
+      lastPoint = { left: event.clientX, top: event.clientY };
+      if (!frame) frame = requestAnimationFrame(scheduleHover);
+    };
+    dom.addEventListener('mousemove', move, { passive: true });
     dom.addEventListener('mouseleave', leave);
     window.addEventListener('scroll', leave, true);
     return () => {
+      cancelFrame();
       clear();
       dom.removeEventListener('mousemove', move);
       dom.removeEventListener('mouseleave', leave);

@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, saysSessionIsOver, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
@@ -210,6 +210,39 @@ export function useAuth() {
   return ctx;
 }
 
+function AuthGate({
+  children,
+  connectionInterrupted,
+  showReconnectingToast,
+  onRetry,
+}: {
+  children: React.ReactNode;
+  connectionInterrupted: boolean;
+  showReconnectingToast: boolean;
+  onRetry: () => void;
+}) {
+  const pathname = usePathname();
+  // These public forms do not require an authenticated session. Keeping them
+  // mounted retains their in-memory credential while identity checks retry.
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/stop-emails' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link' || pathname === '/d-shared';
+  return (
+    <>
+      {connectionInterrupted && !credentialPage ? <main className="min-h-dvh flex items-center justify-center bg-[var(--background)] p-6 text-[var(--on-surface)]">
+        <div className="max-w-sm space-y-4 text-center" role="status">
+          <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>
+          <p className="text-sm text-[var(--on-surface-variant)]">We can’t reach your workspace. We’ll try again automatically when the connection returns.</p>
+          <button type="button" onClick={onRetry} className="deft-slim min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
+        </div>
+      </main> : children}
+      {showReconnectingToast ? (
+        <div role="status" className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2 text-xs text-[var(--on-surface-variant)] shadow-sm">
+          Reconnecting…
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [org, setOrg] = useState<Org | null>(null);
@@ -224,13 +257,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [refreshWaiting, setRefreshWaiting] = useState(false);
   const signedIn = useRef(false);
   signedIn.current = user !== null;
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
+  const orgRef = useRef<Org | null>(null);
+  orgRef.current = org;
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
-  const pathname = usePathname();
-  const firstPathname = useRef(pathname);
-  // These public forms do not require an authenticated session. Keeping them
-  // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/stop-emails' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link' || pathname === '/d-shared';
+  const firstPathname = useRef<string | null>(typeof window !== 'undefined' ? window.location.pathname : null);
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);
@@ -396,7 +429,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (token) {
       fetchMe();
       // The room this address names, asked for with the check. Shown only once the check has answered.
-      for (const path of firstReadsFor(firstPathname.current, window.location.search)) api.readAhead(path);
+      for (const path of firstReadsFor(firstPathname.current ?? window.location.pathname, window.location.search)) api.readAhead(path);
     } else {
       clearSessionCacheScope();
       setLoading(false);
@@ -481,7 +514,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [followStorage]);
 
   /** A sign-in in this window is not disturbed by what other windows store; once it is over, that counts again. */
-  const ownSignIn = async <T,>(signIn: () => Promise<T>): Promise<T> => {
+  const ownSignIn = useCallback(async <T,>(signIn: () => Promise<T>): Promise<T> => {
     ownSignIns.current += 1;
     try {
       return await signIn();
@@ -489,10 +522,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ownSignIns.current -= 1;
       followStorage();
     }
-  };
+  }, [followStorage]);
 
   /** Stores the session of a sign-in that worked. A browser that refuses to keep it says so in words of its own. */
-  const keepSession = (accessToken: string, refreshToken: string) => {
+  const keepSession = useCallback((accessToken: string, refreshToken: string) => {
     beginSignIn(accessToken);
     try {
       api.setTokens(accessToken, refreshToken);
@@ -500,18 +533,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       api.clearTokens({ keepDrafts: true });
       throw new Error(STORAGE_REFUSED);
     }
-  };
+  }, []);
 
   /** Whoever was signed in in this browser is signed out here: the person who signs in now has a step to go. */
-  const endSignInBefore = (options?: { keepDrafts: boolean }) => {
+  const endSignInBefore = useCallback((options?: { keepDrafts: boolean }) => {
     void endBrowserPush(readStoredRefreshToken());
     api.clearTokens(options);
     leaveSession();
-  };
+  }, [leaveSession]);
 
   // The window leaves the session it showed, but what is stored is replaced only by a sign-in that worked: a mistyped
   // password ends nobody's notifications, and this window goes on with whoever is stored (ownSignIn).
-  const login = (email: string, password: string) => ownSignIn(async () => {
+  const login = useCallback((email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
@@ -555,16 +588,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       throw error;
     }
-  });
+  }), [ownSignIn, leaveSession, endSignInBefore, keepSession, fetchMe, clearSessionCacheScope, router]);
 
-  const sessionTicket = (): SessionTicket => ({ generation: authGeneration.current.capture(), identity: storedSessionIdentity() });
-  const adoptSession = (ticket: SessionTicket, accessToken: string, refreshToken: string) => adoptSessionIfCurrent(authGeneration.current, ticket, storedSessionIdentity(), () => {
+  const sessionTicket = useCallback((): SessionTicket => ({ generation: authGeneration.current.capture(), identity: storedSessionIdentity() }), []);
+  const adoptSession = useCallback((ticket: SessionTicket, accessToken: string, refreshToken: string) => adoptSessionIfCurrent(authGeneration.current, ticket, storedSessionIdentity(), () => {
     sessionCacheEpoch.current += 1;
     keepSession(accessToken, refreshToken);
     shownSession.current = storedSessionIdentity();
-  });
+  }), [keepSession]);
 
-  const verifyTwoStep = (challengeToken: string, proof: { code: string } | { recovery_code: string }) => ownSignIn(async () => {
+  const verifyTwoStep = useCallback((challengeToken: string, proof: { code: string } | { recovery_code: string }) => ownSignIn(async () => {
     const generation = authGeneration.current.advance();
     const session = await exchangeTwoStepChallenge(challengeToken, proof);
     if (!authGeneration.current.isCurrent(generation)) return;
@@ -581,9 +614,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
     router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
-  });
+  }), [ownSignIn, endSignInBefore, keepSession, fetchMe, router]);
 
-  const signup = (name: string, email: string, password: string, orgName: string, setupToken?: string) => ownSignIn(async () => {
+  const signup = useCallback((name: string, email: string, password: string, orgName: string, setupToken?: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
@@ -620,9 +653,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       throw error;
     }
-  });
+  }), [ownSignIn, leaveSession, endSignInBefore, keepSession, fetchMe, clearSessionCacheScope, router]);
 
-  const logout = async (options: LogoutOptions = {}) => {
+  const logout = useCallback(async (options: LogoutOptions = {}) => {
     setConnectionInterrupted(false);
     setQuietRetryMs(null);
     clearEnrolToken();
@@ -631,7 +664,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const app = deftApp();
     const accessToken = app ? readStoredAccessToken() : null;
     // Before the identity check has answered, the stored session says whose it is.
-    const account = app ? appPushAccount(user, org) ?? storedSessionIdentity()?.split(':').slice(0, 2).join(':') ?? null : null;
+    const account = app ? appPushAccount(userRef.current, orgRef.current) ?? storedSessionIdentity()?.split(':').slice(0, 2).join(':') ?? null : null;
     const generation = authGeneration.current.advance();
     // From here to the wait everything happens in one step, at the press: the tokens are gone, an app at its own address
     // that is open here is hidden and told, and the notifications of this device begin to end.
@@ -655,7 +688,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!app) return ended;
     await forgotten;
     if (refreshToken && options.revokeServer !== false) await revokeWebSessionBestEffort(refreshToken);
-  };
+  }, [leaveSession, router]);
 
   const replaceUser = useCallback((nextUser: User) => {
     // A profile saved under a sign-in that has since gone is not the person now here.
@@ -673,20 +706,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setOrg((current) => (current?.id === next.id && (since === undefined || since === current) ? { ...current, name: next.name, logo_url: next.logo_url } : current));
   }, []);
 
+  const handleRetry = useCallback(() => {
+    void fetchMe();
+  }, [fetchMe]);
+
+  const mail = user && mailOf?.userId === user.id ? mailOf.settings : null;
+  const authValue = useMemo<AuthContextType>(() => ({
+    user,
+    org,
+    paused,
+    mail,
+    loading,
+    sessionCacheScope,
+    login,
+    verifyTwoStep,
+    signup,
+    logout,
+    replaceUser,
+    refreshUser: fetchMe,
+    updateOrg,
+    sessionTicket,
+    adoptSession,
+  }), [
+    user,
+    org,
+    paused,
+    mail,
+    loading,
+    sessionCacheScope,
+    login,
+    verifyTwoStep,
+    signup,
+    logout,
+    replaceUser,
+    fetchMe,
+    updateOrg,
+    sessionTicket,
+    adoptSession,
+  ]);
+
   return (
-    <AuthContext.Provider value={{ user, org, paused, mail: user && mailOf?.userId === user.id ? mailOf.settings : null, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, updateOrg, sessionTicket, adoptSession }}>
-      {connectionInterrupted && !credentialPage ? <main className="min-h-dvh flex items-center justify-center bg-[var(--background)] p-6 text-[var(--on-surface)]">
-        <div className="max-w-sm space-y-4 text-center" role="status">
-          <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>
-          <p className="text-sm text-[var(--on-surface-variant)]">We can’t reach your workspace. We’ll try again automatically when the connection returns.</p>
-          <button type="button" onClick={() => { void fetchMe(); }} className="deft-slim min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
-        </div>
-      </main> : children}
-      {(quietRetryMs !== null || refreshWaiting) && user && !connectionInterrupted ? (
-        <div role="status" className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2 text-xs text-[var(--on-surface-variant)] shadow-sm">
-          Reconnecting…
-        </div>
-      ) : null}
+    <AuthContext.Provider value={authValue}>
+      <AuthGate
+        connectionInterrupted={connectionInterrupted}
+        showReconnectingToast={(quietRetryMs !== null || refreshWaiting) && Boolean(user) && !connectionInterrupted}
+        onRetry={handleRetry}
+      >
+        {children}
+      </AuthGate>
     </AuthContext.Provider>
   );
 }

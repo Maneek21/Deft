@@ -14,9 +14,10 @@ import { announceProjectsAgain } from '@/lib/project-changes';
 import { readByTheFrame } from '@/lib/shared-lists';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { AddressAppShell } from '@/components/address-app-shell';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '@/components/sidebar';
-import { CommandPalette } from '@/components/command-palette';
-import { KeyboardShortcuts } from '@/components/keyboard-shortcuts';
+const CommandPalette = dynamic(() => import('@/components/command-palette').then((m) => m.CommandPalette), { ssr: false });
+const KeyboardShortcuts = dynamic(() => import('@/components/keyboard-shortcuts').then((m) => m.KeyboardShortcuts), { ssr: false });
 import { AppHeader } from '@/components/app-header';
 import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-context';
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
@@ -111,7 +112,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
   return <AppHeader onMenuClick={onMenuClick} pageContext={pageContext} />;
 }
 
-const FRAME_LISTS = { use: [readByTheFrame] };
+const FRAME_LISTS = { use: [readByTheFrame], focusThrottleInterval: 30_000 };
+const EMPTY_MEMBERS: OrgMember[] = [];
 
 /**
  * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all
@@ -159,8 +161,8 @@ function AppFrame({ children }: { children: React.ReactNode }) {
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
   // After a lost connection they are read again below (onConnectionReturn), the one way.
   const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
-    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnReconnect: false });
-  const orgMembers = members ?? [];
+    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
+  const orgMembers = members ?? EMPTY_MEMBERS;
   const showMemberStatus = useCallback((id: string, { status_emoji, status_text }: OwnStatus) => {
     void refreshOrgMembers(prev => prev?.map(m => m.id === id ? { ...m, status_emoji, status_text } : m), { revalidate: members => !members });
   }, [refreshOrgMembers]);
@@ -320,10 +322,18 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
     const ownRoom = ownRoomKey();
-    const res = await api.get('/api/spaces');
-    if (!res.ok || !current()) return null;
+    const spacesPromise = api.get('/api/spaces');
+    const unreadPromise = api.get('/api/spaces/unread');
+    const res = await spacesPromise;
+    if (!res.ok || !current()) {
+      void unreadPromise.catch(() => undefined);
+      return null;
+    }
     const rows = await res.json();
-    if (!current()) return null;
+    if (!current()) {
+      void unreadPromise.catch(() => undefined);
+      return null;
+    }
     const loadedSpaces = lostSpaces.current.filterRead<Space>(rows, lossMark);
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
@@ -342,8 +352,8 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       [...previous].filter(([spaceId]) => loadedSpaceIds.has(spaceId)),
     ));
 
-    // Fetch initial unread counts from DB
-    const unreadRes = await api.get('/api/spaces/unread');
+    // Await initial unread counts started alongside /api/spaces
+    const unreadRes = await unreadPromise;
     if (unreadRes.ok && current()) {
       const counts: { space_id: string; unread: number }[] = await unreadRes.json();
       if (!current()) return over() ? null : loadedSpaces;
@@ -892,6 +902,64 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     [orgMembers, user, loadSpaces, handleSelectSpace],
   );
 
+  const orgMembersLoaded = Array.isArray(members) && !loadingMembers && !membersError;
+  const huddleSpaceId = huddleState.active ? huddleState.spaceId : null;
+  const chatContextValue = useMemo(() => ({
+    spaces,
+    notificationLevels,
+    activeSpaceId,
+    setActiveSpaceId: handleSelectSpace,
+    syncActiveSpaceIdFromUrl,
+    presence,
+    threadMessage,
+    setThreadMessage,
+    unreadCounts,
+    unreadCountsLoaded,
+    mentionCounts,
+    markSpaceRead,
+    refreshSpaces,
+    orgMembers,
+    orgMembersLoaded,
+    refreshOrgMembers,
+    openDmWith,
+    startHuddle: huddleState.startHuddle,
+    joinHuddleBySpace: huddleState.joinHuddleBySpace,
+    huddleSpaceId,
+    huddleBusy: huddleState.busy,
+    huddleError: huddleState.error,
+    clearHuddleError: huddleState.clearError,
+    activeHuddles: huddleState.activeHuddles,
+    accessLostSpaceId,
+    clearAccessLost,
+    spaceLossLedger: lostSpaces.current,
+  }), [
+    spaces,
+    notificationLevels,
+    activeSpaceId,
+    handleSelectSpace,
+    syncActiveSpaceIdFromUrl,
+    presence,
+    threadMessage,
+    unreadCounts,
+    unreadCountsLoaded,
+    mentionCounts,
+    markSpaceRead,
+    refreshSpaces,
+    orgMembers,
+    orgMembersLoaded,
+    refreshOrgMembers,
+    openDmWith,
+    huddleState.startHuddle,
+    huddleState.joinHuddleBySpace,
+    huddleSpaceId,
+    huddleState.busy,
+    huddleState.error,
+    huddleState.clearError,
+    huddleState.activeHuddles,
+    accessLostSpaceId,
+    clearAccessLost,
+  ]);
+
   if (loading) {
     return (
       <div
@@ -917,37 +985,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
 
   return (
     <SWRConfig value={FRAME_LISTS}>
-    <ChatContext.Provider
-      value={{
-        spaces,
-        notificationLevels,
-        activeSpaceId,
-        setActiveSpaceId: handleSelectSpace,
-        syncActiveSpaceIdFromUrl,
-        presence,
-        threadMessage,
-        setThreadMessage,
-        unreadCounts,
-        unreadCountsLoaded,
-        mentionCounts,
-        markSpaceRead,
-        refreshSpaces,
-        orgMembers,
-        orgMembersLoaded: Array.isArray(members) && !loadingMembers && !membersError,
-        refreshOrgMembers,
-        openDmWith,
-        startHuddle: huddleState.startHuddle,
-        joinHuddleBySpace: huddleState.joinHuddleBySpace,
-        huddleSpaceId: huddleState.active ? huddleState.spaceId : null,
-        huddleBusy: huddleState.busy,
-        huddleError: huddleState.error,
-        clearHuddleError: huddleState.clearError,
-        activeHuddles: huddleState.activeHuddles,
-        accessLostSpaceId,
-        clearAccessLost,
-        spaceLossLedger: lostSpaces.current,
-      }}
-    >
+    <ChatContext.Provider value={chatContextValue}>
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
         <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>

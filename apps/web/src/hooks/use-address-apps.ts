@@ -37,7 +37,9 @@ function isAddressApps(body: unknown): body is AddressApps {
  */
 export function useAddressApps() {
   const { user, sessionCacheScope } = useAuth();
-  return useSWR(sessionSWRKey(sessionCacheScope, user && user.role !== 'guest' ? '/api/address-apps' : null), readApps);
+  return useSWR(sessionSWRKey(sessionCacheScope, user && user.role !== 'guest' ? '/api/address-apps' : null), readApps, {
+    revalidateOnFocus: false,
+  });
 }
 
 /** The ones there are, each with what Deft knows of the app. */

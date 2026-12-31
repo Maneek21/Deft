@@ -7,7 +7,7 @@
  * Phase 2 adds an edit mode: users toggle a "Customize" button to drag,
  * resize, remove, and add widgets. Layout persists per-user in localStorage.
  */
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import {
   Plus, Sunrise, Loader2, X, Check, LayoutGrid, RotateCcw,
@@ -280,6 +280,12 @@ function DashboardBody() {
   const isGuest = isGuestRole(user?.role);
   const isManager = user?.role === 'owner' || user?.role === 'admin';
   const { layout, setLayout, reset } = useLayoutStorage(user?.id, isManager);
+
+  const standupSummary = core?.standup?.summary;
+  const safeStandupHtml = useMemo(
+    () => (standupSummary ? sanitizeHtml(standupHtml(standupSummary), undefined, 'own-pictures') : ''),
+    [standupSummary],
+  );
 
   const closeStandup = useCallback(() => setStandupOpen(false), []);
   useDialogA11y({
@@ -705,7 +711,7 @@ function DashboardBody() {
             <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
               {core?.standup ? (
                 <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)] [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(standupHtml(core.standup.summary), undefined, 'own-pictures') }} />
+                  dangerouslySetInnerHTML={{ __html: safeStandupHtml }} />
               ) : standupGenerating ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--on-surface-variant)]">
                   <Loader2 size={16} className="animate-spin" />

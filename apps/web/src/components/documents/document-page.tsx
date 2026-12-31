@@ -695,13 +695,24 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     return () => { socket.off('document:updated', onUpdated); };
   }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mentionedInKey, mutateCache]);
 
+  const knowledgePagesRef = useRef<DocumentKnowledgePage[] | undefined>(undefined);
+  knowledgePagesRef.current = knowledgePages;
   // A Knowledge page saved, changed or removed (a notice with ids only) may be one made from this document.
   useEffect(() => {
     if (!knowledgeKey) return;
     const token = api.getAccessToken();
     if (!token) return;
     const socket = getSocket(token);
-    const onKnowledge = () => { void mutateCache(knowledgeKey); };
+    const onKnowledge = (notice?: { id?: string; document_id?: string | null; source_document_id?: string | null; source_message_id?: string | null }) => {
+      if (notice) {
+        const noticeDocId = notice.document_id ?? notice.source_document_id;
+        if (typeof noticeDocId === 'string' && noticeDocId !== documentId) return;
+        const pages = knowledgePagesRef.current;
+        const matchesLoadedPage = typeof notice.id === 'string' && Array.isArray(pages) && pages.some((page) => page.id === notice.id);
+        if (!noticeDocId && !matchesLoadedPage && (notice.source_message_id || typeof notice.id === 'string' && Array.isArray(pages))) return;
+      }
+      void mutateCache(knowledgeKey);
+    };
     socket.on('knowledge:created', onKnowledge);
     socket.on('knowledge:updated', onKnowledge);
     socket.on('knowledge:deleted', onKnowledge);
@@ -710,7 +721,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       socket.off('knowledge:updated', onKnowledge);
       socket.off('knowledge:deleted', onKnowledge);
     };
-  }, [knowledgeKey, mutateCache]);
+  }, [knowledgeKey, documentId, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);

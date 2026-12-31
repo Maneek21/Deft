@@ -1,6 +1,6 @@
 'use client';
-import { Component, useMemo, type ReactNode } from 'react';
-import type { Components } from 'react-markdown';
+import { Component, memo, useMemo, type ReactNode } from 'react';
+import type { Components, Options as ReactMarkdownOptions } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -140,7 +140,9 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref, resolvePicture = resolveHref }: {
+const SANITIZE_PLUGIN: NonNullable<ReactMarkdownOptions['rehypePlugins']>[number] = [rehypeSanitize, defaultSchema];
+
+export const NativeMentionMarkdown = memo(function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref, resolvePicture = resolveHref }: {
   content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null; /** The same, for a link that stands for a picture only. */ resolvePicture?: (href: string) => string | null;
 }) {
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
@@ -162,10 +164,21 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
       return safe ? <a href={target} target={newTab ? '_blank' : undefined}
         rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
-  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref: resolvePicture }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
+  const remarkPlugins = useMemo<NonNullable<ReactMarkdownOptions['remarkPlugins']>>(() => [
+    remarkGfm,
+    nativeReferences,
+    [messageFormatting, { chat, linkifyTasks, broadcasts }],
+    ...(asTyped ? [typedEmptyLines] : []),
+  ], [chat, linkifyTasks, broadcasts, asTyped]);
+  const rehypePlugins = useMemo<NonNullable<ReactMarkdownOptions['rehypePlugins']>>(() => [
+    ...(chat ? [oneLinePerBreak] : []),
+    SANITIZE_PLUGIN,
+    ...(ownPicturesOnly ? [[ownPictures, { resolveHref: resolvePicture }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : []),
+  ], [chat, ownPicturesOnly, resolvePicture]);
+  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={remarkPlugins}
+    rehypePlugins={rehypePlugins}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
-}
+});
 /** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */
 export function chatMarkdownTree(content: string): HtmlNode {
   let read: HtmlNode = { type: 'root', children: [{ type: 'text', value: content }] };
