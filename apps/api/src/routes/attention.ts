@@ -3,6 +3,7 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { withContentVisible } from '../lib/action-content.js';
 import { redactActionContent } from '../lib/module-action-visibility.js';
 import {
@@ -36,6 +37,10 @@ import { guestMeetings } from '../lib/event-replies.js';
 export const attentionRoutes = new Hono();
 
 const OPEN_STATES: AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged'];
+const ATTENTION_LANES = ['needs_you', 'updates'] as const satisfies readonly AttentionLane[];
+const markAllSeenSchema = z.strictObject({
+  lane: z.enum(ATTENTION_LANES).nullable().optional(),
+});
 /** Events per insert in mark-all-seen (eight parameters each, at most 65,535 per statement). */
 export const MARK_ALL_SEEN_EVENT_BATCH = 1_000;
 const ALL_STATES: AttentionState[] = [
@@ -438,8 +443,21 @@ attentionRoutes.post('/:id/feedback', async (c) => {
 
 attentionRoutes.post('/mark-all-seen', async (c) => {
   const user = c.get('user') as { id: string; org_id: string };
-  const body = await c.req.json().catch(() => ({}));
-  const lane = parseLane(typeof body?.lane === 'string' ? body.lane : undefined);
+  // Empty body marks both lanes; any non-empty body must parse as JSON and match the strict schema.
+  const rawBody = await c.req.text();
+  let payload: unknown = {};
+  if (rawBody.length > 0) {
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: 'Invalid request body', code: 'VALIDATION_ERROR' }, 400);
+    }
+  }
+  const parsed = markAllSeenSchema.safeParse(payload);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid request body', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const lane: AttentionLane | null = parsed.data.lane ?? null;
   const now = new Date();
   const unseen = and(
     eq(attentionItems.org_id, user.org_id),

@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
 import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { db } from '../lib/db.js';
 import { taskBasisValues } from '../lib/task-proposal-basis.js';
 import { captureEvidenceAvailableSql } from '../lib/capture-evidence.js';
-import { agentActions, agentEmployees, messageObservations, messages, spaces, users, workIntents } from '@deft/db/schema';
+import { agentActions, agentEmployees, messageObservations, messageObservationStatusEnum, messages, spaces, users, workIntents } from '@deft/db/schema';
 import { getApprovalTier } from '../lib/agent-approval.js';
 import { ensureDeftyEmployee } from '../lib/ensure-defty-membership.js';
 import { contentVisibleActionIds } from '../lib/action-content.js';
@@ -24,6 +25,7 @@ import { isGuestRole } from '../lib/people-visibility-sql.js';
 export const workIntentRoutes = new Hono();
 
 const VALID_STATUSES = ['proposed', 'converted', 'dismissed', 'expired', 'failed'] as const;
+const observationStatusSchema = z.enum(messageObservationStatusEnum.enumValues);
 const VALID_KINDS = [
   'task_candidate',
   'blocker_candidate',
@@ -278,7 +280,15 @@ workIntentRoutes.get('/observations', async (c) => {
   const user = c.get('user') as AuthedUser;
   const rawLimit = parseInt(c.req.query('limit') ?? '50', 10);
   const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 50, 1), 500);
-  const status = c.req.query('status')?.trim();
+  const rawStatus = c.req.query('status')?.trim();
+  let status: z.infer<typeof observationStatusSchema> | undefined;
+  if (rawStatus) {
+    const parsedStatus = observationStatusSchema.safeParse(rawStatus);
+    if (!parsedStatus.success) {
+      return c.json({ error: 'Invalid observation status', code: 'VALIDATION_ERROR' }, 400);
+    }
+    status = parsedStatus.data;
+  }
   const marker = c.req.query('marker')?.trim();
 
   const filters = [
@@ -286,7 +296,7 @@ workIntentRoutes.get('/observations', async (c) => {
     visibleObservationSourceSql(user),
   ];
   if (status) {
-    filters.push(eq(messageObservations.status, status as any));
+    filters.push(eq(messageObservations.status, status));
   }
   if (marker) {
     filters.push(sql`${messages.content} ILIKE ${`%${marker}%`}`);

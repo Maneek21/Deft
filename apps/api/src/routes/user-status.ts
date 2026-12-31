@@ -17,6 +17,10 @@ const statusSchema = z.object({
   expires_at: z.string().nullable().optional().refine((value) => !value || !Number.isNaN(new Date(value).getTime())),
 });
 
+const dndSchema = z.object({
+  enabled: z.boolean(),
+});
+
 // PATCH /api/users/status — set status. A field that is not sent stays as it
 // is, but a new marker or text takes nothing from Do Not Disturb, and nothing
 // is taken from a status whose end time has passed.
@@ -52,8 +56,9 @@ userStatusRoutes.patch('/status', async (c) => {
 // PATCH /api/users/dnd — set DND (uses status system)
 userStatusRoutes.patch('/dnd', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json();
-  const { enabled } = body;
+  const parsed = dndSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'enabled must be a boolean', code: 'VALIDATION_ERROR' }, 400);
+  const { enabled } = parsed.data;
 
   const emoji = enabled ? '🌙' : null;
   const text = enabled ? DO_NOT_DISTURB_STATUS : null;
