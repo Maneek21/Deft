@@ -28,10 +28,10 @@ export const ENGINEERING_STATUSES: ProjectResolvedConfig['statuses'] = [
 export const ENGINEERING_TRANSITIONS: Record<StatusId, StatusId[]> = {
   backlog: ['todo', 'in_progress', 'done', 'cancelled'],
   todo: ['in_progress', 'done', 'backlog', 'cancelled'],
-  in_progress: ['in_review', 'done', 'backlog', 'cancelled'],
-  in_review: ['in_progress', 'done', 'cancelled'],
-  done: ['in_progress', 'backlog'],
-  cancelled: ['backlog'],
+  in_progress: ['in_review', 'done', 'backlog', 'cancelled', 'todo'],
+  in_review: ['in_progress', 'done', 'cancelled', 'todo'],
+  done: ['in_progress', 'backlog', 'todo'],
+  cancelled: ['backlog', 'todo', 'in_progress'],
 };
 
 export const ENGINEERING_PRIORITY_VOCAB = {
