@@ -715,10 +715,10 @@ export async function sendFile(path: string, file: Blob, options: {
   headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
 } = {}): Promise<SentFile> {
   if (isLeavingForLogin()) return { status: 401, body: null, aborted: false };
-  const attempt = (token: string | null) => new Promise<SentFile>((resolve) => {
+  const attempt = (token: string) => new Promise<SentFile>((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_URL}${path}`);
-    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     for (const [name, value] of Object.entries(options.headers ?? {})) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
@@ -738,11 +738,22 @@ export async function sendFile(path: string, file: Blob, options: {
     }
     xhr.send(file);
   });
-  let token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
-  if (!token && typeof window !== 'undefined' && localStorage.getItem('deft-refresh-token')) token = await refreshAccessToken().catch(() => null);
-  const first = await attempt(token);
-  if (first.status !== 401 || first.aborted) return first;
-  const fresh = await refreshAccessToken().catch(() => null);
-  if (!fresh || !isSameWebSession(token, fresh)) return first;
-  return attempt(fresh);
+  // A failed renewal must reach the caller before any file bytes are sent or retried.
+  const cancelled = { status: 0, body: null, aborted: true };
+  if (options.signal?.aborted) return cancelled;
+  try {
+    let token = readStoredAccessToken();
+    if (!token && readStoredRefreshToken()) token = await refreshAccessToken();
+    if (options.signal?.aborted) return cancelled;
+    if (!token || isLeavingForLogin()) return { status: 401, body: null, aborted: false };
+    const first = await attempt(token);
+    if (first.status !== 401 || first.aborted || hasStoredSessionChanged(token)) return first;
+    const fresh = await refreshAccessToken();
+    if (options.signal?.aborted) return cancelled;
+    if (!fresh || !isSameWebSession(token, fresh) || isLeavingForLogin()) return first;
+    return attempt(fresh);
+  } catch (error) {
+    if (options.signal?.aborted) return cancelled;
+    throw error;
+  }
 }
