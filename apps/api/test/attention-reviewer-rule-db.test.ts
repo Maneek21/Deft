@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
@@ -198,6 +199,52 @@ test('AL2b-B: Attention list, count and delivery checks match the review gate', 
     }
   } finally {
     await join(rooms.capture, ids.requester);
+  }
+});
+
+test('the notice of a request has its words for whoever is told what the request holds', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { emitAttention } = await import('../src/lib/attention.js');
+  const { setupSocket } = await import('../src/socket.js');
+  const { humanAttentionList } = await import('../src/lib/mcp-tools/human/domains/triage.js');
+  const words = `Words for the other room ${randomUUID()}`;
+  const [message] = (await q('SELECT id FROM messages WHERE space_id=$1 LIMIT 1', [rooms.fallback])).rows;
+  // To a room that neither admin is in. The second admin is assigned.
+  const action = randomUUID();
+  await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source,message_id)
+    VALUES($1,$2,$3,'post_message',$4,'quick','pending','mention',$5)`, [action, orgId, ids.departed, JSON.stringify({ space_id: rooms.anchor, content: words }), message.id]);
+  await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)', [randomUUID(), orgId, action, ids.admin2]);
+  const io = setupSocket(createServer()), sent: Array<{ room: string; body: string }> = [];
+  (io as unknown as { to: unknown }).to = (to: string) => ({ emit: (_event: string, item: { body: string }) => sent.push({ room: to, body: item.body }) });
+  /** The text of the notice in the Inbox, alone, over MCP and in a live update, and whether the card has its words. */
+  const read = async (viewer: string) => {
+    const page = (await (await request(viewer, '/api/attention', '?lane=needs_you&limit=100')).json() as any).items.find((item: any) => item.source_id === action);
+    const tool = JSON.parse((await humanAttentionList({ lane: 'needs_you', limit: 100 }, { org_id: orgId, user_id: viewer, role: 'admin', scopes: ['read:workspace', 'read:notifications', 'read:messages'] } as never)).content[0]!.text);
+    const listed = (tool.items ?? tool).find((item: any) => item.source_id === action);
+    const stored = (await q('SELECT * FROM attention_items WHERE org_id=$1 AND user_id=$2 AND source_id=$3', [orgId, viewer, action])).rows;
+    const alone = (await (await request(viewer, '/api/attention', `/${stored[0]?.id}`)).json() as any).item;
+    sent.length = 0;
+    await emitAttention('attention:updated', stored[0]);
+    assert.deepEqual(sent.map((one) => one.room), [`org-user:${orgId}:${viewer}`]);
+    return { page: page?.body, alone: alone?.body, tool: listed?.body, live: sent[0]?.body, card: page ? JSON.stringify(page.approval).includes(words) : undefined };
+  };
+  try {
+    assert.deepEqual(await read(ids.admin2), { page: words, alone: words, tool: words, live: words, card: true }, 'assigned, and in the room it was asked in');
+    await leave(rooms.fallback, ids.admin2);
+    assert.deepEqual(await read(ids.admin), { page: 'post message', alone: 'post message', tool: 'post message', live: 'post message', card: false }, 'reviews it, and cannot open the room it goes to');
+    await join(rooms.anchor, ids.admin);
+    assert.deepEqual(await read(ids.admin), { page: words, alone: words, tool: words, live: words, card: true }, 'can open it');
+  } finally {
+    await io.close();
+    await leave(rooms.anchor, ids.admin);
+    await leave(rooms.fallback, ids.admin2);
+    await join(rooms.fallback, ids.admin2);
+    for (const [table, column] of [['attention_events', 'attention_item_id'], ['attention_deliveries', 'attention_item_id']]) {
+      await q(`DELETE FROM ${table} WHERE ${column} IN (SELECT id FROM attention_items WHERE org_id=$1 AND source_id=$2)`, [orgId, action]);
+    }
+    await q('DELETE FROM attention_items WHERE org_id=$1 AND source_id=$2', [orgId, action]);
+    await q('DELETE FROM agent_action_approvers WHERE action_id=$1', [action]);
+    await q('DELETE FROM agent_actions WHERE id=$1', [action]);
   }
 });
 
