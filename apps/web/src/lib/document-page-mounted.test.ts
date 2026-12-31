@@ -5666,9 +5666,9 @@ test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps
     const goodReq = externalRequests.find((r) => r.url === 'https://images.example/good.png');
     assert.ok(goodReq, 'https external image requested');
     assert.equal(goodReq?.referer, undefined, 'no Referer header sent with no-referrer');
-    assert.equal(externalRequests.some((r) => r.url.startsWith('http://insecure.example')), false, 'http image never requested');
-    assert.equal(externalRequests.some((r) => r.url.includes('nbsp.png')), false, 'nbsp-prefixed https image never requested');
-    assert.equal(externalRequests.some((r) => r.url.includes('ws-fallback.png')), false, 'whitespace-only fileId never falls back to external src');
+    assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'insecure.example'), false, 'http image never requested');
+    assert.equal(externalRequests.some((r) => new URL(r.url).pathname === '/nbsp.png'), false, 'nbsp-prefixed https image never requested');
+    assert.equal(externalRequests.some((r) => new URL(r.url).pathname === '/ws-fallback.png'), false, 'whitespace-only fileId never falls back to external src');
     assert.equal(fileCalls.some((c) => c.id === 'f-relative'), false, 'relative /api/files src never requested');
     const afterSlide3Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
     assert.equal(afterSlide3Blobs.revoked.includes(slide2BlobUrl!), true, 'slide 2 blob URL revoked on slide change');
@@ -6023,7 +6023,7 @@ test('mounted: Present exposes accessible loading semantics, prevents stale blob
   }
 });
 
-test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, explicit header associations, multiline cell code, cell images, keyboard scroll, and closed fold-out image parity cleanly on desktop and phone', { timeout: 45_000 }, async () => {
+test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, explicit header associations, multiline cell code, cell images, keyboard scroll, and collapsed closed fold-outs cleanly on desktop and phone', { timeout: 45_000 }, async () => {
   const browser = await launch();
   const oversizedRows = Array.from({ length: 22 }, (_, r) => ({
     type: 'tableRow',
@@ -6171,11 +6171,15 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
 
   try {
     for (const width of [1280, 390]) {
+      const fileCalls: string[] = [];
       const { tab, errors, externalRequests } = await open(browser, width, {
         ...(width === 390 ? { height: 844, touch: true, mobile: true } : {}),
         document: { live: false, title: 'Rich deck', content_json: richDoc },
         capabilities: { import_export_enabled: false },
-        file: () => ({ status: 200, bytes: PNG_800X600 }),
+        file: (id) => {
+          fileCalls.push(id);
+          return { status: 200, bytes: PNG_800X600 };
+        },
         external: (url) => (
           url.href === 'https://open-toggle.example/chart.png'
             ? { status: 200, bytes: PNG_800X600 }
@@ -6185,6 +6189,11 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
         ready: 'Rollout checklist',
       });
       await ensureNameGuard(tab);
+      await tab.waitForFunction(() => (
+        document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length > 0
+        && document.querySelectorAll('.ProseMirror [data-document-image] [role="status"]').length === 0
+      ), undefined, { timeout: 5_000 });
+      const fileStart = fileCalls.length;
 
       await tab.getByRole('button', { name: 'More actions' }).click();
       if (width === 390) {
@@ -6204,8 +6213,7 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
       await dialog.getByText('Final signoff').waitFor({ timeout: 3_000 });
       await dialog.getByText('@Ana Rao').waitFor({ timeout: 3_000 });
       await dialog.getByText('Rollout checklist').waitFor({ timeout: 3_000 });
-      await dialog.getByText('Verify canary metrics with').waitFor({ timeout: 3_000 });
-      await dialog.getByText('@Ship canary').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Open notes').waitFor({ timeout: 3_000 });
 
       await dialog.locator('table img[alt="Cell thumbnail"]').waitFor({ timeout: 5_000 });
       await tab.waitForFunction(() => {
@@ -6330,13 +6338,39 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
         orderedChildren: ['Before visual', 'IMG', 'After visual'],
       }, `${width}: table preserves spans, explicit header associations, multiline cell code, checklist checked states, and text -> image -> text order`);
 
-      // Closed fold-out keeps fileId image and redacts external https image to placeholder without contacting outside server; open fold-out loads external https image.
-      await dialog.locator('img[alt="Closed auth visual"]').waitFor({ timeout: 5_000 });
+      // Closed fold-out stays collapsed (▸ + title only, zero inner content or fetches); open fold-out loads external https image.
       await dialog.locator('img[alt="Open toggle chart"]').waitFor({ timeout: 5_000 });
-      await dialog.getByText('Image', { exact: true }).waitFor({ timeout: 3_000 });
-      assert.equal(externalRequests.some((r) => r.url.includes('closed-toggle.example')), false, `${width}: closed fold-out never contacts external server`);
-      assert.equal(externalRequests.some((r) => r.url === 'https://open-toggle.example/chart.png'), true, `${width}: open fold-out loads external https image`);
-      assert.equal(((await dialog.textContent()) ?? '').includes('Closed tracker alt'), false, `${width}: closed fold-out external image alt does not leak`);
+      await tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog img[alt="Open toggle chart"]');
+        return Boolean(img && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+      const slide1Toggles = await dialog.locator('section').evaluate((section: HTMLElement) => (
+        Array.from(section.querySelectorAll('p'))
+          .filter((p) => {
+            const first = p.firstElementChild;
+            return first?.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((p) => ({
+            marker: p.firstElementChild?.textContent ?? '',
+            title: p.children[1]?.textContent?.trim() ?? '',
+            hasBody: p.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(slide1Toggles, [
+        { marker: '\u25B8', title: 'Rollout checklist', hasBody: false },
+        { marker: '\u25BE', title: 'Open notes', hasBody: true },
+      ], `${width}: closed fold-out stays collapsed with ▸ and open fold-out expands with ▾`);
+      const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide1Alts, ['Cell thumbnail', 'Open toggle chart'], `${width}: only open and table images render on Slide 1`);
+      const presentFileCalls = fileCalls.slice(fileStart);
+      assert.equal(presentFileCalls.includes('f-cell'), true, `${width}: visible table cell fileId fetched`);
+      assert.equal(presentFileCalls.includes('f-closed-auth'), false, `${width}: closed fold-out fileId never fetched`);
+      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'closed-toggle.example'), false, `${width}: closed fold-out never contacts external server`);
+      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'open-toggle.example' && new URL(r.url).pathname === '/chart.png'), true, `${width}: open fold-out loads external https image`);
+      const slide1Text = (await dialog.textContent()) ?? '';
+      for (const forbidden of ['Verify canary metrics with', 'Ship canary', 'Closed tracker alt', 'Closed auth visual']) {
+        assert.equal(slide1Text.includes(forbidden), false, `${width}: closed fold-out must not leak ${forbidden}`);
+      }
 
       // Stage remains inert (no links or buttons inside stage).
       assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body is inert`);
@@ -6400,6 +6434,387 @@ test('mounted: Present renders bounded tables with merged spans, ordered cell pa
       await tab.keyboard.press('PageUp');
       await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
 
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: zero sideways overflow (${overflow}px)`);
+
+      await tab.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+      assert.deepEqual(errors, [], `${width}: zero page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present keeps closed and untitled fold-outs collapsed on slides and inside table cells while rendering open fold-out content on desktop and phone', { timeout: 45_000 }, async () => {
+  const browser = await launch();
+  const closedBody = (prefix: string) => ({
+    type: 'detailsContent',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: `${prefix} hidden text` }] },
+      { type: 'image', attrs: { fileId: `f-${prefix}`, alt: `${prefix} file alt` } },
+      { type: 'image', attrs: { src: `https://${prefix}.example/pic.png`, alt: `${prefix} ext alt` } },
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: `${prefix} inner table` }] }] }],
+        }],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: `${prefix} nested open title` }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: `${prefix} nested open text` }] },
+              { type: 'image', attrs: { fileId: `f-${prefix}-nested`, alt: `${prefix} nested file alt` } },
+              { type: 'image', attrs: { src: `https://${prefix}-nested.example/pic.png`, alt: `${prefix} nested ext alt` } },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const foldoutDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide fold-outs' }] },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Closed speaker notes' }] },
+          closedBody('closed-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Default closed notes' }] },
+          closedBody('default-closed-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: '   ' }] },
+          closedBody('untitled-empty-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          closedBody('untitled-missing-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Open rollout brief' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Visible open brief text' }] },
+              { type: 'image', attrs: { fileId: 'f-open-slide', alt: 'Open slide diagram' } },
+              { type: 'image', attrs: { src: 'https://open-slide.example/chart.png', alt: 'Open slide chart' } },
+              {
+                type: 'table',
+                content: [{
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Open metric' }] }] },
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '99.9%' }] }] },
+                  ],
+                }],
+              },
+              {
+                type: 'details',
+                attrs: { open: false },
+                content: [
+                  { type: 'detailsSummary', content: [{ type: 'text', text: 'Nested closed backup' }] },
+                  closedBody('nested-closed-slide'),
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Table cell fold-outs' }] },
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Case' }] }] },
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Details' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Closed' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'details',
+                    attrs: { open: false },
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell closed notes' }] },
+                      closedBody('cell-closed'),
+                    ],
+                  },
+                  {
+                    type: 'details',
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell default closed' }] },
+                      closedBody('cell-default-closed'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Untitled' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'details',
+                    attrs: { open: false },
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: '   ' }] },
+                      closedBody('cell-untitled-empty'),
+                    ],
+                  },
+                  {
+                    type: 'details',
+                    content: [
+                      closedBody('cell-untitled-missing'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Open' }] }] },
+              {
+                type: 'tableCell',
+                content: [{
+                  type: 'details',
+                  attrs: { open: true },
+                  content: [
+                    { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell open checklist' }] },
+                    {
+                      type: 'detailsContent',
+                      content: [
+                        { type: 'paragraph', content: [{ type: 'text', text: 'Visible cell open text' }] },
+                        { type: 'image', attrs: { fileId: 'f-cell-open', alt: 'Cell open diagram' } },
+                        { type: 'image', attrs: { src: 'https://cell-open.example/icon.png', alt: 'Cell open icon' } },
+                        {
+                          type: 'details',
+                          attrs: { open: false },
+                          content: [
+                            { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell nested closed' }] },
+                            closedBody('cell-nested-closed'),
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const closedPrefixes = [
+    'closed-slide',
+    'default-closed-slide',
+    'untitled-empty-slide',
+    'untitled-missing-slide',
+    'nested-closed-slide',
+    'cell-closed',
+    'cell-default-closed',
+    'cell-untitled-empty',
+    'cell-untitled-missing',
+    'cell-nested-closed',
+  ] as const;
+
+  const forbiddenHosts = new Set<string>(
+    closedPrefixes.flatMap((prefix) => [`${prefix}.example`, `${prefix}-nested.example`]),
+  );
+  const forbiddenFileIds = new Set<string>(
+    closedPrefixes.flatMap((prefix) => [`f-${prefix}`, `f-${prefix}-nested`]),
+  );
+
+  try {
+    for (const width of [1280, 390]) {
+      const fileCalls: string[] = [];
+      const { tab, errors, externalRequests } = await open(browser, width, {
+        ...(width === 390 ? { height: 844, touch: true, mobile: true } : {}),
+        document: { live: false, title: 'Fold-out deck', content_json: foldoutDoc },
+        capabilities: { import_export_enabled: false },
+        file: (id) => {
+          fileCalls.push(id);
+          return { status: 200, bytes: PNG_800X600 };
+        },
+        external: (url) => {
+          if (url.hostname === 'open-slide.example' && url.pathname === '/chart.png') return { status: 200, bytes: PNG_800X600 };
+          if (url.hostname === 'cell-open.example' && url.pathname === '/icon.png') return { status: 200, bytes: PNG_800X600 };
+          return null;
+        },
+        ready: 'Open rollout brief',
+      });
+      await ensureNameGuard(tab);
+      await tab.waitForFunction(() => (
+        document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length > 0
+        && document.querySelectorAll('.ProseMirror [data-document-image] [role="status"]').length === 0
+      ), undefined, { timeout: 5_000 });
+      const fileStart = fileCalls.length;
+
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      if (width === 390) {
+        await tab.getByRole('dialog', { name: 'Document actions' }).getByRole('menuitem', { name: 'Present' }).click();
+      } else {
+        await tab.getByRole('menuitem', { name: 'Present' }).click();
+      }
+      const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+      await dialog.waitFor({ timeout: 5_000 });
+
+      // Slide 1: closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
+      await dialog.getByText('Visible open brief text').waitFor({ timeout: 3_000 });
+      await dialog.getByText('99.9%').waitFor({ timeout: 3_000 });
+      await dialog.locator('img[alt="Open slide diagram"]').waitFor({ timeout: 5_000 });
+      await dialog.locator('img[alt="Open slide chart"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const fileImg = document.querySelector<HTMLImageElement>('dialog img[alt="Open slide diagram"]');
+        const extImg = document.querySelector<HTMLImageElement>('dialog img[alt="Open slide chart"]');
+        return Boolean(
+          fileImg && fileImg.src.startsWith('blob:') && fileImg.complete && fileImg.naturalWidth === 800
+          && extImg && extImg.complete && extImg.naturalWidth === 800,
+        );
+      }, undefined, { timeout: 5_000 });
+
+      const slide1Toggles = await dialog.locator('section').evaluate((section: HTMLElement) => (
+        Array.from(section.querySelectorAll('p'))
+          .filter((p) => {
+            const first = p.firstElementChild;
+            return first?.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((p) => ({
+            marker: p.firstElementChild?.textContent ?? '',
+            title: p.children[1]?.textContent?.trim() ?? '',
+            hasBody: p.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(slide1Toggles, [
+        { marker: '\u25B8', title: 'Closed speaker notes', hasBody: false },
+        { marker: '\u25B8', title: 'Default closed notes', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25BE', title: 'Open rollout brief', hasBody: true },
+        { marker: '\u25B8', title: 'Nested closed backup', hasBody: false },
+      ], `${width}: Slide 1 renders closed toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
+
+      const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide1Alts, ['Open slide diagram', 'Open slide chart'], `${width}: Slide 1 renders only open fold-out images`);
+
+      const slide1Text = (await dialog.textContent()) ?? '';
+      for (const prefix of closedPrefixes) {
+        for (const forbidden of [
+          `${prefix} hidden text`,
+          `${prefix} file alt`,
+          `${prefix} ext alt`,
+          `${prefix} inner table`,
+          `${prefix} nested open title`,
+          `${prefix} nested open text`,
+        ]) {
+          assert.equal(slide1Text.includes(forbidden), false, `${width}: Slide 1 must not leak ${forbidden}`);
+        }
+      }
+
+      // Slide 2: table cells containing closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
+      await tab.keyboard.press('ArrowRight');
+      await dialog.getByText('2 / 2').waitFor({ timeout: 2_000 });
+      await dialog.getByText('Visible cell open text').waitFor({ timeout: 3_000 });
+      await dialog.locator('table img[alt="Cell open diagram"]').waitFor({ timeout: 5_000 });
+      await dialog.locator('table img[alt="Cell open icon"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const fileImg = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell open diagram"]');
+        const extImg = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell open icon"]');
+        return Boolean(
+          fileImg && fileImg.src.startsWith('blob:') && fileImg.complete && fileImg.naturalWidth === 800
+          && extImg && extImg.complete && extImg.naturalWidth === 800,
+        );
+      }, undefined, { timeout: 5_000 });
+
+      const tableToggles = await dialog.locator('table').evaluate((table: HTMLTableElement) => (
+        Array.from(table.querySelectorAll('div'))
+          .filter((div) => {
+            const first = div.firstElementChild;
+            return first?.tagName === 'SPAN' && first.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((div) => ({
+            marker: div.firstElementChild?.textContent ?? '',
+            title: div.children[1]?.textContent?.trim() ?? '',
+            hasBody: div.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(tableToggles, [
+        { marker: '\u25B8', title: 'Cell closed notes', hasBody: false },
+        { marker: '\u25B8', title: 'Cell default closed', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25BE', title: 'Cell open checklist', hasBody: true },
+        { marker: '\u25B8', title: 'Cell nested closed', hasBody: false },
+      ], `${width}: Slide 2 table cells render closed/untitled toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
+
+      const slide2Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide2Alts, ['Cell open diagram', 'Cell open icon'], `${width}: Slide 2 renders only open cell fold-out images`);
+
+      const slide2Text = (await dialog.textContent()) ?? '';
+      for (const prefix of closedPrefixes) {
+        for (const forbidden of [
+          `${prefix} hidden text`,
+          `${prefix} file alt`,
+          `${prefix} ext alt`,
+          `${prefix} inner table`,
+          `${prefix} nested open title`,
+          `${prefix} nested open text`,
+        ]) {
+          assert.equal(slide2Text.includes(forbidden), false, `${width}: Slide 2 must not leak ${forbidden}`);
+        }
+      }
+
+      // Network verification: Present requested ONLY open fileId and external images, and ZERO closed ones.
+      const presentFileCalls = fileCalls.slice(fileStart);
+      assert.equal(presentFileCalls.includes('f-open-slide'), true, `${width}: open slide fileId fetched`);
+      assert.equal(presentFileCalls.includes('f-cell-open'), true, `${width}: open table cell fileId fetched`);
+      assert.equal(presentFileCalls.some((id) => forbiddenFileIds.has(id)), false, `${width}: zero closed fold-out fileId requests (${presentFileCalls.join(', ')})`);
+
+      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'open-slide.example' && new URL(r.url).pathname === '/chart.png'), true, `${width}: open slide external image fetched`);
+      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'cell-open.example' && new URL(r.url).pathname === '/icon.png'), true, `${width}: open cell external image fetched`);
+      assert.equal(externalRequests.some((r) => forbiddenHosts.has(new URL(r.url).hostname)), false, `${width}: zero closed fold-out external requests`);
+
+      assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body remains inert`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${width}: zero sideways overflow (${overflow}px)`);
 

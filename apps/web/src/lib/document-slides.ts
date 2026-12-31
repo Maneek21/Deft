@@ -12,7 +12,8 @@ export type SlideTableCellPart =
   | { kind: 'runs'; runs: InlineRun[] }
   | { kind: 'code'; text: string }
   | SlideImageBlock
-  | { kind: 'taskList'; items: SlideTableTaskItem[] };
+  | { kind: 'taskList'; items: SlideTableTaskItem[] }
+  | { kind: 'toggle'; open: boolean; runs: InlineRun[]; parts?: SlideTableCellPart[] };
 export type SlideTableCell = {
   header: boolean;
   parts: SlideTableCellPart[];
@@ -36,7 +37,7 @@ export type PlacedTableCell = {
 export type SlideBlock =
   | { kind: 'paragraph'; runs: InlineRun[] }
   | { kind: 'subheading'; runs: InlineRun[] }
-  | { kind: 'toggle'; runs: InlineRun[]; blocks?: SlideBlock[] }
+  | { kind: 'toggle'; open: boolean; runs: InlineRun[]; blocks?: SlideBlock[] }
   | { kind: 'list'; style: 'bullet' | 'ordered' | 'task'; start?: number; items: SlideListItem[] }
   | { kind: 'quote'; blocks: SlideBlock[] }
   | { kind: 'code'; text: string }
@@ -72,6 +73,8 @@ const isEmbedImage = (node: JSONContent) =>
 const parseSpan = (value: unknown): number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : 1;
 const hasText = (runs: readonly InlineRun[]) => runs.some((r) => r.kind === 'mention' || (r.kind !== 'break' && r.text.trim().length > 0));
+const closedToggleRuns = (runs: InlineRun[]): InlineRun[] =>
+  hasText(runs) ? runs : [{ kind: 'text', text: 'Closed section' }];
 const cellHasContent = (cell: SlideTableCell) => cell.parts.length > 0;
 const plainText = (runs: readonly InlineRun[]) => runs.map((r) => (r.kind === 'break' ? ' ' : r.kind === 'mention' ? nativeMentionPlaceholder(r.of) : r.text)).join('').replace(/\s+/g, ' ').trim();
 /** What names nothing says what the page says of it. */
@@ -105,15 +108,12 @@ function extractRuns(nodes: readonly JSONContent[] | undefined, depth: number): 
 const extractCode = (nodes: readonly JSONContent[] | undefined) =>
   Array.isArray(nodes) ? nodes.map((n) => (n?.type === 'text' && typeof n.text === 'string' ? n.text : n?.type === 'hardBreak' ? '\n' : '')).join('') : '';
 
-function projectImage(node: JSONContent, insideClosedToggle = false): SlideBlock[] {
+function projectImage(node: JSONContent): SlideBlock[] {
   const fileId = rawFileId(node);
   if (!fileId && (embedOfNode(node) || claimsEmbed(node.attrs?.src))) {
     return [{ kind: 'placeholder', label: 'Embed' }];
   }
   const src = fileId ? null : outsideImageSrc(node.attrs?.src);
-  if (!fileId && src && insideClosedToggle) {
-    return [{ kind: 'placeholder', label: 'Image' }];
-  }
   const hasLoadableSource = Boolean((fileId && fileId.trim()) || src);
   const cleanedAlt = typeof node.attrs?.alt === 'string' ? node.attrs.alt.replace(/\s+/g, ' ').trim() : '';
   const alt = hasLoadableSource && cleanedAlt ? cleanedAlt : 'Image';
@@ -146,16 +146,18 @@ function appendCellPart(parts: SlideTableCellPart[], part: SlideTableCellPart): 
 function extractCellParts(
   nodes: readonly JSONContent[] | undefined,
   depth: number,
-  insideClosedToggle: boolean,
 ): SlideTableCellPart[] {
   if (!Array.isArray(nodes) || depth > MAX_DEPTH) return [];
   const parts: SlideTableCellPart[] = [];
   for (const node of nodes) {
     if (!node || typeof node !== 'object') continue;
     const type = typeof node.type === 'string' ? node.type : '';
-    if (type === 'horizontalRule' || type === 'tableOfContents') continue;
-    if (type === 'paragraph' || type === 'heading' || type === 'detailsSummary') {
+    if (type === 'horizontalRule' || type === 'tableOfContents' || type === 'detailsContent') continue;
+    if (type === 'paragraph' || type === 'heading') {
       appendCellPart(parts, { kind: 'runs', runs: extractRuns(node.content, depth + 1) });
+    } else if (type === 'detailsSummary') {
+      const runs = extractRuns(node.content, depth + 1);
+      if (hasText(runs)) appendCellPart(parts, { kind: 'toggle', open: false, runs });
     } else if (type === 'text' || type === 'nativeMention' || type === 'mention' || type === 'hardBreak') {
       appendCellPart(parts, { kind: 'runs', runs: extractRuns([node], depth + 1) });
     } else if (type === 'codeBlock') {
@@ -166,7 +168,7 @@ function extractCellParts(
         const items: SlideTableTaskItem[] = [];
         for (const item of node.content) {
           if (!item || typeof item !== 'object') continue;
-          const itemParts = extractCellParts(item.content, depth + 1, insideClosedToggle);
+          const itemParts = extractCellParts(item.content, depth + 1);
           if (itemParts.length > 0) {
             items.push({ checked: item.attrs?.checked === true, parts: itemParts });
           }
@@ -177,41 +179,44 @@ function extractCellParts(
       if (Array.isArray(node.content)) {
         for (const item of node.content) {
           if (item && typeof item === 'object') {
-            for (const nestedPart of extractCellParts(item.content, depth + 1, insideClosedToggle)) {
+            for (const nestedPart of extractCellParts(item.content, depth + 1)) {
               appendCellPart(parts, nestedPart);
             }
           }
         }
       }
     } else if (type === 'blockquote' || type === 'callout') {
-      for (const nestedPart of extractCellParts(node.content, depth + 1, insideClosedToggle)) {
+      for (const nestedPart of extractCellParts(node.content, depth + 1)) {
         appendCellPart(parts, nestedPart);
       }
     } else if (type === 'details') {
-      const childClosed = insideClosedToggle || node.attrs?.open !== true;
-      if (Array.isArray(node.content)) {
-        for (const child of node.content) {
-          if (!child || typeof child !== 'object') continue;
-          if (child.type === 'detailsSummary') {
-            appendCellPart(parts, { kind: 'runs', runs: extractRuns(child.content, depth + 1) });
-          } else if (child.type === 'detailsContent') {
-            for (const nestedPart of extractCellParts(child.content, depth + 1, childClosed)) {
-              appendCellPart(parts, nestedPart);
-            }
-          } else {
-            for (const nestedPart of extractCellParts([child], depth + 1, childClosed)) {
-              appendCellPart(parts, nestedPart);
-            }
-          }
+      if (depth >= MAX_DEPTH) continue;
+      const children: readonly JSONContent[] = Array.isArray(node.content) ? node.content : [];
+      const summaryNode = children.find((c) => c?.type === 'detailsSummary');
+      const runs = extractRuns(summaryNode?.content, depth + 1);
+      if (node.attrs?.open !== true) {
+        appendCellPart(parts, { kind: 'toggle', open: false, runs: closedToggleRuns(runs) });
+        continue;
+      }
+      const nestedParts: SlideTableCellPart[] = [];
+      for (const child of children) {
+        if (!child || typeof child !== 'object' || child === summaryNode) continue;
+        const childParts = child.type === 'detailsContent'
+          ? extractCellParts(child.content, depth + 1)
+          : extractCellParts([child], depth + 1);
+        for (const nestedPart of childParts) {
+          appendCellPart(nestedParts, nestedPart);
         }
       }
-    } else if (type === 'detailsContent') {
-      const childClosed = insideClosedToggle || node.attrs?.open !== true;
-      for (const nestedPart of extractCellParts(node.content, depth + 1, childClosed)) {
-        appendCellPart(parts, nestedPart);
+      if (hasText(runs)) {
+        appendCellPart(parts, { kind: 'toggle', open: true, runs, ...(nestedParts.length > 0 ? { parts: nestedParts } : {}) });
+      } else {
+        for (const nestedPart of nestedParts) {
+          appendCellPart(parts, nestedPart);
+        }
       }
     } else if (type === 'image') {
-      for (const block of projectImage(node, insideClosedToggle)) {
+      for (const block of projectImage(node)) {
         if (block.kind === 'image') {
           parts.push(block);
         } else if (block.kind === 'placeholder') {
@@ -562,7 +567,7 @@ export function placeTableRows(
   return { placed, totalCols, headRowCount };
 }
 
-function projectTable(node: JSONContent, depth: number, insideClosedToggle: boolean): SlideBlock[] {
+function projectTable(node: JSONContent, depth: number): SlideBlock[] {
   if (!Array.isArray(node.content) || depth > MAX_DEPTH) return [];
   const occupied: boolean[][] = Array.from({ length: MAX_TABLE_ROWS }, () =>
     Array.from({ length: MAX_TABLE_COLS }, () => false),
@@ -615,7 +620,7 @@ function projectTable(node: JSONContent, depth: number, insideClosedToggle: bool
         }
       }
 
-      const parts = extractCellParts(cellNode.content, depth + 1, insideClosedToggle);
+      const parts = extractCellParts(cellNode.content, depth + 1);
       cells.push({
         header: cellNode.type === 'tableHeader',
         parts,
@@ -649,15 +654,13 @@ function projectTable(node: JSONContent, depth: number, insideClosedToggle: bool
 const projectChildren = (
   nodes: readonly JSONContent[] | undefined,
   depth: number,
-  insideClosedToggle: boolean,
 ): SlideBlock[] =>
-  Array.isArray(nodes) && depth <= MAX_DEPTH ? nodes.flatMap((child) => projectBlock(child, depth, insideClosedToggle)) : [];
+  Array.isArray(nodes) && depth <= MAX_DEPTH ? nodes.flatMap((child) => projectBlock(child, depth)) : [];
 
 function projectList(
   node: JSONContent,
   style: 'bullet' | 'ordered' | 'task',
   depth: number,
-  insideClosedToggle: boolean,
 ): SlideBlock[] {
   if (!Array.isArray(node.content) || depth > MAX_DEPTH) return [];
   const raw = node.attrs?.start;
@@ -665,7 +668,7 @@ function projectList(
   const items: SlideListItem[] = [];
   let skipped = false;
   for (const [idx, item] of node.content.entries()) {
-    const blocks = item && typeof item === 'object' ? projectChildren(item.content, depth + 1, insideClosedToggle) : [];
+    const blocks = item && typeof item === 'object' ? projectChildren(item.content, depth + 1) : [];
     if (blocks.length === 0) { skipped = true; continue; }
     items.push(style === 'task' ? { checked: item.attrs?.checked === true, blocks }
       : style === 'ordered' && skipped ? { value: start + idx, blocks } : { blocks });
@@ -674,46 +677,46 @@ function projectList(
   return [style === 'ordered' ? { kind: 'list', style, start, items } : { kind: 'list', style, items }];
 }
 
-function projectBlock(node: JSONContent | null | undefined, depth: number, insideClosedToggle = false): SlideBlock[] {
+function projectBlock(node: JSONContent | null | undefined, depth: number): SlideBlock[] {
   if (!node || typeof node !== 'object' || depth > MAX_DEPTH) return [];
   const type = typeof node.type === 'string' ? node.type : '';
-  if (type === 'horizontalRule' || type === 'tableOfContents') return [];
+  if (type === 'horizontalRule' || type === 'tableOfContents' || type === 'detailsContent') return [];
   if (type === 'taskView') return [{ kind: 'placeholder', label: 'Task view', note: EXIT_NOTE }];
-  if (type === 'table') return projectTable(node, depth, insideClosedToggle);
-  if (type === 'image') return projectImage(node, insideClosedToggle);
+  if (type === 'table') return projectTable(node, depth);
+  if (type === 'image') return projectImage(node);
   if (MEDIA_TYPES.has(type)) return [{ kind: 'placeholder', label: mediaLabel(node) }];
   const listStyle = LIST_STYLES.get(type);
-  if (listStyle) return projectList(node, listStyle, depth, insideClosedToggle);
+  if (listStyle) return projectList(node, listStyle, depth);
   if (type === 'paragraph' || type === 'heading' || type === 'text') {
     const runs = extractRuns(type === 'text' ? [node] : node.content, depth + 1);
     return hasText(runs) ? [type === 'heading' ? { kind: 'subheading', runs } : { kind: 'paragraph', runs }] : [];
   }
   if (type === 'blockquote' || type === 'callout') {
-    const blocks = projectChildren(node.content, depth + 1, insideClosedToggle);
+    const blocks = projectChildren(node.content, depth + 1);
     return blocks.length > 0 ? [{ kind: 'quote', blocks }] : [];
   }
   if (type === 'codeBlock') {
     const text = extractCode(node.content);
     return text.trim().length > 0 ? [{ kind: 'code', text }] : [];
   }
-  if (type === 'detailsContent') {
-    return projectChildren(node.content, depth + 1, insideClosedToggle || node.attrs?.open !== true);
-  }
   if (type === 'details') {
-    const childClosed = insideClosedToggle || node.attrs?.open !== true;
-    const children = Array.isArray(node.content) ? node.content : [];
+    if (depth >= MAX_DEPTH) return [];
+    const children: readonly JSONContent[] = Array.isArray(node.content) ? node.content : [];
     const summaryNode = children.find((c) => c?.type === 'detailsSummary');
     const runs = extractRuns(summaryNode?.content, depth + 1);
+    if (node.attrs?.open !== true) {
+      return [{ kind: 'toggle', open: false, runs: closedToggleRuns(runs) }];
+    }
     const blocks = children.flatMap((c) => {
       if (!c || typeof c !== 'object' || c === summaryNode) return [];
-      return c.type === 'detailsContent' ? projectChildren(c.content, depth + 1, childClosed) : projectBlock(c, depth + 1, childClosed);
+      return c.type === 'detailsContent' ? projectChildren(c.content, depth + 1) : projectBlock(c, depth + 1);
     });
-    if (hasText(runs)) return [{ kind: 'toggle', runs, ...(blocks.length > 0 ? { blocks } : {}) }];
+    if (hasText(runs)) return [{ kind: 'toggle', open: true, runs, ...(blocks.length > 0 ? { blocks } : {}) }];
     return blocks;
   }
   if (type === 'detailsSummary') {
     const runs = extractRuns(node.content, depth + 1);
-    return hasText(runs) ? [{ kind: 'toggle', runs }] : [];
+    return hasText(runs) ? [{ kind: 'toggle', open: false, runs }] : [];
   }
   return [{ kind: 'placeholder', label: 'Embedded item' }];
 }

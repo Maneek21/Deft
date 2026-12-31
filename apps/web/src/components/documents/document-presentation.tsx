@@ -248,6 +248,22 @@ function SlideTableCellParts({ parts, sessionScope }: {
         if (part.kind === 'image') {
           return <SlideImage key={`${idx}:${part.fileId ?? part.src ?? ''}`} block={part} sessionScope={sessionScope} compact />;
         }
+        if (part.kind === 'toggle') {
+          const showBody = part.open && Boolean(part.parts && part.parts.length > 0);
+          return (
+            <div key={idx} className="space-y-1 min-[728px]:space-y-1.5">
+              <div className="flex items-start gap-1.5 font-medium min-[728px]:gap-2">
+                <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{part.open ? '\u25BE' : '\u25B8'}</span>
+                <span className="min-w-0 flex-1"><Runs runs={part.runs} /></span>
+              </div>
+              {showBody && (
+                <div className="ml-1.5 border-l border-[var(--outline-variant)] pl-2.5 min-[728px]:ml-2 min-[728px]:pl-3">
+                  <SlideTableCellParts parts={part.parts!} sessionScope={sessionScope} />
+                </div>
+              )}
+            </div>
+          );
+        }
         return (
           <ul key={idx} className="m-0 list-none space-y-1 pl-0 min-[728px]:space-y-1.5">
             {part.items.map((item, j) => (
@@ -346,14 +362,14 @@ function Blocks({ blocks, sessionScope }: { blocks: readonly SlideBlock[]; sessi
         if (block.kind === 'paragraph') return <p key={i} className="m-0"><Runs runs={block.runs} /></p>;
         if (block.kind === 'subheading') return <h2 key={i} className="m-0 text-[18px] font-semibold leading-[24px] min-[728px]:text-[32px] min-[728px]:leading-[40px]"><Runs runs={block.runs} /></h2>;
         if (block.kind === 'toggle') {
-          const hasBody = Boolean(block.blocks && block.blocks.length > 0);
+          const showBody = block.open && Boolean(block.blocks && block.blocks.length > 0);
           return (
             <div key={i} className="space-y-1.5 min-[728px]:space-y-2.5">
               <p className="m-0 flex items-start gap-2 font-medium">
-                <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{hasBody ? '\u25BE' : '\u25B8'}</span>
+                <span aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]">{block.open ? '\u25BE' : '\u25B8'}</span>
                 <span className="min-w-0 flex-1"><Runs runs={block.runs} /></span>
               </p>
-              {hasBody && (
+              {showBody && (
                 <div className="ml-2 space-y-2 border-l border-[var(--outline-variant)] pl-3.5 min-[728px]:ml-3 min-[728px]:space-y-3 min-[728px]:pl-5">
                   <Blocks blocks={block.blocks!} sessionScope={sessionScope} />
                 </div>

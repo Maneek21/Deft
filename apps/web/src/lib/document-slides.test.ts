@@ -301,6 +301,7 @@ test('preserves breaks, lists, checkboxes, quotes, inline code, link text, pictu
   });
   assert.deepEqual(blocks[5], {
     kind: 'toggle',
+    open: true,
     runs: [{ kind: 'text', text: 'Summary heading' }],
     blocks: [
       { kind: 'subheading', runs: [{ kind: 'text', text: 'Nested heading inside toggle' }] },
@@ -557,16 +558,16 @@ test('projects tables with multi-paragraph cells, mentions, and bounded row/colu
   assert.equal(JSON.stringify(slides).includes('Ignored Cell Name'), false);
 });
 
-test('preserves detailsContent in fold-out sections including closed toggles, summary-only toggles, mentions, empty summaries, and standalone detailsContent', () => {
+test('projects open fold-outs, untitled open fold-outs, and standalone detailsSummary while dropping standalone detailsContent', () => {
   const doc: JSONContent = {
     type: 'doc',
     content: [
       heading(1, 'Toggles'),
       {
         type: 'details',
-        attrs: { open: false },
+        attrs: { open: true },
         content: [
-          { type: 'detailsSummary', content: [text('Closed summary')] },
+          { type: 'detailsSummary', content: [text('Open summary')] },
           {
             type: 'detailsContent',
             content: [
@@ -581,22 +582,48 @@ test('preserves detailsContent in fold-out sections including closed toggles, su
       },
       {
         type: 'details',
-        attrs: { open: false },
+        attrs: { open: true },
         content: [
           { type: 'detailsSummary', content: [text('Summary only')] },
         ],
       },
       {
         type: 'details',
-        attrs: { open: false },
+        attrs: { open: true },
         content: [
           { type: 'detailsSummary', content: [text('   ')] },
           { type: 'detailsContent', content: [paragraph(text('Content without summary'))] },
         ],
       },
       {
+        type: 'detailsSummary',
+        content: [text('Standalone summary')],
+      },
+      {
         type: 'detailsContent',
-        content: [paragraph(text('Standalone fold-out text'))],
+        content: [
+          paragraph(text('Standalone fold-out text')),
+          { type: 'image', attrs: { fileId: 'f-orphan', alt: 'Orphan alt' } },
+        ],
+      },
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{
+            type: 'tableCell',
+            content: [
+              { type: 'detailsSummary', content: [text('Cell standalone summary')] },
+              {
+                type: 'detailsContent',
+                content: [
+                  paragraph(text('Orphan cell fold-out text')),
+                  { type: 'image', attrs: { src: 'https://orphan-cell.example/a.png', alt: 'Orphan cell alt' } },
+                ],
+              },
+            ],
+          }],
+        }],
       },
     ],
   };
@@ -605,7 +632,8 @@ test('preserves detailsContent in fold-out sections including closed toggles, su
   assert.deepEqual(slides[0]!.blocks, [
     {
       kind: 'toggle',
-      runs: [{ kind: 'text', text: 'Closed summary' }],
+      open: true,
+      runs: [{ kind: 'text', text: 'Open summary' }],
       blocks: [
         {
           kind: 'paragraph',
@@ -621,10 +649,24 @@ test('preserves detailsContent in fold-out sections including closed toggles, su
         },
       ],
     },
-    { kind: 'toggle', runs: [{ kind: 'text', text: 'Summary only' }] },
+    { kind: 'toggle', open: true, runs: [{ kind: 'text', text: 'Summary only' }] },
     { kind: 'paragraph', runs: [{ kind: 'text', text: 'Content without summary' }] },
-    { kind: 'paragraph', runs: [{ kind: 'text', text: 'Standalone fold-out text' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Standalone summary' }] },
+    {
+      kind: 'table',
+      rows: [{
+        cells: [{
+          header: false,
+          parts: [{ kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell standalone summary' }] }],
+        }],
+      }],
+    },
   ]);
+
+  const serialized = JSON.stringify(slides);
+  for (const forbidden of ['Standalone fold-out text', 'f-orphan', 'Orphan alt', 'Orphan cell fold-out text', 'orphan-cell.example', 'Orphan cell alt']) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
 });
 
 test('tables preserve colspan/rowspan, clamp spans to 20x10, project images inside cells, and keep truncation notice when visible slice is empty', () => {
@@ -804,6 +846,7 @@ test('handles extreme table cell node counts without RangeError and enforces rec
   for (let i = 0; i < 22; i += 1) {
     deepToggle = {
       type: 'details',
+      attrs: { open: true },
       content: [
         { type: 'detailsSummary', content: [text(`Level ${i}`)] },
         { type: 'detailsContent', content: [deepToggle] },
@@ -849,86 +892,99 @@ test('handles extreme table cell node counts without RangeError and enforces rec
   assert.equal(serialized.includes('Within cap'), true, 'content within depth 16 is preserved');
 });
 
-test('closed fold-outs redact external https images to inert placeholders while keeping fileId images and open fold-outs intact', () => {
+test('keeps closed and untitled fold-outs collapsed on slides and inside table cells without inspecting detailsContent while projecting open fold-outs', () => {
+  const closedSlideTrap: JSONContent = { type: 'detailsContent' };
+  Object.defineProperty(closedSlideTrap, 'content', {
+    enumerable: true,
+    get() {
+      throw new Error('closed slide detailsContent must never be inspected');
+    },
+  });
+  const closedCellTrap: JSONContent = { type: 'detailsContent' };
+  Object.defineProperty(closedCellTrap, 'content', {
+    enumerable: true,
+    get() {
+      throw new Error('closed table cell detailsContent must never be inspected');
+    },
+  });
+
+  const closedRichBody = (prefix: string): JSONContent => ({
+    type: 'detailsContent',
+    content: [
+      paragraph(text(`${prefix} hidden text`)),
+      { type: 'image', attrs: { fileId: `f-${prefix}-file`, alt: `${prefix} file alt` } },
+      { type: 'image', attrs: { src: `https://${prefix}.example/tracker.png`, alt: `${prefix} ext alt` } },
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{
+            type: 'tableCell',
+            content: [
+              paragraph(text(`${prefix} table text`)),
+              { type: 'image', attrs: { fileId: `f-${prefix}-tbl`, alt: `${prefix} tbl file alt` } },
+              { type: 'image', attrs: { src: `https://${prefix}-tbl.example/img.png`, alt: `${prefix} tbl ext alt` } },
+            ],
+          }],
+        }],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [text(`${prefix} nested open title`)] },
+          {
+            type: 'detailsContent',
+            content: [
+              paragraph(text(`${prefix} nested open text`)),
+              { type: 'image', attrs: { fileId: `f-${prefix}-nested`, alt: `${prefix} nested file alt` } },
+              { type: 'image', attrs: { src: `https://${prefix}-nested.example/pixel.png`, alt: `${prefix} nested ext alt` } },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
   const doc: JSONContent = {
     type: 'doc',
     content: [
-      heading(1, 'Fold-out parity'),
+      heading(1, 'Fold-out collapse'),
       {
         type: 'details',
         attrs: { open: false },
         content: [
           { type: 'detailsSummary', content: [text('Closed fold-out')] },
-          {
-            type: 'detailsContent',
-            content: [
-              { type: 'image', attrs: { src: 'https://closed.example/tracker.png', alt: 'Closed tracker alt' } },
-              { type: 'image', attrs: { fileId: 'f-closed-auth', alt: 'Authorized diagram' } },
-              {
-                type: 'details',
-                attrs: { open: true },
-                content: [
-                  { type: 'detailsSummary', content: [text('Inner open inside closed')] },
-                  {
-                    type: 'detailsContent',
-                    content: [{ type: 'image', attrs: { src: 'https://nested-closed.example/pixel.png', alt: 'Nested tracker alt' } }],
-                  },
-                ],
-              },
-              {
-                type: 'blockquote',
-                content: [
-                  { type: 'image', attrs: { src: 'https://closed-quote.example/pixel.png', alt: 'Closed quote alt' } },
-                ],
-              },
-              {
-                type: 'bulletList',
-                content: [{
-                  type: 'listItem',
-                  content: [{ type: 'image', attrs: { src: 'https://closed-bullet.example/pixel.png', alt: 'Closed bullet alt' } }],
-                }],
-              },
-              {
-                type: 'orderedList',
-                content: [{
-                  type: 'listItem',
-                  content: [{ type: 'image', attrs: { src: 'https://closed-ordered.example/pixel.png', alt: 'Closed ordered alt' } }],
-                }],
-              },
-              {
-                type: 'table',
-                content: [{
-                  type: 'tableRow',
-                  content: [{
-                    type: 'tableCell',
-                    content: [
-                      paragraph(text('Before')),
-                      { type: 'image', attrs: { src: 'https://closed-cell.example/img.png', alt: 'Closed cell alt' } },
-                      { type: 'image', attrs: { fileId: 'f-closed-cell', alt: 'Closed cell file' } },
-                    ],
-                  }],
-                }],
-              },
-            ],
-          },
+          closedRichBody('closed-slide'),
         ],
       },
       {
         type: 'details',
         content: [
           { type: 'detailsSummary', content: [text('Default closed without open attr')] },
-          {
-            type: 'detailsContent',
-            content: [
-              { type: 'image', attrs: { src: 'https://default-closed.example/a.png', alt: 'Default closed alt' } },
-              {
-                type: 'blockquote',
-                content: [
-                  { type: 'image', attrs: { src: 'https://default-closed-quote.example/b.png', alt: 'Default closed quote alt' } },
-                ],
-              },
-            ],
-          },
+          closedRichBody('default-closed'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('   ')] },
+          closedRichBody('untitled-empty'),
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          closedRichBody('untitled-missing'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [text('Never inspected slide toggle')] },
+          closedSlideTrap,
         ],
       },
       {
@@ -938,7 +994,26 @@ test('closed fold-outs redact external https images to inert placeholders while 
           { type: 'detailsSummary', content: [text('Open fold-out')] },
           {
             type: 'detailsContent',
-            content: [{ type: 'image', attrs: { src: 'https://open.example/visible.png', alt: 'Open image' } }],
+            content: [
+              paragraph(text('Visible open body')),
+              { type: 'image', attrs: { fileId: 'f-open-slide', alt: 'Open file image' } },
+              { type: 'image', attrs: { src: 'https://open.example/visible.png', alt: 'Open external image' } },
+              {
+                type: 'table',
+                content: [{
+                  type: 'tableRow',
+                  content: [{ type: 'tableCell', content: [paragraph(text('Open table cell'))] }],
+                }],
+              },
+              {
+                type: 'details',
+                attrs: { open: false },
+                content: [
+                  { type: 'detailsSummary', content: [text('Nested closed inside open')] },
+                  closedRichBody('nested-closed-in-open'),
+                ],
+              },
+            ],
           },
         ],
       },
@@ -950,20 +1025,76 @@ test('closed fold-outs redact external https images to inert placeholders while 
         type: 'table',
         content: [{
           type: 'tableRow',
-          content: [{
-            type: 'tableCell',
-            content: [{
-              type: 'details',
-              attrs: { open: false },
+          content: [
+            {
+              type: 'tableCell',
               content: [
-                { type: 'detailsSummary', content: [text('Cell toggle')] },
                 {
-                  type: 'detailsContent',
-                  content: [{ type: 'image', attrs: { src: 'https://cell-toggle.example/pixel.png', alt: 'Cell toggle alt' } }],
+                  type: 'details',
+                  attrs: { open: false },
+                  content: [
+                    { type: 'detailsSummary', content: [text('Cell closed toggle')] },
+                    closedRichBody('cell-closed'),
+                  ],
+                },
+                {
+                  type: 'details',
+                  content: [
+                    { type: 'detailsSummary', content: [text('Cell default closed')] },
+                    closedRichBody('cell-default'),
+                  ],
+                },
+                {
+                  type: 'details',
+                  attrs: { open: false },
+                  content: [
+                    { type: 'detailsSummary', content: [text('   ')] },
+                    closedRichBody('cell-untitled-empty'),
+                  ],
+                },
+                {
+                  type: 'details',
+                  content: [
+                    closedRichBody('cell-untitled-missing'),
+                  ],
+                },
+                {
+                  type: 'details',
+                  attrs: { open: false },
+                  content: [
+                    { type: 'detailsSummary', content: [text('Never inspected cell toggle')] },
+                    closedCellTrap,
+                  ],
                 },
               ],
-            }],
-          }],
+            },
+            {
+              type: 'tableCell',
+              content: [{
+                type: 'details',
+                attrs: { open: true },
+                content: [
+                  { type: 'detailsSummary', content: [text('Cell open toggle')] },
+                  {
+                    type: 'detailsContent',
+                    content: [
+                      paragraph(text('Visible cell open text')),
+                      { type: 'image', attrs: { fileId: 'f-cell-open', alt: 'Cell open file' } },
+                      { type: 'image', attrs: { src: 'https://cell-open.example/icon.png', alt: 'Cell open ext' } },
+                      {
+                        type: 'details',
+                        attrs: { open: false },
+                        content: [
+                          { type: 'detailsSummary', content: [text('Cell nested closed')] },
+                          closedRichBody('cell-nested-closed'),
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }],
+            },
+          ],
         }],
       },
     ],
@@ -972,86 +1103,96 @@ test('closed fold-outs redact external https images to inert placeholders while 
   const slides = documentSlides('Deck', doc);
   const blocks = slides[0]!.blocks;
   assert.deepEqual(blocks, [
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Closed fold-out' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Default closed without open attr' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Closed section' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Closed section' }] },
+    { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Never inspected slide toggle' }] },
     {
       kind: 'toggle',
-      runs: [{ kind: 'text', text: 'Closed fold-out' }],
+      open: true,
+      runs: [{ kind: 'text', text: 'Open fold-out' }],
       blocks: [
-        { kind: 'placeholder', label: 'Image' },
-        { kind: 'image', fileId: 'f-closed-auth', src: null, alt: 'Authorized diagram' },
-        {
-          kind: 'toggle',
-          runs: [{ kind: 'text', text: 'Inner open inside closed' }],
-          blocks: [{ kind: 'placeholder', label: 'Image' }],
-        },
-        {
-          kind: 'quote',
-          blocks: [{ kind: 'placeholder', label: 'Image' }],
-        },
-        {
-          kind: 'list',
-          style: 'bullet',
-          items: [{ blocks: [{ kind: 'placeholder', label: 'Image' }] }],
-        },
-        {
-          kind: 'list',
-          style: 'ordered',
-          start: 1,
-          items: [{ blocks: [{ kind: 'placeholder', label: 'Image' }] }],
-        },
+        { kind: 'paragraph', runs: [{ kind: 'text', text: 'Visible open body' }] },
+        { kind: 'image', fileId: 'f-open-slide', src: null, alt: 'Open file image' },
+        { kind: 'image', fileId: null, src: 'https://open.example/visible.png', alt: 'Open external image' },
         {
           kind: 'table',
           rows: [{
             cells: [{
               header: false,
-              parts: [
-                { kind: 'runs', runs: [{ kind: 'text', text: 'Before' }, { kind: 'break' }, { kind: 'text', text: 'Image' }] },
-                { kind: 'image', fileId: 'f-closed-cell', src: null, alt: 'Closed cell file' },
-              ],
+              parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Open table cell' }] }],
             }],
           }],
         },
+        { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Nested closed inside open' }] },
       ],
     },
-    {
-      kind: 'toggle',
-      runs: [{ kind: 'text', text: 'Default closed without open attr' }],
-      blocks: [
-        { kind: 'placeholder', label: 'Image' },
-        { kind: 'quote', blocks: [{ kind: 'placeholder', label: 'Image' }] },
-      ],
-    },
-    {
-      kind: 'toggle',
-      runs: [{ kind: 'text', text: 'Open fold-out' }],
-      blocks: [{ kind: 'image', fileId: null, src: 'https://open.example/visible.png', alt: 'Open image' }],
-    },
-    { kind: 'placeholder', label: 'Image' },
     {
       kind: 'table',
       rows: [{
-        cells: [{
-          header: false,
-          parts: [{ kind: 'runs', runs: [{ kind: 'text', text: 'Cell toggle' }, { kind: 'break' }, { kind: 'text', text: 'Image' }] }],
-        }],
+        cells: [
+          {
+            header: false,
+            parts: [
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell closed toggle' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell default closed' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Closed section' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Closed section' }] },
+              { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Never inspected cell toggle' }] },
+            ],
+          },
+          {
+            header: false,
+            parts: [{
+              kind: 'toggle',
+              open: true,
+              runs: [{ kind: 'text', text: 'Cell open toggle' }],
+              parts: [
+                { kind: 'runs', runs: [{ kind: 'text', text: 'Visible cell open text' }] },
+                { kind: 'image', fileId: 'f-cell-open', src: null, alt: 'Cell open file' },
+                { kind: 'image', fileId: null, src: 'https://cell-open.example/icon.png', alt: 'Cell open ext' },
+                { kind: 'toggle', open: false, runs: [{ kind: 'text', text: 'Cell nested closed' }] },
+              ],
+            }],
+          },
+        ],
       }],
     },
   ]);
 
   const serialized = JSON.stringify(slides);
-  for (const forbidden of [
-    'closed.example', 'Closed tracker alt',
-    'nested-closed.example', 'Nested tracker alt',
-    'closed-quote.example', 'Closed quote alt',
-    'closed-bullet.example', 'Closed bullet alt',
-    'closed-ordered.example', 'Closed ordered alt',
-    'closed-cell.example', 'Closed cell alt',
-    'default-closed.example', 'Default closed alt',
-    'default-closed-quote.example', 'Default closed quote alt',
-    'standalone.example', 'Standalone hidden alt',
-    'cell-toggle.example', 'Cell toggle alt',
+  for (const prefix of [
+    'closed-slide',
+    'default-closed',
+    'untitled-empty',
+    'untitled-missing',
+    'nested-closed-in-open',
+    'cell-closed',
+    'cell-default',
+    'cell-untitled-empty',
+    'cell-untitled-missing',
+    'cell-nested-closed',
   ]) {
-    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+    for (const forbidden of [
+      `${prefix} hidden text`,
+      `f-${prefix}-file`,
+      `${prefix} file alt`,
+      `${prefix}.example`,
+      `${prefix} ext alt`,
+      `${prefix} table text`,
+      `f-${prefix}-tbl`,
+      `${prefix}-tbl.example`,
+      `${prefix} nested open title`,
+      `${prefix} nested open text`,
+      `f-${prefix}-nested`,
+      `${prefix}-nested.example`,
+    ]) {
+      assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+    }
   }
+  assert.equal(serialized.includes('standalone.example'), false, 'must not leak standalone detailsContent URL');
+  assert.equal(serialized.includes('Standalone hidden alt'), false, 'must not leak standalone detailsContent alt');
 });
 
 test('tables preserve exact part order (text -> image -> text) and taskList checked state inside cells', () => {
