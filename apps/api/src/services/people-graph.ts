@@ -25,6 +25,7 @@ import { eq, and, gte, sql, inArray, ne, desc } from 'drizzle-orm';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
 import { workspaceReadableSpaceSql } from '../lib/space-visibility.js';
 import { workspaceWikiPageCondition } from '../lib/wiki-visibility.js';
+import { toPlainText, truncatePlainText } from '../lib/plain-text.js';
 
 // The People Graph is shared by the whole workspace: Defty's find_expert,
 // get_team_dynamics, analyze_skills_gap and get_team_health, and the 1:1
@@ -252,7 +253,7 @@ export async function extractExpertise(orgId: string): Promise<void> {
     const messagesForPrompt = batch.map((m, idx) => ({
       idx,
       user_id: m.user_id,
-      content: m.content.slice(0, 300), // Truncate for the prompt only
+      content: truncatePlainText(toPlainText(m.content), 300), // Truncate for the prompt only
     }));
 
     const prompt = `Extract expertise topics from these messages. For each message, output 1-3 short topic labels (e.g. "react", "database", "ci/cd", "design", "security", "onboarding", "payments").

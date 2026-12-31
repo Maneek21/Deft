@@ -34,6 +34,9 @@ export const isDeftNoticeSql = (metadata: SQLWrapper): SQL => sql`(coalesce(${me
  * Other notices (for example a private explanation about a document) remain readable. */
 export const isConversationMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'kind' IS DISTINCT FROM 'system_note'`;
 
+/** Messages drawn in chat: internal work-step rows marked `metadata.hidden = true` stay out of thread and context reads. */
+export const isVisibleMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'hidden' IS DISTINCT FROM 'true'`;
+
 export const THREAD_TURN_LIMIT = 50;
 
 /** Stored mentions still identify the addressee when the native picker is off. */
