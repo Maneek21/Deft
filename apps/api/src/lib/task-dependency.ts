@@ -6,7 +6,15 @@
  */
 import { db } from './db.js';
 import { taskRelationships, tasks } from '@deft/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, or, sql } from 'drizzle-orm';
+
+export class DependencyCycleError extends Error {
+  readonly code = 'DEPENDENCY_CYCLE' as const;
+  constructor() {
+    super('Would create a circular dependency');
+    this.name = 'DependencyCycleError';
+  }
+}
 
 /**
  * BFS over the blocks graph to detect whether adding an edge fromId -> toId
@@ -21,6 +29,7 @@ export async function detectBlocksCycle(
   fromId: string,
   toId: string,
   orgId: string,
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
   if (fromId === toId) return true;
 
@@ -30,7 +39,7 @@ export async function detectBlocksCycle(
 
   while (queue.length > 0 && visited.size <= MAX_NODES) {
     const current = queue.shift()!;
-    const rows = await db
+    const rows = await executor
       .select({ target: taskRelationships.target_task_id })
       .from(taskRelationships)
       .innerJoin(tasks, eq(taskRelationships.source_task_id, tasks.id))
@@ -55,10 +64,59 @@ export async function detectBlocksCycle(
 
 /**
  * Links two tasks. Null when they have a link of that kind already: the table
- * allows it twice, so the first task's row is held while this looks.
+ * allows it twice, so locks serialize concurrent writes. For `blocks`, an
+ * org-scoped transaction advisory lock serializes cycle detection with insert;
+ * for symmetric `relates_to`, both endpoints are locked in UUID order and
+ * checked in both directions.
  */
-export async function addTaskLink(link: Pick<typeof taskRelationships.$inferInsert, 'source_task_id' | 'target_task_id' | 'type'>) {
+export async function addTaskLink(
+  link: Pick<typeof taskRelationships.$inferInsert, 'source_task_id' | 'target_task_id' | 'type'>,
+  opts?: { orgId?: string; checkBlocksCycle?: boolean },
+) {
   return db.transaction(async (tx) => {
+    if (link.type === 'blocks') {
+      let orgId = opts?.orgId;
+      if (!orgId) {
+        const [source] = await tx.select({ org_id: tasks.org_id }).from(tasks)
+          .where(eq(tasks.id, link.source_task_id)).limit(1);
+        orgId = source?.org_id;
+      }
+      if (orgId) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${orgId}:task_blocks`}))`);
+      }
+      await tx.execute(sql`SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${link.source_task_id} FOR NO KEY UPDATE`);
+      if (opts?.checkBlocksCycle && orgId) {
+        if (await detectBlocksCycle(link.source_task_id, link.target_task_id, orgId, tx)) {
+          throw new DependencyCycleError();
+        }
+      }
+      const [there] = await tx.select({ id: taskRelationships.id }).from(taskRelationships).where(and(
+        eq(taskRelationships.source_task_id, link.source_task_id),
+        eq(taskRelationships.target_task_id, link.target_task_id),
+        eq(taskRelationships.type, 'blocks'),
+      )).limit(1);
+      if (there) return null;
+      const [added] = await tx.insert(taskRelationships).values(link).returning();
+      return added!;
+    }
+
+    if (link.type === 'relates_to') {
+      const [first, second] = link.source_task_id < link.target_task_id
+        ? [link.source_task_id, link.target_task_id]
+        : [link.target_task_id, link.source_task_id];
+      await tx.execute(sql`SELECT 1 FROM ${tasks} WHERE ${tasks.id} IN (${first}, ${second}) ORDER BY ${tasks.id} FOR NO KEY UPDATE`);
+      const [there] = await tx.select({ id: taskRelationships.id }).from(taskRelationships).where(and(
+        eq(taskRelationships.type, 'relates_to'),
+        or(
+          and(eq(taskRelationships.source_task_id, link.source_task_id), eq(taskRelationships.target_task_id, link.target_task_id)),
+          and(eq(taskRelationships.source_task_id, link.target_task_id), eq(taskRelationships.target_task_id, link.source_task_id)),
+        ),
+      )).limit(1);
+      if (there) return null;
+      const [added] = await tx.insert(taskRelationships).values(link).returning();
+      return added!;
+    }
+
     await tx.execute(sql`SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${link.source_task_id} FOR NO KEY UPDATE`);
     const [there] = await tx.select({ id: taskRelationships.id }).from(taskRelationships).where(and(
       eq(taskRelationships.source_task_id, link.source_task_id),

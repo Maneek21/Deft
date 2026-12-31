@@ -1,5 +1,5 @@
 import { personalWorkAllowedSql } from './agent-personal-work.js';
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { nameOrderSql } from './name-order.js';
@@ -26,10 +26,20 @@ export type CompactTaskQuery = {
   limit?: number;
 };
 
-function date(value: string | undefined): Date | null {
+function parseFilterDay(value: string | undefined): string | null {
   if (!value) return null;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})$)/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) return null;
+  const parsed = new Date(trimmed);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return trimmed.length === 10 ? trimmed : parsed.toISOString().slice(0, 10);
 }
 
 function orderExpression(field: string): SQL {
@@ -55,8 +65,8 @@ export async function queryCompactTasks(
   const priorities = [...new Set(input.priorities ?? [])];
   if (statuses.some((status) => !STATUSES.has(status))) throw new Error('Invalid task status filter');
   if (priorities.some((priority) => !PRIORITIES.has(priority))) throw new Error('Invalid task priority filter');
-  const from = date(input.date_from);
-  const to = date(input.date_to);
+  const from = parseFilterDay(input.date_from);
+  const to = parseFilterDay(input.date_to);
   if ((input.date_from && !from) || (input.date_to && !to)) throw new Error('Invalid task date filter');
   const conditions: SQL[] = [
     eq(tasks.org_id, actor.orgId),
@@ -95,8 +105,8 @@ export async function queryCompactTasks(
     if (input.due === 'today') conditions.push(sql`${dueDaySql} = ${today}::date`);
     if (input.due === 'this_week') conditions.push(sql`${dueDaySql} between ${today}::date and ${calendarDayInZone(tz, 7)}::date`);
   }
-  if (from) conditions.push(gte(tasks.due_date, from));
-  if (to) conditions.push(sql`${tasks.due_date} < (${input.date_to}::date + interval '1 day')`);
+  if (from) conditions.push(sql`${tasks.due_date} >= ${from}::date`);
+  if (to) conditions.push(sql`${tasks.due_date} < (${to}::date + interval '1 day')`);
 
   const sortField = SORT_FIELDS.has(input.sort?.field ?? '') ? input.sort!.field! : 'updated_at';
   const direction = input.sort?.direction === 'asc' ? asc : desc;

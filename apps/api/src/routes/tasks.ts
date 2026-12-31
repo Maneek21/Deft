@@ -1,6 +1,6 @@
 import { personalEmployeeSql } from '../lib/agent-personal-program.js';
 import { ADDED_AN_ASSIGNEE, REMOVED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import {createNativeTask} from '../lib/native-task-create.js';
+import { createNativeTask, parseStrictTaskDate } from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
@@ -34,10 +34,11 @@ import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { personListRefusal } from '../lib/team-workload.js';
-import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { visibleWikiPageCondition, writableWikiPageCondition } from '../lib/wiki-visibility.js';
+import { canWriteMemoryScope, GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../lib/guest-org-memory.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
-import { addTaskLink, detectBlocksCycle } from '../lib/task-dependency.js';
+import { addTaskLink, DependencyCycleError } from '../lib/task-dependency.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -107,7 +108,7 @@ const createTaskSchema = z.object({
   status: taskStatusSchema.nullable().optional(),
   priority: taskPrioritySchema.nullable().optional(),
   assignee_id: z.string().nullable().optional(),
-  due_date: z.string().nullable().optional(),
+  due_date: z.string().refine((value) => parseStrictTaskDate(value) !== null, 'due_date must be a date').nullable().optional(),
   sort_order: z.number().nullable().optional(),
   source_message_id: z.string().nullable().optional(),
   parent_task_id: z.string().nullable().optional(),
@@ -687,7 +688,7 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : Number(task.estimation);
+    case 'estimation': return task.estimation ?? null;
     case 'updated_at': return new Date(task.updated_at).toISOString();
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
@@ -1956,6 +1957,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          eq(projects.is_deleted, false),
           visibleProjectSql(user.id),
         )
       )
@@ -2408,7 +2410,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // Not dates at all, whatever the task holds.
     for (const [field, name] of [['due_date', 'due date'], ['start_date', 'start date']] as const) {
       const date = parsed.data[field];
-      if (date && isNaN(new Date(date).getTime())) return c.json({ error: `Invalid ${name}`, code: 'VALIDATION_ERROR' }, 400);
+      if (date && !parseStrictTaskDate(date)) return c.json({ error: `Invalid ${name}`, code: 'VALIDATION_ERROR' }, 400);
     }
 
     // Checked again under the row lock of the write, below.
@@ -2529,6 +2531,9 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
 
     if (parsed.data.parent_task_id !== undefined) {
       const newParent = parsed.data.parent_task_id || null;
+      if (newParent === taskId) {
+        return c.json({ error: 'A task cannot be its own parent', code: 'VALIDATION_ERROR' }, 400);
+      }
       if (newParent) {
         const refusal = await taskLinkRefusal(newParent, user.org_id, user.id);
         if (refusal) return c.json(refusal.body, refusal.status);
@@ -2567,6 +2572,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
 
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
+    let parentCycle = false;
     let taskDeleted = false;
     let projectDeleted = false;
     let unexpectedNow: Record<string, unknown> | null = null;
@@ -2632,6 +2638,11 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         taskDeleted = !await stillTheirs();
         return null;
       }
+      const nextParentId = typeof updateData.parent_task_id === 'string' ? updateData.parent_task_id : null;
+      if (nextParentId) {
+        // Serialize parent-link edits per org so concurrent PATCH calls cannot close a cycle.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${user.org_id}:task_parent`}))`);
+      }
       const [lockedTask] = await tx.select()
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
@@ -2640,6 +2651,26 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
         taskDeleted = true;
         return null;
+      }
+      if (nextParentId) {
+        const cycleCheck = await tx.execute(sql`
+          WITH RECURSIVE ancestors AS (
+            SELECT id, parent_task_id, 1 AS depth, ARRAY[id] AS path
+            FROM tasks
+            WHERE id = ${nextParentId} AND org_id = ${user.org_id}
+            UNION ALL
+            SELECT t.id, t.parent_task_id, a.depth + 1, a.path || t.id
+            FROM tasks t
+            JOIN ancestors a ON t.id = a.parent_task_id
+            WHERE t.org_id = ${user.org_id} AND a.depth < 100 AND NOT (t.id = ANY(a.path))
+          )
+          SELECT 1 FROM ancestors WHERE id = ${taskId} LIMIT 1
+        `);
+        const cycleRows = Array.isArray((cycleCheck as any).rows ?? cycleCheck) ? ((cycleCheck as any).rows ?? cycleCheck) : [];
+        if (cycleRows.length > 0) {
+          parentCycle = true;
+          return null;
+        }
       }
       if (order) {
         endTurn = await taskChangeOrder.turn([taskId]);
@@ -2784,6 +2815,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
+    if (parentCycle) return c.json({ error: 'Cannot create a circular parent-child relationship', code: 'VALIDATION_ERROR' }, 400);
     if (assigneeRefused && keptOnly) return c.json(keptOnly.body, keptOnly.status);
     if (noChange) return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     if (invalidStatusTransition.value) {
@@ -3004,7 +3036,15 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
     // A copy of a restricted task is hidden from the same people.
     const restriction = await restrictionForCopy(original);
-    const originalLabels = await db.select().from(taskLabels).where(eq(taskLabels.task_id, taskId));
+    const originalLabels = await db.select({
+      id: labels.id,
+      name: labels.name,
+      color: labels.color,
+    })
+      .from(taskLabels)
+      .innerJoin(labels, eq(taskLabels.label_id, labels.id))
+      .where(and(eq(taskLabels.task_id, taskId), eq(labels.org_id, user.org_id)))
+      .orderBy(sql`lower(${nameOrderSql(labels.name)})`, labels.id);
     const dup = await db.transaction(async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
         projectId: original.project_id,
@@ -3029,7 +3069,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
 
       // Copy labels
       if (originalLabels.length > 0) {
-        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.label_id }))).onConflictDoNothing();
+        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.id }))).onConflictDoNothing();
       }
 
       await tx.insert(taskActivity).values({ org_id: user.org_id, task_id: copy!.id, user_id: user.id, action: 'created' });
@@ -3050,14 +3090,17 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       notice = { queued: false, reason: 'invoke_not_allowed', message: `${why} The copy has no assignee.` };
     }
 
+    emitOrgTaskEvent(user.org_id, 'task:created', { id: dup!.id, project_id: dup!.project_id });
+
     return c.json({
       ...withoutTaskAssignmentMetadata(dup!),
       project_prefix: project?.prefix,
       project_name: project?.name,
-      labels: originalLabels.length > 0 ? [] : [],
+      labels: originalLabels,
       ...(notice ? { agent_dispatch_notice: notice } : {}),
     }, 201);
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to duplicate task:');
     return c.json({ error: 'Failed to duplicate task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3128,37 +3171,7 @@ taskRoutes.get('/:id/dependencies', async (c) => {
         )
       );
 
-    // Separate into blocks/blocked_by/relates_to
-    const blocks = blocksRows
-      .filter((r) => r.type === 'blocks')
-      .map((r) => ({
-        relationship_id: r.id,
-        task_id: r.task_id,
-        number: r.task_number,
-        title: r.task_title,
-        status: r.task_status,
-        priority: r.task_priority,
-        assignee_name: r.assignee_name,
-        project_prefix: r.project_prefix,
-      }));
-
-    const blocked_by = blockedByRows
-      .filter((r) => r.type === 'blocks')
-      .map((r) => ({
-        relationship_id: r.id,
-        task_id: r.task_id,
-        number: r.task_number,
-        title: r.task_title,
-        status: r.task_status,
-        priority: r.task_priority,
-        assignee_name: r.assignee_name,
-        project_prefix: r.project_prefix,
-      }));
-
-    const relates_to = [
-      ...blocksRows.filter((r) => r.type === 'relates_to'),
-      ...blockedByRows.filter((r) => r.type === 'relates_to'),
-    ].map((r) => ({
+    const mapRel = (r: (typeof blocksRows)[number]) => ({
       relationship_id: r.id,
       task_id: r.task_id,
       number: r.task_number,
@@ -3167,9 +3180,28 @@ taskRoutes.get('/:id/dependencies', async (c) => {
       priority: r.task_priority,
       assignee_name: r.assignee_name,
       project_prefix: r.project_prefix,
-    }));
+    });
 
-    return c.json({ blocks, blocked_by, relates_to });
+    // Separate into blocks/blocked_by/relates_to/duplicates/duplicated_by
+    const blocks = blocksRows.filter((r) => r.type === 'blocks').map(mapRel);
+    const blocked_by = blockedByRows.filter((r) => r.type === 'blocks').map(mapRel);
+
+    const seenRelated = new Set<string>();
+    const relates_to = [
+      ...blocksRows.filter((r) => r.type === 'relates_to'),
+      ...blockedByRows.filter((r) => r.type === 'relates_to'),
+    ]
+      .filter((r) => {
+        if (seenRelated.has(r.task_id)) return false;
+        seenRelated.add(r.task_id);
+        return true;
+      })
+      .map(mapRel);
+
+    const duplicates = blocksRows.filter((r) => r.type === 'duplicates').map(mapRel);
+    const duplicated_by = blockedByRows.filter((r) => r.type === 'duplicates').map(mapRel);
+
+    return c.json({ blocks, blocked_by, relates_to, duplicates, duplicated_by });
   } catch (err) {
     console.error('Failed to fetch dependencies:');
     return c.json({ error: 'Failed to fetch dependencies', code: 'INTERNAL_ERROR' }, 500);
@@ -3212,29 +3244,25 @@ taskRoutes.post('/:id/dependencies', async (c) => {
       type = 'blocks';
     }
 
-    // Task 2.7 — reject cycles in the blocks graph before inserting.
+    // Task 2.7 — reject cycles in the blocks graph atomically inside addTaskLink.
     // relates_to / duplicates are semantic pointers and cannot form cycles.
-    if (type === 'blocks') {
-      const cycle = await detectBlocksCycle(source_task_id, target_task_id, user.org_id);
-      if (cycle) {
-        return c.json(
-          { error: 'Would create a circular dependency', code: 'DEPENDENCY_CYCLE' },
-          400,
-        );
-      }
-    }
-
-    const rel = await addTaskLink({
-      source_task_id,
-      target_task_id,
-      type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
-    });
+    const rel = await addTaskLink(
+      {
+        source_task_id,
+        target_task_id,
+        type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
+      },
+      { orgId: user.org_id, checkBlocksCycle: type === 'blocks' },
+    );
     if (!rel) return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
 
     // The lists show what a task waits for.
     if (type === 'blocks') await tellLinkChanged(user.org_id, rel);
     return c.json(rel, 201);
   } catch (err) {
+    if (err instanceof DependencyCycleError) {
+      return c.json({ error: err.message, code: err.code }, 400);
+    }
     console.error('Failed to create dependency:');
     return c.json({ error: 'Failed to create dependency', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3397,25 +3425,35 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
-    const { slug } = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    const slug = typeof body?.slug === 'string' ? body.slug.trim() : '';
     if (!slug) return c.json({ error: 'slug required', code: 'VALIDATION_ERROR' }, 400);
 
     const task = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
-    // Find a wiki page visible to this caller.
-    const [page] = await db.select({ id: wikiPages.id }).from(wikiPages)
+    // Find a wiki page this caller may write/link to.
+    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
       .where(and(
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.slug, slug),
         eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
+        writableWikiPageCondition(user.id, user.org_id),
       ))
       .limit(1);
     if (!page) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
 
+    const [member] = await db.select({ role: orgMembers.role })
+      .from(orgMembers)
+      .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+      .limit(1);
+    if (!canWriteMemoryScope(member?.role ?? null, page.scope)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
     // Create citation (task → wiki page)
     await db.insert(wikiCitations).values({
+      org_id: user.org_id,
       page_id: page.id,
       source_type: 'task',
       source_id: taskId,
@@ -3440,9 +3478,40 @@ taskRoutes.delete('/:id/wiki-links/:citationId', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    await db.delete(wikiCitations).where(
-      and(eq(wikiCitations.id, citationId), eq(wikiCitations.source_id, taskId))
-    );
+    const [citation] = await db.select({
+      id: wikiCitations.id,
+      scope: wikiPages.scope,
+    })
+      .from(wikiCitations)
+      .innerJoin(wikiPages, eq(wikiCitations.page_id, wikiPages.id))
+      .where(and(
+        eq(wikiCitations.id, citationId),
+        eq(wikiCitations.source_type, 'task'),
+        eq(wikiCitations.source_id, taskId),
+        or(eq(wikiCitations.org_id, user.org_id), isNull(wikiCitations.org_id)),
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.is_deleted, false),
+        writableWikiPageCondition(user.id, user.org_id),
+      ))
+      .limit(1);
+    if (!citation) {
+      return c.json({ error: 'Wiki link not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    const [member] = await db.select({ role: orgMembers.role })
+      .from(orgMembers)
+      .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+      .limit(1);
+    if (!canWriteMemoryScope(member?.role ?? null, citation.scope)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
+    await db.delete(wikiCitations).where(and(
+      eq(wikiCitations.id, citation.id),
+      eq(wikiCitations.source_type, 'task'),
+      eq(wikiCitations.source_id, taskId),
+      or(eq(wikiCitations.org_id, user.org_id), isNull(wikiCitations.org_id)),
+    ));
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to unlink task from wiki:');
@@ -3461,15 +3530,16 @@ taskRoutes.get('/:id/subtree', async (c) => {
 
     const result = await db.execute(sql`
       WITH RECURSIVE subtree AS (
-        SELECT id, title, status, priority, parent_task_id, 0 as depth
-        FROM tasks WHERE parent_task_id = ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
+        SELECT id, title, status, priority, parent_task_id, 0 as depth, ARRAY[${taskId}::text, id] AS path
+        FROM tasks
+        WHERE parent_task_id = ${taskId} AND id <> ${taskId} AND org_id = ${user.org_id} AND is_deleted = false AND is_template = false
         UNION ALL
-        SELECT t.id, t.title, t.status, t.priority, t.parent_task_id, s.depth + 1
+        SELECT t.id, t.title, t.status, t.priority, t.parent_task_id, s.depth + 1, s.path || t.id
         FROM tasks t
         JOIN subtree s ON t.parent_task_id = s.id
-        WHERE t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5
+        WHERE t.org_id = ${user.org_id} AND t.is_deleted = false AND t.is_template = false AND s.depth < 5 AND NOT (t.id = ANY(s.path))
       )
-      SELECT subtree.* FROM subtree
+      SELECT subtree.id, subtree.title, subtree.status, subtree.priority, subtree.parent_task_id, subtree.depth FROM subtree
       JOIN tasks subtree_task ON subtree_task.id = subtree.id
       WHERE ${visibleTaskSql(user.id, taskAliasColumns('subtree_task'))}
       ORDER BY subtree.depth, ${nameOrderSql(sql`subtree.title`)}, subtree.id

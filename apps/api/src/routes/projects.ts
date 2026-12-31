@@ -43,6 +43,7 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { parseStrictTaskDate } from '../lib/native-task-create.js';
 import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
 
 export const projectRoutes = new Hono();
@@ -112,6 +113,7 @@ projectRoutes.get('/', async (c) => {
             eq(tasks.org_id, user.org_id),
             sql`${tasks.project_id} = any(${sql.param(result.map((project) => project.id))}::text[])`,
             eq(tasks.is_deleted, false),
+            eq(tasks.is_template, false),
             visibleTaskSql(user.id, undefined, user.org_id),
           ))
           .groupBy(tasks.project_id)
@@ -282,7 +284,9 @@ projectRoutes.get('/:id', async (c) => {
       .where(
         and(
           eq(tasks.project_id, projectId),
+          eq(tasks.org_id, user.org_id),
           eq(tasks.is_deleted, false),
+          eq(tasks.is_template, false),
           visibleTaskSql(user.id),
         )
       )
@@ -326,8 +330,13 @@ projectRoutes.get('/:id/velocity', async (c) => {
         count(DISTINCT ta.task_id)::int as completed
       FROM task_activity ta
       JOIN tasks t ON ta.task_id = t.id
+      JOIN projects p ON p.id = t.project_id
       WHERE t.project_id = ${projectId}
         AND t.org_id = ${user.org_id}
+        AND p.org_id = ${user.org_id}
+        AND p.is_deleted = false
+        AND t.is_deleted = false
+        AND t.is_template = false
         AND ta.action = 'status_changed'
         AND ta.new_value = 'done'
         AND ta.created_at > NOW() - make_interval(weeks => ${weeks})
@@ -631,7 +640,7 @@ const createTaskSchema = z.object({
   status: taskStatusSchema.nullable().optional(),
   priority: taskPrioritySchema.nullable().optional(),
   assignee_id: z.string().nullable().optional(),
-  due_date: z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'due_date must be a date').nullable().optional(),
+  due_date: z.string().refine((value) => parseStrictTaskDate(value) !== null, 'due_date must be a date').nullable().optional(),
   sort_order: z.number().nullable().optional(),
   source_message_id: z.string().nullable().optional(),
   parent_task_id: z.string().nullable().optional(),
@@ -670,6 +679,7 @@ async function listProjectTasks(c: any) {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          eq(projects.is_deleted, false),
           visibleProjectSql(user.id),
         )
       )
@@ -969,7 +979,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
 async function verifyProjectForOrg(projectId: string, orgId: string, userId: string) {
   const [row] = await db.select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), visibleProjectSql(userId)))
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), eq(projects.is_deleted, false), visibleProjectSql(userId)))
     .limit(1);
   return row ?? null;
 }

@@ -99,6 +99,7 @@ calendarRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         assignedToUserSql(user.id),
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         liveProjectSql(),
         sql`${dueDaySql} between ${fromDay}::date and ${toDay}::date`,
       ))

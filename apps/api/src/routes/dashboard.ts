@@ -17,6 +17,7 @@ import { DAYS_ROW_LIMIT, eventsOnDays } from '../lib/event-repeat.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
+import { assignedToUserSql } from '../lib/my-tasks.js';
 import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
@@ -322,13 +323,14 @@ dashboardRoutes.get('/', async (c) => {
               project_id: tasks.project_id,
               total: sql<number>`count(*)::int`,
               done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
+              mine: sql<number>`coalesce(sum(case when ${assignedToUserSql(user.id)} then 1 else 0 end), 0)::int`,
             })
               .from(tasks)
               .where(and(
                 sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
                 eq(tasks.org_id, user.org_id),
                 eq(tasks.is_deleted, false),
+                eq(tasks.is_template, false),
                 visibleTaskSql(user.id, undefined, user.org_id),
               ))
               .groupBy(tasks.project_id)
@@ -425,7 +427,6 @@ dashboardRoutes.get('/', async (c) => {
       // 10. Calendar events for today. Includes native events, imported ICS
       // feeds, and legacy Google calendar rows.
       calendarEvents: async () => {
-        let calendarEvents: any[] = [];
         try {
           const read = (onDays: SQL) => db.select({
             id: events.id, title: events.title, url: events.url,
@@ -441,11 +442,17 @@ dashboardRoutes.get('/', async (c) => {
             ))
             .orderBy(events.timestamp)
             .limit(DAYS_ROW_LIMIT);
-          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
-          const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...await withMeetingChannels({orgId:user.org_id,userId:user.id},calendarEvents),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          const rawEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
+          let invitationOccurrences: Awaited<ReturnType<typeof readEmailCalendarOccurrences>> = [];
+          try {
+            invitationOccurrences = await readEmailCalendarOccurrences(db, { org_id: user.org_id, owner_user_id: user.id, from: todayStart, to: todayEnd });
+          } catch {}
+          const redacted = await withMeetingChannels({ orgId: user.org_id, userId: user.id }, rawEvents);
+          return [...redacted, ...invitationOccurrences]
+            .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+            .slice(0, 10);
         } catch {}
-        return calendarEvents;
+        return [];
       },
     }));
     const { unreadSpaces, directKind } = unread;
