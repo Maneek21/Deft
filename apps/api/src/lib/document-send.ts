@@ -405,10 +405,14 @@ async function resolveExecutionSpace(tx: any, params: {
   }
   const targetUserId = params.prepared.target_user_id;
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-dm:${params.orgId}:${[params.actorUserId, targetUserId].sort().join(':')}`}, 0))`);
+  // Their account, then their membership, in the order a removal locks them (membership-guard.ts):
+  // it ends first and is seen here, or it waits and ends the seat made below too.
+  await tx.execute(sql`SELECT 1 FROM users WHERE id = ${targetUserId} FOR KEY SHARE`);
   const target = await tx.execute(sql`
     SELECT 1 FROM org_members
     WHERE org_id = ${params.orgId} AND user_id = ${targetUserId} AND is_active = true
     LIMIT 1
+    FOR SHARE
   `);
   if (target.rows.length === 0) throw new Error('Target user is no longer an active workspace member');
   const existing = await existingDmSpace(tx, params.orgId, params.actorUserId, targetUserId);

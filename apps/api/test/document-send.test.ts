@@ -1061,3 +1061,45 @@ test('a direct document waits for an uncommitted widening of its chat and refuse
     }
   }));
 });
+
+test('a direct document waits for an uncommitted removal of the person and opens no chat if they are gone', { timeout: 60_000 }, async () => {
+  await withClient(async (other) => withClient(async (client) => {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    for (const stays of [true, false]) {
+      const tag = `dm-removal-${stays ? 'stays' : 'leaves'}`;
+      const recipientId = await createOrgMember('Iris Cole', tag);
+      const { actionId, params } = await createApprovedDirectSend(tag, recipientId);
+      await other.query('BEGIN');
+      await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [recipientId]);
+      await other.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [orgId, recipientId]);
+      const sent = executeDocumentSend({
+        actionId,
+        actionParams: params,
+        orgId,
+        actorUserId: agentUserId,
+        employeeId,
+      }).then((result) => {
+        storageKeys.add(`${result.file_id}-${tag}.txt`);
+        return 'sent';
+      }, (error: Error) => error.message);
+      try {
+        for (const deadline = Date.now() + 5_000; ;) {
+          if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+          assert.ok(Date.now() < deadline, 'the document never waited');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } finally {
+        await other.query(stays ? 'ROLLBACK' : 'COMMIT');
+      }
+      assert.equal(await sent, stays ? 'sent' : 'Target user is no longer an active workspace member', tag);
+      const { rows: [stored] } = await client.query<{ messages: number; files: number; seats: number }>(
+        `SELECT (SELECT count(*)::int FROM messages WHERE org_id = $1 AND content = $2) AS messages,
+                (SELECT count(*)::int FROM files WHERE org_id = $1 AND filename = $3) AS files,
+                (SELECT count(*)::int FROM space_members WHERE user_id = $4) AS seats`,
+        [orgId, params.caption, params.filename, recipientId],
+      );
+      const kept = stays ? 1 : 0;
+      assert.deepEqual(stored, { messages: kept, files: kept, seats: kept }, tag);
+    }
+  }));
+});
