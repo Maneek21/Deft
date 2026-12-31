@@ -743,14 +743,14 @@ export function CustomEmojiImage({
       return (
         <span
           aria-label={`:${emoji.name}:`}
-          className="inline-block rounded-[var(--radius-sm)] align-baseline"
+          className="inline rounded-[var(--radius-sm)] align-baseline"
           style={{
-            width: '1em',
-            height: '1em',
-            verticalAlign: 'baseline',
+            paddingInline: '0.5em',
             background: 'var(--surface-container)',
           }}
-        />
+        >
+          {'\u2060'}
+        </span>
       );
     }
     return (

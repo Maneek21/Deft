@@ -25,6 +25,7 @@ const FOX_V1_UUID = '11111111-1111-4111-8111-111111111111';
 const FOX_V2_UUID = '22222222-2222-4222-8222-222222222222';
 const PARROT_UUID = '33333333-3333-4333-8333-333333333333';
 const PARROT_SHORT_UUID = '44444444-4444-4444-8444-444444444444';
+const MEMBER_AVATAR_URL = `/api/avatars/u-member/${'a'.repeat(64)}`;
 
 const FOX_V1 = { id: 'ce-fox-v1', name: 'party_fox', image_url: `/api/files/emoji/${FOX_V1_UUID}.png`, uploaded_by: 'u-other' };
 const FOX_V2 = { id: 'ce-fox-v2', name: 'party_fox', image_url: `/api/files/emoji/${FOX_V2_UUID}.png`, uploaded_by: 'u-member' };
@@ -61,6 +62,7 @@ import {
   CUSTOM_SHORTCODE_RE,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
   buildCustomEmojiByName,
+  findPlainUrlRanges,
   handleCustomEmojiCopy,
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
@@ -72,6 +74,7 @@ import {
 window.__emojiTextHelpers = {
   CUSTOM_SHORTCODE_RE,
   MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
+  findPlainUrlRanges,
   hasCustomShortcodeCandidate,
   buildCustomEmojiByName,
   splitCustomEmojiText,
@@ -471,27 +474,42 @@ async function waitWithPausedClockSteps<T>(
   let fakeAdvanced = 0;
 
   while (!settled) {
-    if (Date.now() >= deadline) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
       throw new Error(
         `Timed out after ${maxRealMs}ms real time (${fakeAdvanced}ms fake time) waiting for ${label}`,
       );
     }
     if (fakeAdvanced < maxFakeMs) {
       const delta = Math.min(stepMs, maxFakeMs - fakeAdvanced);
-      await page.clock.runFor(delta);
+      await withTimeout(
+        page.clock.runFor(delta),
+        `${label} (clock.runFor(${delta}) after ${fakeAdvanced}ms fake time)`,
+        remainingMs,
+      );
       fakeAdvanced += delta;
     }
     if (settled) {
       break;
     }
+    const sleepRemainingMs = deadline - Date.now();
+    if (sleepRemainingMs <= 0) {
+      throw new Error(
+        `Timed out after ${maxRealMs}ms real time (${fakeAdvanced}ms fake time) waiting for ${label}`,
+      );
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        wrapped,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, pollDelayMs);
-        }),
-      ]);
+      await withTimeout(
+        Promise.race([
+          wrapped,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.min(pollDelayMs, sleepRemainingMs));
+          }),
+        ]),
+        `${label} (poll sleep after ${fakeAdvanced}ms fake time)`,
+        sleepRemainingMs,
+      );
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -1460,16 +1478,29 @@ test('React StrictMode holds initial image fetch with zero Unavailable flashes, 
   await waitForFrames(page);
   const whilePending = await evalBounded(page, () => {
     const spies = (window as any).__spies;
+    const placeholders = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-testid="messages"] [data-custom-emoji="party_fox"] > span[aria-label=":party_fox:"]',
+      ),
+    ];
     return {
       unavailableAppearances: spies.getUnavailableAppearances(),
       abortedImages: spies.abortedFetches.filter((u: string) => new URL(u).pathname.startsWith('/api/files/emoji/')),
       created: spies.createdUrls.length,
+      placeholderCount: placeholders.length,
+      placeholderDisplays: placeholders.map((el) => getComputedStyle(el).display),
     };
   });
   assert.equal(imageFetches, 1, 'StrictMode issued exactly 1 non-aborted image fetch');
   assert.equal(whilePending.unavailableAppearances, 0, 'zero Unavailable emoji flashes while held request is pending');
   assert.deepEqual(whilePending.abortedImages, [], 'StrictMode replay aborted zero image fetches');
   assert.equal(whilePending.created, 0);
+  assert.equal(whilePending.placeholderCount, 4, 'all 4 inline slots render loading placeholders while pending');
+  assert.deepEqual(
+    whilePending.placeholderDisplays,
+    ['inline', 'inline', 'inline', 'inline'],
+    'inline loading placeholders use pure display: inline',
+  );
 
   // Release held 200 PNG -> all 4 slots render the single shared blob URL with zero Unavailable flashes.
   const imgRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === FOX_V1.image_url, { timeout: 15_000 });
@@ -2225,12 +2256,14 @@ function createRoomThreadRouteHandler(options: {
   threadParent?: ReturnType<typeof makeRoomMessage>;
   threadReplies?: Array<ReturnType<typeof makeRoomMessage>>;
   catalog?: Array<typeof FOX_V1>;
+  pendingActions?: Array<Record<string, unknown>>;
   posted: Array<{ content: string; parent_id?: string }>;
 }) {
   let seq = 1;
   const catalog = options.catalog ?? [FOX_V1, PARROT_SHORT];
   const messages = [...options.messages];
   const replies = [...(options.threadReplies ?? [])];
+  const pendingActions = options.pendingActions ?? [];
 
   return async (route: any, url: URL) => {
     const method = route.request().method();
@@ -2253,6 +2286,13 @@ function createRoomThreadRouteHandler(options: {
         status: 200,
         headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
         body: VALID_PNG_B,
+      });
+    }
+    if (url.pathname === MEMBER_AVATAR_URL && method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+        body: VALID_PNG_A,
       });
     }
     if (url.pathname === '/api/messages/s1' && method === 'GET') {
@@ -2310,6 +2350,12 @@ function createRoomThreadRouteHandler(options: {
       });
     }
     if (url.pathname === '/api/agent/actions/pending-by-space' && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pendingActions) });
+    }
+    if (
+      (url.pathname === '/api/agent/actions/settled-by-space' || url.pathname === '/api/agent-employees') &&
+      method === 'GET'
+    ) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
     }
     if (url.pathname === '/api/bookmarks' && method === 'GET') {
@@ -2597,17 +2643,53 @@ test('triple-click selects across inline custom emoji ("Copy :party_fox: tail") 
 
 test('copy handler covers cross-message selection in room and thread, leaves non-emoji selections native, and preserves mixed mention/link/list/paragraph formatting', async (t) => {
   // Edge case 1a: Room cross-message drag from a message WITHOUT an emoji into a message WITH an emoji.
+  // Edge case 1a: Room cross-message drag from a message WITHOUT an emoji into a message WITH an emoji,
+  // spanning a blob user_avatar, a custom-emoji reaction, a transparent row wrapper, and a [hidden] placeholder.
   const roomMessages = [
-    makeRoomMessage('m-plain-start', '<p>First plain message</p>', 0),
-    makeRoomMessage('m-emoji-end', '<p>Second :party_fox: message</p>', 10),
+    makeRoomMessage('m-plain-start', '<p>First plain message</p>', 0, {
+      user_avatar: MEMBER_AVATAR_URL,
+      reactions: [{ emoji: 'custom:ce-fox-v1', count: 2, users: ['u-member'] }],
+    }),
+    makeRoomMessage('m-emoji-end', '<p>Second :party_fox: message</p>', 600, {
+      user_avatar: MEMBER_AVATAR_URL,
+    }),
   ];
+  const roomPendingAction = {
+    id: 'p1',
+    message_id: 'm-plain-start',
+    action: 'create_task',
+    agent_employee_id: null,
+    employee_name: null,
+    proposer: 'defty',
+    params: { title: 'Follow up launch task', description: 'Check details', priority: 'p1' },
+    approval_status: 'pending',
+    approval_tier: 'quick',
+    created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, 1)).toISOString(),
+    review_level: 'card',
+    connected_tool: false,
+    content_withheld: false,
+    content_redacted: false,
+    target: null,
+  };
   const { page: roomPage, pageErrors: roomErrors } = await mountPage(t, {
     initConfig: { surface: 'room' },
-    onApiRoute: createRoomThreadRouteHandler({ messages: roomMessages, posted: [] }),
+    onApiRoute: createRoomThreadRouteHandler({
+      messages: roomMessages,
+      pendingActions: [roomPendingAction],
+      posted: [],
+    }),
   });
   await roomPage.waitForFunction(() => {
-    const img = document.querySelector<HTMLImageElement>('[data-message-id="m-emoji-end"] img[alt=":party_fox:"]');
-    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+    const inlineImg = document.querySelector<HTMLImageElement>('[data-message-id="m-emoji-end"] .message-content img[alt=":party_fox:"]');
+    const rxImg = document.querySelector<HTMLImageElement>('[data-message-id="m-plain-start"] button img[alt=":party_fox:"]');
+    const avatarImg = document.querySelector<HTMLImageElement>('[data-message-id="m-emoji-end"] img[data-avatar="person"]');
+    const hiddenPlace = document.querySelector('[data-message-id="m-plain-start"] span[hidden][data-approval-place="p1"]');
+    return Boolean(
+      inlineImg?.getAttribute('src')?.startsWith('blob:') &&
+      rxImg?.getAttribute('src')?.startsWith('blob:') &&
+      avatarImg?.getAttribute('src')?.startsWith('blob:') &&
+      hiddenPlace,
+    );
   });
   await evalBounded(roomPage, () => {
     const startP = document.querySelector('[data-message-id="m-plain-start"] .message-content p')!;
@@ -2625,28 +2707,62 @@ test('copy handler covers cross-message selection in room and thread, leaves non
     roomCrossClip.plain.includes('First plain message') && roomCrossClip.plain.includes('Second :party_fox: message'),
     `room cross-message plain text preserves both messages (got: ${JSON.stringify(roomCrossClip.plain)})`,
   );
-  assert.ok(!/<img\b/i.test(roomCrossClip.html) && !/blob:/i.test(roomCrossClip.html), `room cross-message html has no custom emoji <img> or blob: (${roomCrossClip.html})`);
-  assert.ok(roomCrossClip.html.includes(':party_fox:'), `room cross-message html contains :party_fox:`);
+  assertCleanClipboardHtml(roomCrossClip.html, 'room cross-message copy');
+  assert.ok(
+    !roomCrossClip.html.includes('data-approval-place') && !roomCrossClip.html.includes('data-approval-source'),
+    `room cross-message html strips hidden approval placeholders (${roomCrossClip.html})`,
+  );
+  const roomHiddenCount = await evalBounded(roomPage, (html: string) => {
+    const d = document.createElement('div');
+    d.innerHTML = html;
+    return d.querySelectorAll('[hidden]').length;
+  }, roomCrossClip.html);
+  assert.equal(roomHiddenCount, 0, 'room cross-message html contains zero [hidden] elements');
+  assert.ok(roomCrossClip.html.includes(':party_fox:'), 'room cross-message html contains :party_fox:');
   assert.deepEqual(roomErrors, []);
 
-  // Edge case 1b: Thread cross-message drag from a reply WITHOUT an emoji into a reply WITH an emoji.
-  const threadRoot = makeRoomMessage('m-t-root', '<p>Thread root</p>', 0, { reply_count: 2 });
+  // Edge case 1b: Thread cross-message drag from a reply WITHOUT an emoji into a reply WITH an emoji,
+  // spanning a blob user_avatar, a custom-emoji reaction, a transparent row wrapper, and a [hidden] placeholder.
+  const threadRoot = makeRoomMessage('m-t-root', '<p>Thread root</p>', 0, {
+    reply_count: 2,
+    user_avatar: MEMBER_AVATAR_URL,
+  });
   const threadReplies = [
-    makeRoomMessage('r-plain-start', '<p>Reply without emoji</p>', 5, { parent_id: 'm-t-root' }),
-    makeRoomMessage('r-emoji-end', '<p>Reply with :party_fox: here</p>', 10, { parent_id: 'm-t-root' }),
+    makeRoomMessage('r-plain-start', '<p>Reply without emoji</p>', 5, {
+      parent_id: 'm-t-root',
+      user_avatar: MEMBER_AVATAR_URL,
+      reactions: [{ emoji: 'custom:ce-fox-v1', count: 2, users: ['u-member'] }],
+    }),
+    makeRoomMessage('r-emoji-end', '<p>Reply with :party_fox: here</p>', 10, {
+      parent_id: 'm-t-root',
+      user_avatar: MEMBER_AVATAR_URL,
+    }),
   ];
+  const threadPendingAction = {
+    ...roomPendingAction,
+    message_id: 'r-plain-start',
+  };
   const { page: threadPage, pageErrors: threadErrors } = await mountPage(t, {
     initConfig: { surface: 'thread', threadParent: threadRoot },
     onApiRoute: createRoomThreadRouteHandler({
       messages: [threadRoot],
       threadParent: threadRoot,
       threadReplies,
+      pendingActions: [threadPendingAction],
       posted: [],
     }),
   });
   await threadPage.waitForFunction(() => {
-    const img = document.querySelector<HTMLImageElement>('[data-thread-reply="r-emoji-end"] img[alt=":party_fox:"]');
-    return Boolean(img?.getAttribute('src')?.startsWith('blob:'));
+    const inlineImg = document.querySelector<HTMLImageElement>('[data-thread-reply="r-emoji-end"] .message-content img[alt=":party_fox:"]');
+    const rxImg = document.querySelector<HTMLImageElement>('[data-thread-reply="r-plain-start"] button img[alt=":party_fox:"]');
+    const avatarImg = document.querySelector<HTMLImageElement>('[data-thread-reply="r-emoji-end"] img[data-avatar="person"]');
+    const hiddenPlace = document.querySelector('[data-thread-reply="r-plain-start"] span[hidden][data-approval-place="p1"]');
+    return Boolean(
+      inlineImg?.getAttribute('src')?.startsWith('blob:') &&
+      rxImg?.getAttribute('src')?.startsWith('blob:') &&
+      avatarImg?.getAttribute('src')?.startsWith('blob:') &&
+      hiddenPlace,
+    );
   });
   await evalBounded(threadPage, () => {
     const startP = document.querySelector('[data-thread-reply="r-plain-start"] .message-content p')!;
@@ -2664,7 +2780,17 @@ test('copy handler covers cross-message selection in room and thread, leaves non
     threadCrossClip.plain.includes('Reply without emoji') && threadCrossClip.plain.includes('Reply with :party_fox: here'),
     `thread cross-message plain text preserves both replies (got: ${JSON.stringify(threadCrossClip.plain)})`,
   );
-  assert.ok(!/<img\b/i.test(threadCrossClip.html) && !/blob:/i.test(threadCrossClip.html), `thread cross-message html has no custom emoji <img> or blob: (${threadCrossClip.html})`);
+  assertCleanClipboardHtml(threadCrossClip.html, 'thread cross-message copy');
+  assert.ok(
+    !threadCrossClip.html.includes('data-approval-place') && !threadCrossClip.html.includes('data-approval-source'),
+    `thread cross-message html strips hidden approval placeholders (${threadCrossClip.html})`,
+  );
+  const threadHiddenCount = await evalBounded(threadPage, (html: string) => {
+    const d = document.createElement('div');
+    d.innerHTML = html;
+    return d.querySelectorAll('[hidden]').length;
+  }, threadCrossClip.html);
+  assert.equal(threadHiddenCount, 0, 'thread cross-message html contains zero [hidden] elements');
   assert.ok(threadCrossClip.html.includes(':party_fox:'));
   assert.deepEqual(threadErrors, []);
 
@@ -2833,4 +2959,374 @@ test('leading <pre> and <blockquote> via NativeMentionContent have 0px top-offse
   assert.equal(threadMeasurements.nmcBq.marginTop, '0px', 'ThreadPanel NativeMentionContent leading <blockquote> collapses top margin to 0px');
   assert.equal(threadMeasurements.nmcBq.delta, threadMeasurements.plainBq.delta, 'ThreadPanel leading <blockquote> has 0px top-offset delta vs plain HTML');
   assert.deepEqual(threadErrors, []);
+});
+
+test('balanced-paren URLs keep shortcodes inside URLs literal while unmatched closing parens allow trailing shortcodes', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      messages: [
+        {
+          id: 'm-url-paren-a',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<p>https://example.test/a(b)/:party_fox:</p>',
+        },
+        {
+          id: 'm-url-paren-b',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<p>https://x.test/Foo_(:party_fox:)</p>',
+        },
+        {
+          id: 'm-url-paren-c',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<p>(https://x.test/ok):party_fox:</p>',
+        },
+        {
+          id: 'm-url-paren-md',
+          mode: 'markdown',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: 'https://example.test/a(b)/:party_fox: and https://x.test/Foo_(:party_fox:) and (https://x.test/ok) :party_fox:',
+        },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const htmlImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-url-paren-c"] img[alt=":party_fox:"]');
+    const mdImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-url-paren-md"] img[alt=":party_fox:"]');
+    return Boolean(htmlImg?.getAttribute('src')?.startsWith('blob:') && mdImg?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  const result = await evalBounded(page, (fox: typeof FOX_V1) => {
+    const h = (window as any).__emojiTextHelpers;
+    const byName = h.buildCustomEmojiByName([fox]);
+    const t0 = performance.now();
+    const stressText = 'https://a.test/)'.repeat(5_000) + ':party_fox:';
+    const stressRanges = h.findPlainUrlRanges(stressText);
+    const stressMs = performance.now() - t0;
+    return {
+      helperCandidates: {
+        balancedPath: h.hasCustomShortcodeCandidate('https://example.test/a(b)/:party_fox:'),
+        balancedParenWrap: h.hasCustomShortcodeCandidate('https://x.test/Foo_(:party_fox:)'),
+        unmatchedClose: h.hasCustomShortcodeCandidate('(https://x.test/ok):party_fox:'),
+        twoWrappedUrls: h.hasCustomShortcodeCandidate('(https://a.test)(https://b.test/:party_fox:)'),
+      },
+      helperSplits: {
+        balancedPath: h.splitCustomEmojiText('https://example.test/a(b)/:party_fox:', byName).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
+        balancedParenWrap: h.splitCustomEmojiText('https://x.test/Foo_(:party_fox:)', byName).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
+        unmatchedClose: h.splitCustomEmojiText('(https://x.test/ok):party_fox:', byName).map((p: any) => (p.type === 'text' ? p.value : `E:${p.item.id}`)),
+      },
+      stressCount: stressRanges.length,
+      stressMs,
+      dom: {
+        aImgs: document.querySelectorAll('[data-msg-id="m-url-paren-a"] img').length,
+        aText: document.querySelector('[data-msg-id="m-url-paren-a"]')?.textContent || '',
+        bImgs: document.querySelectorAll('[data-msg-id="m-url-paren-b"] img').length,
+        bText: document.querySelector('[data-msg-id="m-url-paren-b"]')?.textContent || '',
+        cImgs: document.querySelectorAll('[data-msg-id="m-url-paren-c"] img[alt=":party_fox:"]').length,
+        cText: document.querySelector('[data-msg-id="m-url-paren-c"]')?.textContent || '',
+        mdImgs: document.querySelectorAll('[data-msg-id="m-url-paren-md"] img[alt=":party_fox:"]').length,
+        mdText: document.querySelector('[data-msg-id="m-url-paren-md"]')?.textContent || '',
+      },
+    };
+  }, FOX_V1);
+
+  assert.deepEqual(result.helperCandidates, {
+    balancedPath: false,
+    balancedParenWrap: false,
+    unmatchedClose: true,
+    twoWrappedUrls: false,
+  });
+  assert.deepEqual(result.helperSplits, {
+    balancedPath: ['https://example.test/a(b)/:party_fox:'],
+    balancedParenWrap: ['https://x.test/Foo_(:party_fox:)'],
+    unmatchedClose: ['(https://x.test/ok)', 'E:ce-fox-v1'],
+  });
+  assert.equal(result.stressCount, 5_000, 'linear URL scanner handles repeated unmatched closing parens');
+  assert.ok(result.stressMs < 1_000, `URL scanner stayed linear (took ${result.stressMs}ms)`);
+  assert.equal(result.dom.aImgs, 0);
+  assert.equal(result.dom.aText, 'https://example.test/a(b)/:party_fox:');
+  assert.equal(result.dom.bImgs, 0);
+  assert.equal(result.dom.bText, 'https://x.test/Foo_(:party_fox:)');
+  assert.equal(result.dom.cImgs, 1);
+  assert.equal(result.dom.cText, '(https://x.test/ok)');
+  assert.equal(result.dom.mdImgs, 1);
+  assert.ok(
+    result.dom.mdText.includes('https://example.test/a(b)/:party_fox:') &&
+    result.dom.mdText.includes('https://x.test/Foo_(:party_fox:)') &&
+    result.dom.mdText.includes('(https://x.test/ok)'),
+    `markdown kept both balanced-paren URLs literal: ${result.dom.mdText}`,
+  );
+  assert.deepEqual(pageErrors, []);
+});
+
+test('copy preserves empty table cells, enclosing inline formatting through span, editable/containment/malformed guards, and linear deep-wrapper pruning', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      showComposer: true,
+      composerCustomEmoji: true,
+      messages: [
+        {
+          id: 'm-table',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<table><tbody><tr><td></td><td>:party_fox:</td><td></td></tr></tbody></table>',
+        },
+        {
+          id: 'm-em-span',
+          mode: 'html',
+          user_id: 'u-member',
+          user_kind: 'human',
+          content: '<p><em><span>Inside :party_fox: emphasis</span></em></p>',
+        },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([FOX_V1]) });
+      }
+      if (url.pathname === FOX_V1.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG_A,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const tableImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-table"] img[alt=":party_fox:"]');
+    const emImg = document.querySelector<HTMLImageElement>('[data-msg-id="m-em-span"] img[alt=":party_fox:"]');
+    return Boolean(tableImg?.getAttribute('src')?.startsWith('blob:') && emImg?.getAttribute('src')?.startsWith('blob:'));
+  });
+
+  // 1. Empty leading/trailing <td> cells preserve tab alignment (\t:party_fox:\t).
+  await selectNodeContents(page, '[data-msg-id="m-table"] tr');
+  const tableClip = await copyAndPasteIntoComposer(page);
+  assert.equal(tableClip.defaultPrevented, true);
+  assert.equal(tableClip.plain, '\t:party_fox:\t', 'empty leading and trailing table cells preserve tab alignment');
+  assertCleanClipboardHtml(tableClip.html, 'empty table cells copy');
+  assert.equal((tableClip.html.match(/<td\b/gi) ?? []).length, 3, `expected 3 <td> cells in clipboard HTML: ${tableClip.html}`);
+  assert.ok(tableClip.html.includes(':party_fox:'));
+
+  // 2. Selection inside <em><span>... :party_fox: ...</span></em> preserves <em> in clipboard text/html.
+  await selectNodeContents(page, '[data-msg-id="m-em-span"] em > span');
+  const emClip = await copyAndPasteIntoComposer(page);
+  assert.equal(emClip.defaultPrevented, true);
+  assert.equal(emClip.plain, 'Inside :party_fox: emphasis');
+  assertCleanClipboardHtml(emClip.html, 'em span copy');
+  assert.ok(
+    /<em\b[^>]*>[\s\S]*Inside :party_fox: emphasis[\s\S]*<\/em>/i.test(emClip.html),
+    `expected enclosing <em> preserved through inner <span> (got: ${emClip.html})`,
+  );
+
+  // Build synthetic fixture nodes inside and outside [data-testid="messages"] for editable, containment,
+  // malformed attribute, hidden text, transparent chrome styles, and deep single-child wrapper tests.
+  await evalBounded(page, () => {
+    const messagesHost = document.querySelector('[data-testid="messages"]')!;
+    const blobSrc =
+      document.querySelector<HTMLImageElement>('[data-msg-id="m-em-span"] img[alt=":party_fox:"]')?.getAttribute('src') ??
+      'blob:http://127.0.0.1/test-blob';
+
+    const makeEmojiSpan = (name: string, withImg = true) => {
+      const span = document.createElement('span');
+      span.setAttribute('data-custom-emoji', name);
+      if (withImg) {
+        const img = document.createElement('img');
+        img.src = blobSrc;
+        img.alt = `:${name}:`;
+        span.appendChild(img);
+      } else {
+        span.textContent = 'fallback';
+      }
+      return span;
+    };
+
+    // Bare contenteditable inside messages host.
+    const ceBare = document.createElement('div');
+    ceBare.setAttribute('data-testid', 'ce-bare');
+    ceBare.setAttribute('contenteditable', '');
+    ceBare.append('Bare ', makeEmojiSpan('party_fox'), ' end');
+    messagesHost.appendChild(ceBare);
+
+    // contenteditable="plaintext-only" inside messages host.
+    const cePlain = document.createElement('div');
+    cePlain.setAttribute('data-testid', 'ce-plaintext');
+    cePlain.setAttribute('contenteditable', 'plaintext-only');
+    cePlain.append('Plain ', makeEmojiSpan('party_fox'), ' end');
+    messagesHost.appendChild(cePlain);
+
+    // Non-editable sibling immediately before an editable element (selection intersects editable child).
+    const crossEditableWrap = document.createElement('div');
+    crossEditableWrap.setAttribute('data-testid', 'cross-editable');
+    const preP = document.createElement('p');
+    preP.append('Before ', makeEmojiSpan('party_fox'));
+    const input = document.createElement('input');
+    input.value = 'secret';
+    const postP = document.createElement('p');
+    postP.textContent = 'After';
+    crossEditableWrap.append(preP, input, postP);
+    messagesHost.appendChild(crossEditableWrap);
+
+    // Malformed / empty data-custom-emoji attributes alone.
+    const malformedEmpty = document.createElement('p');
+    malformedEmpty.setAttribute('data-testid', 'malformed-empty');
+    malformedEmpty.append('Empty ', makeEmojiSpan('', false), ' end');
+    messagesHost.appendChild(malformedEmpty);
+
+    const malformedBad = document.createElement('p');
+    malformedBad.setAttribute('data-testid', 'malformed-bad');
+    malformedBad.append('Bad ', makeEmojiSpan('bad-name!', false), ' end');
+    messagesHost.appendChild(malformedBad);
+
+    // Deeply nested single-child wrappers (45 levels deep) around an emoji + transparent chrome + hidden node.
+    const deepRoot = document.createElement('div');
+    deepRoot.setAttribute('data-testid', 'deep-wrappers');
+    let cur: HTMLElement = deepRoot;
+    for (let depth = 0; depth < 45; depth += 1) {
+      const next = document.createElement(depth % 2 === 0 ? 'div' : 'span');
+      if (depth === 0) {
+        next.setAttribute(
+          'style',
+          'background-color: transparent; border: 1px solid transparent; outline-color: transparent;',
+        );
+      }
+      cur.appendChild(next);
+      cur = next;
+    }
+    const hiddenNode = document.createElement('span');
+    hiddenNode.setAttribute('hidden', '');
+    hiddenNode.textContent = 'HIDDEN_SHOULD_NOT_COPY';
+    cur.append('Deep ', hiddenNode, makeEmojiSpan('party_fox'), ' end');
+    messagesHost.appendChild(deepRoot);
+
+    // Sibling element OUTSIDE [data-testid="messages"].
+    const outside = document.createElement('div');
+    outside.setAttribute('data-testid', 'outside-host');
+    outside.append('Outside ', makeEmojiSpan('party_fox'), ' text');
+    messagesHost.parentElement!.appendChild(outside);
+  });
+
+  const copyExpectNative = async (selectFn: () => void, label: string) => {
+    await evalBounded(page, selectFn);
+    const beforeCopies = await evalBounded(page, () => (window as any).__spies.copyEvents.length);
+    await keyPress(page, 'ControlOrMeta+c');
+    await page.waitForFunction((n: number) => (window as any).__spies.copyEvents.length > n, beforeCopies);
+    const prevented = await evalBounded(page, () => {
+      const events = (window as any).__spies.copyEvents;
+      return Boolean(events[events.length - 1].defaultPrevented);
+    });
+    assert.equal(prevented, false, `${label}: must leave native copy untouched (!defaultPrevented)`);
+  };
+
+  // 3. Bare contenteditable, contenteditable="plaintext-only", editable-intersecting range, and out-of-container selections.
+  await copyExpectNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="ce-bare"]')!;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'bare contenteditable');
+
+  await copyExpectNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="ce-plaintext"]')!;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'contenteditable="plaintext-only"');
+
+  await copyExpectNative(() => {
+    const el = document.querySelector<HTMLElement>('[data-testid="cross-editable"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'selection intersecting editable element');
+
+  await copyExpectNative(() => {
+    const startEl = document.querySelector('[data-msg-id="m-em-span"] em > span')!;
+    const outsideEl = document.querySelector('[data-testid="outside-host"]')!;
+    const range = document.createRange();
+    range.setStart(startEl.firstChild!, 0);
+    range.setEnd(outsideEl.lastChild!, outsideEl.lastChild!.textContent!.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'selection extending outside host container');
+
+  const outsideDirectPrevented = await evalBounded(page, () => {
+    const host = document.querySelector<HTMLElement>('[data-testid="messages"]')!;
+    const outside = document.querySelector<HTMLElement>('[data-testid="outside-host"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(outside);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+    host.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  assert.equal(outsideDirectPrevented, false, 'out-of-container selection dispatched on host leaves copy untouched');
+
+  // 4. Malformed / empty data-custom-emoji attributes alone leave native copy untouched.
+  await copyExpectNative(() => {
+    const el = document.querySelector('[data-testid="malformed-empty"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'empty data-custom-emoji attribute');
+
+  await copyExpectNative(() => {
+    const el = document.querySelector('[data-testid="malformed-bad"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 'malformed data-custom-emoji attribute');
+
+  // 5. Deeply nested single-child wrappers (45 levels) complete promptly in linear time and strip hidden/transparent styles.
+  await selectNodeContents(page, '[data-testid="deep-wrappers"]');
+  const deepStart = Date.now();
+  const deepClip = await copyAndPasteIntoComposer(page);
+  const deepElapsedMs = Date.now() - deepStart;
+  assert.equal(deepClip.defaultPrevented, true);
+  assert.equal(deepClip.plain, 'Deep :party_fox: end');
+  assert.ok(!deepClip.plain.includes('HIDDEN_SHOULD_NOT_COPY'), 'hidden text never leaks to text/plain');
+  assert.ok(!deepClip.html.includes('HIDDEN_SHOULD_NOT_COPY'), 'hidden text never leaks to text/html');
+  assert.ok(!/style=""/i.test(deepClip.html), `empty style attribute is removed (got: ${deepClip.html})`);
+  assertCleanClipboardHtml(deepClip.html, 'deeply nested wrappers copy');
+  assert.ok(deepElapsedMs < 5_000, `45 nested wrappers completed promptly (${deepElapsedMs}ms)`);
+  assert.deepEqual(pageErrors, []);
 });

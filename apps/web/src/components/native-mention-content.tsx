@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, type ClipboardEventHandler } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { NativeMentionKindSchema, nativeMentionTokensToHtml, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
@@ -68,13 +68,11 @@ export function NativeMentionContent({
   mode,
   customEmoji,
   className,
-  onCopy,
 }: {
   html: string;
   mode?: SanitizeMode;
   customEmoji?: ChatCustomEmojiContext | null;
   className?: string;
-  onCopy?: ClipboardEventHandler<HTMLSpanElement>;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const mountedEmojiRef = useRef<MountedEmojiState | null>(null);
@@ -201,7 +199,7 @@ export function NativeMentionContent({
     };
     setEmojiSlots((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, [safe, emojiContext]);
-  return <><span ref={root} className={className} onCopy={onCopy} dangerouslySetInnerHTML={{ __html: safe }} />
+  return <><span ref={root} className={className} dangerouslySetInnerHTML={{ __html: safe }} />
     {atoms.map((atom, index) => createPortal(atom.quoted ? <NativeReferenceName kind={atom.kind} id={atom.id} quoted />
       : <NativeReferenceChip kind={atom.kind} id={atom.id} />, atom.element, index))}
     {emojiContext &&
