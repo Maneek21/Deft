@@ -432,6 +432,14 @@ test('MCP platform_context, team tools, task_get and messages_recent follow the 
   assert.equal(forMember.messages.find((m: any) => m.user_id === sharer).user_email, emailOf(sharer));
 });
 
+test('MCP task_get leaves out a comment that is deleted', async () => {
+  const read = async (person: string) => (parse(await humanTaskGet({ task_id: task }, mcp(person))).recent_comments as any[]).map((comment) => comment.content);
+  const before = await read(sharer);
+  await c.query(`INSERT INTO task_comments (id, org_id, task_id, user_id, content, is_deleted) VALUES (gen_random_uuid()::text, $1, $2, $3, 'gpv deleted comment', true)`, [org, task, stranger]);
+  assert.ok(before.length > 0);
+  for (const person of [sharer, guest]) assert.deepEqual(await read(person), before);
+});
+
 test('an agent employee an owner made a guest sees people as a guest does', async () => {
   const listed = parse(await memberList({ caller_employee_slug: `gpv-agent-${run}` }, {
     org_id: org, employee_id: agentEmployee, employee_slug: `gpv-agent-${run}`, trust_level: 'standard',
