@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
-import { agentActionReceipts } from '../src/lib/agent-action-receipts.js';
+import { agentActionReceipts, checkUndo } from '../src/lib/agent-action-receipts.js';
 import { logAuditEvent } from '../src/lib/audit.js';
 import { db } from '../src/lib/db.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -235,6 +235,25 @@ test('a status or assignee somebody changed since is not undone, also when it wa
   }
 });
 
+test('a status undo holds the task for writing but allows a new child to reference it', skip, async () => {
+  const task = await f.insertTask({ title: 'Parent', status: 'in_progress' });
+  const result = { task_id: task };
+  const beforeState = { ...result, status: 'done' };
+  const afterState = { ...result, status: 'in_progress' };
+  const id = await f.insertAction({ action: 'update_task_status', params: {}, result, beforeState, afterState });
+  await db.transaction(async tx => {
+    const checked = await checkUndo(tx, 'update_task_status', {
+      id, org_id: f.orgId, result, before_state: beforeState, after_state: afterState,
+    }, true);
+    assert.equal(checked.ok, true);
+    // The foreign key of a child takes KEY SHARE. A competing writer must still wait.
+    const parent = await f.client.query('SELECT id FROM tasks WHERE org_id=$1 AND id=$2 FOR KEY SHARE NOWAIT', [f.orgId, task]);
+    assert.equal(parent.rowCount, 1);
+    await assert.rejects(f.client.query('SELECT id FROM tasks WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE NOWAIT', [f.orgId, task]),
+      { code: '55P03' });
+  });
+});
+
 test('an undo that waits for its task reads the project again once it has it', skip, async () => {
   const parts = { status: 'in_progress', assigneeId: f.requesterId };
   const status = await f.insertTask({ title: 'Status, project gone meanwhile', ...parts });
@@ -252,7 +271,10 @@ test('an undo that waits for its task reads the project again once it has it', s
       await f.client.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [task]);
       const waiting = undo(id);
       const until = Date.now() + 20_000;
-      while ((await f.client.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))')).rowCount === 0) {
+      while ((await f.client.query(`SELECT 1 FROM pg_locks waiter
+        WHERE NOT waiter.granted AND pg_backend_pid() = ANY(pg_blocking_pids(waiter.pid))
+          AND EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid = waiter.pid AND held.granted
+            AND held.relation = 'tasks'::regclass AND held.mode = 'RowShareLock')`)).rowCount === 0) {
         assert.ok(Date.now() < until, 'the undo waits for the task');
         await new Promise((resolve) => setTimeout(resolve, 25));
       }

@@ -109,7 +109,9 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       if (!taskId || typeof before.status !== 'string') return NOTHING_RECORDED;
       const written = record(action.after_state).status;
       if (typeof written !== 'string') return conflict('This action did not record the status it set, so it cannot be undone safely.');
-      const [task] = await tasksById(executor, orgId, [taskId], lock);
+      // Restoring done may wait for the project counter. A child being created
+      // under that counter must still be able to reference this parent.
+      const [task] = await tasksById(executor, orgId, [taskId], lock, 'no key update');
       if (!task || !task.writable) return conflict('This task is no longer available.');
       const history = await fieldSince(executor, action, taskId, ['status']);
       if (history === 'unknown') return NO_HISTORY;
@@ -237,10 +239,10 @@ async function checkPost(executor: Executor, orgId: string, messageId: string | 
 }
 
 /** In id order, so two undos that lock the same tasks wait for each other rather than deadlock. */
-async function tasksById(executor: Executor, orgId: string, taskIds: readonly string[], lock: boolean) {
+async function tasksById(executor: Executor, orgId: string, taskIds: readonly string[], lock: boolean, mode: 'update' | 'no key update' = 'update') {
   const asked = and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId));
   // Held first and read after: a statement that waited for a row still sees the project as it was before the wait.
-  if (lock) await executor.select({ id: tasks.id }).from(tasks).where(asked).orderBy(tasks.id).for('update');
+  if (lock) await executor.select({ id: tasks.id }).from(tasks).where(asked).orderBy(tasks.id).for(mode);
   return executor.select({
     id: tasks.id,
     parent_task_id: tasks.parent_task_id,
