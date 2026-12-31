@@ -31,8 +31,8 @@ import { AppHeaderProvider } from ${JSON.stringify(path.join(web, 'src/component
 import { AppsClient } from ${JSON.stringify(path.join(web, 'src/app/(app)/settings/apps/apps-client.tsx'))};
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppHeaderProvider, null, createElement(AppsClient, {}))));`;
 
-// With the app's own styles, as people see it. On a page without any, Chromium 156 and 158 were
-// seen to stop answering now and then, in their own layout code, right after a file was chosen.
+// With the app's own styles, as people see it. On a page without any, the click after a chosen
+// file now and then did not get through within 15 seconds in Chromium 156 and Chrome 158.
 let html: Promise<string> | undefined;
 const page = () => (html ??= appStyles(['src/app/(app)/settings/apps', 'src/components/apps', 'src/components/modules', 'src/components/ui', 'src/components/sidebar.tsx'])
   .then((css) => appHtml({ theme: 'dark', css }).replace('</body>', () => '<script src="/bundle.js"></script></body>')));
