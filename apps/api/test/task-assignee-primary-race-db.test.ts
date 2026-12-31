@@ -116,3 +116,105 @@ test('concurrent primary reassignment and co-assignee add do not leave the same 
     await blocker.end();
   }
 });
+
+async function waitUntilBlockedBy(holderPid: number, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await fx.client.query(
+      'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+      [holderPid],
+    );
+    if (rows.length > 0) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return false;
+}
+
+test('POST /:id/assignees locks account before task so it does not deadlock with account-then-task locks or PATCH', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  await fx.client.query('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [owner, taskId]);
+
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    // House order step 1: lock the caller's account row before any task.
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [owner]);
+
+    const postPromise = fx.request(owner, 'POST', `/api/tasks/${taskId}/assignees`, { user_id: member });
+    assert.ok(await waitUntilBlockedBy(holderPid), 'POST /:id/assignees waited on holder account lock');
+
+    // House order step 2: lock the task row while still holding the account row.
+    // Without account-first locking in POST, POST holds the task and waits on users -> 40P01 deadlock.
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+    await holder.query('ROLLBACK');
+
+    const postRes = await postPromise;
+    assert.equal(postRes.status, 200, await postRes.clone().text());
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+
+  // Concurrent PATCH and POST serialize without circular waits or duplicate rows.
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  await fx.client.query('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [owner, taskId]);
+  const [patchRes, postRes] = await Promise.all([
+    fx.request(owner, 'PATCH', `/api/tasks/${taskId}`, { assignee_id: member }),
+    fx.request(owner, 'POST', `/api/tasks/${taskId}/assignees`, { user_id: member }),
+  ]);
+  assert.equal(patchRes.status, 200, await patchRes.clone().text());
+  assert.ok(postRes.status === 200 || postRes.status === 409, `unexpected POST status ${postRes.status}`);
+  const extras = (await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1 AND user_id = $2', [taskId, member])).rows;
+  assert.equal(extras.length, 0);
+});
+
+test('DELETE /:id/assignees/:userId locks account then task before task_assignees so it does not deadlock with PATCH', { skip, timeout: 60_000 }, async () => {
+  const { owner, member } = fx.people;
+  await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+  await fx.client.query('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [owner, taskId]);
+  await fx.client.query('INSERT INTO task_assignees(id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), taskId, member]);
+
+  const holder = new pg.Client({ connectionString: dbUrl! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid: holderPid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    // House order steps 1 & 2: account -> task.
+    await holder.query('SELECT id FROM users WHERE id = $1 FOR KEY SHARE', [owner]);
+    await holder.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [taskId]);
+
+    const delPromise = fx.request(owner, 'DELETE', `/api/tasks/${taskId}/assignees/${member}`);
+    assert.ok(await waitUntilBlockedBy(holderPid), 'DELETE /:id/assignees/:userId waited on holder task lock');
+
+    // House order step 3: delete the task_assignees row while holding the task row.
+    // Without task-before-assignee locking in DELETE, DELETE holds task_assignees and waits on tasks -> 40P01 deadlock.
+    await holder.query('DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2', [taskId, member]);
+    await holder.query('COMMIT');
+
+    const delRes = await delPromise;
+    assert.equal(delRes.status, 404, await delRes.clone().text());
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+
+  // Concurrent PATCH and DELETE serialize cleanly without 500 or circular waits.
+  for (let round = 0; round < 3; round += 1) {
+    await fx.client.query('DELETE FROM task_assignees WHERE task_id = $1', [taskId]);
+    await fx.client.query('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [owner, taskId]);
+    await fx.client.query('INSERT INTO task_assignees(id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), taskId, member]);
+    const [patchRes, delRes] = await Promise.all([
+      fx.request(owner, 'PATCH', `/api/tasks/${taskId}`, { assignee_id: member }),
+      fx.request(owner, 'DELETE', `/api/tasks/${taskId}/assignees/${member}`),
+    ]);
+    assert.equal(patchRes.status, 200, await patchRes.clone().text());
+    assert.ok(delRes.status === 200 || delRes.status === 404, `unexpected DELETE status ${delRes.status}`);
+    const [taskRow] = (await fx.client.query('SELECT assignee_id FROM tasks WHERE id = $1', [taskId])).rows;
+    assert.equal(taskRow.assignee_id, member);
+    const extras = (await fx.client.query('SELECT id FROM task_assignees WHERE task_id = $1 AND user_id = $2', [taskId, member])).rows;
+    assert.equal(extras.length, 0);
+  }
+});

@@ -1134,6 +1134,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
     }
 
     const outcome = await db.transaction(async (tx) => {
+      await holdAccountsForTaskParent(tx, user.id, assigneeId);
       const [locked] = await tx
         .select({ id: tasks.id, assignee_id: tasks.assignee_id, is_deleted: tasks.is_deleted })
         .from(tasks)
@@ -1180,7 +1181,14 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
-    const deleted = await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      await holdAccount(tx, user.id);
+      const [locked] = await tx
+        .select({ id: tasks.id, is_deleted: tasks.is_deleted })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
+        .for('no key update');
+      if (!locked || locked.is_deleted) return 'task_not_found' as const;
       const removed = await tx.delete(taskAssignees)
         .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
         .returning({ id: taskAssignees.id });
@@ -1189,9 +1197,12 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
           org_id: user.org_id, task_id: taskId, user_id: user.id, action: REMOVED_AN_ASSIGNEE, old_value: userId,
         });
       }
-      return removed;
+      return removed.length > 0 ? ('ok' as const) : ('assignee_not_found' as const);
     });
-    if (deleted.length === 0) {
+    if (outcome === 'task_not_found') {
+      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (outcome === 'assignee_not_found') {
       return c.json({ error: 'Assignee not found', code: 'NOT_FOUND' }, 404);
     }
     return c.json({ success: true });
