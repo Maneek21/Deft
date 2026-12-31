@@ -234,15 +234,19 @@ async function openPage(
     w.copiedTexts = [];
     w.scheduled2s = [];
     w.cleared2s = [];
+    w.scheduled250 = [];
+    w.cleared250 = [];
     const origSetTimeout = window.setTimeout.bind(window);
     const origClearTimeout = window.clearTimeout.bind(window);
     (window as any).setTimeout = (fn: TimerHandler, delay?: number, ...args: unknown[]) => {
       const id = origSetTimeout(fn, delay, ...args);
       if (delay === 2000) w.scheduled2s.push(id);
+      if (delay === 250) w.scheduled250.push(id);
       return id;
     };
     (window as any).clearTimeout = (id?: number) => {
       if (typeof id === 'number' && w.scheduled2s.includes(id)) w.cleared2s.push(id);
+      if (typeof id === 'number' && w.scheduled250.includes(id)) w.cleared250.push(id);
       return origClearTimeout(id);
     };
     if (mode === 'succeed') {
@@ -654,5 +658,88 @@ test('peer replacement at the same position closes an open language menu and pro
     'replacement block language updated to typescript',
   );
   assert.equal(await replacement.locator('code').getAttribute('class'), 'language-typescript');
+  assert.deepEqual(errors, []);
+});
+
+test('deferred highlighting catches up without Yjs writes, respects cap, cleans timer on destroy, and avoids leaked spans', async (t) => {
+  const { page, errors } = await openPage(t);
+  const makeLines = (count: number) => Array.from({ length: count }, (_, i) => `const v${i} = ${i}; // line ${i}`).join('\n');
+  const initialDoc = {
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-sib', language: 'javascript' }, content: [{ type: 'text', text: 'const keep = "ok";' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-tier2', language: 'javascript' }, content: [{ type: 'text', text: makeLines(300) }] },
+      { type: 'codeBlock', attrs: { id: 'cb-tier3', language: 'javascript' }, content: [{ type: 'text', text: makeLines(2100) }] },
+    ],
+  };
+
+  await evalBounded(page, (doc: unknown) => (window as any).mountLive({ initialDoc: doc, editable: true }), initialDoc);
+  const sibBlock = page.locator('[data-code-block][data-id="cb-sib"]');
+  const tier2Block = page.locator('[data-code-block][data-id="cb-tier2"]');
+  const tier3Block = page.locator('[data-code-block][data-id="cb-tier3"]');
+  await sibBlock.locator('.hljs-keyword').first().waitFor();
+  await tier2Block.locator('.hljs-keyword').first().waitFor();
+  await tier3Block.waitFor();
+  await nextFrames(page);
+
+  assert.equal(await tier3Block.locator('[class*="hljs-"]').count(), 0, 'tier 3 block stays uncoloured');
+
+  // Typing inside Tier 2 defers colouring, keeps sibling coloured, catches up after rest without extra Yjs writes.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    const tier2Pos = ed.state.doc.child(0).nodeSize + 1;
+    ed.commands.insertContentAt(tier2Pos, 'let deferredEdit = 1;\n');
+  });
+  await withTimeout(page.waitForFunction(() => (window as any).scheduled250.length >= 1), BOUND_MS, 'debounce scheduled');
+  assert.ok(await sibBlock.locator('.hljs-keyword').count() > 0, 'sibling block keeps highlights while editing tier 2');
+  const sentAfterType = await evalBounded(page, () => (window as any).sentUpdates.length);
+
+  await tier2Block.locator('.hljs-keyword', { hasText: 'let' }).first().waitFor();
+  await nextFrames(page);
+  assert.equal(await evalBounded(page, () => (window as any).sentUpdates.length), sentAfterType, 'catch-up flush sends zero Yjs writes');
+
+  // Immediate language change on Tier 2 updates decorations without waiting for debounce.
+  const scheduledBeforeLang = await evalBounded(page, () => (window as any).scheduled250.length);
+  await tier2Block.getByRole('button', { name: 'Code language: JavaScript' }).click();
+  await page.getByRole('menuitemradio', { name: 'Plain text', exact: true }).click();
+  await withTimeout(
+    page.waitForFunction(() => document.querySelectorAll('[data-code-block][data-id="cb-tier2"] [class*="hljs-"]').length === 0),
+    BOUND_MS,
+    'tier 2 cleared immediately on plaintext switch',
+  );
+  assert.equal(await evalBounded(page, () => (window as any).scheduled250.length), scheduledBeforeLang);
+
+  await tier2Block.getByRole('button', { name: 'Code language: Plain text' }).click();
+  await page.getByRole('menuitemradio', { name: 'JavaScript', exact: true }).click();
+  await tier2Block.locator('.hljs-keyword', { hasText: 'let' }).first().waitFor();
+  assert.equal(await evalBounded(page, () => (window as any).scheduled250.length), scheduledBeforeLang);
+
+  // Converting sibling code block to paragraph leaks zero hljs-* spans in DOM.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    ed.chain().focus().setTextSelection(2).toggleCodeBlock().run();
+  });
+  await sibBlock.waitFor({ state: 'detached' });
+  const leakedInParagraph = await evalBounded(page, () => {
+    const firstParagraph = document.querySelector('.ProseMirror > p');
+    return firstParagraph ? firstParagraph.querySelectorAll('[class*="hljs-"]').length : -1;
+  });
+  assert.equal(leakedInParagraph, 0, 'converted paragraph has zero leaked hljs spans');
+
+  // Editor unmount clears any pending deferred highlight timer cleanly with zero page errors.
+  await evalBounded(page, () => {
+    const ed = (window as any).editor;
+    const tier2Pos = ed.state.doc.child(0).nodeSize + 1;
+    ed.commands.insertContentAt(tier2Pos, 'const pendingTearDown = 2;\n');
+  });
+  await withTimeout(
+    page.waitForFunction((prev: number) => (window as any).scheduled250.length > prev, scheduledBeforeLang),
+    BOUND_MS,
+    'pending timer scheduled before unmount',
+  );
+  const pendingTimer = await evalBounded(page, () => (window as any).scheduled250.at(-1));
+  await evalBounded(page, () => (window as any).unmountEditor());
+  await tier2Block.waitFor({ state: 'detached' });
+  assert.ok(await evalBounded(page, (id: number) => (window as any).cleared250.includes(id), pendingTimer));
   assert.deepEqual(errors, []);
 });

@@ -312,3 +312,204 @@ test('safeCodeColouring guards non-string language attributes without mutating t
       d.type.attrs?.class === 'hljs-keyword' && edited.doc.textBetween(d.from, d.to) === 'return'),
   );
 });
+
+function makeJsLines(count: number): string {
+  const lines: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    lines.push(`const n${i} = ${i}; // line ${i}`);
+  }
+  return lines.join('\n');
+}
+
+type InlineDeco = {
+  from: number;
+  to: number;
+  type: { attrs?: { class?: string } };
+};
+
+test('unchanged sibling code block keeps mapped decorations without re-highlighting on unrelated edits', () => {
+  const schema = getDocumentSchema();
+  const docJson: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { id: 'p-1' }, content: [{ type: 'text', text: 'Intro' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-a', language: 'javascript' }, content: [{ type: 'text', text: 'const a = 1;' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-b', language: 'javascript' }, content: [{ type: 'text', text: 'const b = "keep";' }] },
+    ],
+  };
+  const plugin = safeCodeColouring(codeColouring('codeBlock', null), 'codeBlock');
+  const state = EditorState.create({ doc: schema.nodeFromJSON(docJson), plugins: [plugin] });
+
+  const bStart0 = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize;
+  const bEnd0 = bStart0 + state.doc.child(2).nodeSize;
+  const beforeB = plugin.getState(state).find(bStart0, bEnd0) as InlineDeco[];
+  assert.ok(beforeB.length >= 2);
+
+  // Edit the leading paragraph: sibling code block B shifts by +6 and keeps exact decoration instances.
+  const paraDelta = 'Hello ';
+  const afterPara = state.apply(state.tr.insertText(paraDelta, 1));
+  const bStart1 = afterPara.doc.child(0).nodeSize + afterPara.doc.child(1).nodeSize;
+  const bEnd1 = bStart1 + afterPara.doc.child(2).nodeSize;
+  const afterParaB = plugin.getState(afterPara).find(bStart1, bEnd1) as InlineDeco[];
+  assert.equal(afterParaB.length, beforeB.length);
+  for (let i = 0; i < beforeB.length; i += 1) {
+    assert.equal(afterParaB[i]!.from, beforeB[i]!.from + paraDelta.length);
+    assert.equal(afterParaB[i]!.to, beforeB[i]!.to + paraDelta.length);
+    assert.equal(afterParaB[i]!.type, beforeB[i]!.type);
+  }
+
+  // Edit sibling code block A: block A updates while block B still keeps exact mapped decoration instances.
+  const aDelta = ' return 2;';
+  const aInsertPos = afterPara.doc.child(0).nodeSize + afterPara.doc.child(1).nodeSize - 1;
+  const afterA = afterPara.apply(afterPara.tr.insertText(aDelta, aInsertPos));
+  const bStart2 = afterA.doc.child(0).nodeSize + afterA.doc.child(1).nodeSize;
+  const bEnd2 = bStart2 + afterA.doc.child(2).nodeSize;
+  const afterAB = plugin.getState(afterA).find(bStart2, bEnd2) as InlineDeco[];
+  assert.equal(afterAB.length, beforeB.length);
+  for (let i = 0; i < beforeB.length; i += 1) {
+    assert.equal(afterAB[i]!.from, afterParaB[i]!.from + aDelta.length);
+    assert.equal(afterAB[i]!.type, beforeB[i]!.type);
+  }
+  const aDecos = plugin.getState(afterA).find(afterA.doc.child(0).nodeSize, bStart2) as InlineDeco[];
+  assert.ok(
+    aDecos.some((d) => d.type.attrs?.class === 'hljs-keyword' && afterA.doc.textBetween(d.from, d.to) === 'return'),
+  );
+});
+
+test('deferred tier defers text edits until catch-up flush without undo steps and re-highlights immediately on language change', () => {
+  const schema = getDocumentSchema();
+  const docJson: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-sib', language: 'javascript' }, content: [{ type: 'text', text: 'const sib = 1;' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-tier2', language: 'javascript' }, content: [{ type: 'text', text: makeJsLines(300) }] },
+    ],
+  };
+  const plugin = safeCodeColouring(codeColouring('codeBlock', null), 'codeBlock');
+  const state = EditorState.create({ doc: schema.nodeFromJSON(docJson), plugins: [plugin, history()] });
+
+  const tier2Start = state.doc.child(0).nodeSize;
+  const sibBefore = plugin.getState(state).find(0, tier2Start) as InlineDeco[];
+  const initTier2Decos = plugin.getState(state).find(tier2Start, state.doc.content.size) as InlineDeco[];
+  assert.ok(initTier2Decos.some((d) => d.type.attrs?.class === 'hljs-keyword'));
+
+  // Typing inside the Tier 2 block defers highlighting without touching sibling block decorations.
+  const edited = state.apply(state.tr.insertText('let fresh = 9;\n', tier2Start + 1));
+  const duringTyping = plugin.getState(edited).find(tier2Start, edited.doc.content.size) as InlineDeco[];
+  assert.equal(duringTyping.length, 0);
+  const sibDuring = plugin.getState(edited).find(0, tier2Start) as InlineDeco[];
+  assert.equal(sibDuring.length, sibBefore.length);
+  assert.equal(sibDuring[0]!.type, sibBefore[0]!.type);
+
+  // Non-doc-changing catch-up flush restores colours without adding an undo history step.
+  const flushTr = edited.tr
+    .setMeta(plugin.spec.key!, true)
+    .setMeta('addToHistory', false);
+  const flushed = edited.apply(flushTr);
+  const flushedDecos = plugin.getState(flushed).find(tier2Start, flushed.doc.content.size) as InlineDeco[];
+  assert.ok(
+    flushedDecos.some((d) => d.type.attrs?.class === 'hljs-keyword' && flushed.doc.textBetween(d.from, d.to) === 'let'),
+  );
+
+  let undone: EditorState | null = null;
+  assert.equal(
+    undo(flushed, (undoTr) => {
+      undone = flushed.apply(undoTr);
+    }),
+    true,
+  );
+  assert.ok(undone);
+  assert.equal((undone as EditorState).doc.child(1).textContent.startsWith('const n0'), true);
+  assert.equal(undo(undone as EditorState), false);
+
+  // Changing language attribute on a Tier 2 block re-highlights immediately without waiting for flush.
+  const toPlain = flushed.apply(
+    flushed.tr.setNodeMarkup(tier2Start, undefined, { ...flushed.doc.child(1).attrs, language: 'plaintext' }),
+  );
+  assert.equal(plugin.getState(toPlain).find(tier2Start, toPlain.doc.content.size).length, 0);
+
+  const backToJs = toPlain.apply(
+    toPlain.tr.setNodeMarkup(tier2Start, undefined, { ...toPlain.doc.child(1).attrs, language: 'javascript' }),
+  );
+  const restored = plugin.getState(backToJs).find(tier2Start, backToJs.doc.content.size) as InlineDeco[];
+  assert.ok(restored.some((d) => d.type.attrs?.class === 'hljs-keyword'));
+});
+
+test('tier 3 hard cap stays uncoloured, drops decorations when growing past cap, and restores when shrinking below cap', () => {
+  const schema = getDocumentSchema();
+  const plugin = safeCodeColouring(codeColouring('codeBlock', null), 'codeBlock');
+
+  // Starts uncoloured above the line cap.
+  const hugeDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-huge', language: 'javascript' }, content: [{ type: 'text', text: makeJsLines(2100) }] },
+    ],
+  });
+  const hugeState = EditorState.create({ doc: hugeDoc, plugins: [plugin] });
+  assert.equal(plugin.getState(hugeState).find().length, 0);
+
+  // Small block starts coloured, drops decorations when growing past the cap, and restores when shrinking back.
+  const smallDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-grow', language: 'javascript' }, content: [{ type: 'text', text: makeJsLines(10) }] },
+    ],
+  });
+  const smallState = EditorState.create({ doc: smallDoc, plugins: [plugin] });
+  assert.ok(plugin.getState(smallState).find().length > 0);
+
+  const grown = smallState.apply(
+    smallState.tr.insertText(`\n${makeJsLines(2100)}`, smallState.doc.content.size - 1),
+  );
+  assert.equal(plugin.getState(grown).find().length, 0);
+
+  // Shrink back to Tier 1: decorations restore immediately.
+  const shrunkSmall = grown.apply(
+    grown.tr.replaceWith(1, grown.doc.content.size - 1, schema.text(makeJsLines(10))),
+  );
+  const restoredSmall = plugin.getState(shrunkSmall).find() as InlineDeco[];
+  assert.ok(restoredSmall.some((d) => d.type.attrs?.class === 'hljs-keyword'));
+
+  // Shrink from Tier 3 to Tier 2 and flush: decorations restore on catch-up.
+  const shrunkMedium = grown.apply(
+    grown.tr.replaceWith(1, grown.doc.content.size - 1, schema.text(makeJsLines(300))),
+  );
+  const flushedMedium = shrunkMedium.apply(
+    shrunkMedium.tr.setMeta(plugin.spec.key!, true).setMeta('addToHistory', false),
+  );
+  const restoredMedium = plugin.getState(flushedMedium).find() as InlineDeco[];
+  assert.ok(restoredMedium.some((d) => d.type.attrs?.class === 'hljs-keyword'));
+});
+
+test('converting a code block to a paragraph or deleting it leaks zero hljs decorations', () => {
+  const schema = getDocumentSchema();
+  const docJson: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { id: 'cb-1', language: 'javascript' }, content: [{ type: 'text', text: 'const first = "one";' }] },
+      { type: 'codeBlock', attrs: { id: 'cb-2', language: 'javascript' }, content: [{ type: 'text', text: 'const second = "two";' }] },
+    ],
+  };
+  const plugin = safeCodeColouring(codeColouring('codeBlock', null), 'codeBlock');
+  const state = EditorState.create({ doc: schema.nodeFromJSON(docJson), plugins: [plugin] });
+
+  const firstSize = state.doc.child(0).nodeSize;
+  const secondBefore = plugin.getState(state).find(firstSize, state.doc.content.size) as InlineDeco[];
+  assert.ok(plugin.getState(state).find(0, firstSize).length > 0);
+  assert.ok(secondBefore.length > 0);
+
+  // Convert first code block to a paragraph.
+  const converted = state.apply(state.tr.setBlockType(1, firstSize - 1, schema.nodes.paragraph!));
+  const newFirstSize = converted.doc.child(0).nodeSize;
+  assert.equal(converted.doc.child(0).type.name, 'paragraph');
+  assert.equal(plugin.getState(converted).find(0, newFirstSize).length, 0);
+
+  const secondAfterConvert = plugin.getState(converted).find(newFirstSize, converted.doc.content.size) as InlineDeco[];
+  assert.equal(secondAfterConvert.length, secondBefore.length);
+  assert.equal(secondAfterConvert[0]!.type, secondBefore[0]!.type);
+
+  // Delete the remaining code block completely.
+  const deleted = converted.apply(converted.tr.delete(newFirstSize, converted.doc.content.size));
+  assert.equal(plugin.getState(deleted).find().length, 0);
+});
