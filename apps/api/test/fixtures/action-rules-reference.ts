@@ -222,7 +222,8 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')}, ${ids('thread_id')}, ${agentActions.params}#>>'{target,thread_id}')
+        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')}, ${ids('thread_id')}, ${agentActions.params}#>>'{target,thread_id}',
+          (SELECT ${agentActions.params}->>'source_message_id' WHERE ${agentActions.agent_employee_id} IS NOT NULL AND ${agentActions.action} IS DISTINCT FROM 'app_reminder_propose'))
         AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
 }
 
