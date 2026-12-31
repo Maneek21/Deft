@@ -31,9 +31,11 @@ async function bundle(entry: string): Promise<string> {
       contents: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import Page from ${JSON.stringify(path.join(web, 'src/app/(app)', entry, 'page.tsx'))};
-import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
+import { AuthProvider, useAuth } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
 import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Page), createElement(Toasts)));`,
+/** Says who the page is looked at by, once that is known: in the same drawing as the page. */
+const Looking = () => createElement('output', { id: 'looking', hidden: true }, useAuth().user?.role ?? '');
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Page), createElement(Toasts), createElement(Looking)));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -199,7 +201,7 @@ test('guests are not offered a new agent, on the list or on the governance page'
       await tab.getByText('Fern', { exact: true }).first().waitFor();
       const offer = tab.getByRole('link', { name, exact: true });
       // The list can be there before the page knows who is looking: until then nobody is offered it.
-      if (role !== 'guest') await offer.waitFor();
+      await tab.locator('#looking').filter({ hasText: role }).waitFor({ state: 'attached' });
       assert.equal(await offer.count(), role === 'guest' ? 0 : 1, `${role}: ${name}`);
       await tab.close();
     }
