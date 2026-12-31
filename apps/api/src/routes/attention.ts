@@ -3,6 +3,7 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { withContentVisible } from '../lib/action-content.js';
 import { redactActionContent } from '../lib/module-action-visibility.js';
 import {
@@ -72,12 +73,16 @@ function decodeCursor(value: string): PageCursor | null {
     if (typeof retry !== 'number' || !Number.isSafeInteger(retry) || retry < 0) return null;
     if (parsed.at === undefined && parsed.id === undefined) return retry > 0 ? { position: null, retry } : null;
     const at = typeof parsed.at === 'string' ? new Date(parsed.at) : null;
-    if (!at || Number.isNaN(at.getTime()) || typeof parsed.id !== 'string') return null;
+    if (!at || Number.isNaN(at.getTime()) || at.getUTCFullYear() < 1 || at.getUTCFullYear() > 9999 || typeof parsed.id !== 'string') return null;
     return { position: { at, id: parsed.id }, retry };
   } catch {
     return null;
   }
 }
+
+const markAllSeenSchema = z.object({
+  lane: z.enum(['needs_you', 'updates']).nullable().optional(),
+});
 
 function parseLane(value: string | undefined): AttentionLane | null {
   if (!value) return null;
@@ -199,13 +204,32 @@ attentionRoutes.get('/', async (c) => {
   // The page and the counts below each read their items' source types on
   // their own snapshot, so their visibility condition plans only those
   // types' rules (lib/attention.ts, readAttentionWithSourceTypes).
+  // Compare cursor timestamps explicitly in UTC (never as a bare JS Date, which
+  // node-postgres formats in the host's local timezone) and use the stored
+  // row's microsecond timestamp when the cursor row still sits at that ms.
+  const cursorAtUtc = position
+    ? sql`(${position.at.toISOString()}::timestamptz AT TIME ZONE 'UTC')`
+    : null;
   const pageWhere = and(
     eq(attentionItems.org_id, user.org_id),
     eq(attentionItems.user_id, user.id),
     lane ? eq(attentionItems.lane, lane) : sql`true`,
     inArray(attentionItems.state, states),
-    position
-      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (${position.at}, ${position.id})`
+    position && cursorAtUtc
+      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (
+          COALESCE(
+            (
+              SELECT cursor_row.last_event_at
+              FROM ${attentionItems} AS cursor_row
+              WHERE cursor_row.id = ${position.id}
+                AND cursor_row.org_id = ${user.org_id}
+                AND cursor_row.user_id = ${user.id}
+                AND date_trunc('milliseconds', cursor_row.last_event_at) = ${cursorAtUtc}
+            ),
+            ${cursorAtUtc}
+          ),
+          ${position.id}
+        )`
       : sql`true`,
   );
   const rows = await readAttentionWithSourceTypes(pageWhere, (tx, sourceTypes) => {
@@ -431,8 +455,20 @@ attentionRoutes.post('/:id/feedback', async (c) => {
 
 attentionRoutes.post('/mark-all-seen', async (c) => {
   const user = c.get('user') as { id: string; org_id: string };
-  const body = await c.req.json().catch(() => ({}));
-  const lane = parseLane(typeof body?.lane === 'string' ? body.lane : undefined);
+  const rawBody = await c.req.text();
+  let jsonBody: unknown = {};
+  if (rawBody.trim().length > 0) {
+    try {
+      jsonBody = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: 'Invalid attention lane', code: 'VALIDATION_ERROR' }, 400);
+    }
+  }
+  const parsedBody = markAllSeenSchema.safeParse(jsonBody);
+  if (!parsedBody.success) {
+    return c.json({ error: 'Invalid attention lane', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const lane = parsedBody.data.lane ?? null;
   const now = new Date();
   const unseen = and(
     eq(attentionItems.org_id, user.org_id),

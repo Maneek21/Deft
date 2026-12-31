@@ -1,4 +1,3 @@
-import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 // Clip routes — upload, process, retrieve, play async voice/video clips
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -18,6 +17,9 @@ import { accessibleClipSql, spaceAccessSql, type SpaceAccess } from '../lib/clip
 import { clipFiles } from '../lib/uploaded-media.js';
 import { clipFormatOfFile, clipFormatOfType } from '../lib/clip-format.js';
 import { parseRecordedSeconds } from '../lib/clip-summary.js';
+import { announceChatMessage, getReplyStats } from '../lib/announce-chat-message.js';
+import { announcingMessage, enqueueMessageAlerts } from '../lib/message-alerts.js';
+import { roomMessageDeleted } from '../lib/room-notices.js';
 
 export const clipRoutes = new Hono();
 export const MAX_CLIP_BYTES = 50 * 1024 * 1024;
@@ -114,6 +116,22 @@ async function serializeClipForViewer(
     const [hidden] = (await db.execute(sql`SELECT ${projectHiddenFromGuestSql(userId, sql`${clip.context_id}`, sql`${orgId}`)} AS hidden`) as any).rows ?? [];
     if (hidden?.hidden === true) return { ...clip, context_id: null };
   }
+  // Defense-in-depth: never expose a space or thread context_id outside the
+  // destination space when the viewer cannot read that source space.
+  if (clip.context_type === 'space' && clip.context_id && clip.context_id !== clip.space_id) {
+    if (!(await canAccessSpace(clip.context_id, orgId, userId, 'read'))) {
+      return { ...clip, context_id: null };
+    }
+  }
+  if (clip.context_type === 'thread' && clip.context_id) {
+    const [msgSpace] = await db.select({ space_id: messages.space_id })
+      .from(messages)
+      .where(and(eq(messages.id, clip.context_id), eq(messages.org_id, orgId)))
+      .limit(1);
+    if (!msgSpace || (msgSpace.space_id !== clip.space_id && !(await canAccessSpace(msgSpace.space_id, orgId, userId, 'read')))) {
+      return { ...clip, context_id: null };
+    }
+  }
   return clip;
 }
 
@@ -132,6 +150,7 @@ clipRoutes.post(
     onError: (c) => c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
   }),
   async (c) => {
+  let announced: (() => void) | undefined;
   try {
     const user = c.get('user');
     const body = await c.req.parseBody();
@@ -163,6 +182,9 @@ clipRoutes.post(
     if (!targetSpaceId) {
       return c.json({ error: 'space_id is required for this clip context', code: 'VALIDATION_ERROR' }, 400);
     }
+    if (contextType === 'space' && spaceId && spaceId !== contextId) {
+      return c.json({ error: 'context_id must match space_id', code: 'VALIDATION_ERROR' }, 400);
+    }
     const isMember = await canAccessSpace(targetSpaceId, user.org_id, user.id);
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
@@ -188,6 +210,20 @@ clipRoutes.post(
       }
     }
 
+    let threadId: string | null = null;
+    if (contextType === 'thread') {
+      const contextThreadRoot = await threadRootId(contextId, user.org_id);
+      if (parentId) {
+        const parentThreadRoot = await threadRootId(parentId, user.org_id);
+        if (parentThreadRoot !== contextThreadRoot) {
+          return c.json({ error: 'parent_id must belong to the same thread as context_id', code: 'VALIDATION_ERROR' }, 400);
+        }
+      }
+      threadId = contextThreadRoot;
+    } else if (parentId) {
+      threadId = await threadRootId(parentId, user.org_id);
+    }
+
     // Look up user name
     const [userRecord] = await db.select({ name: users.name, kind: users.kind })
       .from(users).where(eq(users.id, user.id)).limit(1);
@@ -195,8 +231,6 @@ clipRoutes.post(
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const fileKey = `${randomUUID()}.${clipFormatOfType(file.type)}`;
-
-    const threadId = parentId ? await threadRootId(parentId, user.org_id) : null;
 
     // The hosted storage limit applies (file-store.ts put).
     await clipFiles.put(fileKey, buffer);
@@ -234,6 +268,19 @@ clipRoutes.post(
       await tx.update(clips)
         .set({ message_id: msg!.id })
         .where(eq(clips.id, clip!.id));
+      await enqueueMessageAlerts(tx, {
+        orgId: user.org_id,
+        spaceId: targetSpaceId,
+        messageId: msg!.id,
+        senderId: user.id,
+        mentionedUserIds: [],
+        nativeRecipientIds: [],
+        plainBroadcasts: true,
+        content: msg!.content,
+        parentId: threadId,
+      });
+      announced?.();
+      announced = announcingMessage(msg!.id);
       written = true;
       return { clip, msg };
     })).catch(async (error) => {
@@ -247,26 +294,25 @@ clipRoutes.post(
     }
     const { clip, msg } = saved;
 
-    // Broadcast the message in real time
-    const io = getIO();
-    await emitCurrentMessageToSpaceViewers(io, targetSpaceId, 'message:new', {
-      id: msg!.id,
-      content: msg!.content,
-      user_id: user.id,
-      user_name: userName,
-      user_avatar: null,
-      is_deleted: false,
-      edited_at: null,
-      created_at: msg!.created_at,
-      reactions: [],
-      reply_count: 0,
-      latest_reply_at: null,
-      file_ids: [],
-      files: [],
-      metadata: { clip_id: clip!.id, clip_status: 'processing' },
-      space_id: targetSpaceId || contextId,
-      parent_id: msg!.parent_id,
+    // Broadcast the message (and thread stats when replying to a thread) in real time
+    await announceChatMessage({
+      spaceId: targetSpaceId,
+      message: {
+        ...msg!,
+        user_name: userName,
+        user_avatar: null,
+        reactions: [],
+        reply_count: 0,
+        latest_reply_at: null,
+        file_ids: [],
+        files: [],
+        metadata: { clip_id: clip!.id, clip_status: 'processing' },
+      },
+      typedContent: '',
+      parentId: msg!.parent_id,
     });
+    announced?.();
+    announced = undefined;
 
     // Enqueue transcription + summarization job
     await enqueue(QUEUE_NAMES.AGENT_JOBS, 'clip-process', {
@@ -291,6 +337,8 @@ clipRoutes.post(
     if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
     console.error('[clips] Upload failed:');
     return c.json({ error: 'Failed to upload clip', code: 'INTERNAL_ERROR' }, 500);
+  } finally {
+    announced?.();
   }
 });
 
@@ -408,9 +456,49 @@ clipRoutes.delete('/:id', async (c) => {
       return c.json({ error: 'Not authorized', code: 'UNAUTHORIZED' }, 403);
     }
 
-    await db.update(clips)
-      .set({ is_deleted: true })
-      .where(eq(clips.id, clipId));
+    const deletedMessage = await againAfterDeadlock(() => db.transaction(async (tx) => {
+      await tx.update(clips)
+        .set({ is_deleted: true })
+        .where(and(eq(clips.id, clipId), eq(clips.org_id, user.org_id)));
+
+      if (!clip.message_id) return null;
+      const [deleted] = await tx.update(messages)
+        .set({ is_deleted: true })
+        .where(and(
+          eq(messages.id, clip.message_id),
+          eq(messages.org_id, user.org_id),
+          eq(messages.is_deleted, false),
+        ))
+        .returning({
+          id: messages.id,
+          space_id: messages.space_id,
+          parent_id: messages.parent_id,
+          removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+        });
+      return deleted ?? null;
+    }));
+
+    if (deletedMessage) {
+      if (!deletedMessage.parent_id) {
+        await roomMessageDeleted({ orgId: user.org_id, spaceId: deletedMessage.space_id, messageId: deletedMessage.id });
+      }
+      const io = getIO();
+      if (io) {
+        io.to(`space:${deletedMessage.space_id}`).emit('message:deleted', {
+          id: deletedMessage.id,
+          space_id: deletedMessage.space_id,
+        });
+        if (deletedMessage.parent_id) {
+          const stats = (await getReplyStats([deletedMessage.parent_id])).get(deletedMessage.parent_id);
+          io.to(`space:${deletedMessage.space_id}`).emit('thread:updated', {
+            parent_id: deletedMessage.parent_id,
+            removed_reply_at: deletedMessage.removed_reply_at,
+            reply_count: stats?.reply_count ?? 0,
+            latest_reply_at: stats?.latest_reply_at ?? null,
+          });
+        }
+      }
+    }
 
     return c.json({ ok: true });
   } catch (err) {

@@ -1360,7 +1360,12 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       } catch (error) {
         rollbackReservation();
         console.error('Failed to join newly created huddle socket room:');
-        emitHuddleError('huddle:create', 'INTERNAL_ERROR', 'Unable to start huddle');
+        if (socket.connected) emitHuddleError('huddle:create', 'INTERNAL_ERROR', 'Unable to start huddle');
+        return;
+      }
+      // Gone during the room join: disconnect may have already run and left a grace timer.
+      if (!socket.connected) {
+        rollbackReservation();
         return;
       }
       if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
@@ -1459,33 +1464,41 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       let access: Awaited<ReturnType<typeof getHuddleSpaceAccess>>;
       try {
         access = await getSpaceAccess(room.space_id, user);
-        // Left again or gone meanwhile. From here to the end of the join nothing else can come in between.
-        if (!joining.delete(request) || !socket.connected) return;
       } catch (error) {
         if (!joining.delete(request)) return;
         console.error('Failed to authorize huddle join:');
         emitHuddleError('huddle:join', 'INTERNAL_ERROR', 'Unable to join huddle');
         return;
       }
+      // Left again or gone while checking access.
+      if (!joining.has(request) || !socket.connected) {
+        joining.delete(request);
+        return;
+      }
       if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
+        joining.delete(request);
         emitHuddleError('huddle:join', 'FORBIDDEN', 'Workspace access changed; retry the request');
         return;
       }
       if (!access) {
+        joining.delete(request);
         emitHuddleError('huddle:join', 'FORBIDDEN', 'You are not a member of this space');
         return;
       }
       const currentRoom = huddle.getRoom(data.huddle_id);
       if (!currentRoom || currentRoom !== room || currentRoom.org_id !== user.org_id) {
+        joining.delete(request);
         emitHuddleError('huddle:join', 'ROOM_NOT_FOUND', 'Huddle no longer exists');
         return;
       }
       const otherRoom = huddle.getConflictingRoomId(user.id, user.org_id, data.huddle_id);
       if (otherRoom) {
+        joining.delete(request);
         emitHuddleError('huddle:join', 'ALREADY_IN_HUDDLE', 'Leave your current huddle before joining another');
         return;
       }
       if (huddle.isParticipantOnDifferentSocket(data.huddle_id, user.id, socket.id)) {
+        joining.delete(request);
         emitHuddleError('huddle:join', 'ALREADY_IN_HUDDLE', 'This huddle is already active in another tab');
         return;
       }
@@ -1493,12 +1506,23 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       try {
         await socket.join(`huddle:${data.huddle_id}`);
       } catch (error) {
+        if (!joining.delete(request)) return;
         console.error('Failed to join huddle socket room:');
         emitHuddleError('huddle:join', 'INTERNAL_ERROR', 'Unable to join huddle');
         return;
       }
-      // Gone during the room join: the disconnect handler has already run.
-      if (!socket.connected) return;
+      // Left again or gone during the room join. From here to addParticipant there are no awaits.
+      const stillJoining = joining.delete(request);
+      if (!stillJoining || !socket.connected) {
+        const rejoined = [...joining].some((entry) => entry.room === request.room)
+          || huddle.isParticipant(data.huddle_id, user.id, socket.id);
+        if (socket.connected && !rejoined) {
+          try {
+            await socket.leave(`huddle:${data.huddle_id}`);
+          } catch {}
+        }
+        return;
+      }
 
       const roomAfterJoin = huddle.getRoom(data.huddle_id);
       const conflictingRoomAfterJoin = huddle.getConflictingRoomId(user.id, user.org_id, data.huddle_id);

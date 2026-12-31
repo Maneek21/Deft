@@ -49,11 +49,18 @@ userStatusRoutes.patch('/status', async (c) => {
   return c.json({ success: true });
 });
 
+const dndSchema = z.object({
+  enabled: z.boolean(),
+});
+
 // PATCH /api/users/dnd — set DND (uses status system)
 userStatusRoutes.patch('/dnd', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json();
-  const { enabled } = body;
+  const parsed = dndSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const { enabled } = parsed.data;
 
   const emoji = enabled ? '🌙' : null;
   const text = enabled ? DO_NOT_DISTURB_STATUS : null;

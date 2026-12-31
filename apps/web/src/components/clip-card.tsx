@@ -48,6 +48,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   const [clip, setClip] = useState<ClipData | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [clipDeleted, setClipDeleted] = useState(false);
   const [playFailed, setPlayFailed] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -74,7 +75,11 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
     setLoading(true);
     try {
       const res = await api.get(`/api/clips/${clipId}`);
-      if (res.ok) setClip(await res.json());
+      if (res.ok) {
+        setClip(await res.json());
+      } else if (res.status === 404) {
+        setClipDeleted(true);
+      }
       setLoadFailed(!res.ok);
     } catch {
       setLoadFailed(true);
@@ -108,6 +113,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       try {
         const res = await api.get(`/api/clips/${clipId}/audio`);
         if (!res.ok) {
+          if (res.status === 404) setClipDeleted(true);
           console.error('[clip-card] audio fetch failed', res.status);
           return null;
         }
@@ -251,6 +257,15 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>Clip processing failed</p>
           <p className="text-[12px] leading-4" style={{ color: 'var(--outline)' }}>Please record and send the clip again.</p>
         </div>
+      </div>
+    );
+  }
+
+  // ─── Deleted state ───
+  if (status === 'deleted' || clipDeleted) {
+    return (
+      <div className="deft-soft-card flex max-w-[420px] items-center gap-3 px-4 py-3">
+        <p className="text-[13px] italic" style={{ color: 'var(--outline)' }}>This clip was deleted.</p>
       </div>
     );
   }
