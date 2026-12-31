@@ -6,9 +6,10 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { ChevronRight, FileText } from 'lucide-react';
 import { api } from '@/lib/api';
+import { atMostOnceEvery } from '@/lib/at-most-once-a-second';
 import { getSocket } from '@/lib/socket';
 import { HttpError } from '@/lib/drive-actions';
 import {
@@ -118,39 +119,40 @@ export function DocumentSubpages({
     };
   }, []);
 
+  const { cache } = useSWRConfig();
   const keepLoaded = expanded || creating;
   const treeKey = keepLoaded ? driveTreeListKey(scope, driveId) : null;
   const tree = useSWR<DriveTreeResponse>(treeKey, fetchScopedJson, {
     shouldRetryOnError: false,
+    revalidateIfStale: false,
   });
 
-  // The open list reads again when a page of its drive changes, at most once a second.
-  const mutateTree = tree.mutate;
-  const changeWaitsRef = useRef(false);
+  // The open list reads again when a page of its drive changes (first at once,
+  // then at most once a second) and whenever the list is reopened with cached data.
+  const mutateTreeRef = useRef(tree.mutate);
+  useEffect(() => {
+    mutateTreeRef.current = tree.mutate;
+  });
   useEffect(() => {
     if (!expanded || !scope) return;
+    const cached = treeKey ? cache.get(treeKey) : undefined;
+    if (cached?.data !== undefined) void mutateTreeRef.current();
     const token = api.getAccessToken();
     if (!token) return;
     const socket = getSocket(token);
-    // A change that was still waiting when the list was closed.
-    if (changeWaitsRef.current) void mutateTree();
-    changeWaitsRef.current = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const readLater = atMostOnceEvery(() => {
+      void mutateTreeRef.current();
+    });
     const onUpdated = (payload: unknown) => {
       if (!payload || typeof payload !== 'object' || (payload as { drive_id?: unknown }).drive_id !== driveId) return;
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void mutateTree();
-      }, 1_000);
+      readLater.trigger();
     };
     socket.on('document:updated', onUpdated);
     return () => {
-      if (timer !== null) clearTimeout(timer);
-      changeWaitsRef.current = timer !== null;
+      readLater.cancel();
       socket.off('document:updated', onUpdated);
     };
-  }, [expanded, scope, driveId, mutateTree]);
+  }, [expanded, scope, driveId, treeKey, cache]);
 
   const drivesKey = keepLoaded && canEdit ? drivesListKey(scope) : null;
   const drives = useSWR<DrivesListResponse>(drivesKey, fetchScopedJson, {
