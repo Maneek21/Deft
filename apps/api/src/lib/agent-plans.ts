@@ -1219,12 +1219,7 @@ async function executePlanUnlocked(
   // M7 fix round 5: a plan stored before the rule still never hands a draft step to an employee.
   const draftStepsRefused = steps.some((candidate) => isDraftTextAction(candidate.tool))
     && await draftStepsWouldReachEmployee(orgId, plan.user_id, plan.agent_employee_id);
-  const firstIncompleteIdx = steps.findIndex(
-    (step) => step.status !== 'completed' && step.status !== 'skipped',
-  );
-  const startIdx = firstIncompleteIdx === -1
-    ? steps.length
-    : Math.min(Math.max(0, plan.current_step ?? 0), firstIncompleteIdx);
+  const startIdx = Math.max(0, plan.current_step ?? 0);
   const failFast = plan.fail_fast === true;
   const rollbackOnFail = plan.rollback_on_fail === true;
   // Task 3.10 — if the plan is bound to a task, progress events carry the
@@ -1266,7 +1261,12 @@ async function executePlanUnlocked(
     }
 
     const step = steps[i]!;
-    if (step.status === 'completed' || step.status === 'skipped') {
+    if (
+      step.status === 'completed'
+      || step.status === 'skipped'
+      || step.status === 'failed'
+      || step.status === 'skipped_due_to_failure'
+    ) {
       continue;
     }
     // Keep step results separate from the plan's room and task references.

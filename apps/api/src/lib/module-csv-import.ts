@@ -221,9 +221,13 @@ async function audienceAllowsWorkspaceApps(
   const [msg] = await db
     .select({ space_id: messages.space_id })
     .from(messages)
-    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId)))
+    .where(and(
+      eq(messages.id, messageId),
+      eq(messages.org_id, orgId),
+      eq(messages.is_deleted, false),
+    ))
     .limit(1);
-  if (!msg) return true;
+  if (!msg) return false;
   const [guestInSpace] = await db
     .select({ user_id: spaceMembers.user_id })
     .from(spaceMembers)
@@ -279,7 +283,7 @@ async function resolveTarget(
     .filter((candidate) => candidate.score > 0)
     .sort((left, right) => right.score - left.score);
   if (scored.length === 0) {
-    return {};
+    return { clarification: 'Which enabled module collection should I import this CSV into?' };
   }
   const winners = scored.filter((candidate) => candidate.score === scored[0]!.score);
   if (winners.length !== 1) {

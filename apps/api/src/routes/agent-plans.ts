@@ -312,10 +312,10 @@ agentPlanRoutes.put('/:id', async (c) => {
         const stored = (held.steps ?? []) as PlanStep[];
         const nextSteps = editedSteps(stored);
         updates.steps = nextSteps;
-        const firstIncompleteIndex = nextSteps.findIndex(
-          (step) => step.status !== 'completed' && step.status !== 'skipped',
+        const firstRunnableIndex = nextSteps.findIndex(
+          (step) => step.status === 'pending' || step.status === 'waiting_approval',
         );
-        updates.current_step = firstIncompleteIndex === -1 ? nextSteps.length : firstIncompleteIndex;
+        updates.current_step = firstRunnableIndex === -1 ? nextSteps.length : firstRunnableIndex;
         const begun = await startedPlanSteps(tx, existing.org_id, existing.user_id, planId);
         const input = ({ tool, params }: PlanStep) => JSON.parse(JSON.stringify({ tool, params: params ?? {} })) as unknown;
         started = nextSteps.some((step) => {

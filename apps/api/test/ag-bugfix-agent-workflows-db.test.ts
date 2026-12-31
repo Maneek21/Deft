@@ -246,7 +246,7 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
   await client.connect();
   try {
     await seedModule(client, {
-      moduleId: `com.agaw.secretcrm.${suffix}`,
+      moduleId: `com.agaw.secretcrm.m${suffix}`,
       slug: `secret-crm-${suffix}`,
       name: 'Confidential CRM',
       collectionKey: 'secret_deals',
@@ -258,7 +258,7 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
       ],
     });
     await seedModule(client, {
-      moduleId: `com.agaw.secrethr.${suffix}`,
+      moduleId: `com.agaw.secrethr.m${suffix}`,
       slug: `secret-hr-${suffix}`,
       name: 'Confidential HR',
       collectionKey: 'comp_records',
@@ -269,7 +269,7 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
       ],
     });
     await seedModule(client, {
-      moduleId: `com.agaw.locked.${suffix}`,
+      moduleId: `com.agaw.locked.m${suffix}`,
       slug: `locked-app-${suffix}`,
       name: 'Locked App',
       collectionKey: 'vault_items',
@@ -322,7 +322,7 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
     });
     assert.equal(sharedWithoutAudience, null);
 
-    // 3. Member targeting agent_access='read' module gets null (no schema probe, no bulk-create draft)
+    // 3. Member targeting agent_access='read' module cannot compile or probe its schema (generic clarification only, no module/field disclosure)
     const readTargetMsgId = await seedCsvMessage(client, {
       spaceId: memberSpaceId,
       userId: memberId,
@@ -338,9 +338,12 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
       promptContent: 'Import this CSV into secret_deals',
       audience: memberAudience,
     });
-    assert.equal(readDraft, null);
+    assert.ok(readDraft);
+    assert.equal(readDraft.actions.length, 0);
+    assert.equal(readDraft.clarification, 'Which enabled module collection should I import this CSV into?');
+    assert.doesNotMatch(readDraft.clarification ?? '', /secret|crm|deal|margin|hr|comp/i);
 
-    // 4. Member targeting agent_access='none' module gets null
+    // 4. Member targeting agent_access='none' module gets generic clarification (zero actions, zero disclosure)
     const noneTargetMsgId = await seedCsvMessage(client, {
       spaceId: memberSpaceId,
       userId: memberId,
@@ -355,7 +358,9 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
       promptContent: 'Import this CSV into vault_items',
       audience: memberAudience,
     });
-    assert.equal(noneDraft, null);
+    assert.ok(noneDraft);
+    assert.equal(noneDraft.actions.length, 0);
+    assert.equal(noneDraft.clarification, 'Which enabled module collection should I import this CSV into?');
 
     // 5. Member in a non-guest space targeting agent_access='write' compiles cleanly
     const writeTargetMsgId = await seedCsvMessage(client, {
@@ -376,6 +381,30 @@ test('H-7: CSV import compiler blocks guests, guest-shared spaces, and read/none
     assert.equal(writeDraft.actions.length, 1);
     assert.equal(writeDraft.actions[0]!.action, 'module_record_bulk_create');
     assert.equal(writeDraft.actions[0]!.params.collection_key, 'comp_records');
+
+    // 6. Deleted/missing message fails closed without audience
+    await client.query(`UPDATE messages SET is_deleted = true WHERE id = $1`, [writeTargetMsgId]);
+    const deletedMsgDraft = await compileMessageModuleCsvImport({
+      orgId,
+      userId: memberId,
+      messageId: writeTargetMsgId,
+      promptContent: 'Import this CSV into comp_records',
+    });
+    assert.equal(deletedMsgDraft, null);
+
+    // 7. When no writable modules exist at all (only read/none), compiler returns null
+    await client.query(
+      `UPDATE module_installations SET agent_access = 'read' WHERE org_id = $1 AND agent_access = 'write'`,
+      [orgId],
+    );
+    const noWritableDraft = await compileMessageModuleCsvImport({
+      orgId,
+      userId: memberId,
+      messageId: readTargetMsgId,
+      promptContent: 'Import this CSV into secret_deals',
+      audience: memberAudience,
+    });
+    assert.equal(noWritableDraft, null);
   } finally {
     await client.end();
   }
@@ -526,6 +555,53 @@ test('M-12: pause guards status, approve/resume serialize with concurrent PUT, P
     assert.equal(resumedSteps[0]!.id, 's_new');
     assert.equal(resumedSteps[0]!.status, 'pending');
     assert.equal(resumedSteps[0]!.approved_by_user_id, ownerId);
+
+    // (f) non-fail-fast plan with a failed step, paused then resumed, must NOT re-run the failed step
+    const failedResumeId = randomUUID();
+    await db.insert(agentPlans).values({
+      id: failedResumeId,
+      org_id: orgId,
+      user_id: ownerId,
+      title: 'Failed step non-replay plan',
+      status: 'paused',
+      fail_fast: false,
+      steps: [
+        { id: 's_failed', tool: 'search_tasks', description: 'Already failed step', params: {}, status: 'failed', error: 'prior failure' },
+        { id: 's_next', tool: 'search_tasks', description: 'Next pending step', params: {}, status: 'pending' },
+      ],
+      current_step: 1,
+    });
+
+    // Editing while paused keeps current_step at the first pending step (index 1), not the failed step (index 0)
+    const editFailedPlanRes = await app.request(`/api/agent-plans/${failedResumeId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        steps: [
+          { id: 's_failed', tool: 'search_tasks', description: 'Already failed step', params: {} },
+          { id: 's_next', tool: 'search_tasks', description: 'Updated next step', params: {} },
+        ],
+      }),
+    });
+    assert.equal(editFailedPlanRes.status, 200);
+    assert.equal((await editFailedPlanRes.json() as { current_step: number }).current_step, 1);
+
+    const resumeFailedRes = await app.request(`/api/agent-plans/${failedResumeId}/resume`, { method: 'POST' });
+    assert.equal(resumeFailedRes.status, 200);
+
+    const startedStepIds: string[] = [];
+    await executePlan(failedResumeId, orgId, ownerId, (evt) => {
+      if (evt.type === 'step:start' && evt.stepId) startedStepIds.push(evt.stepId);
+    });
+    assert.deepEqual(startedStepIds, ['s_next']);
+    const [afterFailedResume] = await db.select().from(agentPlans).where(eq(agentPlans.id, failedResumeId));
+    assert.equal(afterFailedResume?.status, 'failed');
+    const finalSteps = afterFailedResume?.steps as Array<{ id: string; status: string; error?: string }>;
+    assert.equal(finalSteps[0]!.id, 's_failed');
+    assert.equal(finalSteps[0]!.status, 'failed');
+    assert.equal(finalSteps[0]!.error, 'prior failure');
+    assert.equal(finalSteps[1]!.id, 's_next');
+    assert.equal(finalSteps[1]!.status, 'completed');
   } finally {
     await locker.end();
   }
