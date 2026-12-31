@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, gte, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
+import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { alias } from 'drizzle-orm/pg-core';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
+import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, messages, users } from '@deft/db/schema';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { decisionState, lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
@@ -47,14 +50,28 @@ const { previous_content: _previousContent, ...pageColumns } = getTableColumns(w
 /** The same for the export file, without the embedding: search makes it from the text, and nothing reads it from the file. */
 const { embedding: _embedding, ...exportColumns } = pageColumns;
 
+const RESERVED_WIKI_SLUGS = new Set([
+  'graph',
+  'log',
+  'stats',
+  'contradictions',
+  'export',
+  'doctor',
+  'ask',
+  'by-id',
+]);
+
 // Helper: generate slug from title
 function slugify(title: string): string {
-  return title.toLowerCase()
+  const base = title.toLowerCase()
     .replace(/[^a-z0-9\s-]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 80);
+  if (!base) return 'page';
+  if (RESERVED_WIKI_SLUGS.has(base)) return `${base}-page`;
+  return base;
 }
 
 function visibleWikiOpsLogCondition(userId: string, orgId: string) {
@@ -738,13 +755,27 @@ wikiRoutes.get('/export', async (c) => {
     }
 
     if (format === 'csv') {
-      const header = 'id,title,type,scope,confidence,version,summary,content,created_at,updated_at\n';
-      const rows = pages.map(p => {
-        const escape = (s: string | null) => s ? `"${s.replace(/"/g, '""')}"` : '""';
-        return `${p.id},${escape(p.title)},${p.type},${p.scope},${p.confidence},${p.version},${escape(p.summary)},${escape(p.content)},${p.created_at?.toISOString?.() || p.created_at},${p.updated_at?.toISOString?.() || p.updated_at}`;
-      }).join('\n');
+      const csvCell = (value: string | number | null | undefined) =>
+        typeof value === 'number' ? String(value) : escapeCsvField(neutralizeCsvCell(value ?? ''));
+      const header = 'id,title,type,scope,confidence,version,summary,content,created_at,updated_at\r\n';
+      const rows = pages.map((p) => `${[
+        p.id,
+        p.title,
+        p.type,
+        p.scope,
+        p.confidence,
+        p.version,
+        p.summary,
+        p.content,
+        p.created_at?.toISOString?.() || String(p.created_at ?? ''),
+        p.updated_at?.toISOString?.() || String(p.updated_at ?? ''),
+      ].map(csvCell).join(',')}\r\n`).join('');
       return new Response(header + rows, {
-        headers: { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="wiki-export.csv"', 'Cache-Control': 'private, no-store' },
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="wiki-export.csv"',
+          'Cache-Control': 'private, no-store',
+        },
       });
     }
 
@@ -1213,36 +1244,37 @@ wikiRoutes.post('/', async (c) => {
       }
     }
 
-    let slug = slugify(title);
-
-    // Ensure unique slug within org
-    const [existing] = await db.select({ id: wikiPages.id })
-      .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug)))
-      .limit(1);
-
-    if (existing) {
-      slug = `${slug}-${Date.now().toString(36)}`;
-    }
+    const baseSlug = slugify(title);
 
     const createPage = async (tx: CoreDatabaseTransaction) => {
-      const [created] = await tx.insert(wikiPages).values({
-        org_id: user.org_id,
-        scope,
-        space_id: scope === 'space' ? space_id : null,
-        origin_space_id: scope === 'space' ? space_id : null,
-        origin_user_id: user.id,
-        created_via: 'manual',
-        user_id: scope === 'user' ? user.id : null,
-        type,
-        title,
-        slug,
-        summary: summary || null,
-        content,
-        metadata: metadata ?? null,
-        confidence: confidence ?? 1.0,
-        tags: tags && tags.length > 0 ? tags : [],
-      }).returning(pageColumns);
+      let created: Omit<typeof wikiPages.$inferSelect, 'previous_content'> | undefined;
+      // Arbitrate concurrent creates via the (org_id, slug) unique index rather than a racy preflight SELECT.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidateSlug = attempt === 0 ? baseSlug : `${baseSlug}-${randomUUID().slice(0, 8)}`;
+        const [inserted] = await tx.insert(wikiPages).values({
+          org_id: user.org_id,
+          scope,
+          space_id: scope === 'space' ? space_id : null,
+          origin_space_id: scope === 'space' ? space_id : null,
+          origin_user_id: user.id,
+          created_via: 'manual',
+          user_id: scope === 'user' ? user.id : null,
+          type,
+          title,
+          slug: candidateSlug,
+          summary: summary || null,
+          content,
+          metadata: metadata ?? null,
+          confidence: confidence ?? 1.0,
+          tags: tags && tags.length > 0 ? tags : [],
+        })
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning(pageColumns);
+        if (inserted) {
+          created = inserted;
+          break;
+        }
+      }
       if (!created) throw new Error('Page insert returned no row');
       // A person tagged in the new page is told without a separate action.
       await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -1283,13 +1315,20 @@ wikiRoutes.post('/', async (c) => {
       return created;
     };
     // A request sent again with its Idempotency-Key is answered with the page the first one made.
-    const { value: page } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
+    const { value: page, replayed } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
       orgId: user.org_id, userId: user.id, operation: 'wiki_page',
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data, create: createPage,
       replay: async (tx, id) => (await tx.select(pageColumns).from(wikiPages).where(and(
         eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id),
       )).limit(1))[0],
     });
+    if (!replayed) {
+      try {
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', { source_type: 'wiki_page', source_id: page.id });
+      } catch {
+        console.warn('[wiki] failed to enqueue embed-content for new page');
+      }
+    }
     return c.json(page, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
@@ -1395,15 +1434,18 @@ wikiRoutes.patch('/:slug', async (c) => {
         await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
       }
       // Keep the state from before the save in the history; a refused save leaves none.
+      // Only snapshot when a new version is minted (content or title change).
       // The page row is locked by now: always the page first, then its history.
-      await tx.insert(wikiPageVersions).values({
-        page_id: existing.id,
-        version: current.version,
-        title: current.title,
-        content: current.content,
-        summary: current.summary,
-        edited_by: user.id,
-      }).onConflictDoNothing();
+      if (updates.version !== undefined) {
+        await tx.insert(wikiPageVersions).values({
+          page_id: existing.id,
+          version: current.version,
+          title: current.title,
+          content: current.content,
+          summary: current.summary,
+          edited_by: user.id,
+        }).onConflictDoNothing();
+      }
       // A person tagged in the saved page is told without a separate action.
       if (typeof updates.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -1445,6 +1487,14 @@ wikiRoutes.patch('/:slug', async (c) => {
       details: { updated_fields: Object.keys(updates) },
       performed_by: user.id,
     });
+
+    if (updates.content !== undefined || updates.title !== undefined || updates.summary !== undefined) {
+      try {
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', { source_type: 'wiki_page', source_id: existing.id });
+      } catch {
+        console.warn('[wiki] failed to enqueue embed-content for updated page');
+      }
+    }
 
     // The change is saved: whether its notices are written does not alter the answer.
     await writeWikiNotices({ orgId: user.org_id, actorId: user.id, pageId: existing.id, slug,
@@ -1501,14 +1551,24 @@ wikiRoutes.get('/:slug/history', async (c) => {
 
     const [page] = await db.select({ id: wikiPages.id })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id)))
+      .where(and(
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.slug, slug),
+        eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(user.id),
+      ))
       .limit(1);
 
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const versions = await db.select()
+    const viewer = await peopleViewer(user.org_id, user.id);
+
+    const versions = await db.select({
+      ...getTableColumns(wikiPageVersions),
+      edited_by: guardedPersonFieldSql(viewer, wikiPageVersions.edited_by),
+    })
       .from(wikiPageVersions)
       .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(user.org_id, page.id))))
       .orderBy(desc(wikiPageVersions.version));
@@ -1529,7 +1589,12 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
 
     const [page] = await db.select({ id: wikiPages.id })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), visibleWikiPageCondition(user.id)))
+      .where(and(
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.slug, slug),
+        eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(user.id),
+      ))
       .limit(1);
 
     if (!page) {
@@ -1539,7 +1604,12 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
       return c.json({ error: 'Version not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const [version] = await db.select()
+    const viewer = await peopleViewer(user.org_id, user.id);
+
+    const [version] = await db.select({
+      ...getTableColumns(wikiPageVersions),
+      edited_by: guardedPersonFieldSql(viewer, wikiPageVersions.edited_by),
+    })
       .from(wikiPageVersions)
       .where(and(
         eq(wikiPageVersions.page_id, page.id),

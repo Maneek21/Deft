@@ -255,7 +255,11 @@ after(async () => {
 test('without the upgrade the history of a page with no starting entry starts at the present version', { skip }, async (t) => {
   for (const [name, seeded] of Object.entries(cases)) await t.test(name, async () => {
     const page = pages.get(name)!;
-    for (const user of readers(seeded)) assert.deepEqual(await versions(user, page), seeded.rule);
+    if (seeded.row?.is_deleted) {
+      for (const user of readers(seeded)) assert.equal((await call(user, 'GET', `/api/wiki/${page.slug}/history`)).status, 404);
+    } else {
+      for (const user of readers(seeded)) assert.deepEqual(await versions(user, page), seeded.rule);
+    }
     for (const version of everything) {
       assert.equal((await call(ben, 'GET', `/api/wiki/${page.slug}/history/${version}`)).status, seeded.rule.includes(version) ? 200 : 404, `version ${version}`);
     }
@@ -376,7 +380,11 @@ test('the upgrade adds the missing starting entries, once', { skip }, async (t) 
       details: { changed_fields: ['scope', 'space_id'], previous_version: entry.version - 1, version: entry.version },
     }] : []);
     assert.deepEqual(await entriesOf(page), now, 'a second and a third run add nothing');
-    for (const user of readers(seeded)) assert.deepEqual(await versions(user, page), upgraded);
+    if (seeded.row?.is_deleted) {
+      for (const user of readers(seeded)) assert.equal((await call(user, 'GET', `/api/wiki/${page.slug}/history`)).status, 404);
+    } else {
+      for (const user of readers(seeded)) assert.deepEqual(await versions(user, page), upgraded);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { eq, and, desc, ilike, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiOpsLog, wikiPages } from '@deft/db/schema';
@@ -8,13 +9,37 @@ import { guardedSpaceIdSql, readableSpaceIdsSubquerySql } from '../lib/wiki-prov
 
 export const decisionRoutes = new Hono();
 
+const listDecisionsQuerySchema = z.object({
+  query: z.string().optional(),
+  space_id: z.string().optional(),
+  page: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().int().min(1).default(1),
+  ),
+  limit: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().int().min(1).max(100).default(20),
+  ),
+});
+
+const updateDecisionSchema = z.object({
+  is_reversed: z.boolean().optional(),
+  tags: z.array(z.string().min(1).max(100)).max(50).optional(),
+});
+
 // GET /api/decisions — list decisions for the org (backed by wiki_pages type='decision')
 decisionRoutes.get('/', async (c) => {
   const user = c.get('user');
-  const query = c.req.query('query');
-  const spaceId = c.req.query('space_id');
-  const page = parseInt(c.req.query('page') || '1', 10);
-  const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
+  const parsedQuery = listDecisionsQuerySchema.safeParse({
+    query: c.req.query('query'),
+    space_id: c.req.query('space_id'),
+    page: c.req.query('page'),
+    limit: c.req.query('limit'),
+  });
+  if (!parsedQuery.success) {
+    return c.json({ error: 'Invalid query parameters', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const { query, space_id: spaceId, page, limit } = parsedQuery.data;
   const offset = (page - 1) * limit;
 
   const conditions: any[] = [
@@ -104,7 +129,12 @@ decisionRoutes.get('/:id', async (c) => {
 decisionRoutes.patch('/:id', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
-  const body = await c.req.json();
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = updateDecisionSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const body = parsed.data;
 
   // The decision is read and changed under one lock: two changes at the same time follow each other.
   const refusal = await db.transaction(async (tx) => {

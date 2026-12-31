@@ -9,7 +9,7 @@ import type { AuthUser } from '../middleware/auth.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
-import { visibleDocumentCondition } from '../lib/document-access.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { accessibleClipSql } from '../lib/clip-visibility.js';
 
@@ -327,7 +327,7 @@ tagRoutes.delete('/:id', async (c) => {
 tagRoutes.post('/:id/apply', async (c) => {
   const user = c.get('user');
   const tagId = c.req.param('id');
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
   const parsed = applyTagSchema.safeParse(body);
 
   if (!parsed.success) {
@@ -344,7 +344,18 @@ tagRoutes.post('/:id/apply', async (c) => {
   }
 
   const entity = await normalizeTagEntity(user, parsed.data.entity_type, parsed.data.entity_id);
-  if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
+  if (!entity) {
+    return c.json(ENTITY_NOT_FOUND, 404);
+  }
+  if (entity.type === 'document') {
+    const docRole = await documentRoleFor(user.id, user.org_id, entity.id);
+    if (!docRole) {
+      return c.json(ENTITY_NOT_FOUND, 404);
+    }
+    if (!roleAtLeast(docRole, 'edit')) {
+      return c.json({ error: 'Edit access required to tag this document', code: 'FORBIDDEN' }, 403);
+    }
+  } else if (!await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
   }
   if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
@@ -370,15 +381,35 @@ tagRoutes.post('/:id/apply', async (c) => {
 tagRoutes.delete('/:id/apply', async (c) => {
   const user = c.get('user');
   const tagId = c.req.param('id');
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
   const parsed = removeTagSchema.safeParse(body);
 
   if (!parsed.success) {
     return c.json({ error: 'Invalid request', code: 'VALIDATION_ERROR' }, 400);
   }
 
+  // Verify tag exists in this org and is visible to the caller
+  const [tag] = await db.select({ id: tags.id, name: tags.name }).from(tags)
+    .where(and(eq(tags.id, tagId), eq(tags.org_id, user.org_id)))
+    .limit(1);
+
+  if (!tag || !await isTagToAdd(user, tag, undefined)) {
+    return c.json({ error: 'Tag not found', code: 'NOT_FOUND' }, 404);
+  }
+
   const entity = await normalizeTagEntity(user, parsed.data.entity_type, parsed.data.entity_id);
-  if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
+  if (!entity) {
+    return c.json(ENTITY_NOT_FOUND, 404);
+  }
+  if (entity.type === 'document') {
+    const docRole = await documentRoleFor(user.id, user.org_id, entity.id);
+    if (!docRole) {
+      return c.json(ENTITY_NOT_FOUND, 404);
+    }
+    if (!roleAtLeast(docRole, 'edit')) {
+      return c.json({ error: 'Edit access required to tag this document', code: 'FORBIDDEN' }, 403);
+    }
+  } else if (!await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
   }
   if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
@@ -400,7 +431,15 @@ tagRoutes.delete('/:id/apply', async (c) => {
 tagRoutes.get('/:id/entities', async (c) => {
   const user = c.get('user');
   const tagId = c.req.param('id');
-  const entityType = c.req.query('type'); // optional filter
+  const rawEntityType = c.req.query('type'); // optional filter
+  let entityType: TagEntityType | undefined;
+  if (rawEntityType !== undefined && rawEntityType !== '') {
+    const parsedType = applyTagSchema.shape.entity_type.safeParse(rawEntityType);
+    if (!parsedType.success) {
+      return c.json({ error: 'Invalid entity type', code: 'VALIDATION_ERROR' }, 400);
+    }
+    entityType = parsedType.data;
+  }
 
   // Only entities the caller can see are listed; the rest are omitted. Rows
   // are scanned newest first with a (created_at, id) cursor until 100 visible
@@ -420,7 +459,7 @@ tagRoutes.get('/:id/entities', async (c) => {
       .where(and(
         eq(entityTags.tag_id, tagId),
         eq(entityTags.org_id, user.org_id),
-        ...(entityType ? [eq(entityTags.entity_type, entityType as any)] : []),
+        ...(entityType ? [eq(entityTags.entity_type, asStoredEntityType(entityType))] : []),
         // The cursor keeps the full-precision timestamp text of the last row seen.
         ...(after ? [sql`(${entityTags.created_at}, ${entityTags.id}) < (${after.ts}::timestamp, ${after.id})`] : []),
       ))
