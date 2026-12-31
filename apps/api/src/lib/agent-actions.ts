@@ -57,7 +57,7 @@ import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
-import { holdAccounts, tasksStillOpen } from './task-held.js';
+import { holdAccounts, runWithHeldAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
@@ -2331,23 +2331,28 @@ export async function executeAction(
         const invalidTransitionError: { value: string | null } = { value: null };
         let updatedTaskRow: typeof tasks.$inferSelect = existing;
         let nextTask: SpawnNextRecurringTaskResult | undefined;
-        await db.transaction(async (tx) => {
-          // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
-          const recurrenceAssigneeId = isRecurrenceTerminalStatus(params.new_status) && existing.recurrence
-            ? existing.assignee_id
-            : null;
-          await holdAccounts(tx, [userId, recurrenceAssigneeId]);
-          const lockQuery = tx
-            .select()
-            .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
-          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-            : await lockQuery;
-          if (!locked || locked.is_deleted) return;
-          const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
-          if (!open || open.project_deleted) return;
+        const recurrenceAssigneeId = isRecurrenceTerminalStatus(params.new_status) && existing.recurrence
+          ? existing.assignee_id
+          : null;
+        await runWithHeldAccounts(
+          (fn) => db.transaction(fn),
+          [userId, recurrenceAssigneeId],
+          async (tx, held, needAccounts) => {
+            const lockQuery = tx
+              .select()
+              .from(tasks)
+              .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+            const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+              // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+              ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+              : await lockQuery;
+            if (!locked || locked.is_deleted) return;
+            if (isRecurrenceTerminalStatus(params.new_status) && locked.recurrence
+              && locked.assignee_id && !held.has(locked.assignee_id)) {
+              needAccounts([locked.assignee_id]);
+            }
+            const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
+            if (!open || open.project_deleted) return;
           lockedTaskFound = true;
           oldStatus = locked.status;
           updatedTaskRow = locked;
@@ -2387,7 +2392,8 @@ export async function executeAction(
           await startTaskRules(tx, {
             orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
           });
-        });
+          },
+        );
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
         if (nextTask?.nextTaskId) emitOrgTaskEvent(orgId, 'task:created', { id: nextTask.nextTaskId, project_id: updatedTaskRow.project_id });

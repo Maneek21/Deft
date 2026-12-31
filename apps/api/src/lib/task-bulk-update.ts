@@ -16,7 +16,7 @@ import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
-import { holdAccounts, tasksStillOpen } from './task-held.js';
+import { runWithHeldAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -240,6 +240,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     due_date?: Date | null;
     start_date?: Date | null;
     estimation?: string | null;
+    recurrence?: string | null;
   };
   let liveById = new Map<string, LockedBulkTaskRow>();
   let actualAssigneeChangedTasks: typeof targetTasks = [];
@@ -253,41 +254,49 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
 
   let endTurn: (() => void) | undefined;
   let assigneeRefused = false;
-  await db.transaction(async (tx) => {
-    // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
-    const recurrenceAssignees = isRecurrenceTerminalStatus(updates.status)
-      ? targetTasks.filter((task) => task.recurrence).map((task) => task.assignee_id)
-      : [];
-    await holdAccounts(tx, [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null, ...recurrenceAssignees]);
-    // Lock and re-read all live batch rows inside the transaction so:
-    // 1) concurrently deleted tasks are excluded before any write or side effect,
-    // 2) status transitions are revalidated against live statuses (rejecting
-    //    stale completions when a competing edit cancelled a task),
-    // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
-    // 4) activity old_value history reflects the live locked row rather than stale reads.
-    // In id order: two edits that share tasks wait for each other instead of deadlocking.
-    const lockQuery = tx
-      .select({
-        id: tasks.id,
-        assignee_id: tasks.assignee_id,
-        status: tasks.status,
-        priority: tasks.priority,
-        due_date: tasks.due_date,
-        start_date: tasks.start_date,
-        estimation: tasks.estimation,
-      })
-      .from(tasks)
-      .where(and(
-        inArray(tasks.id, targetTasks.map((task) => task.id)),
-        eq(tasks.org_id, actor.orgId),
-        eq(tasks.is_deleted, false),
-      ))
-      .orderBy(tasks.id);
-    const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-      // The next repeating tasks wait for their project below, and whoever holds that may be adding a subtask here.
-      ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
-        .for(isRecurrenceTerminalStatus(updates.status) && targetTasks.some((task) => task.recurrence) ? 'no key update' : 'update')
-      : await lockQuery;
+  const recurrenceAssignees = isRecurrenceTerminalStatus(updates.status)
+    ? targetTasks.filter((task) => task.recurrence).map((task) => task.assignee_id)
+    : [];
+  await runWithHeldAccounts(
+    (fn) => db.transaction(fn),
+    [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null, ...recurrenceAssignees],
+    async (tx, held, needAccounts) => {
+      // Lock and re-read all live batch rows inside the transaction so:
+      // 1) concurrently deleted tasks are excluded before any write or side effect,
+      // 2) status transitions are revalidated against live statuses (rejecting
+      //    stale completions when a competing edit cancelled a task),
+      // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
+      // 4) activity old_value history reflects the live locked row rather than stale reads.
+      // In id order: two edits that share tasks wait for each other instead of deadlocking.
+      const lockQuery = tx
+        .select({
+          id: tasks.id,
+          assignee_id: tasks.assignee_id,
+          status: tasks.status,
+          priority: tasks.priority,
+          due_date: tasks.due_date,
+          start_date: tasks.start_date,
+          estimation: tasks.estimation,
+          recurrence: tasks.recurrence,
+        })
+        .from(tasks)
+        .where(and(
+          inArray(tasks.id, targetTasks.map((task) => task.id)),
+          eq(tasks.org_id, actor.orgId),
+          eq(tasks.is_deleted, false),
+        ))
+        .orderBy(tasks.id);
+      const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
+        // The next repeating tasks wait for their project below, and whoever holds that may be adding a subtask here.
+        ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
+          .for(isRecurrenceTerminalStatus(updates.status) ? 'no key update' : 'update')
+        : await lockQuery;
+      if (isRecurrenceTerminalStatus(updates.status) && updates.assignee_id === undefined) {
+        const missing = lockedRows
+          .filter((row) => row.recurrence && row.assignee_id && !held.has(row.assignee_id))
+          .map((row) => row.assignee_id);
+        if (missing.length > 0) needAccounts(missing);
+      }
     if (order) endTurn = await taskChangeOrder.turn(lockedRows.map((row) => row.id));
     // One that was closed to this person meanwhile, or all of them once they are removed, is as one that is not there.
     const open = await tasksStillOpen(tx, actor.orgId, actor.userId, lockedRows.map((row) => row.id));
@@ -469,10 +478,12 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     if (isRecurrenceTerminalStatus(updates.status)) {
       for (const task of [...targetTasks].sort((a, b) => (a.project_id < b.project_id ? -1 : a.project_id > b.project_id ? 1 : 0))) {
         if (!committedUpdatedIds.has(task.id)) continue;
-        const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
-        if (task.recurrence && changes(task.id, 'status') && liveStatusBeforeUpdate !== updates.status) {
+        const liveRow = liveById.get(task.id);
+        const liveStatusBeforeUpdate = liveRow?.status ?? task.status;
+        const liveRecurrence = liveRow?.recurrence ?? task.recurrence;
+        if (liveRecurrence && changes(task.id, 'status') && liveStatusBeforeUpdate !== updates.status) {
           const next = await spawnNextRecurringTaskIfNeeded({
-            task,
+            task: { ...task, recurrence: liveRecurrence },
             nextStatus: updates.status,
             actorUserId: actor.userId,
             finishedBy: by,
@@ -481,7 +492,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         }
       }
     }
-  }).then(() => {
+    },
+  ).then(() => {
     if (order) for (const id of liveById.keys()) taskChangeOrder.note(actor, order, id, things);
   }).finally(() => endTurn?.()).catch(async (error) => {
     // Said once the transaction and its connection are free again.

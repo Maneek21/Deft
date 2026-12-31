@@ -55,7 +55,7 @@ import {
   withTaskAssignmentRevision,
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
-import { holdAccount, holdAccounts, tasksStillOpen } from '../lib/task-held.js';
+import { holdAccount, runWithHeldAccounts, tasksStillOpen } from '../lib/task-held.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
@@ -2721,43 +2721,50 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    updatedTask = await db.transaction(async (tx) => {
-      // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
-      const recurrenceAssigneeId = statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && existingTask.recurrence
-        ? existingTask.assignee_id
-        : null;
-      await holdAccounts(tx, [user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null, recurrenceAssigneeId]);
-      if (parentRequested) {
-        await lockTaskParentHierarchy(tx, user.org_id);
-      }
-      const column: typeof existingTask.status = updateData.status ?? existingTask.status;
-      const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
-        orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
-      });
-      // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
-      const stillTheirs = async () => {
-        const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
-        projectDeleted = open?.project_deleted === true;
-        return Boolean(open) && !projectDeleted;
-      };
-      // The column is not the one the person saw.
-      if (placed === null) {
-        taskDeleted = !await stillTheirs();
-        return null;
-      }
-      const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
-      const lockQuery = tx.select()
-        .from(tasks)
-        .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
-      // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-      const lockedRows = lockIds.length > 1
-        ? await lockQuery.orderBy(tasks.id).for('no key update')
-        : await lockQuery.for('no key update');
-      const lockedTask = lockedRows.find((row) => row.id === taskId);
-      if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
-        taskDeleted = true;
-        return null;
-      }
+    const effectiveRecurrence = updateData.recurrence !== undefined ? updateData.recurrence : existingTask.recurrence;
+    const recurrenceAssigneeId = statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && effectiveRecurrence
+      ? existingTask.assignee_id
+      : null;
+    updatedTask = await runWithHeldAccounts(
+      (fn) => db.transaction(fn),
+      [user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null, recurrenceAssigneeId],
+      async (tx, held, needAccounts) => {
+        if (parentRequested) {
+          await lockTaskParentHierarchy(tx, user.org_id);
+        }
+        const column: typeof existingTask.status = updateData.status ?? existingTask.status;
+        const placed = afterTaskId === undefined || requestedParentId !== null ? undefined : await lockTaskPlaceAfter(tx, {
+          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
+        });
+        // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
+        const stillTheirs = async () => {
+          const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+          projectDeleted = open?.project_deleted === true;
+          return Boolean(open) && !projectDeleted;
+        };
+        // The column is not the one the person saw.
+        if (placed === null) {
+          taskDeleted = !await stillTheirs();
+          return null;
+        }
+        const lockIds = requestedParentId && requestedParentId !== taskId ? [taskId, requestedParentId] : [taskId];
+        const lockQuery = tx.select()
+          .from(tasks)
+          .where(and(inArray(tasks.id, lockIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)));
+        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+        const lockedRows = lockIds.length > 1
+          ? await lockQuery.orderBy(tasks.id).for('no key update')
+          : await lockQuery.for('no key update');
+        const lockedTask = lockedRows.find((row) => row.id === taskId);
+        if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
+          taskDeleted = true;
+          return null;
+        }
+        const lockedRecurrence = updateData.recurrence !== undefined ? updateData.recurrence : lockedTask.recurrence;
+        if (statusRequestedChange && isRecurrenceTerminalStatus(updateData.status) && lockedRecurrence
+          && !assigneeRequestedChange && lockedTask.assignee_id && !held.has(lockedTask.assignee_id)) {
+          needAccounts([lockedTask.assignee_id]);
+        }
       if (order) {
         endTurn = await taskChangeOrder.turn([taskId]);
         overtaken = taskChangeOrder.later(who, order, taskId, orderedThings(parsed.data)).size > 0;
@@ -2918,7 +2925,8 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
       if (hold) heldRuleJobIds = ruleJobIds;
       return updated;
-    }).then((changed) => {
+      },
+    ).then((changed) => {
       // Nothing is noted of a change that was refused.
       if (order && changed) taskChangeOrder.note(who, order, taskId, orderedThings(parsed.data));
       return changed;

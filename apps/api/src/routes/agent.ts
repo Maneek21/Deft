@@ -24,7 +24,7 @@ import { receiptTold } from '../lib/agent-action-people.js';
 import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
-import { holdAccounts } from '../lib/task-held.js';
+import { holdAccounts, isMissingHeldAccountError, MissingHeldAccountError } from '../lib/task-held.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -2234,55 +2234,65 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
   // and it holds the action's row: the checks read that row, not the one read
   // above, and lock what they read. An undo never throws away what came after
   // the action (lib/agent-action-receipts.ts).
-  let sent: () => void;
+  let sent: (() => void) | undefined;
+  const extraHold = new Set<string>();
   try {
-    sent = await db.transaction(async (tx) => {
-      const [claimed] = await tx
-        .update(agentActions)
-        .set({ undone_at: new Date() })
-        .where(and(
-          eq(agentActions.id, actionId),
-          eq(agentActions.org_id, user.org_id),
-          isNull(agentActions.undone_at),
-        ))
-        .returning();
-      if (!claimed) throw new UndoRefusal({ status: 400, code: 'ALREADY_UNDONE', message: 'Already undone' });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        sent = await db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .update(agentActions)
+            .set({ undone_at: new Date() })
+            .where(and(
+              eq(agentActions.id, actionId),
+              eq(agentActions.org_id, user.org_id),
+              isNull(agentActions.undone_at),
+            ))
+            .returning();
+          if (!claimed) throw new UndoRefusal({ status: 400, code: 'ALREADY_UNDONE', message: 'Already undone' });
 
-      // The action may have finished since it was read, and say only now what it made.
-      if (!(await canUndoAgentAction(user, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
-        throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
-      }
+          // The action may have finished since it was read, and say only now what it made.
+          if (!(await canUndoAgentAction(user, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+            throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
+          }
 
-      const [employee] = claimed.agent_employee_id
-        ? await tx.select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
-          .from(agentEmployees)
-          .where(and(eq(agentEmployees.id, claimed.agent_employee_id), eq(agentEmployees.org_id, user.org_id)))
-        : [];
-      const undoable = undoKindFor({ ...claimed, undone_at: null, employee });
-      if (!undoable.ok) throw new UndoRefusal(undoable);
-      const undoKind = undoable.kind;
-      const beforeState = claimed.before_state as Record<string, any> | null;
-      const afterState = claimed.after_state as Record<string, any> | null;
-      const oldAssigneeId = undoKind === 'assign_task' && typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
-        ? beforeState.assignee_id
-        : null;
-      const restoredAdditionalAssigneeId = undoKind === 'assign_task' && typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
-        ? beforeState.removed_additional_assignee_id
-        : null;
-      // Pre-read assignee for recurrence copy; a concurrent reassignment before the lock is rare and only produces a retryable error.
-      const recurrenceAssigneeId = undoKind === 'update_task_status' && isRecurrenceTerminalStatus(beforeState?.status) && preRecurringTask?.recurrence
-        ? preRecurringTask.assignee_id
-        : null;
-      await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId, recurrenceAssigneeId]);
-      const check = await checkUndo(tx, undoKind, claimed, true);
-      // Asked again with everything held: this person may have been removed, got another role, or lost the task, while the undo waited.
-      const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true))).limit(1);
-      if (!membership || !(await canUndoAgentAction({ ...user, role: membership.role }, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
-        throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
-      }
-      if (!check.ok) throw new UndoRefusal(check);
-      const [targetId, ...subtaskIds] = check.ids;
+          const [employee] = claimed.agent_employee_id
+            ? await tx.select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
+              .from(agentEmployees)
+              .where(and(eq(agentEmployees.id, claimed.agent_employee_id), eq(agentEmployees.org_id, user.org_id)))
+            : [];
+          const undoable = undoKindFor({ ...claimed, undone_at: null, employee });
+          if (!undoable.ok) throw new UndoRefusal(undoable);
+          const undoKind = undoable.kind;
+          const beforeState = claimed.before_state as Record<string, any> | null;
+          const afterState = claimed.after_state as Record<string, any> | null;
+          const oldAssigneeId = undoKind === 'assign_task' && typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
+            ? beforeState.assignee_id
+            : null;
+          const restoredAdditionalAssigneeId = undoKind === 'assign_task' && typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+            ? beforeState.removed_additional_assignee_id
+            : null;
+          const recurrenceAssigneeId = undoKind === 'update_task_status' && isRecurrenceTerminalStatus(beforeState?.status) && preRecurringTask?.recurrence
+            ? preRecurringTask.assignee_id
+            : null;
+          const held = new Set([user.id, oldAssigneeId, restoredAdditionalAssigneeId, recurrenceAssigneeId, ...extraHold].filter((id): id is string => typeof id === 'string' && id.length > 0));
+          await holdAccounts(tx, [...held]);
+          const check = await checkUndo(tx, undoKind, claimed, true);
+          // Asked again with everything held: this person may have been removed, got another role, or lost the task, while the undo waited.
+          const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+            .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true))).limit(1);
+          if (!membership || !(await canUndoAgentAction({ ...user, role: membership.role }, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+            throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
+          }
+          if (!check.ok) throw new UndoRefusal(check);
+          const [targetId, ...subtaskIds] = check.ids;
+          if (undoKind === 'update_task_status' && isRecurrenceTerminalStatus(beforeState?.status) && targetId) {
+            const [liveTask] = await tx.select({ assignee_id: tasks.assignee_id, recurrence: tasks.recurrence })
+              .from(tasks).where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id))).limit(1);
+            if (liveTask?.recurrence && liveTask.assignee_id && !held.has(liveTask.assignee_id)) {
+              throw new MissingHeldAccountError([liveTask.assignee_id]);
+            }
+          }
       const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({
         orgId: user.org_id,
         actorType: 'user',
@@ -2402,7 +2412,16 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
           };
         }
       }
-    });
+        });
+        break;
+      } catch (err) {
+        if (isMissingHeldAccountError(err) && err.accountIds.length > 0 && attempt < 4) {
+          for (const id of err.accountIds) extraHold.add(id);
+          continue;
+        }
+        throw err;
+      }
+    }
   } catch (err) {
     if (err instanceof UndoRefusal) {
       return c.json({ error: await undoRefusalText(user, err.refused), code: err.refused.code }, err.refused.status);
@@ -2412,7 +2431,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
   }
 
   // Only once it is committed, to the people a normal delete or edit tells.
-  try { sent(); } catch { console.warn('[undo] Live update failed'); }
+  try { sent?.(); } catch { console.warn('[undo] Live update failed'); }
   return c.json({ success: true });
 });
 
