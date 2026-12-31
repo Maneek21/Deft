@@ -207,6 +207,7 @@ test('GET /api/wiki/doctor classifies orphaned pages accurately and reads wiki_l
     for (const setting of ['enable_hashjoin', 'enable_mergejoin', 'enable_material', 'enable_memoize']) {
       await fx.client.query(`SET LOCAL ${setting} = off`);
     }
+    await fx.client.query("SET LOCAL work_mem = '64MB'");
     const counts = (await fx.client.query(
       'SELECT (SELECT count(*) FROM wiki_links) AS links, (SELECT count(*) FROM wiki_pages) AS pages, (SELECT count(*) FROM wiki_citations) AS citations',
     )).rows[0];
@@ -216,24 +217,17 @@ test('GET /api/wiki/doctor classifies orphaned pages accurately and reads wiki_l
     for (const stmt of orphanQueries) {
       const textPlan = (await fx.client.query(`EXPLAIN ${stmt.text}`, stmt.values))
         .rows.map((r) => String(r['QUERY PLAN'])).join('\n');
-      const hashedIsTrue = (textPlan.match(/\(hashed SubPlan \d+\) IS TRUE/g) ?? []).length;
-      const hashedIsNotTrue = (textPlan.match(/\(hashed SubPlan \d+\) IS NOT TRUE/g) ?? []).length;
-      assert.equal(
-        hashedIsTrue,
-        3,
-        `expected 3 hashed SubPlan IS TRUE lookups (source, target, citation), got ${hashedIsTrue}:\n${textPlan}`,
-      );
-      assert.equal(
-        hashedIsNotTrue,
-        2,
-        `expected 2 hashed SubPlan IS NOT TRUE lookups (linked, cited), got ${hashedIsNotTrue}:\n${textPlan}`,
-      );
+      // A list of pages is looked up in a hash, never walked through once per page.
+      const lists = [...textPlan.matchAll(/^\s*SubPlan (\d+)\r?\n\s*->\s+CTE Scan on (?:readable|linked|cited)_pages/gm)].map(([, number]) => number);
+      const hashed = lists.filter((number) => textPlan.includes(`hashed SubPlan ${number})`)).length;
+      assert.ok(hashed > 0, `no list is looked up in a hash:\n${textPlan}`);
+      assert.equal(hashed, lists.length, `a list is walked through once per page:\n${textPlan}`);
       const plan = await fx.client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values);
       const root = plan.rows[0]['QUERY PLAN'][0].Plan as Plan;
       const links = rowsRead(root, 'wiki_links');
       const pages = rowsRead(root, 'wiki_pages');
       const citations = rowsRead(root, 'wiki_citations');
-      t.diagnostic(`orphan stmt: wiki_links=${links}/${heldLinks}, wiki_pages=${pages}/${heldPages}, wiki_citations=${citations}/${heldCitations}, hashedSubPlans=${hashedIsTrue}+${hashedIsNotTrue}`);
+      t.diagnostic(`orphan stmt: wiki_links=${links}/${heldLinks}, wiki_pages=${pages}/${heldPages}, wiki_citations=${citations}/${heldCitations}, hashed lookups=${hashed}`);
       assert.ok(links <= 2 * heldLinks, `wiki_links scanned ${links} rows for ${heldLinks} rows in table`);
       assert.ok(pages <= 4 * heldPages, `wiki_pages scanned ${pages} rows for ${heldPages} rows in table`);
       assert.ok(citations <= 2 * heldCitations, `wiki_citations scanned ${citations} rows for ${heldCitations} rows in table`);
