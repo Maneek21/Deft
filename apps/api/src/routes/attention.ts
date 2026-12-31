@@ -2,7 +2,7 @@ import { agentActionReceipts } from '../lib/agent-action-receipts.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { withContentVisible } from '../lib/action-content.js';
 import { redactActionContent } from '../lib/module-action-visibility.js';
@@ -56,28 +56,49 @@ const ALL_STATES: AttentionState[] = [
  * and how many times in a row that same position was handed back because every
  * row of the page after it was dropped by the final check (see the page route).
  */
-type PageCursor = { position: { at: Date; id: string } | null; retry: number };
+type PageCursor = { position: { at: string; id: string } | null; retry: number };
 
-function encodeCursor(item: { last_event_at: Date; id: string }): string {
-  return Buffer.from(JSON.stringify({ at: item.last_event_at.toISOString(), id: item.id })).toString('base64url');
+const CURSOR_AT = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})?$/i;
+
+function parseCursorAt(value: string): string | null {
+  const match = CURSOR_AT.exec(value);
+  if (!match) return null;
+  const [, whole, fraction = '', zone = 'Z'] = match;
+  // Reject invalid calendar dates before applying an optional legacy offset.
+  const wall = new Date(`${whole}Z`);
+  if (Number.isNaN(wall.getTime()) || wall.getUTCFullYear() === 0 || wall.toISOString().slice(0, 19) !== whole) return null;
+  const utc = zone === 'Z' ? wall : new Date(`${whole}${zone}`);
+  if (Number.isNaN(utc.getTime()) || utc.getUTCFullYear() < 1 || utc.getUTCFullYear() > 9999) return null;
+  // Date drops fractions below a millisecond. Keep the full fraction separately.
+  return `${utc.toISOString().slice(0, 19)}.${fraction.padEnd(6, '0')}`;
+}
+
+/** Preserve exact-millisecond ISO formatting while carrying microseconds when present. */
+function formatCursorAt(at: string): string {
+  return at.endsWith('000') ? `${at.slice(0, -3)}Z` : `${at}Z`;
+}
+
+function encodeCursor(item: { cursor_at: string; id: string }): string {
+  return Buffer.from(JSON.stringify({ at: formatCursorAt(item.cursor_at), id: item.id })).toString('base64url');
 }
 
 /** The same position again with the next retry count, so the cursor differs from the one asked with. */
 function encodeRetryCursor(cursor: PageCursor): string {
   const { position, retry } = cursor;
   return Buffer.from(JSON.stringify(position
-    ? { at: position.at.toISOString(), id: position.id, retry: retry + 1 }
+    ? { at: formatCursorAt(position.at), id: position.id, retry: retry + 1 }
     : { retry: retry + 1 })).toString('base64url');
 }
 
 function decodeCursor(value: string): PageCursor | null {
   try {
-    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { at?: unknown; id?: unknown; retry?: unknown };
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { at?: unknown; id?: unknown; retry?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const retry = parsed.retry ?? 0;
     if (typeof retry !== 'number' || !Number.isSafeInteger(retry) || retry < 0) return null;
     if (parsed.at === undefined && parsed.id === undefined) return retry > 0 ? { position: null, retry } : null;
-    const at = typeof parsed.at === 'string' ? new Date(parsed.at) : null;
-    if (!at || Number.isNaN(at.getTime()) || typeof parsed.id !== 'string') return null;
+    const at = typeof parsed.at === 'string' ? parseCursorAt(parsed.at) : null;
+    if (!at || typeof parsed.id !== 'string' || parsed.id.includes('\u0000')) return null;
     return { position: { at, id: parsed.id }, retry };
   } catch {
     return null;
@@ -217,14 +238,19 @@ attentionRoutes.get('/', async (c) => {
     lane ? eq(attentionItems.lane, lane) : sql`true`,
     inArray(attentionItems.state, states),
     position
-      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (${position.at}, ${position.id})`
+      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (${position.at}::timestamp, ${position.id})`
       : sql`true`,
   );
+  // Both queries use the same table name, including the sorted subquery.
+  const pageColumns = {
+    ...getTableColumns(attentionItems),
+    cursor_at: sql<string>`to_char(${attentionItems.last_event_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+  };
   const rows = await readAttentionWithSourceTypes(pageWhere, (tx, sourceTypes) => {
     if (lane) {
       // A lane's index gives the page's order: the rule runs on its rows in that order until the page is full.
       return tx
-        .select()
+        .select(pageColumns)
         .from(attentionItems)
         .where(and(pageWhere, visibleAttentionCondition(user.id, sourceTypes)))
         .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id))
@@ -244,7 +270,7 @@ attentionRoutes.get('/', async (c) => {
       .offset(sql`0` as unknown as number)
       .as('attention_items');
     return tx
-      .select()
+      .select(pageColumns)
       .from(sorted)
       .where(visibleAttentionCondition(user.id, sourceTypes))
       .orderBy(desc(sorted.last_event_at), desc(sorted.id))
@@ -260,7 +286,8 @@ attentionRoutes.get('/', async (c) => {
   // there is a next page; it is not re-read, and the next request's page
   // statement answers for it.
   const hasMore = rows.length > limit;
-  const page = rows.slice(0, limit);
+  const pageWithCursor = rows.slice(0, limit);
+  const page = pageWithCursor.map(({ cursor_at: _cursorAt, ...row }) => row);
   const hydrated = await hydrateApprovals(user, page);
   const counts = await readOpenCounts(user.org_id, user.id);
   const resolve = new Set(hydrated.map((item) => item.id));
@@ -284,7 +311,7 @@ attentionRoutes.get('/', async (c) => {
   // a page statement is not selected by it, so the walk moves on once the
   // changes stop. It ends (no cursor) only when the page statement found no
   // row after the page, never because rows were dropped.
-  const lastKept = page.filter((row) => checked.has(row.id)).at(-1);
+  const lastKept = pageWithCursor.filter((row) => checked.has(row.id)).at(-1);
   const nextCursor = !hasMore ? null : lastKept ? encodeCursor(lastKept) : encodeRetryCursor(cursor);
 
   return c.json({
