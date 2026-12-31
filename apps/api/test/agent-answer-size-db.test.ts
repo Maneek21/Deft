@@ -52,6 +52,7 @@ describe('answers for a connected agent', { skip: !safeTestDatabaseUrl() }, () =
     assert.equal(listed.length, 3);
     const rows = await db.select().from(tasks).where(eq(tasks.org_id, org));
     for (const task of listed) {
+      assert.equal('additional_assignees' in task, false);
       const { description, description_truncated, ...rest } = task;
       const { description: stored, ...row } = JSON.parse(JSON.stringify(rows.find((each) => each.id === task.id)));
       assert.deepEqual(rest, row);
@@ -64,7 +65,9 @@ describe('answers for a connected agent', { skip: !safeTestDatabaseUrl() }, () =
         assert.equal(description, stored);
       }
     }
-    assert.equal(parse(await humanTaskGet({ task_id: long }, ctx)).task.description, whole);
+    const detail = parse(await humanTaskGet({ task_id: long }, ctx)).task as Record<string, unknown>;
+    assert.equal(detail.description, whole);
+    assert.deepEqual(detail.additional_assignees, []);
   });
 
   test('messages_recent sends a snippet only where the text has markup', async () => {
