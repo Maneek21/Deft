@@ -59,7 +59,7 @@ export function useAuth(): ReturnType<typeof realUseAuth> {
     user: usePerson(),
     // A test sets this for a session whose workspace is not known.
     org: typeof window !== 'undefined' && (window as { __deftTestNoOrg?: boolean }).__deftTestNoOrg ? null : shownOrg,
-    paused: null,
+    paused: (typeof window === 'undefined' ? null : (window as { __deftTestPaused?: ReturnType<typeof realUseAuth>['paused'] }).__deftTestPaused) ?? null,
     loading: false,
     // A test that has another person sign in names their session.
     sessionCacheScope: (typeof window === 'undefined' ? undefined : (window as { __deftSessionScope?: string }).__deftSessionScope) ?? 'mounted-session',

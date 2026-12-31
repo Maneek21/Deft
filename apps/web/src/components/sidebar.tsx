@@ -38,7 +38,8 @@ import { changeProjectList, readProjectList, readProjectListAgain, useProjectLis
 import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, formatRelative, getUserTimezone, setUserTimezone } from '@/lib/time';
 import { startZone } from '@/lib/time-zones';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
-import { PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
+import { PAUSED_REFUSED_EVENT, PAUSED_WRITE_MESSAGE } from '@/lib/paused-notice';
+import { isRealtimePaused } from '@/lib/socket';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -791,6 +792,14 @@ export function Sidebar({
   setMobileOpen: (open: boolean) => void;
 }) {
   const { user, org, logout, paused } = useAuth();
+  const [livePaused, setLivePaused] = useState(() => isRealtimePaused());
+  useEffect(() => {
+    setLivePaused(isRealtimePaused());
+    const onPaused = () => setLivePaused(true);
+    window.addEventListener(PAUSED_REFUSED_EVENT, onPaused);
+    return () => window.removeEventListener(PAUSED_REFUSED_EVENT, onPaused);
+  }, [user?.id]);
+  const liveOff = Boolean(paused) || livePaused;
   const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
@@ -1108,7 +1117,7 @@ export function Sidebar({
       <div className="flex flex-shrink-0 items-center gap-1 px-2 pt-2 pb-[max(env(safe-area-inset-bottom),10px)]">
         <div className="relative flex-shrink-0 ps-1">
           <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={32} />
-          {!dnd && (
+          {!dnd && !liveOff && (
             <div
               className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
               style={{ background: 'var(--status-green)', border: '2px solid var(--sidebar-bg)' }}
@@ -1126,9 +1135,11 @@ export function Sidebar({
               <span className="max-w-[40%] flex-shrink-0 truncate text-[14px]">{statusEmoji}</span>
             )}
           </span>
-          <span className="block truncate text-[12px] leading-[17px]" style={{ color: 'var(--outline)' }}>
-            {dnd ? 'Do Not Disturb' : 'Online'}
-          </span>
+          {(dnd || !liveOff) && (
+            <span className="block truncate text-[12px] leading-[17px]" style={{ color: 'var(--outline)' }}>
+              {dnd ? 'Do Not Disturb' : 'Online'}
+            </span>
+          )}
         </button>
         {/* The words are beside it; on a phone the bar has the sign. */}
         {dnd && <DoNotDisturbSign decorative className="hidden md:inline-flex" />}
