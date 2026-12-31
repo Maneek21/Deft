@@ -622,7 +622,7 @@ test('mounted: thread image paste prevents default synchronously, captures HTML+
   }
 });
 
-test('mounted: room and thread composers treat mixed text+HTML+image clipboards as text and keep HTML+image or pure image clipboards as uploads', { timeout: 30_000 }, async () => {
+test('mounted: room and thread composers treat mixed text+HTML+image clipboards as text and keep HTML+image, Finder image, or pure image clipboards as uploads', { timeout: 30_000 }, async () => {
   const { page, thread, errors, close } = await openThread();
   try {
     const room = page.locator('div:has(> [data-room-header] [data-chat-header])');
@@ -634,6 +634,7 @@ test('mounted: room and thread composers treat mixed text+HTML+image clipboards 
         composer: room.locator('[aria-label="Message #launch"]'),
         htmlImageFile: 'room-copied-img.png',
         pureImageFile: 'room-shot.png',
+        finderImageFile: 'photo.png',
         sheetImageFile: 'room-cells.png',
         plainText: 'Region\tRevenue\nNorth\t420',
         htmlTable: '<table><tr><td>Region</td><td>Revenue</td></tr><tr><td>North</td><td>420</td></tr></table>',
@@ -646,6 +647,7 @@ test('mounted: room and thread composers treat mixed text+HTML+image clipboards 
         composer: thread.locator('[aria-label="Reply..."]'),
         htmlImageFile: 'thread-copied-img.png',
         pureImageFile: 'thread-shot.png',
+        finderImageFile: 'photo.png',
         sheetImageFile: 'thread-cells.png',
         plainText: 'Quarter\tUnits\nQ4\t915',
         htmlTable: '<table><tr><td>Quarter</td><td>Units</td></tr><tr><td>Q4</td><td>915</td></tr></table>',
@@ -710,6 +712,33 @@ test('mounted: room and thread composers treat mixed text+HTML+image clipboards 
       expectedUploads.push(surface.pureImageFile);
       assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: pure image paste uploads once`);
       assert.equal((await surface.composer.innerText()).trim(), '', `${surface.name}: pure image paste inserts no text`);
+
+      // d. Finder-style image file copy (text/plain filename + image/png, no text/html):
+      //    prevented synchronously, captured before ProseMirror, uploaded once, zero 'photo.png' text inserted.
+      const finderImageResult = await surface.composer.evaluate((el: HTMLElement, fileName: string) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', fileName);
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], fileName, { type: 'image/png' }));
+        let reachedEditor = false;
+        const host = el.parentElement!;
+        const onBeforeEditor = () => { reachedEditor = true; };
+        host.addEventListener('paste', onBeforeEditor, { capture: true });
+        try {
+          const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(event);
+          return { defaultPrevented: event.defaultPrevented, reachedEditor };
+        } finally {
+          host.removeEventListener('paste', onBeforeEditor, { capture: true });
+        }
+      }, surface.finderImageFile);
+      assert.equal(finderImageResult.defaultPrevented, true, `${surface.name}: Finder-style image paste calls preventDefault synchronously`);
+      assert.equal(finderImageResult.reachedEditor, false, `${surface.name}: Finder-style image paste is captured before ProseMirror`);
+      await surface.container.getByText(surface.finderImageFile).waitFor({ timeout: 10_000 });
+      expectedUploads.push(surface.finderImageFile);
+      assert.deepEqual(await uploadedNames(), expectedUploads, `${surface.name}: Finder-style image paste uploads once`);
+      const finderComposerText = (await surface.composer.innerText()).trim();
+      assert.equal(finderComposerText.includes(surface.finderImageFile), false, `${surface.name}: Finder-style image paste inserts zero '${surface.finderImageFile}' text`);
+      assert.equal(finderComposerText, '', `${surface.name}: Finder-style image paste inserts no text`);
 
       // a. text/plain + text/html + image/png (spreadsheet-like clipboard):
       //    neither onPasteCapture nor handlePaste prevents default or uploads; pasted words appear in the composer.

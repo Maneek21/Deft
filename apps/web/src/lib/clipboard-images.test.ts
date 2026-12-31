@@ -48,6 +48,36 @@ test('treats mixed text/plain + text/html + image/png as a text paste', () => {
   assert.deepEqual(clipboardImageFiles(data), []);
 });
 
+test('treats text/plain filename + image/png without text/html as an image paste', () => {
+  const img = makeImageFile('photo.png');
+  const data = makeClipboard({
+    plain: 'photo.png',
+    items: [
+      { type: 'text/plain', getAsFile: () => null },
+      { type: 'image/png', getAsFile: () => img },
+    ],
+    files: [img],
+  });
+  assert.equal(hasClipboardImagePaste(data), true);
+  assert.deepEqual(clipboardImageFiles(data), [img]);
+});
+
+test('treats text/plain filename + whitespace-only text/html + image/png as an image paste', () => {
+  const img = makeImageFile('photo.png');
+  const data = makeClipboard({
+    plain: 'photo.png',
+    html: '  \n\t ',
+    items: [
+      { type: 'text/plain', getAsFile: () => null },
+      { type: 'text/html', getAsFile: () => null },
+      { type: 'image/png', getAsFile: () => img },
+    ],
+    files: [img],
+  });
+  assert.equal(hasClipboardImagePaste(data), true);
+  assert.deepEqual(clipboardImageFiles(data), [img]);
+});
+
 test('treats text/html <img> + image/png without text/plain as an image paste', () => {
   const img = makeImageFile('copied.png');
   const data = makeClipboard({
@@ -68,6 +98,22 @@ test('treats whitespace-only text/plain + image/png as an image paste', () => {
     plain: '  \t\r\n ',
     items: [
       { type: 'text/plain', getAsFile: () => null },
+      { type: 'image/png', getAsFile: () => img },
+    ],
+    files: [img],
+  });
+  assert.equal(hasClipboardImagePaste(data), true);
+  assert.deepEqual(clipboardImageFiles(data), [img]);
+});
+
+test('treats whitespace-only text/plain + text/html + image/png as an image paste', () => {
+  const img = makeImageFile('blank-plain-html.png');
+  const data = makeClipboard({
+    plain: '  \t\r\n ',
+    html: '<img src="https://example.test/photo.png" alt="Photo">',
+    items: [
+      { type: 'text/plain', getAsFile: () => null },
+      { type: 'text/html', getAsFile: () => null },
       { type: 'image/png', getAsFile: () => img },
     ],
     files: [img],
