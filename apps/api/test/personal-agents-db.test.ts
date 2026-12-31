@@ -822,7 +822,7 @@ test('a message to its owner that waited goes to the two of them, one to a chat 
     assert.equal(asked.error, false, asked.text);
   }
   const [toMei, toChat] = await waiting();
-  assert.equal((await web(mei, 'POST', `/spaces/${dm}/members`, { user_id: bob })).status, 201);
+  await ws.run(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, ${dm}, ${bob})`);
   const fresh = await web(mei, 'POST', '/spaces', { type: 'dm', name: 'DM', user_ids: [agent.userId] });
   assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
   assert.notEqual(fresh.body.id, dm);

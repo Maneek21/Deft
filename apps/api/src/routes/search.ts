@@ -1,4 +1,5 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { truncatePlainText } from '../lib/plain-text.js';
 import { Hono } from 'hono';
 import { eq, and, ilike, desc, inArray, notInArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -530,7 +531,7 @@ searchRoutes.get('/', async (c) => {
       .map((r) => ({
         id: r.source_id,
         title: r.title,
-        summary: r.content ? r.content.slice(0, 120) : null,
+        summary: r.content ? truncatePlainText(r.content, 120) : null,
         source_id: r.source_id,
         url: `/d/${r.source_id}`,
       }));

@@ -99,7 +99,12 @@ export async function threadFetch(
       .select({ space_id: messages.space_id })
       .from(messages)
       .where(
-        and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), isConversationMessageSql(messages.metadata)),
+        and(
+          eq(messages.id, args.parent_message_id),
+          eq(messages.org_id, ctx.org_id),
+          isConversationMessageSql(messages.metadata),
+          isNotHiddenMessageSql(messages.metadata),
+        ),
       )
       .limit(1);
     if (!parent || !(await canEmployeeSeeSpace(parent.space_id, ctx.org_id, ctx.employee_id))
@@ -127,6 +132,7 @@ export async function threadFetch(
           eq(messages.org_id, ctx.org_id),
           eq(messages.space_id, parent.space_id),
           isConversationMessageSql(messages.metadata),
+          isNotHiddenMessageSql(messages.metadata),
           or(
             eq(messages.id, args.parent_message_id),
             eq(messages.parent_id, args.parent_message_id),
