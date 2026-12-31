@@ -143,6 +143,8 @@ export async function buildModuleReadActor(
 /** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
 const OF_AN_APP = /^(module|capability|app)_/;
 
+type PlanOrigin = { sourceMessageId?: string; originTaskId?: string; createdVia?: 'api' };
+
 /**
  * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
  * other people can read, the read is held to every reader (defty-audience.ts):
@@ -161,7 +163,7 @@ export async function executeToolCall(
   conversationId?: string,
   agentEmployeeId?: string,
   /** Set only by the plan executor for a plan's own create_plan step (DFX3). */
-  planOrigin?: { sourceMessageId?: string; createdVia?: 'api' },
+  planOrigin?: PlanOrigin,
   audience?: DeftyAudience | null,
   // `withheld`: a check held to the readers left something out, so the reply
   // ends with LEFT_OUT_LINE (#629). `withheldDocuments`: what a document tool
@@ -234,7 +236,7 @@ async function executeToolCallFor(
   _userId: string,
   conversationId: string | undefined,
   agentEmployeeId: string | undefined,
-  planOrigin: { sourceMessageId?: string; createdVia?: 'api' } | undefined,
+  planOrigin: PlanOrigin | undefined,
   /** The readers of a shared conversation, or null: every read below is held to them. */
   audience: DeftyAudience | null,
   /**
@@ -2701,7 +2703,7 @@ async function executeToolCallFor(
       const read = contentRole ? await withContentVisible({ id: _userId, org_id: orgId, role: contentRole }, rows)
         : rows.map((row) => ({ ...row, content_visible: true }));
       const actions = read.map((row) => {
-        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
+        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId, 'agent'));
         return shown;
       });
 
@@ -2762,10 +2764,7 @@ async function executeToolCallFor(
         };
       }
 
-      // A plan made by a plan step keeps its parent's rooms and provenance,
-      // passed by the executor only (never read from the step's params):
-      // the parent's source message, and 'api' when a person made the parent
-      // through the plan route (check 13, DFX3).
+      // Only the executor supplies the parent plan's message, task and API origin.
       const sourceMessageId = planOrigin?.sourceMessageId;
       const planResult = await createPlanRow({
         org_id: orgId,
@@ -2776,6 +2775,7 @@ async function executeToolCallFor(
         description: description ?? null,
         steps,
         ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+        ...(planOrigin?.originTaskId ? { origin_task_id: planOrigin.originTaskId } : {}),
         ...(planOrigin?.createdVia === 'api' ? { created_via: 'api' as const } : {}),
       });
 

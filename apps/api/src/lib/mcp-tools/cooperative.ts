@@ -694,7 +694,7 @@ export async function pollPendingWork(
       channel_event_id: channelEventId,
       message_id: _messageId,
       ...shown
-    } = documentTextParamsForViewer(row, reader);
+    } = documentTextParamsForViewer(row, reader, 'agent');
     return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
       ? { ...shown, channel_event_id: channelEventId }
       : shown;
