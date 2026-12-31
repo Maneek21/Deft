@@ -440,18 +440,24 @@ agentPlanRoutes.post('/:id/pause', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
-    if (plan.status !== 'executing') {
-      return c.json(
-        { error: 'Can only pause executing plans', code: 'INVALID_STATE' },
-        400,
-      );
-    }
+    const notExecuting = () => c.json(
+      { error: 'Can only pause executing plans', code: 'INVALID_STATE' },
+      400,
+    );
+    if (plan.status !== 'executing') return notExecuting();
 
     const [updated] = await db
       .update(agentPlans)
       .set({ status: 'paused', updated_at: new Date() })
-      .where(eq(agentPlans.id, planId))
+      .where(and(
+        eq(agentPlans.id, planId),
+        eq(agentPlans.org_id, user.org_id),
+        eq(agentPlans.user_id, user.id),
+        eq(agentPlans.status, 'executing'),
+      ))
       .returning();
+    // It finished, aborted, or paused meanwhile; never reopen a settled plan.
+    if (!updated) return notExecuting();
 
     return c.json(await stopReply(updated, user.id));
   } catch (err) {
@@ -534,13 +540,37 @@ agentPlanRoutes.post('/:id/abort', async (c) => {
     const alreadyEnded = () => c.json({ error: 'Plan is already in a terminal state', code: 'INVALID_STATE' }, 400);
     if (plan.status === 'completed' || plan.status === 'failed') return alreadyEnded();
 
-    // M7 fix round 2: an ended plan keeps no literal document text in its steps.
-    const settled = planWithDocumentReferences({ steps: plan.steps, context: plan.context }, { freeText: true });
-    const [updated] = await db
-      .update(agentPlans)
-      .set({ status: 'failed', error: 'Aborted by user', steps: settled.steps, context: settled.context, updated_at: new Date() })
-      .where(and(eq(agentPlans.id, planId), notInArray(agentPlans.status, ['completed', 'failed'])))
-      .returning();
+    // Claim the stop with UPDATE first so concurrent row-lock waiters serialize
+    // on the update, then scrub literal document text from the claimed row so
+    // concurrent step progress is preserved.
+    const updated = await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(agentPlans)
+        .set({ status: 'failed', error: 'Aborted by user', updated_at: new Date() })
+        .where(and(
+          eq(agentPlans.id, planId),
+          eq(agentPlans.org_id, plan.org_id),
+          eq(agentPlans.user_id, plan.user_id),
+          notInArray(agentPlans.status, ['completed', 'failed']),
+        ))
+        .returning();
+      if (!claimed) return undefined;
+      const settled = planWithDocumentReferences(
+        { steps: claimed.steps, context: claimed.context },
+        { freeText: true },
+      );
+      const [finalized] = await tx
+        .update(agentPlans)
+        .set({ steps: settled.steps, context: settled.context })
+        .where(and(
+          eq(agentPlans.id, planId),
+          eq(agentPlans.org_id, plan.org_id),
+          eq(agentPlans.user_id, plan.user_id),
+        ))
+        .returning();
+      if (!finalized) throw new Error('Could not finish stopping the plan');
+      return finalized;
+    });
     // It ended meanwhile, and keeps what it holds now.
     if (!updated) return alreadyEnded();
 
