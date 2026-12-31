@@ -331,9 +331,10 @@ export async function latestProjectUpdateTexts(viewer: Actor, projectIds: string
   if (!rows.length) return new Map<string, never>();
   const visible = await visiblePersonIds(await peopleViewer(viewer.orgId, viewer.userId));
   const shown = await peopleVisibleToAudience(audience, [...new Set(rows.map((row) => row.author_id))]);
+  const filterRefs = employeeId ? refsForEveryKey(viewer.orgId, employeeId) : null;
   const notes = await mentionPreviewTexts(viewer, rows.map((row) => projectNoteTokens(row.note)),
     async (reader, refs) => resolveNativeMentions({ ...reader, employeeId, audience: audience ?? undefined },
-      employeeId ? await refsForEveryKey(viewer.orgId, employeeId, refs) : refs));
+      filterRefs ? await filterRefs(refs) : refs));
   return new Map(rows.map((row, at) => [row.project_id, {
     health: PROJECT_HEALTH_LABELS[row.health], note: notes[at] || null,
     posted_by: canSeePerson(visible, row.author_id) && shown.has(row.author_id) ? row.author_name : 'A collaborator',

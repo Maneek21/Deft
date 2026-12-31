@@ -507,7 +507,9 @@ test('documents of a team, in a project update and in the mentions stay without 
   if (unavailable) return t.skip(unavailable);
   const q = (text: string, values: unknown[] = []) => client!.query(text, values);
   const { teamContext } = await import('../src/lib/mcp-tools/team-context.js');
-  const { agentNativeMentionsSearch } = await import('../src/lib/mcp-tools/native-mentions.js');
+  const { agentNativeMentionsSearch, agentNativeMentionsResolve } = await import('../src/lib/mcp-tools/native-mentions.js');
+  const { nativeMentionRef } = await import('@deft/shared');
+  const note = randomUUID(), moved = randomUUID();
   const { latestProjectUpdateText } = await import('../src/lib/project-updates.js');
   const { nativeMentionAgentSourceContext, rightsOfKey } = await import('../src/lib/native-mention-agent-reads.js');
   const [link, project, update, access] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
@@ -517,22 +519,29 @@ test('documents of a team, in a project update and in the mentions stay without 
   type Rights = { token_id?: string; scopes?: string[] };
   const older: Rights = {};
   const without: Rights = { token_id: access, scopes: ['read:wiki', 'read:tasks', 'read:messages'] };
-  const withRight: Rights = { token_id: access, scopes: ['read:workspace', 'read:wiki'] };
+  const withRight: Rights = { token_id: access, scopes: ['read:workspace'] };
   const ctx = (own: Rights) => ({ org_id: orgId, employee_id: employeeId, employee_slug: '', trust_level: 'conservative', ...own }) as Parameters<typeof teamContext>[1];
   const tells = {
     team: async (own: Rights) => JSON.stringify(await teamContext({ team_id: teamId }, ctx(own))),
     search: async (own: Rights) => JSON.stringify(await agentNativeMentionsSearch({ query: 'arwsearch' }, ctx(own))),
+    resolve: async (own: Rights) => {
+      const answer = await agentNativeMentionsResolve({ refs: [nativeMentionRef('document', docId)] }, ctx(own));
+      assert.doesNotMatch(JSON.stringify(answer), /current_source|Notes &/);
+      return JSON.stringify(answer);
+    },
     source: async (own: Rights) => JSON.stringify(await nativeMentionAgentSourceContext({ orgId, userId: shadow, employeeId }, `See [[deft:document:${docId}]]`, rightsOfKey(own))),
     update: async () => (await latestProjectUpdateText({ orgId, userId: shadow, role: 'member' } as Parameters<typeof latestProjectUpdateText>[0], project, { employeeId }))?.note ?? 'no update',
   };
   try {
     await q('INSERT INTO drive_members(id,org_id,drive_id,principal_type,principal_id,role,added_by) VALUES($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), orgId, driveId, 'user', shadow, 'view', owner]);
     await q("INSERT INTO team_resources(id,org_id,team_id,resource_type,resource_id,created_by) VALUES($1,$2,$3,'document',$4,$5)", [link, orgId, teamId, docId, owner]);
+    await q("INSERT INTO note_document_map(id,org_id,source_type,source_id,target_type,target_id) VALUES($1,$2,'note',$3,'document',$4)", [randomUUID(), orgId, note, docId]);
+    await q("INSERT INTO team_resources(id,org_id,team_id,resource_type,resource_id,created_by,label) VALUES($1,$2,$3,'note',$4,$5,'Moved note')", [moved, orgId, teamId, note, owner]);
     await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Rollout',$3,$4)", [project, orgId, `R${project.slice(0, 5).toUpperCase()}`, owner]);
     await q("INSERT INTO project_updates(id,org_id,project_id,author_id,health,note) VALUES($1,$2,$3,$4,'on_track',$5)", [update, orgId, project, owner, `<p>See [[deft:document:${docId}]] today</p>`]);
 
     const told: Record<string, boolean[]> = {};
-    for (const name of ['team', 'search', 'source'] as const) {
+    for (const name of ['team', 'search', 'resolve', 'source'] as const) {
       told[name] = [];
       for (const own of [withRight, without, older]) told[name]!.push((await tells[name](own)).includes(title));
     }
@@ -546,13 +555,16 @@ test('documents of a team, in a project update and in the mentions stay without 
     await q('DELETE FROM mcp_tokens WHERE id = $1', [access]);
     told.update.push(await tells.update() !== 'See @Document today');
     const only = [true, false, false];
-    assert.deepEqual(told, { team: only, search: only, source: only, update: only });
+    assert.deepEqual(told, { team: only, search: only, resolve: only, source: only, update: only });
+    assert.match(await tells.team(withRight), /Moved note/);
+    assert.doesNotMatch(await tells.team(older), /Moved note/);
   } finally {
     if (mentionsWere === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = mentionsWere;
     await q('DELETE FROM mcp_tokens WHERE id = $1', [access]);
     await q('DELETE FROM project_updates WHERE id = $1', [update]);
     await q('DELETE FROM projects WHERE id = $1', [project]);
-    await q('DELETE FROM team_resources WHERE id = $1', [link]);
+    await q('DELETE FROM team_resources WHERE id = ANY($1)', [[link, moved]]);
+    await q('DELETE FROM note_document_map WHERE org_id = $1 AND source_id = $2', [orgId, note]);
     await q('DELETE FROM drive_members WHERE drive_id = $1', [driveId]);
   }
 });

@@ -82,10 +82,14 @@ export async function everyKeyReadsDocuments(x: Pick<DbExecutor, 'select'>, orgI
   return older.length === 0;
 }
 
-/** `refs` for a text of the agent that is not made for one of its keys: documents stay in only while every key may read them. */
-export async function refsForEveryKey<T extends { resource_type: string }>(orgId: string, employeeId: string, refs: T[]): Promise<T[]> {
-  if (!refs.some((ref) => ref.resource_type === 'document') || await everyKeyReadsDocuments(db, orgId, employeeId)) return refs;
-  return refs.filter((ref) => ref.resource_type !== 'document');
+/** Share one live decision across the batches of a single read. */
+export function refsForEveryKey(orgId: string, employeeId: string) {
+  let access: Promise<boolean> | undefined;
+  return async <T extends { resource_type: string }>(refs: T[]): Promise<T[]> => {
+    if (!refs.some(ref => ref.resource_type === 'document')) return refs;
+    access ??= everyKeyReadsDocuments(db, orgId, employeeId);
+    return await access ? refs : refs.filter(ref => ref.resource_type !== 'document');
+  };
 }
 
 /** Whether a live MCP token of the agent may change records in apps. */

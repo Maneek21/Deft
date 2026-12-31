@@ -263,9 +263,10 @@ export async function buildHeartbeatPrompt(
     .limit(10);
 
   // Names as this employee, not another on its account, may be told them; the rest stays its kind ("@Person").
+  const filterRefs = refsForEveryKey(employee.org_id, employee.id);
   const recentPreviews = await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id },
     recentMessages.map((m) => m.content), 400, async (reader, refs) => {
-      const told = await refsForEveryKey(employee.org_id, employee.id, refs);
+      const told = await filterRefs(refs);
       return told.length === 0 ? [] : (await import('./native-mentions.js')).resolveNativeMentions({ ...reader, employeeId: employee.id }, told);
     });
 
