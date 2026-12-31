@@ -445,6 +445,34 @@ for (const [change, answer, make] of roomChanges) {
   }
 }
 
+test('forwards into one space at the same moment go in one after the other', () => whileHandHolds(async (started) => {
+  const beforeState = await snapshot(rooms.race);
+  // Counts the transactions that PostgreSQL ends because they wait for each other.
+  let ended = 0;
+  const query = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+    const answer = (query as (...all: unknown[]) => unknown).apply(this, args);
+    if (answer instanceof Promise) answer.catch((error: { code?: string }) => { if (error.code === '40P01') ended += 1; });
+    return answer;
+  } as typeof query;
+  try {
+    await hand.query('SELECT 1 FROM spaces WHERE id = $1 FOR UPDATE', [rooms.race]);
+    for (let n = 0; n < 4; n += 1) started.push(postJson(people.member, '/api/messages/forward', { message_id: sourceMsgId, target_space_id: rooms.race }));
+    const until = Date.now() + 10_000;
+    for (let waiting = 0; waiting < 4; await wait(20)) {
+      assert.ok(Date.now() < until, `${waiting} of 4 wait for the space`);
+      await hand.query('SELECT pg_stat_clear_snapshot()');
+      ({ rows: [{ waiting }] } = await hand.query('SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0') as { rows: [{ waiting: number }] });
+    }
+    await hand.query('COMMIT');
+    assert.deepEqual((await Promise.all(started)).map(({ status }) => status), [201, 201, 201, 201]);
+  } finally {
+    pg.Client.prototype.query = query;
+  }
+  assert.equal(ended, 0, 'none waits for one that waits for it');
+  assert.equal((await snapshot(rooms.race)).messages, beforeState.messages + 4);
+}));
+
 test('a clip in a live space still answers 404 for a thread or message that is not there', async () => {
   assert.deepEqual(await postClip(people.member, rooms.live, { context_type: 'thread', context_id: randomUUID() }),
     { status: 404, body: { error: 'Thread not found', code: 'NOT_FOUND' } });

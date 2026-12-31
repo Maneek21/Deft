@@ -21,8 +21,24 @@ export async function assertNativeChatForwardDestination(database: ContextWriteD
   if (destination.is_archived) throw new NativeChatForwardError('SPACE_ARCHIVED');
 }
 
+/**
+ * Holds the person's place as a removal takes it: account, membership, seat, room (lib/membership-guard.ts,
+ * routes/spaces.ts). The room is held as strongly as the message insert needs it (trigger on messages), so forwards
+ * into one room wait for each other here and not for one that waits for them.
+ */
+async function holdForwardPlace(database: ContextWriteDatabase, user: ContextCreator, spaceId: string) {
+  await database.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+  await database.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id))).for('share');
+  await database.select({ id: spaceMembers.id }).from(spaceMembers)
+    .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id))).for('share');
+  await database.select({ id: spaces.id }).from(spaces)
+    .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id))).for('update');
+}
+
 export async function createNativeChatForward(database: ContextWriteDatabase, user: ContextCreator,
   input: { space_id: string; content: string; metadata: unknown }) {
+  await holdForwardPlace(database, user, input.space_id);
   await assertNativeChatForwardDestination(database, user, input.space_id);
   const [forwarded] = await database.insert(messages).values({ org_id: user.org_id, space_id: input.space_id,
     user_id: user.id, content: input.content, metadata: input.metadata }).returning();
