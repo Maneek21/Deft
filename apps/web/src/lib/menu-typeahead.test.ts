@@ -74,8 +74,7 @@ test('repeating the same single letter cycles through matching entries and wraps
   ]);
   assert.deepEqual(slow.visited, [1, 2, 3, 1]);
 
-  // When an entry actually starts with the doubled letter, typing it twice reaches that entry,
-  // and a third press cycles on.
+  // An entry that starts with the doubled letter takes its turn like the others.
   const withDoubled: MenuTypeaheadEntry[] = [
     { label: 'Alpha' },
     { label: 'Marketing' },
@@ -88,6 +87,19 @@ test('repeating the same single letter cycles through matching entries and wraps
     { ch: 'm', at: 200 },
   ]);
   assert.deepEqual(doubled.visited, [1, 2, 3]);
+
+  const names: MenuTypeaheadEntry[] = [{ label: 'Aaron' }, { label: 'Abby' }, { label: 'Amy' }, { label: 'Ben' }];
+  const press = (word: string) => typeSequence(names, 3, [...word].map((ch, i) => ({ ch, at: i * 100 }))).visited;
+  assert.deepEqual(press('aaaa'), [0, 1, 2, 0], 'every entry with that letter is reached');
+  assert.deepEqual(press('aar'), [0, 1, 0], 'a word that starts with the letter twice is still found');
+});
+
+test('a sign that finds nothing keeps its meaning elsewhere on the page; a letter stays with the menu', () => {
+  const entries: MenuTypeaheadEntry[] = [{ label: 'Alpha' }, { label: '#general' }];
+  const press = (ch: string) => nextMenuTypeaheadMatch(entries, 0, ch, EMPTY_TYPEAHEAD_STATE, 0);
+  assert.deepEqual([press('?').handled, press('?').index], [false, null]);
+  assert.deepEqual([press('#').handled, press('#').index], [true, 1]);
+  assert.deepEqual([press('z').handled, press('z').index], [true, null]);
 });
 
 test('case, accents and non-Latin scripts match cleanly', () => {

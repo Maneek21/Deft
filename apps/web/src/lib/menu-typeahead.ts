@@ -99,21 +99,20 @@ export function nextMenuTypeaheadMatch(
   if (nextQuery.length === 1) {
     const startAt = currentIndex >= 0 ? currentIndex + 1 : 0;
     const index = findMatch(entries, foldedNext, startAt, rawFallback);
+    // A sign that finds nothing keeps what it means elsewhere on the page ("?" opens the list of shortcuts).
+    if (index === null && !/[\p{L}\p{N}]/u.test(typed)) return { index, state: EMPTY_TYPEAHEAD_STATE, handled: false };
     return { index, state: { query: nextQuery, lastTypedAt: now }, handled: true };
   }
 
-  const startAt = currentIndex >= 0 ? currentIndex : 0;
-  const prefixMatch = findMatch(entries, foldedNext, startAt, rawFallback);
-  if (prefixMatch !== null) {
-    return { index: prefixMatch, state: { query: nextQuery, lastTypedAt: now }, handled: true };
-  }
-
+  // The same letter again goes on to the next entry that starts with it, also past one that starts with it twice,
+  // as in the browser's own lists. The word goes on all the same: "a", "a", "r" ends on "Aaron".
   if (allSameCharacter(foldedNext)) {
-    const single = foldMenuText(typed);
     const cycleStart = currentIndex >= 0 ? currentIndex + 1 : 0;
-    const cycled = findMatch(entries, single, cycleStart, LEADING_DECORATION.test(typed));
-    return { index: cycled, state: { query: typed, lastTypedAt: now }, handled: true };
+    const cycled = findMatch(entries, foldMenuText(typed), cycleStart, LEADING_DECORATION.test(typed));
+    return { index: cycled, state: { query: nextQuery, lastTypedAt: now }, handled: true };
   }
 
-  return { index: null, state: { query: nextQuery, lastTypedAt: now }, handled: true };
+  const startAt = currentIndex >= 0 ? currentIndex : 0;
+  const index = findMatch(entries, foldedNext, startAt, rawFallback);
+  return { index, state: { query: nextQuery, lastTypedAt: now }, handled: true };
 }
