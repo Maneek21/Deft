@@ -103,7 +103,7 @@ import { chatHasFolderInTx } from '../lib/chat-folder-links.js';
 import { driveAccess, lockAccountInTx, lockActorInTx, type DriveAccess } from '../lib/drive-locks.js';
 import { notesMovePending } from '../lib/drives-move/pending.js';
 import {
-  canHoldDocumentAccessLocked, driveListQuery, drivesWithoutManagerQuery, ensurePersonalDrive, ensureWorkspaceDrive, finishDriveHandover, frozenDrivesQuery,
+  canHoldDocumentAccessLocked, driveListQuery, drivesWithoutManagerQuery, ensurePersonalDrive, ensureWorkspaceDriveOnRead, finishDriveHandover, frozenDrivesQuery,
   handOverPersonalDriveInTx, PrincipalCannotHoldAccessError,
 } from '../lib/drives.js';
 import { emitVisibleNotifications } from '../lib/notification-delivery.js';
@@ -456,7 +456,7 @@ async function tellAdded(user: AuthUser, drive: DriveRow, principalType: 'user' 
 driveRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
-    await ensureWorkspaceDrive(user.org_id);
+    await ensureWorkspaceDriveOnRead(user.org_id);
     const result = await db.execute(driveListQuery(user.id, user.org_id));
     const rows = result.rows as Array<{
       id: string; name: string; icon: string | null; kind: string; system_key: string | null; default_role: string | null;

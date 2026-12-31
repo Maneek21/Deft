@@ -20,7 +20,6 @@ async function fixture(staged = false, taskParent = false) {
   const org = randomUUID(), owner = randomUUID(), reader = randomUUID(), space = randomUUID(), message = randomUUID(), file = randomUUID();
   await db.insert(s.orgs).values({ id: org, slug: org, name: 'Native File metadata fixture' });
   await db.insert(s.users).values([owner, reader].map(id => ({ id, name: 'Synthetic human', email: `${id}@example.test` })));
-  // Watching a task never admits a guest, so the watcher is a member: the watch alone opens the restricted task.
   await db.insert(s.orgMembers).values([{ org_id: org, user_id: owner, role: 'owner' }, { org_id: org, user_id: reader, role: taskParent ? 'member' : 'guest' }]);
   await db.insert(s.spaces).values({ id: space, org_id: org, name: 'Private File parent', type: 'private', created_by: owner });
   await db.insert(s.spaceMembers).values([owner, reader].map(user_id => ({ space_id: space, user_id })));
@@ -32,6 +31,7 @@ async function fixture(staged = false, taskParent = false) {
   if (taskParent) {
     await db.insert(s.projects).values({ id: project, org_id: org, name: 'Restricted parent', prefix: 'NFM', lead_id: owner });
     await db.insert(s.tasks).values({ id: task, org_id: org, project_id: project, number: 1, title: 'Private parent', created_by: owner, metadata: { visibility: 'restricted' } });
+    await db.insert(s.taskAssignees).values({ task_id: task, user_id: reader });
     await db.insert(s.taskWatchers).values({ task_id: task, user_id: reader });
     await db.insert(s.taskAttachments).values({ org_id: org, task_id: task, file_id: file });
   } else if (!staged) await db.insert(s.messageAttachments).values({ org_id: org, message_id: message, file_id: file });
@@ -82,11 +82,11 @@ test('Native File metadata denies a supported parent withdrawal while the actual
   assert.equal(body.includes(h.label), false);
 });
 
-test('Native File metadata honors Task watcher withdrawal after the actual visibility result waits', { skip: !safe }, async () => {
+test('Native File metadata checks the co-assignment of a watching member after the actual visibility result waits', { skip: !safe }, async () => {
   const h = await fixture(false, true);
   assert.equal((await (await h.get()).json() as { state: string }).state, 'available');
   const response = await heldParentResult(h.get, async () => {
-    const removed = await h.app.request(`/api/tasks/${h.task}/watch`, { method: 'DELETE', headers: { Authorization: `Bearer ${h.readerWeb.accessToken}` } });
+    const removed = await h.app.request(`/api/tasks/${h.task}/assignees/${h.reader}`, { method: 'DELETE', headers: { Authorization: `Bearer ${h.ownerWeb.accessToken}` } });
     assert.equal(removed.status, 200);
   }, true);
   assert.equal(response.status, 200); const body = await response.text();

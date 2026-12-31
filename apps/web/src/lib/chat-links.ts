@@ -28,16 +28,52 @@ export function linkifyChatTaskReferences(html: string): string {
     .map((part) => part.startsWith('<') ? part : part.replace(/\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g, '<a href="/tasks?task=$1" style="color:var(--primary);font-family:var(--font-mono)">$1</a>')).join('');
 }
 
+const TAG_OPEN = /<(\/?)([a-z][a-z0-9-]*)(?=[\s>/]|$)/iy;
+
+/** Find the closing `>` of an HTML tag after its name, respecting quotes only after `=`. */
+function findTagEnd(html: string, from: number): number {
+  let quote = '', expectVal = false;
+  for (let i = from; i < html.length; i += 1) {
+    const ch = html[i]!;
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '>') return i;
+    if (expectVal) {
+      if (ch === '"' || ch === "'") { quote = ch; expectVal = false; }
+      else if (!/\s/.test(ch)) expectVal = false;
+    } else if (ch === '=') expectVal = true;
+  }
+  return -1;
+}
+
+/** Rewrite text segments outside `<pre>`/`<code>` blocks and HTML tags without decoding entities first. */
+function replaceOutsideCode(html: string, replace: (segment: string) => string): string {
+  let out = '', last = 0, pos = 0, depth = 0;
+  const emit = (end: number) => {
+    if (end > last) out += depth === 0 ? replace(html.slice(last, end)) : html.slice(last, end);
+  };
+  while (pos < html.length) {
+    const idx = html.indexOf('<', pos);
+    if (idx === -1) break;
+    TAG_OPEN.lastIndex = idx;
+    const tag = TAG_OPEN.exec(html);
+    if (!tag) { pos = idx + 1; continue; }
+    const end = findTagEnd(html, idx + tag[0].length);
+    if (end === -1) { emit(idx); return out + html.slice(idx); }
+    emit(idx);
+    out += html.slice(idx, end + 1);
+    const name = tag[2]!.toLowerCase();
+    if (name === 'pre' || name === 'code') depth = tag[1] ? Math.max(0, depth - 1) : depth + 1;
+    last = pos = end + 1;
+  }
+  emit(html.length);
+  return out;
+}
+
 export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typeof document === 'undefined' ? undefined : document): string {
   if (!doc) return '';
-  // Process mentions within HTML: replace <@id|name> with styled spans
-  const processed = text.replace(
-    /&lt;@([^|]+)\|([^&]+)&gt;/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
-  ).replace(
-    /<@([^|]+)\|([^>]+)>/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
-  );
+  // Process mentions within HTML outside <pre>/<code>: replace <@id|name> with styled spans.
+  const chip = '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>';
+  const processed = replaceOutsideCode(text, (segment) => segment.replace(/&lt;@([^|]+)\|([^&]+)&gt;/g, chip).replace(/<@([^|]+)\|([^>]+)>/g, chip));
   // A project's prefix is two to six capitals and digits; digits alone are a number or a date.
   const tokens = broadcasts ? /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)|@(here|all|channel)\b/g : /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)/g;
   if (processed.search(tokens) === -1) return processed;

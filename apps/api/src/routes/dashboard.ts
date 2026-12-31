@@ -1,6 +1,5 @@
-import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gte, inArray, count, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, gte, inArray, isNull, type SQL } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
@@ -9,7 +8,8 @@ import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
-import { moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
+import { moduleActionCandidateSql, redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
@@ -17,13 +17,13 @@ import { DAYS_ROW_LIMIT, eventsOnDays } from '../lib/event-repeat.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { toldTaskActivitySql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { decisionState } from '../lib/wiki-low-confidence.js';
 
@@ -140,6 +140,9 @@ dashboardRoutes.get('/', async (c) => {
     }
     // The stable sort keeps the database's order for tasks due at the same time.
     dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
+
+    let viewerPromise: Promise<PeopleViewer> | null = null;
+    const readViewer = () => (viewerPromise ??= peopleViewer(user.org_id, user.id));
 
     // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
     // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
@@ -258,22 +261,27 @@ dashboardRoutes.get('/', async (c) => {
       },
       activity: async () => {
         // 6. Recent activity (last 15 items relevant to me)
-        const recentActivity = await db.select({
+        const viewer = await readViewer();
+        return db.select({
           id: taskActivity.id,
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValueSql(taskActivity.old_value, {}, viewer),
+          new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
           created_at: taskActivity.created_at,
           user_name: users.name,
           user_kind: users.kind,
           task_id: taskActivity.task_id,
+          task_number: tasks.number,
+          task_title: tasks.title,
+          task_prefix: projects.prefix,
         })
           .from(taskActivity)
           .leftJoin(users, eq(taskActivity.user_id, users.id))
           .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
           .innerJoin(projects, eq(tasks.project_id, projects.id))
           .where(and(
+            eq(taskActivity.org_id, user.org_id),
             eq(tasks.org_id, user.org_id),
             eq(tasks.is_deleted, false),
             eq(projects.is_deleted, false),
@@ -283,35 +291,11 @@ dashboardRoutes.get('/', async (c) => {
           ))
           .orderBy(desc(taskActivity.created_at))
           .limit(15);
-
-        // Add task info to activity
-        const actTaskIds = [...new Set(recentActivity.map(a => a.task_id))];
-        const actTasks = actTaskIds.length > 0
-          ? await db.select({
-              id: tasks.id, number: tasks.number, title: tasks.title,
-              project_prefix: projects.prefix,
-            })
-              .from(tasks)
-              .innerJoin(projects, eq(tasks.project_id, projects.id))
-              .where(and(
-                inArray(tasks.id, actTaskIds),
-                eq(projects.is_deleted, false),
-                eq(projects.is_archived, false),
-              ))
-          : [];
-        const taskMap = new Map(actTasks.map(t => [t.id, t]));
-
-        return recentActivity.map(a => ({
-          ...a,
-          task_number: taskMap.get(a.task_id)?.number,
-          task_title: taskMap.get(a.task_id)?.title,
-          task_prefix: taskMap.get(a.task_id)?.project_prefix,
-        }));
       },
       projectStats: async () => {
         // 7. My projects with stats. A guest is not shown a project's task
         // counter: it counts tasks hidden from them too (lib/task-visibility.ts).
-        const guestViewer = (await peopleViewer(user.org_id, user.id)).guest;
+        const guestViewer = (await readViewer()).guest;
         const myProjects = await db.select({
           id: projects.id,
           name: projects.name,
@@ -360,32 +344,29 @@ dashboardRoutes.get('/', async (c) => {
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
       recentAgentActivity: async () => {
-        const { rows, answers } = await listWithContent(user, async (tx) => tx.select({
-          id: agentActions.id,
-          action: agentActions.action,
-          source: agentActions.source,
-          approval_tier: agentActions.approval_tier,
-          approval_status: agentActions.approval_status,
-          created_at: agentActions.created_at,
-          executed_at: agentActions.executed_at,
-          error: agentActions.error,
-          // Where a capture came from, for its link below. Of any other action these are part of its content.
-          source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
-          source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
-          employee_name: agentEmployees.name,
-          employee_slug: agentEmployees.slug,
-        })
-          .from(agentActions)
-          .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
-          .where(and(
-            eq(agentActions.org_id, user.org_id),
-            // Wider than the rules below, which decide: it only spares hidden rows their lookups.
-            moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
-            visibleCaptureActionSql(user),
-            visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-          ))
-          .orderBy(desc(agentActions.created_at), desc(agentActions.id))
-          .limit(12));
+        const { rows, answers } = await listWithContent(user, (tx) => listNewestVisibleActions(tx, user, {
+          limit: 12,
+          read: (where) => tx.select({
+            id: agentActions.id,
+            action: agentActions.action,
+            source: agentActions.source,
+            approval_tier: agentActions.approval_tier,
+            approval_status: agentActions.approval_status,
+            created_at: agentActions.created_at,
+            executed_at: agentActions.executed_at,
+            error: agentActions.error,
+            // Where a capture came from, for its link below. Of any other action these are part of its content.
+            source_space_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id') END`,
+            source_message_id: sql<string | null>`CASE WHEN ${agentActions.source} = 'defty_capture' THEN ${agentActions.params}->>'source_message_id' END`,
+            employee_name: agentEmployees.name,
+            employee_slug: agentEmployees.slug,
+          })
+            .from(agentActions)
+            .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
+            .where(where)
+            .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+            .limit(12),
+        }));
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
         return shown;
       },
@@ -585,8 +566,8 @@ dashboardRoutes.get('/my-insights', async (c) => {
   try {
     const user = c.get('user');
     const now = new Date();
-    const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const fourWeeksAgo = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000);
+    const weekStart = (weeksAgo: number) => new Date(now.getTime() - weeksAgo * 7 * 24 * 60 * 60 * 1000);
+    const oneWeekAgo = weekStart(1);
 
     // 1. Activity this week: messages sent
     const [msgCountRow] = await db
@@ -600,19 +581,32 @@ dashboardRoutes.get('/my-insights', async (c) => {
       ));
     const messagesSent = Number(msgCountRow?.count ?? 0);
 
-    // 2. Tasks completed this week
-    const [completedRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
+    // 2. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
+    const completed = (start: Date, end?: Date) => sql<number>`count(*) filter (where ${and(
+      gte(taskActivity.created_at, start),
+      end && lt(taskActivity.created_at, end),
+    )})::int`;
+    const [counts] = await db
+      .select({
+        first: completed(weekStart(4), weekStart(3)),
+        second: completed(weekStart(3), weekStart(2)),
+        third: completed(weekStart(2), oneWeekAgo),
+        last: completed(oneWeekAgo),
+      })
       .from(taskActivity)
       .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
       .where(and(
+        eq(taskActivity.org_id, user.org_id),
         eq(tasks.org_id, user.org_id),
         eq(taskActivity.user_id, user.id),
         eq(taskActivity.action, 'status_changed'),
         sql`${taskActivity.new_value} = 'done'`,
-        gte(taskActivity.created_at, oneWeekAgo),
+        gte(taskActivity.created_at, weekStart(4)),
       ));
-    const tasksCompleted = Number(completedRow?.count ?? 0);
+    const pace = [counts?.first, counts?.second, counts?.third, counts?.last].map((count, index) => ({
+      week: weekStart(4 - index).toISOString().split('T')[0]!,
+      completed: Number(count ?? 0),
+    }));
 
     // 3. Spaces active in this week — only unarchived spaces where the viewer is a current member
     const activeSpaces = await db
@@ -690,35 +684,10 @@ dashboardRoutes.get('/my-insights', async (c) => {
         eq(peoplePatterns.user_id, user.id),
       ));
 
-    // 7. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
-    const pace: Array<{ week: string; completed: number }> = [];
-    for (let i = 3; i >= 0; i--) {
-      const weekStart = new Date(now.getTime() - (i + 1) * 7 * 24 * 60 * 60 * 1000);
-      const weekEnd = new Date(now.getTime() - i * 7 * 24 * 60 * 60 * 1000);
-
-      const [weekRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(taskActivity)
-        .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-        .where(and(
-          eq(tasks.org_id, user.org_id),
-          eq(taskActivity.user_id, user.id),
-          eq(taskActivity.action, 'status_changed'),
-          sql`${taskActivity.new_value} = 'done'`,
-          gte(taskActivity.created_at, weekStart),
-          i === 0 ? undefined : lt(taskActivity.created_at, weekEnd),
-        ));
-
-      pace.push({
-        week: weekStart.toISOString().split('T')[0]!,
-        completed: Number(weekRow?.count ?? 0),
-      });
-    }
-
     return c.json({
       activity: {
         messages_sent: messagesSent,
-        tasks_completed: tasksCompleted,
+        tasks_completed: pace[3]!.completed,
         spaces_active: activeSpaces.map((s) => s.space_name),
       },
       expertise: expertise.map((e) => ({ topic: e.topic, score: e.score })),
@@ -739,34 +708,29 @@ dashboardRoutes.get('/my-insights', async (c) => {
 dashboardRoutes.get('/agent-activity', async (c) => {
   const user = c.get('user');
 
-  const { rows: activityRows, answers } = await listWithContent(user, async (tx) => tx
-    .select({
-      id: agentActions.id,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      source: agentActions.source,
-      params: agentActions.params,
-      result: agentActions.result,
-      approval_status: agentActions.approval_status,
-      approval_tier: agentActions.approval_tier,
-      executed_at: agentActions.executed_at,
-      created_at: agentActions.created_at,
-      error: agentActions.error,
-      agent_employee_id: agentActions.agent_employee_id,
-    })
-    .from(agentActions)
-    .where(
-      and(
-        eq(agentActions.org_id, user.org_id),
-        inArray(agentActions.approval_status, ['approved', 'pending']),
-        // Wider than the rules below, which decide: it only spares hidden rows their lookups.
-        moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
-        visibleCaptureActionSql(user),
-        visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-      ),
-    )
-    .orderBy(desc(agentActions.created_at))
-    .limit(20));
+  const { rows: activityRows, answers } = await listWithContent(user, (tx) => listNewestVisibleActions(tx, user, {
+    limit: 20,
+    filter: inArray(agentActions.approval_status, ['approved', 'pending']),
+    read: (where) => tx
+      .select({
+        id: agentActions.id,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        source: agentActions.source,
+        params: agentActions.params,
+        result: agentActions.result,
+        approval_status: agentActions.approval_status,
+        approval_tier: agentActions.approval_tier,
+        executed_at: agentActions.executed_at,
+        created_at: agentActions.created_at,
+        error: agentActions.error,
+        agent_employee_id: agentActions.agent_employee_id,
+      })
+      .from(agentActions)
+      .where(where)
+      .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+      .limit(20),
+  }));
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
@@ -776,6 +740,45 @@ dashboardRoutes.get('/agent-activity', async (c) => {
   const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent), answers);
   return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
+
+const NEWEST_ACTION_CANDIDATES = 60;
+
+/**
+ * Lists the newest `limit` visible actions on `tx`'s snapshot (`ONE_SNAPSHOT`).
+ * Reads up to `NEWEST_ACTION_CANDIDATES` candidate ids first, narrows the
+ * visibility rules to their scope, and runs the full statement only when
+ * fewer than `limit` pass and more candidates remain.
+ */
+async function listNewestVisibleActions<T>(
+  tx: Parameters<Parameters<typeof listWithContent>[1]>[0],
+  user: { id: string; org_id: string; role?: string },
+  options: {
+    limit: number;
+    filter?: SQL;
+    read: (where: SQL) => PromiseLike<T[]>;
+  },
+): Promise<T[]> {
+  const cheap = and(
+    eq(agentActions.org_id, user.org_id),
+    options.filter,
+    // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+    moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
+  )!;
+  const candidates = await tx
+    .select({ id: agentActions.id })
+    .from(agentActions)
+    .where(cheap)
+    .orderBy(desc(agentActions.created_at), desc(agentActions.id))
+    .limit(NEWEST_ACTION_CANDIDATES);
+  if (candidates.length === 0) return [];
+  const ids = candidates.map((row) => row.id);
+  const among = sql`${agentActions.org_id} = ${user.org_id} AND ${agentActions.id} = ANY(${sql.param(ids)}::text[])`;
+  const scope = await readActionRuleScope(tx, sql`FROM ${agentActions} WHERE ${among}`);
+  if (!scope) return [];
+  const narrowed = await options.read(and(among, visibleActionSql(user, scope))!);
+  if (narrowed.length >= options.limit || ids.length < NEWEST_ACTION_CANDIDATES) return narrowed;
+  return options.read(and(cheap, visibleActionSql(user))!);
+}
 
 /**
  * Marks each feed row with whether the viewer can review it in the Inbox: a

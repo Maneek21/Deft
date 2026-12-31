@@ -27,6 +27,8 @@ function rowsFor(table: unknown, fields?: Record<string, unknown>) {
   if (table === wikiPages) return [{ count: wikiCounts.shift() }];
   if (table === messages) return [{ count: 7 }];
   if (table === tasks) return [{ count: 20 }];
+  // The digest looks for the notice of an earlier try.
+  if (table === notifications) return [...saved];
   throw new Error('Unexpected read');
 }
 
@@ -48,7 +50,7 @@ const db = {
       assert.equal(table, notifications);
       const notice = { ...values, id: `notice-${saved.length + 1}` };
       saved.push(notice);
-      return { returning: () => [notice] };
+      return { onConflictDoNothing() { return this; }, returning: () => [notice] };
     },
   }),
 };

@@ -75,13 +75,15 @@ test('guest cannot enumerate or mutate disconnected project/task links even with
   assert.equal((await page(fx.people.owner, t.taskPath)).linked.length, 1);
 });
 
-test('watching a restricted task does not admit a guest, but does admit a member', options, async () => {
+test('watching alone leaves restricted task links closed to both guests and members', options, async () => {
   const t = await target({ restricted: true });
   const doc = await fx.insertDocument({ driveId: fx.workspaceDriveId });
   await fx.share(doc, { user: fx.people.guest }, 'view');
   await seedLinks(t, doc);
   for (const user of [fx.people.member, fx.people.guest]) await q('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [randomUUID(), t.task, user]);
   await denied(fx.people.guest, t, doc);
+  await denied(fx.people.member, t, doc, ['task']);
+  await q('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [t.task, fx.people.member]);
   assert.equal((await page(fx.people.member, t.taskPath)).linked.length, 1);
   assert.equal((await request(fx.people.member, 'DELETE', `${t.taskPath}/${doc}`)).status, 200);
 });

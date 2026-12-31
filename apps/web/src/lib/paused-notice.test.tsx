@@ -23,14 +23,23 @@ const render = (props: Parameters<typeof PausedBanner>[0]) => renderToStaticMark
 test('billing: the banner says payment is overdue, what still works and who can restore it', () => {
   const html = render({ notice: { reason: 'billing' } });
   assert.match(html, /role="region" aria-label="Workspace paused"/);
-  assert.match(html, /This workspace is paused because a payment is overdue\. You can read everything, but nothing can be changed, and AI, notifications and live updates are off\. The workspace owner can restore it by paying the outstanding invoice\./);
-  assert.doesNotMatch(html, /restore\b(?! it)|<a\b/);
+  assert.match(html, /This workspace is paused because a payment is overdue\. You can read messages, tasks and documents, but nothing can be changed, and AI, notifications and live updates are off\. The workspace owner can restore it by paying the outstanding invoice\./);
+  assert.doesNotMatch(html, /You can read everything|restore\b(?! it)|<a\b/);
 });
 
 test('restore review: the banner says the workspace is being checked', () => {
   const html = render({ notice: { reason: 'restore_review' } });
-  assert.match(html, /This workspace is being checked after a restore\. You can read everything, but nothing can be changed yet\./);
-  assert.doesNotMatch(html, /payment|invoice|<a\b/);
+  assert.match(html, /This workspace is being checked after a restore\. You can read messages, tasks and documents, but nothing can be changed yet\./);
+  assert.doesNotMatch(html, /You can read everything|payment|invoice|<a\b/);
+});
+
+test('read only: the banner says the workspace is paused without naming payment', () => {
+  const notice = parsePausedNotice({ reason: 'read_only' });
+  assert.deepEqual(notice, { reason: 'read_only' });
+  const html = render({ notice });
+  assert.match(html, /data-paused-reason="read_only"/);
+  assert.match(html, /This workspace is paused\. You can read messages, tasks and documents, but nothing can be changed, and AI, notifications and live updates are off\. An owner or admin of the workspace can tell you more\./);
+  assert.doesNotMatch(html, /payment|invoice|billing|restore|<a\b/i);
 });
 
 test('emergency stop: the banner says outgoing activity is stopped, what still works and that scheduled items wait', () => {
@@ -124,6 +133,7 @@ test('absent means not paused; an unknown reason still shows the neutral notice'
   assert.deepEqual(parsePausedNotice({ reason: 'billing' }), { reason: 'billing' });
   assert.deepEqual(parsePausedNotice({ reason: 'restore_review' }), { reason: 'restore_review' });
   assert.deepEqual(parsePausedNotice({ reason: 'emergency_stop' }), { reason: 'emergency_stop' });
+  assert.deepEqual(parsePausedNotice({ reason: 'read_only' }), { reason: 'read_only' });
   assert.deepEqual(parsePausedNotice({ reason: 'something-new' }), { reason: 'restore_review' });
   assert.equal(PAUSED_BANNER_TEXT.billing.includes('http'), false);
 });
@@ -178,4 +188,23 @@ test('realtime refused as PAUSED stops reconnecting and later uses do not restar
   assert.deepEqual(events, [PAUSED_REFUSED_EVENT]);
   prepareSocketForUse(socket, 'fresh');
   assert.equal(connects, 0);
+}));
+
+test('shared refusal helpers surface the paused reason for Knowledge and chat reactions', async () => {
+  const { refusalWords } = await import('../components/wiki-marks');
+  const { tryChatWrite } = await import('./chat-write');
+  const paused = () => new Response(JSON.stringify({ code: 'PAUSED', error: PAUSED_WRITE_MESSAGE }), { status: 503 });
+  assert.equal(await refusalWords(paused(), 'Page could not be saved. Your edit is still open.'), PAUSED_WRITE_MESSAGE);
+  assert.equal(await refusalWords(new Response(JSON.stringify({ code: 'INTERNAL_ERROR', error: 'boom' }), { status: 500 }), 'Fallback'), 'Fallback');
+  assert.deepEqual(await tryChatWrite(async () => paused()), { done: false, said: PAUSED_WRITE_MESSAGE, paused: true });
+});
+
+test('XMLHttpRequest upload refusals and the invite page use plain paused wording', () => withWindowEvents(async (events) => {
+  const { calmPausedBody, PAUSED_INVITE_MESSAGE } = await import('./paused-notice');
+  const raw = { code: 'PAUSED', error: 'This Deft install started paused: DEFT_PAUSED_START' };
+  assert.deepEqual(calmPausedBody(503, raw, 'POST'), { error: PAUSED_WRITE_MESSAGE, code: 'PAUSED' });
+  assert.deepEqual(events, [PAUSED_REFUSED_EVENT]);
+  assert.equal(calmPausedBody(500, raw, 'POST'), raw);
+  assert.match(PAUSED_INVITE_MESSAGE, /read-only/i);
+  assert.doesNotMatch(PAUSED_INVITE_MESSAGE, /DEFT_PAUSED_START|could not be reached/i);
 }));

@@ -8,7 +8,7 @@ import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
-import { taskAliasColumns, toldTaskActivitySql, visibleTaskSql } from '../../../task-visibility.js';
+import { taskAliasColumns, toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskSql } from '../../../task-visibility.js';
 import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
 import { projectAliasColumns, toldProjectDescriptionSql, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
@@ -20,7 +20,7 @@ import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput 
 import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
-import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
+import { isTaskStatus, TASK_STATUSES, TASK_STATUS_MESSAGE, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { exactlyNamed, resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
@@ -74,13 +74,14 @@ export async function humanListMyTasks(args: { status?: string; include_complete
   const scopeError = requireScope(ctx, 'read:tasks');
   if (scopeError) return scopeError;
   const status = args.status ?? args.filter?.status;
+  if (status != null && !validTaskStatus(status)) return errorResult(TASK_STATUS_MESSAGE);
   const conditions = [
     eq(tasks.org_id, ctx.org_id),
     writableTaskCondition(),
     eq(tasks.assignee_id, ctx.user_id),
   ];
   if (status) {
-    conditions.push(eq(tasks.status, status as any));
+    conditions.push(eq(tasks.status, status));
   } else if (!args.include_completed) {
     conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')` as any);
   }
@@ -135,8 +136,17 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     LIMIT 10
   `);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  const activityEntry = {
+    action: sql`a.action`,
+    field: sql`a.field`,
+    oldValue: sql`a.old_value`,
+    actingAgentEmployeeId: sql`a.acting_agent_employee_id`,
+  };
   const activity = await db.execute(sql`
-    SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
+    SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field,
+      ${toldTaskActivityValueSql(sql`a.old_value`, activityEntry, viewer)} AS old_value,
+      ${toldTaskActivityValueSql(sql`a.new_value`, activityEntry, viewer)} AS new_value,
+      a.created_at
     FROM task_activity a
     LEFT JOIN users u ON u.id = a.user_id
     WHERE a.org_id = ${ctx.org_id}
@@ -1136,12 +1146,12 @@ export const tasksTools: HumanToolDescriptor[] = [
       inputSchema: {
         type: 'object',
         properties: {
-          status: { type: 'string', description: 'Optional task status filter, such as todo, in_progress, in_review, done, or cancelled.' },
+          status: { type: 'string', enum: TASK_STATUSES, description: 'Optional task status filter.' },
           include_completed: { type: 'boolean', description: 'Include done and cancelled tasks. Defaults to false.' },
           filter: {
             type: 'object',
             properties: {
-              status: { type: 'string' },
+              status: { type: 'string', enum: TASK_STATUSES },
               project_id: { type: 'string' },
             },
             additionalProperties: false,

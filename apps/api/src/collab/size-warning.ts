@@ -24,10 +24,17 @@ export function hasSizeWarning(doc: Y.Doc): boolean {
   return doc.getMap(SIZE_WARNING_MAP).get('size_warning') === true;
 }
 
-/** Turns on `deft_meta.size_warning` in the live document once its state reaches docWarnBytes. */
-export function markSizeWarning(doc: Y.Doc, encodedBytes: number): void {
-  if (encodedBytes < COLLAB_LIMITS.docWarnBytes) return;
-  if (hasSizeWarning(doc)) return;
+/** Turns on `deft_meta.size_warning` in the live document once its state reaches docWarnBytes. Returns true when it set the warning now. */
+export function markSizeWarning(doc: Y.Doc, encodedBytes: number): boolean {
+  if (encodedBytes < COLLAB_LIMITS.docWarnBytes) return false;
+  if (hasSizeWarning(doc)) return false;
   const meta = doc.getMap(SIZE_WARNING_MAP);
   doc.transact(() => meta.set('size_warning', true), SYSTEM_ORIGIN);
+  return true;
+}
+
+/** Encodes `doc`'s state, setting `deft_meta.size_warning` once its size reaches docWarnBytes. */
+export function encodeStateWithSizeWarning(doc: Y.Doc): Uint8Array {
+  const state = Y.encodeStateAsUpdate(doc);
+  return markSizeWarning(doc, state.byteLength) ? Y.encodeStateAsUpdate(doc) : state;
 }

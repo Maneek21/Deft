@@ -88,9 +88,9 @@ const mayBroadcast = (text: string) => text.includes('@') || text.includes('&#')
 const PARAGRAPH_MAY_BROADCAST = /@(?:here|all|channel)|&|data-mention-uuid/iu;
 const paragraphMayBroadcast = (text: string) => PARAGRAPH_MAY_BROADCAST.test(text);
 
-// A message shows as rich text when it starts with "<" and holds a one-letter tag such as <p> or <b>, exactly as the
-// web client decides (space-chat.tsx and thread-panel.tsx; a test keeps them the same); otherwise as markdown.
-export const isRichText = (text: string) => text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+// A message shows as rich text when it starts with "<" and holds a one-letter tag such as <p> or <b>, or a <pre> tag,
+// exactly as the web client decides (space-chat.tsx and thread-panel.tsx; a test keeps them the same); otherwise as markdown.
+export const isRichText = (text: string) => text.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(text);
 
 /** The message as it reads, and where one run of text ends and the next begins. */
 class Shown {

@@ -13,12 +13,17 @@ export function movedEnd(end: number, { maps }: Mapping): number {
   }, end);
 }
 
+/** Starts undo afresh without changing what is in the box or where the cursor sits. */
+export function resetUndo(editor: Pick<Editor, 'state'> & { view: Pick<Editor['view'], 'updateState'> }): void {
+  const { state } = editor;
+  editor.view.updateState(EditorState.create({ doc: state.doc, selection: state.selection, plugins: state.plugins }));
+}
+
 /** Empties the box without touching the focus. Undo starts afresh: it would bring back pieces of what was sent. */
 export function takeText(editor: Editor): JSONContent {
   const doc = editor.getJSON();
   editor.commands.clearContent(true);
-  const { state } = editor;
-  editor.view.updateState(EditorState.create({ doc: state.doc, selection: state.selection, plugins: state.plugins }));
+  resetUndo(editor);
   return doc;
 }
 
