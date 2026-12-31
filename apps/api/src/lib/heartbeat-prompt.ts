@@ -39,7 +39,7 @@ import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
 import { projectOfAgentSql } from './mcp-tools/employee-project-access.js';
 import { isNotHiddenMessageSql } from './thread-turns.js';
 import { messagePreviewTexts } from './message-preview-text.js';
-import { everyKeyReadsDocuments } from './agent-document-access.js';
+import { refsForEveryKey } from './agent-document-access.js';
 
 export type HeartbeatContext = {
   employee_id: string;
@@ -265,8 +265,7 @@ export async function buildHeartbeatPrompt(
   // Names as this employee, not another on its account, may be told them; the rest stays its kind ("@Person").
   const recentPreviews = await messagePreviewTexts({ orgId: employee.org_id, userId: employee.user_id },
     recentMessages.map((m) => m.content), 400, async (reader, refs) => {
-      const told = refs.some((ref) => ref.resource_type === 'document') && !(await everyKeyReadsDocuments(db, employee.org_id, employee.id))
-        ? refs.filter((ref) => ref.resource_type !== 'document') : refs;
+      const told = await refsForEveryKey(employee.org_id, employee.id, refs);
       return told.length === 0 ? [] : (await import('./native-mentions.js')).resolveNativeMentions({ ...reader, employeeId: employee.id }, told);
     });
 

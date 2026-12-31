@@ -34,6 +34,7 @@ import { db } from './db.js';
 import { peopleVisibleToAudience, projectUpdatesVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { postgresTextSchema } from './input-text.js';
 import { mentionPreviewTexts } from './mention-preview-text.js';
+import { refsForEveryKey } from './agent-document-access.js';
 import { nativeCreateWithExecutor, NativeCreateError } from './native-create.js';
 import { resolveNativeMentions } from './native-mentions.js';
 import { emitVisibleNotification } from './notification-delivery.js';
@@ -331,7 +332,8 @@ export async function latestProjectUpdateTexts(viewer: Actor, projectIds: string
   const visible = await visiblePersonIds(await peopleViewer(viewer.orgId, viewer.userId));
   const shown = await peopleVisibleToAudience(audience, [...new Set(rows.map((row) => row.author_id))]);
   const notes = await mentionPreviewTexts(viewer, rows.map((row) => projectNoteTokens(row.note)),
-    (reader, refs) => resolveNativeMentions({ ...reader, employeeId, audience: audience ?? undefined }, refs));
+    async (reader, refs) => resolveNativeMentions({ ...reader, employeeId, audience: audience ?? undefined },
+      employeeId ? await refsForEveryKey(viewer.orgId, employeeId, refs) : refs));
   return new Map(rows.map((row, at) => [row.project_id, {
     health: PROJECT_HEALTH_LABELS[row.health], note: notes[at] || null,
     posted_by: canSeePerson(visible, row.author_id) && shown.has(row.author_id) ? row.author_name : 'A collaborator',

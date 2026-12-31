@@ -10,6 +10,7 @@
 // management choke point, lib/agent-management.ts).
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { agentEmployees, mcpTokens } from '@deft/db/schema';
+import { db } from './db.js';
 import { requireCurrentOwner, type ManagedAgent } from './agent-management.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES, olderKeyIsOn, type DbExecutor, type EmployeeMcpAppScope, type EmployeeMcpResourceScope } from './mcp-token.js';
@@ -79,6 +80,12 @@ export async function everyKeyReadsDocuments(x: Pick<DbExecutor, 'select'>, orgI
   const older = await x.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), olderKeyIsOn()));
   return older.length === 0;
+}
+
+/** `refs` for a text of the agent that is not made for one of its keys: documents stay in only while every key may read them. */
+export async function refsForEveryKey<T extends { resource_type: string }>(orgId: string, employeeId: string, refs: T[]): Promise<T[]> {
+  if (!refs.some((ref) => ref.resource_type === 'document') || await everyKeyReadsDocuments(db, orgId, employeeId)) return refs;
+  return refs.filter((ref) => ref.resource_type !== 'document');
 }
 
 /** Whether a live MCP token of the agent may change records in apps. */

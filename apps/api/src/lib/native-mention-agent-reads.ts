@@ -1,9 +1,16 @@
 import { extractNativeMentions, nativeMentionToken, NativeMentionLimitError, type NativeMentionRef } from '@deft/shared';
 import { loadNativeSource, resolveNativeMentions, searchNativeMentions, type NativeMentionContext } from './native-mentions.js';
 
+/** A key from before keys had a list of rights: everything but documents, as the document tools answer it (mcp-tools/documents.ts). */
+const OLDER_KEY_RIGHTS: readonly string[] = ['read:messages', 'read:tasks', 'read:wiki'];
+/** The rights of the key an agent's call came with. Defty has no key, and its calls name none. */
+export const rightsOfKey = (key: { token_id?: string; scopes?: readonly string[] }): readonly string[] =>
+  key.token_id ? key.scopes ?? [] : OLDER_KEY_RIGHTS;
+
 function canReadType(ref: NativeMentionRef, scopes?: readonly string[]) {
   return !scopes || ref.resource_type === 'person'
-    || scopes.includes(ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki');
+    || scopes.includes(ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki')
+      && (ref.resource_type !== 'document' || scopes.includes('read:workspace'));
 }
 export async function searchAgentNativeMentions(ctx: NativeMentionContext, query: string, scopes?: readonly string[]) {
   const items = await searchNativeMentions(ctx, query);
