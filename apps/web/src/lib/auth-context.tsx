@@ -7,7 +7,12 @@ import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
-import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import {
+  createSessionCacheScope,
+  getActiveSessionCacheScope,
+  setActiveSessionCacheScope,
+  setActiveSessionRole,
+} from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
 import { leaveAddressApps, signOutWaits } from './address-app-leave';
@@ -245,6 +250,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!keepAppKeys) void endAppSession();
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
+    setActiveSessionRole(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
     // another tab, has already said that no draft may stay.
     clearSessionLocalData({ keepDrafts: true });
@@ -304,6 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        setActiveSessionRole(data.user?.role ?? null);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
@@ -646,6 +653,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // A profile saved under a sign-in that has since gone is not the person now here.
     const signedInAs = signedInUserId();
     if (signedInAs && signedInAs !== nextUser.id) return;
+    setActiveSessionRole(nextUser.role ?? null);
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);
     const storedTz = nextUser.timezone;

@@ -32,8 +32,12 @@ const PARROT_ITEM = { id: 'ce-parrot', name: 'own_parrot', image_url: `/api/file
 const HARNESS = `
 import React, { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AuthContext } from './src/lib/auth-context';
-import { setActiveSessionCacheScope } from './src/lib/session-cache';
+import { AuthContext, AuthProvider, useAuth } from './src/lib/auth-context';
+import {
+  getActiveSessionCacheScope,
+  setActiveSessionCacheScope,
+  setActiveSessionRole,
+} from './src/lib/session-cache';
 import { clearSessionLocalData } from './src/lib/session-local-data';
 import { displayEmoji } from './src/lib/emoji-data';
 import { EmojiPicker } from './src/components/emoji-picker';
@@ -89,16 +93,80 @@ function ReactionRow({ reactions, onToggle }) {
   );
 }
 
+function RealAuthInner() {
+  const auth = useAuth();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef(null);
+  const authRef = useRef(auth);
+  authRef.current = auth;
+
+  window.__realAuth = {
+    setOpen(next) {
+      setOpen(next);
+    },
+    refreshUser() {
+      return authRef.current.refreshUser();
+    },
+    replaceUser(nextUser) {
+      authRef.current.replaceUser(nextUser);
+    },
+    getState() {
+      return {
+        scope: authRef.current.sessionCacheScope,
+        role: authRef.current.user?.role ?? null,
+        loading: authRef.current.loading,
+      };
+    },
+  };
+
+  return (
+    <main data-ready style={{ position: 'relative', height: 844, padding: 16 }}>
+      <button ref={triggerRef} type="button" title="React" onClick={() => setOpen((v) => !v)}>
+        React
+      </button>
+      {open && (
+        <EmojiPicker
+          enableCustomEmoji
+          anchorRef={triggerRef}
+          onSelect={() => setOpen(false)}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </main>
+  );
+}
+
+function RealAuthHarness() {
+  const initial = window.__initConfig || {};
+  const [seeded] = useState(() => {
+    const userId = initial.user?.id || 'u-admin';
+    const orgId = initial.orgId || 'org-1';
+    const sid = initial.sid || 's1';
+    const tok = makeToken(userId, orgId, sid);
+    localStorage.setItem('deft-access-token', tok);
+    localStorage.setItem('deft-refresh-token', tok);
+    return true;
+  });
+  void seeded;
+  return (
+    <AuthProvider>
+      <RealAuthInner />
+    </AuthProvider>
+  );
+}
+
 function Harness() {
   const initial = window.__initConfig || {};
   const [auth, setAuth] = useState(() => {
     const scope = initial.scope ?? 'org-1:u-member:s1:1';
+    const user = initial.user ?? { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' };
     setActiveSessionCacheScope(scope);
+    setActiveSessionRole(user?.role ?? null);
     if (scope && initial.user?.id) {
       localStorage.setItem('deft-access-token', makeToken(initial.user.id, initial.orgId || 'org-1', scope));
     }
     return {
-      user: initial.user ?? { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      user,
       org: { id: initial.orgId || 'org-1', name: 'Deft', slug: 'deft' },
       paused: null,
       loading: false,
@@ -127,8 +195,9 @@ function Harness() {
     setAuthState(next) {
       const current = authRef.current;
       const nextScope = next.sessionCacheScope !== undefined ? next.sessionCacheScope : current.sessionCacheScope;
-      setActiveSessionCacheScope(nextScope);
       const nextUser = next.user !== undefined ? next.user : current.user;
+      setActiveSessionCacheScope(nextScope);
+      setActiveSessionRole(nextUser?.role ?? null);
       if (nextScope && nextUser?.id) {
         localStorage.setItem('deft-access-token', makeToken(nextUser.id, next.orgId || 'org-1', nextScope));
       } else if (!nextScope) {
@@ -147,14 +216,12 @@ function Harness() {
       setShowReactions(next);
     },
     endSession() {
-      setActiveSessionCacheScope(null);
-      localStorage.removeItem('deft-access-token');
+      // Trigger onSessionEnd directly without clearing activeSessionCacheScope first,
+      // so the test proves onSessionEnd itself revokes cached object URLs.
       clearSessionLocalData();
-      setAuth((prev) => ({
-        ...prev,
-        user: null,
-        sessionCacheScope: null,
-      }));
+    },
+    getActiveScope() {
+      return getActiveSessionCacheScope();
     },
     getToggled() {
       return toggled;
@@ -186,7 +253,10 @@ function Harness() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<Harness />);
+const initCfg = window.__initConfig || {};
+createRoot(document.getElementById('root')).render(
+  initCfg.useRealAuthProvider ? <RealAuthHarness /> : <Harness />,
+);
 `;
 
 const SPY_INIT_SCRIPT = `
@@ -1304,7 +1374,7 @@ test('session change, session end, role demotion, deletion, and list removal rev
     return (window as any).__spies.revokedUrls.includes(url);
   }, srcForScopeChange);
 
-  // 5. Session end (onSessionEnd) revokes idle cached entry immediately.
+  // 5. Session end (onSessionEnd) revokes idle cached entry immediately without changing scope first.
   await evalBounded(page, () => {
     (window as any).__harness.setShowReactions(true);
   });
@@ -1314,9 +1384,11 @@ test('session change, session end, role demotion, deletion, and list removal rev
   await evalBounded(page, () => {
     (window as any).__harness.setShowReactions(false);
   });
-  await evalBounded(page, () => {
+  const scopeAfterEnd = await evalBounded(page, () => {
     (window as any).__harness.endSession();
+    return (window as any).__harness.getActiveScope();
   });
+  assert.equal(scopeAfterEnd, 'org-2:u-other:s2:2', 'scope remained unchanged so onSessionEnd is tested directly');
   await page.waitForFunction((url: string) => {
     return (window as any).__spies.revokedUrls.includes(url);
   }, srcForSessionEnd);
@@ -1328,6 +1400,14 @@ test('failed load is not cached and transient failure retries once on window foc
   let foxCalls = 0;
   let parrotStatus = 503;
   let parrotCalls = 0;
+  let sawInitialFox404!: () => void;
+  const initialFox404Arrived = new Promise<void>((resolve) => {
+    sawInitialFox404 = resolve;
+  });
+  let sawInitialParrot503!: () => void;
+  const initialParrot503Arrived = new Promise<void>((resolve) => {
+    sawInitialParrot503 = resolve;
+  });
 
   const { page, pageErrors } = await mountPage(t, {
     initConfig: {
@@ -1348,6 +1428,9 @@ test('failed load is not cached and transient failure retries once on window foc
       if (url.pathname === FOX_ITEM.image_url) {
         foxCalls += 1;
         if (foxStatus !== 200) {
+          if (foxCalls === 1) {
+            sawInitialFox404();
+          }
           return route.fulfill({
             status: foxStatus,
             contentType: 'application/json',
@@ -1363,6 +1446,9 @@ test('failed load is not cached and transient failure retries once on window foc
       if (url.pathname === PARROT_ITEM.image_url) {
         parrotCalls += 1;
         if (parrotStatus !== 200) {
+          if (parrotCalls === 1) {
+            sawInitialParrot503();
+          }
           return route.fulfill({
             status: parrotStatus,
             contentType: 'application/json',
@@ -1379,8 +1465,10 @@ test('failed load is not cached and transient failure retries once on window foc
     },
   });
 
-  // Non-transient 404 shows fallback, does not retry on focus, and is NOT cached on remount.
+  // Non-transient 404 waits for the actual 404 response, does not retry on focus, and is NOT cached on remount.
+  await withTimeout(initialFox404Arrived, 'initial fox 404 fetch', 5_000);
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await waitForFrames(page);
   assert.equal(foxCalls, 1);
 
   const focusListRes = page.waitForResponse(
@@ -1414,9 +1502,11 @@ test('failed load is not cached and transient failure retries once on window foc
     (window as any).__harness.setReactions(next);
   }, eightParrots);
 
+  await withTimeout(initialParrot503Arrived, 'initial parrot 503 fetch', 5_000);
   await page.waitForFunction(() => {
     return document.querySelectorAll('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').length === 8;
   });
+  await waitForFrames(page);
   assert.equal(parrotCalls, 1, '8 mounted consumers share 1 initial failed fetch');
 
   parrotStatus = 200;
@@ -1536,6 +1626,8 @@ test('picker with 18 custom emoji caps concurrent image fetches at 6 and cancels
   // Release first 2 -> next 2 from FIFO queue start, cap remains 6.
   pendingResolvers.get(manyItems[0]!.image_url)?.();
   pendingResolvers.get(manyItems[1]!.image_url)?.();
+  await picker.locator('img[alt=":emoji_0:"]').waitFor();
+  await picker.locator('img[alt=":emoji_1:"]').waitFor();
   await waitForRequestCount(8);
   await waitForFrames(page);
   assert.equal(requestedPaths.length, 8);
@@ -1550,13 +1642,20 @@ test('picker with 18 custom emoji caps concurrent image fetches at 6 and cancels
   await page.keyboard.press('Escape');
   await picker.waitFor({ state: 'detached' });
 
-  // Release all remaining in-flight routes: zero of the 10 queued unstarted items may start.
+  // Release all remaining in-flight routes: zero of the 10 queued unstarted items may start
+  // and zero extra blob URLs may be created for aborted in-flight fetches.
   for (const release of [...pendingResolvers.values()]) {
     release();
   }
   await waitForFrames(page);
   assert.equal(requestedPaths.length, 8, 'queued unstarted loads are cancelled cleanly on close');
   assert.equal(maxInFlight, 6);
+  const createdAfterClose = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+  assert.equal(
+    createdAfterClose,
+    2,
+    'only the 2 images finished before close create blob URLs; aborted and queued loads create 0',
+  );
   assert.deepEqual(pageErrors, []);
 });
 
@@ -1672,5 +1771,621 @@ test('CustomEmojiManager upload preview builds safe blob URL only for allowliste
   }, safePreviewSrc);
   const createdAfterReject = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
   assert.equal(createdAfterReject, 1, 'subsequent rejected file must not create a new blob URL');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('DELETE 404 immediately revokes cached blob URL before idle TTL and removes deleted emoji from catalog', async (t) => {
+  let catalog = [FOX_ITEM, PARROT_ITEM];
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      scope: 'org-1:u-admin:s1:1',
+      user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+    },
+    onApiRoute: async (route, url) => {
+      const method = route.request().method();
+      if (url.pathname === '/api/emoji' && method === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(catalog),
+        });
+      }
+      if (url.pathname === '/api/emoji/ce-fox' && method === 'DELETE') {
+        catalog = [PARROT_ITEM];
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Emoji already deleted', code: 'NOT_FOUND' }),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url || url.pathname === PARROT_ITEM.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  const foxImg = page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const liveFoxSrc = await foxImg.getAttribute('src');
+  assert.ok(liveFoxSrc?.startsWith('blob:'));
+
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await picker.getByRole('button', { name: 'Manage', exact: true }).click();
+  await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
+  await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, liveFoxSrc);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await picker.getByText(':party_fox:').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+});
+
+test('same-scope role demotion via AuthProvider revokes idle cached blobs immediately with all consumers unmounted', async (t) => {
+  let serverRole: 'admin' | 'member' | 'guest' = 'admin';
+  const baseUser = {
+    id: 'u-admin',
+    name: 'Admin User',
+    email: 'admin@deft.test',
+    avatar_url: null,
+    title: null,
+    profile_summary: null,
+    expertise_tags: null,
+    status_emoji: null,
+    status_text: null,
+    status_expires_at: null,
+    timezone: 'UTC',
+    notification_keywords: null,
+    notification_preferences: null,
+    show_read_receipts: true,
+  };
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      useRealAuthProvider: true,
+      user: { id: 'u-admin' },
+      orgId: 'org-1',
+      sid: 's1',
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/auth/me') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            user: { ...baseUser, role: serverRole },
+            org: { id: 'org-1', name: 'Deft', slug: 'deft' },
+          }),
+        });
+      }
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await page.waitForFunction(() => {
+    const state = (window as any).__realAuth?.getState();
+    return Boolean(state && !state.loading && state.scope && state.role === 'admin');
+  });
+  const initialState = await evalBounded(page, () => (window as any).__realAuth.getState());
+  assert.ok(initialState.scope);
+
+  // Open picker to load :party_fox:, then close picker so ZERO custom-emoji hooks/components remain mounted.
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  const foxImg = picker.locator('img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const idleSrc1 = await foxImg.getAttribute('src');
+  assert.ok(idleSrc1?.startsWith('blob:'));
+
+  await evalBounded(page, () => {
+    (window as any).__realAuth.setOpen(false);
+  });
+  await picker.waitFor({ state: 'detached' });
+  assert.equal(await evalBounded(page, () => (window as any).__spies.revokedUrls.length), 0);
+
+  // Demote within the SAME session scope via AuthProvider.refreshUser() while zero consumers are mounted.
+  serverRole = 'guest';
+  await evalBounded(page, async () => {
+    await (window as any).__realAuth.refreshUser();
+  });
+  const afterRefreshDemote = await evalBounded(page, () => (window as any).__realAuth.getState());
+  assert.equal(afterRefreshDemote.scope, initialState.scope, 'session scope must remain identical');
+  assert.equal(afterRefreshDemote.role, 'guest');
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, idleSrc1);
+
+  // Restore member role, cache another idle blob, close picker, then demote via AuthProvider.replaceUser().
+  serverRole = 'member';
+  await evalBounded(page, async () => {
+    await (window as any).__realAuth.refreshUser();
+  });
+  await evalBounded(page, () => {
+    (window as any).__realAuth.setOpen(true);
+  });
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await foxImg.waitFor();
+  const idleSrc2 = await foxImg.getAttribute('src');
+  assert.ok(idleSrc2?.startsWith('blob:') && idleSrc2 !== idleSrc1);
+
+  await evalBounded(page, () => {
+    (window as any).__realAuth.setOpen(false);
+  });
+  await picker.waitFor({ state: 'detached' });
+  await evalBounded(page, (demotedUser: Record<string, unknown>) => {
+    (window as any).__realAuth.replaceUser(demotedUser);
+  }, { ...baseUser, role: 'guest' });
+  const afterReplaceDemote = await evalBounded(page, () => (window as any).__realAuth.getState());
+  assert.equal(afterReplaceDemote.scope, initialState.scope);
+  assert.equal(afterReplaceDemote.role, 'guest');
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, idleSrc2);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('in-flight image fetch held across scope change, role demotion, and deletion creates zero blob URLs on late resolution', async (t) => {
+  // 1. Held across scope change.
+  {
+    let sawFetch!: () => void;
+    const fetchArrived = new Promise<void>((resolve) => {
+      sawFetch = resolve;
+    });
+    let releaseFetch!: () => void;
+    const fetchHold = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    t.after(() => {
+      releaseFetch();
+    });
+
+    const { page, pageErrors } = await mountPage(t, {
+      initConfig: {
+        scope: 'org-1:u-admin:s1:1',
+        user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+        reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+      },
+      onApiRoute: async (route, url) => {
+        if (url.pathname === '/api/emoji') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify([FOX_ITEM]),
+          });
+        }
+        if (url.pathname === FOX_ITEM.image_url) {
+          sawFetch();
+          await withTimeout(fetchHold, 'held scope-change image fetch', 5_000).catch(() => {});
+          return route
+            .fulfill({
+              status: 200,
+              headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+              body: VALID_PNG,
+            })
+            .catch(() => {});
+        }
+        return route.fulfill({ status: 404, body: '' });
+      },
+    });
+
+    await withTimeout(fetchArrived, 'in-flight fox fetch before scope change', 5_000);
+    await evalBounded(page, () => {
+      (window as any).__harness.setShowReactions(false);
+    });
+    await evalBounded(page, () => {
+      (window as any).__harness.setAuthState({
+        sessionCacheScope: 'org-2:u-other:s2:2',
+        orgId: 'org-2',
+        user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
+      });
+    });
+    releaseFetch();
+    await waitForFrames(page);
+    const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+    assert.equal(createdCount, 0, 'late response after scope change must create 0 blob URLs');
+    assert.deepEqual(pageErrors, []);
+  }
+
+  // 2. Held across role demotion.
+  {
+    let sawFetch!: () => void;
+    const fetchArrived = new Promise<void>((resolve) => {
+      sawFetch = resolve;
+    });
+    let releaseFetch!: () => void;
+    const fetchHold = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    t.after(() => {
+      releaseFetch();
+    });
+
+    const { page, pageErrors } = await mountPage(t, {
+      initConfig: {
+        scope: 'org-1:u-admin:s1:1',
+        user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+        reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+      },
+      onApiRoute: async (route, url) => {
+        if (url.pathname === '/api/emoji') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify([FOX_ITEM]),
+          });
+        }
+        if (url.pathname === FOX_ITEM.image_url) {
+          sawFetch();
+          await withTimeout(fetchHold, 'held demotion image fetch', 5_000).catch(() => {});
+          return route
+            .fulfill({
+              status: 200,
+              headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+              body: VALID_PNG,
+            })
+            .catch(() => {});
+        }
+        return route.fulfill({ status: 404, body: '' });
+      },
+    });
+
+    await withTimeout(fetchArrived, 'in-flight fox fetch before demotion', 5_000);
+    await evalBounded(page, () => {
+      (window as any).__harness.setAuthState({
+        user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'guest' },
+      });
+    });
+    releaseFetch();
+    await waitForFrames(page);
+    const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+    assert.equal(createdCount, 0, 'late response after role demotion must create 0 blob URLs');
+    assert.deepEqual(pageErrors, []);
+  }
+
+  // 3. Held across deletion.
+  {
+    let catalog = [FOX_ITEM];
+    let sawFetch!: () => void;
+    const fetchArrived = new Promise<void>((resolve) => {
+      sawFetch = resolve;
+    });
+    let releaseFetch!: () => void;
+    const fetchHold = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    t.after(() => {
+      releaseFetch();
+    });
+
+    const { page, pageErrors } = await mountPage(t, {
+      initConfig: {
+        scope: 'org-1:u-admin:s1:1',
+        user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+        reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+      },
+      onApiRoute: async (route, url) => {
+        const method = route.request().method();
+        if (url.pathname === '/api/emoji' && method === 'GET') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(catalog),
+          });
+        }
+        if (url.pathname === '/api/emoji/ce-fox' && method === 'DELETE') {
+          catalog = [];
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true }),
+          });
+        }
+        if (url.pathname === FOX_ITEM.image_url) {
+          sawFetch();
+          await withTimeout(fetchHold, 'held deletion image fetch', 5_000).catch(() => {});
+          return route
+            .fulfill({
+              status: 200,
+              headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+              body: VALID_PNG,
+            })
+            .catch(() => {});
+        }
+        return route.fulfill({ status: 404, body: '' });
+      },
+    });
+
+    await withTimeout(fetchArrived, 'in-flight fox fetch before deletion', 5_000);
+    const picker = page.getByRole('dialog', { name: 'Emoji' });
+    await page.getByRole('button', { name: 'React' }).click();
+    await picker.waitFor();
+    await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+    await picker.getByRole('button', { name: 'Manage', exact: true }).click();
+    await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
+    const deleteRes = page.waitForResponse(
+      (res: any) => res.request().method() === 'DELETE' && new URL(res.url()).pathname === '/api/emoji/ce-fox',
+      { timeout: 5_000 },
+    );
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+    await deleteRes;
+    releaseFetch();
+    await waitForFrames(page);
+    const createdCount = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+    assert.equal(createdCount, 0, 'late response after deletion must create 0 blob URLs');
+    assert.deepEqual(pageErrors, []);
+  }
+});
+
+test('image fetch passes once: true so network errors make strictly 1 HTTP attempt before focus and 1 on focus retry', async (t) => {
+  let foxAttempts = 0;
+  let notifyAttempt: (() => void) | null = null;
+  const waitForAttempts = (target: number) =>
+    withTimeout(
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (foxAttempts >= target) {
+            notifyAttempt = null;
+            resolve();
+          }
+        };
+        notifyAttempt = check;
+        check();
+      }),
+      `fox attempt count ${target}`,
+      5_000,
+    );
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        foxAttempts += 1;
+        notifyAttempt?.();
+        if (foxAttempts <= 2) {
+          return route.abort('failed');
+        }
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await waitForAttempts(1);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  // Advance past api.fetchWithRetry's 1s + 2s backoff timers: with once: true, 0 automatic retries fire.
+  await page.clock.fastForward(5_000);
+  assert.equal(foxAttempts, 1, 'initial network error must make strictly 1 HTTP attempt');
+
+  // Focus retry also fails with network error: strictly 1 HTTP attempt (not 3).
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await waitForAttempts(2);
+  await page.clock.fastForward(5_000);
+  assert.equal(foxAttempts, 2, 'focus retry on network error must make strictly 1 HTTP attempt');
+
+  // Next focus retry succeeds and renders the image.
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]').waitFor();
+  assert.equal(foxAttempts, 3);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('newly mounted consumer after transient failure adopts existing retry waiters so earlier consumer updates without focus', async (t) => {
+  let foxStatus = 503;
+  let foxCalls = 0;
+  let sawFirst503!: () => void;
+  const first503Arrived = new Promise<void>((resolve) => {
+    sawFirst503 = resolve;
+  });
+
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        foxCalls += 1;
+        if (foxStatus !== 200) {
+          if (foxCalls === 1) {
+            sawFirst503();
+          }
+          return route.fulfill({
+            status: foxStatus,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Transient error' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await withTimeout(first503Arrived, 'initial 503 fox fetch', 5_000);
+  await page.locator('[data-reaction-index="0"] [aria-label="Unavailable emoji"]').waitFor();
+  await waitForFrames(page);
+  assert.equal(foxCalls, 1);
+
+  // Server recovers; mount a second consumer WITHOUT firing window focus.
+  foxStatus = 200;
+  await evalBounded(page, () => {
+    (window as any).__harness.setReactions([
+      { emoji: 'custom:ce-fox', count: 1, users: ['u-member'] },
+      { emoji: 'custom:ce-fox', count: 2, users: ['u-other'] },
+    ]);
+  });
+
+  // Both the newly mounted consumer AND the earlier failed consumer update immediately without focus.
+  const firstImg = page.locator('[data-reaction-index="0"] img[alt=":party_fox:"]');
+  const secondImg = page.locator('[data-reaction-index="1"] img[alt=":party_fox:"]');
+  await firstImg.waitFor();
+  await secondImg.waitFor();
+  const src0 = await firstImg.getAttribute('src');
+  const src1 = await secondImg.getAttribute('src');
+  assert.ok(src0?.startsWith('blob:'));
+  assert.equal(src0, src1);
+  assert.equal(foxCalls, 2);
+
+  // Subsequent window focus makes 0 extra image fetches because the stale retry waiter bucket was cleared on adoption.
+  const focusCatalogRes = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await focusCatalogRes;
+  await waitForFrames(page);
+  assert.equal(foxCalls, 2);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('401 and 403 image responses immediately clear sibling cached blobs in the same scope', async (t) => {
+  let parrotStatus = 403;
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM, PARROT_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      if (url.pathname === PARROT_ITEM.image_url) {
+        return route.fulfill({
+          status: parrotStatus,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Access denied' }),
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // Load sibling fox image first.
+  const foxImg = page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const foxSrc1 = await foxImg.getAttribute('src');
+  assert.ok(foxSrc1?.startsWith('blob:'));
+
+  // Mounting parrot triggers 403 -> immediately revokes mounted sibling foxSrc1 before idle TTL.
+  const parrot403 = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === PARROT_ITEM.image_url && res.status() === 403,
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    (window as any).__harness.setReactions([
+      { emoji: 'custom:ce-fox', count: 1, users: ['u-member'] },
+      { emoji: 'custom:ce-parrot', count: 1, users: ['u-member'] },
+    ]);
+  });
+  await parrot403;
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, foxSrc1);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await page.locator('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').waitFor();
+
+  // Remount fox fresh to load foxSrc2, then unmount it so foxSrc2 sits idle in the 45s TTL,
+  // and hit 401 on parrot -> immediate revoke of idle sibling foxSrc2.
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(false);
+  });
+  await evalBounded(page, () => {
+    (window as any).__harness.setReactions([{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }]);
+    (window as any).__harness.setShowReactions(true);
+  });
+  await foxImg.waitFor();
+  const foxSrc2 = await foxImg.getAttribute('src');
+  assert.ok(foxSrc2?.startsWith('blob:') && foxSrc2 !== foxSrc1);
+
+  parrotStatus = 401;
+  const parrot401 = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === PARROT_ITEM.image_url && res.status() === 401,
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    (window as any).__harness.setReactions([{ emoji: 'custom:ce-parrot', count: 1, users: ['u-member'] }]);
+  });
+  await parrot401;
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, foxSrc2);
   assert.deepEqual(pageErrors, []);
 });

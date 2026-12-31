@@ -7,8 +7,27 @@ type SessionClaims = Readonly<{
   sessionId: string | null;
 }>;
 
+type ScopeTransition = {
+  nextScope: string | null;
+  prevScope: string | null;
+};
+
+type RoleTransition = {
+  nextRole: string | null;
+  prevRole: string | null;
+  scope: string | null;
+};
+
 let activeSessionCacheScope: string | null = null;
+let activeSessionRole: string | null = null;
 const scopeChangeListeners = new Set<(nextScope: string | null, prevScope: string | null) => void>();
+const pendingScopeTransitions: ScopeTransition[] = [];
+let dispatchingScopeTransitions = false;
+const roleChangeListeners = new Set<
+  (nextRole: string | null, prevRole: string | null, scope: string | null) => void
+>();
+const pendingRoleTransitions: RoleTransition[] = [];
+let dispatchingRoleTransitions = false;
 
 export function onActiveSessionCacheScopeChange(
   listener: (nextScope: string | null, prevScope: string | null) => void,
@@ -16,6 +35,15 @@ export function onActiveSessionCacheScopeChange(
   scopeChangeListeners.add(listener);
   return () => {
     scopeChangeListeners.delete(listener);
+  };
+}
+
+export function onActiveSessionRoleChange(
+  listener: (nextRole: string | null, prevRole: string | null, scope: string | null) => void,
+): () => void {
+  roleChangeListeners.add(listener);
+  return () => {
+    roleChangeListeners.delete(listener);
   };
 }
 
@@ -63,11 +91,62 @@ export function createSessionCacheScope(input: Readonly<{
 export function setActiveSessionCacheScope(scope: string | null): void {
   const prev = activeSessionCacheScope;
   activeSessionCacheScope = scope;
-  if (prev !== scope) {
-    for (const listener of [...scopeChangeListeners]) {
-      listener(scope, prev);
-    }
+  if (prev === scope) {
+    return;
   }
+  activeSessionRole = null;
+  pendingScopeTransitions.push({ nextScope: scope, prevScope: prev });
+  if (dispatchingScopeTransitions) {
+    return;
+  }
+  dispatchingScopeTransitions = true;
+  try {
+    while (pendingScopeTransitions.length > 0) {
+      const transition = pendingScopeTransitions.shift()!;
+      for (const listener of [...scopeChangeListeners]) {
+        if (scopeChangeListeners.has(listener)) {
+          listener(transition.nextScope, transition.prevScope);
+        }
+      }
+    }
+  } finally {
+    pendingScopeTransitions.length = 0;
+    dispatchingScopeTransitions = false;
+  }
+}
+
+export function setActiveSessionRole(role: string | null): void {
+  const prev = activeSessionRole;
+  activeSessionRole = role;
+  if (prev === role) {
+    return;
+  }
+  pendingRoleTransitions.push({
+    nextRole: role,
+    prevRole: prev,
+    scope: activeSessionCacheScope,
+  });
+  if (dispatchingRoleTransitions) {
+    return;
+  }
+  dispatchingRoleTransitions = true;
+  try {
+    while (pendingRoleTransitions.length > 0) {
+      const transition = pendingRoleTransitions.shift()!;
+      for (const listener of [...roleChangeListeners]) {
+        if (roleChangeListeners.has(listener)) {
+          listener(transition.nextRole, transition.prevRole, transition.scope);
+        }
+      }
+    }
+  } finally {
+    pendingRoleTransitions.length = 0;
+    dispatchingRoleTransitions = false;
+  }
+}
+
+export function getActiveSessionRole(): string | null {
+  return activeSessionRole;
 }
 
 export function getActiveSessionCacheScope(): string | null {

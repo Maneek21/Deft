@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import {
   getActiveSessionCacheScope,
   onActiveSessionCacheScopeChange,
+  onActiveSessionRoleChange,
 } from '@/lib/session-cache';
 import { onSessionEnd } from '@/lib/session-local-data';
 import {
@@ -264,6 +265,7 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
     const res = await api.fetch(entry.imageUrl, {
       signal: controller.signal,
       cache: 'no-store',
+      once: true,
     });
     if (isStale()) {
       await res.body?.cancel?.().catch(() => {});
@@ -274,9 +276,14 @@ async function loadEntry(entry: LoaderEntry): Promise<void> {
       ? resolveAllowedCustomEmojiType(rawHeaderType)
       : null;
     if (!res.ok || !headerType) {
+      const denied = !res.ok && (res.status === 401 || res.status === 403);
       const transient = !res.ok && (res.status === 429 || res.status >= 500);
+      if (denied) {
+        clearCustomEmojiImages(entry.sessionScope);
+      } else {
+        failEntry(transient);
+      }
       await res.body?.cancel?.().catch(() => {});
-      failEntry(transient);
       return;
     }
     const blob = await res.blob();
@@ -525,7 +532,22 @@ function subscribeCustomEmojiImage(
   } else {
     entry = createEntry(key, sessionScope, imageUrl);
     entry.subscribers.add(subscriber);
+    const pendingBucket = retryBuckets.get(key);
+    let adoptedWaiters: SubscriberCallback[] = [];
+    if (pendingBucket && pendingBucket.sessionScope === sessionScope) {
+      retryBuckets.delete(key);
+      syncFocusListener();
+      adoptedWaiters = [...pendingBucket.subscribers];
+      for (const waiter of adoptedWaiters) {
+        entry.subscribers.add(waiter);
+      }
+    }
     entries.set(key, entry);
+    for (const waiter of adoptedWaiters) {
+      if (waiter !== subscriber) {
+        waiter({ status: 'loading', url: null });
+      }
+    }
     initial = { status: 'loading', url: null };
     enqueueEntry(entry);
   }
@@ -571,6 +593,12 @@ onActiveSessionCacheScopeChange((nextScope, prevScope) => {
     clearCustomEmojiImages(prevScope);
   }
   purgeInactiveScopes();
+});
+
+onActiveSessionRoleChange((nextRole, _prevRole, scope) => {
+  if (!isActiveNonGuestRole(nextRole)) {
+    clearCustomEmojiImages(scope ?? undefined);
+  }
 });
 
 const UnavailableCustomEmoji = ({ size }: { size: number }) => (
