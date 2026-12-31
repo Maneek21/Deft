@@ -69,17 +69,23 @@ export async function requireSpaceMembership(
  * in every change of a person's place in the workspace (lib/membership-guard.ts): whoever waits for it leaves the room
  * free for the others.
  */
-export async function holdRoom(tx: CoreDatabaseTransaction, spaceId: string, authorId: string): Promise<void> {
+export async function holdRoom(tx: CoreDatabaseTransaction, spaceId: string, authorId: string) {
   await tx.select({ id: users.id }).from(users).where(eq(users.id, authorId)).for('key share');
-  await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for('update');
+  const [room] = await tx.select({ is_archived: spaces.is_archived }).from(spaces).where(eq(spaces.id, spaceId)).for('update');
+  return room;
 }
 
-/** Whether the person has a seat in the space, which then stays until `tx` ends (holdRoom). */
-export async function holdSeat(tx: CoreDatabaseTransaction, spaceId: string, userId: string): Promise<boolean> {
-  await holdRoom(tx, spaceId, userId);
+/** Only a member gets the room's state, read under the same lock as the insert. */
+export async function holdRoomForMember(tx: CoreDatabaseTransaction, spaceId: string, userId: string) {
+  const room = await holdRoom(tx, spaceId, userId);
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId))).limit(1);
-  return !!seat;
+  return seat ? room : undefined;
+}
+
+/** Whether the person has a seat in a live room, held until `tx` ends. */
+export async function holdSeat(tx: CoreDatabaseTransaction, spaceId: string, userId: string): Promise<boolean> {
+  return (await holdRoomForMember(tx, spaceId, userId))?.is_archived === false;
 }
 
 /**

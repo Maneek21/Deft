@@ -58,6 +58,7 @@ function tab({ connected = false, token = 'token' as string | null, random = (()
       },
     },
     '@/lib/api': { api: {} },
+    '@/lib/load-error': { isPausedLoadError: () => false, PausedLoadError: class extends Error {} },
     '@/lib/socket': { getSocket: () => given },
   };
   const load = (file: string): Record<string, any> => {

@@ -162,9 +162,10 @@ export async function readSheetRangeForAgent(
   if (!current) {
     return { result: toolError('DOCUMENT_NOT_FOUND', 'Spreadsheet not found, or you can\'t open it'), citations: [] };
   }
-  // Not current.computed: values stored cut off, before a mark said so, are worked out again.
-  const calculated = evaluateSheet(current.snapshot, { timeZone: current.timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const computed = await finishedValues(current.snapshot, calculated, current.timeZone).catch(() => calculated);
+  // Stored values are worked out again: an earlier version of Deft may have calculated them.
+  const values = current.calculated ? current.computed
+    : evaluateSheet(current.snapshot, { timeZone: current.timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const computed = await finishedValues(current.snapshot, values, current.timeZone).catch(() => values);
   // M8 post-live-read access recheck: access lost while loading reads as not found.
   const role = await documentRoleFor(askerId, orgId, row.id);
   if (!role) {

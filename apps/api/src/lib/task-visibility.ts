@@ -1,14 +1,13 @@
 // Who may see a task. Two rules, both here:
 //
 // - A restricted task (metadata.visibility = 'restricted') is seen only by
-//   the people it names (assignee, co-assignee, creator, watcher, named
-//   viewer) and its project's lead.
+//   the people it names (assignee, co-assignee, creator, named viewer)
+//   and its project's lead. Watching is a subscription for every role.
 // - A guest sees tasks in projects they lead or belong to, and tasks that
 //   name them. A guest belongs to a project linked to a space of that
 //   workspace they are a member of (archived or not). A task names them as
-//   its assignee, a co-assignee, its creator or a named viewer; watching is a
-//   subscription and does not count. The restricted rule applies to a guest
-//   too. Owners, admins and members are not affected. The role is read from
+//   its assignee, a co-assignee, its creator or a named viewer. The guest rule
+//   applies alongside the restricted rule. The role is read from
 //   org_members for the task's workspace, as people-visibility.ts does, never
 //   from a session or token claim.
 //
@@ -21,8 +20,8 @@
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
 import { or, sql, eq, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, taskWatchers, tasks } from '@deft/db/schema';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { agentEmployees, projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, tasks, users } from '@deft/db/schema';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql, type PeopleViewer } from './people-visibility-sql.js';
 
 /** The task columns the rules read, for a query that names `tasks` by an alias. */
 export type TaskVisibilityColumns = Readonly<{
@@ -68,19 +67,17 @@ export function unrestrictedTaskCondition() {
 
 /**
  * True when the task names `userId`: assignee, co-assignee, creator or named
- * viewer, and (when `watchers`) a watcher. Never NULL.
+ * viewer. Never NULL.
  */
-function taskNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns, watchers: boolean): SQL {
-  const watcher = watchers ? sql`OR ${taskWatchedBySql(userId, task)}` : sql``;
+function taskNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
   return sql`(${taskRowNamesUserSql(userId, task)}
-    ${watcher}
     OR COALESCE((SELECT true FROM ${taskAssignees} named_assignee
       WHERE named_assignee.task_id = ${task.id} AND named_assignee.user_id = ${userId} LIMIT 1), false))`;
 }
 
 /** What keeps a task open to a guest who left its rooms: it names them. Never NULL. (Leading its project does too.) */
 export function taskNamesPersonSql(userId: string): SQL {
-  return taskNamesUserSql(userId, TABLE_COLUMNS, false);
+  return taskNamesUserSql(userId, TABLE_COLUMNS);
 }
 
 /** The part of `taskNamesUserSql` the task's own row answers: assignee, creator or named viewer. Never NULL. */
@@ -93,7 +90,7 @@ function taskRowNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityCo
 /**
  * The projects of the live tasks of `orgId` that name `userId`, each once and
  * never NULL: assignee, co-assignee, creator or named viewer, as
- * `taskNamesUserSql` without watchers. It says nothing about the project
+ * in `taskNamesUserSql`. It says nothing about the project
  * itself, which may be deleted. For a list of projects read by a guest
  * (`visibleListedProjectSql`): one read of the workspace's
  * tasks, whatever the number of projects.
@@ -107,11 +104,6 @@ export function namedTaskProjectIdsSql(userId: string, orgId: string): SQL {
         OR named_task.id IN (SELECT named_assignee.task_id FROM ${taskAssignees} named_assignee WHERE named_assignee.user_id = ${userId}))`;
 }
 
-function taskWatchedBySql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
-  return sql`COALESCE((SELECT true FROM ${taskWatchers} named_watcher
-      WHERE named_watcher.task_id = ${task.id} AND named_watcher.user_id = ${userId} LIMIT 1), false)`;
-}
-
 /** The task's project is linked to a space of the task's workspace that `userId` is a member of. Never NULL. */
 function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
   return sql`COALESCE((SELECT true FROM ${projectSpaces} member_link
@@ -122,8 +114,8 @@ function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumn
 }
 
 /**
- * What a guest may see, without the role check: a task that names them
- * (watching never counts for a guest), a task of a project they lead, or an
+ * What a guest may see, without the role check: a task that names them,
+ * a task of a project they lead, or an
  * unrestricted task of a project linked to a space of the task's workspace
  * they are a member of (archived or not). So the restricted rule is included:
  * a restricted task needs the guest named on it or leading its project.
@@ -131,7 +123,7 @@ function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumn
  * `taskHiddenFromGuestSql`).
  */
 export function memberProjectOrNamedTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
-  return sql`(${taskNamesUserSql(userId, task, false)}
+  return sql`(${taskNamesUserSql(userId, task)}
     OR COALESCE((SELECT true FROM ${projects} member_led_project
       WHERE member_led_project.id = ${task.projectId} AND member_led_project.lead_id = ${userId}), false)
     OR (${taskInRoomOfSql(userId, task)}
@@ -173,7 +165,7 @@ export function taskHiddenFromGuestSql(userId: string | SQLWrapper, taskId: SQLW
  */
 export function restrictedTaskRuleSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
   return sql`(coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'
-      OR ${taskNamesUserSql(userId, task, true)}
+      OR ${taskNamesUserSql(userId, task)}
       OR COALESCE((SELECT true FROM ${projects} led_project
         WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false))`;
 }
@@ -195,14 +187,14 @@ export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibility
  * rule (an Inbox item, an approval), where every lookup costs a backend memory
  * to plan. Both rules pass for a person the task names and for its project's
  * lead, so those two are asked once, beside what is left of the two rules:
- * the task is unrestricted or they watch it, and they see the whole workspace
- * or it is an unrestricted task of one of their rooms. Never NULL.
+ * the task is unrestricted and they see the whole workspace or belong to
+ * one of its project rooms. Never NULL.
  */
 export function visibleTaskOnceSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
   const unrestricted = sql`coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'`;
-  return sql`COALESCE((((${unrestricted} OR ${taskWatchedBySql(userId, task)})
-      AND (${fullWorkspaceViewSql(userId, task.orgId)} OR (${unrestricted} AND ${taskInRoomOfSql(userId, task)})))
-    OR ${taskNamesUserSql(userId, task, false)}
+  return sql`COALESCE(((${unrestricted}
+      AND (${fullWorkspaceViewSql(userId, task.orgId)} OR ${taskInRoomOfSql(userId, task)}))
+    OR ${taskNamesUserSql(userId, task)}
     OR COALESCE((SELECT true FROM ${projects} led_project
       WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false)), false)`;
 }
@@ -216,20 +208,8 @@ export function visibleTaskOnceSql(userId: string | SQLWrapper, task: TaskVisibi
 export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
   const restrictedRule = or(
     unrestrictedTaskCondition(),
-    eq(tasks.assignee_id, userId),
-    eq(tasks.created_by, userId),
+    taskNamesUserSql(userId, TABLE_COLUMNS),
     eq(projects.lead_id, userId),
-    sql`coalesce(${tasks.metadata}->'visible_user_ids', '[]'::jsonb) ? ${userId}`,
-    sql`exists (
-      select 1 from ${taskWatchers}
-      where ${taskWatchers.task_id} = ${tasks.id}
-        and ${taskWatchers.user_id} = ${userId}
-    )`,
-    sql`exists (
-      select 1 from ${taskAssignees}
-      where ${taskAssignees.task_id} = ${tasks.id}
-        and ${taskAssignees.user_id} = ${userId}
-    )`,
   );
   // Total: a NULL (an unassigned task, a project with no lead) reads as false.
   return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId, TABLE_COLUMNS, knownOrgId)}), false)`;
@@ -242,6 +222,82 @@ export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
  */
 export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrapper = taskActivity.action): SQL {
   return sql`(${action} NOT IN ('parent_deleted', 'parent_changed') OR (${sql.join([...fullViews], sql` AND `)}))`;
+}
+
+/**
+ * How the line of a hand-over that failed ends, after the agent's name; and the line for a reader who may not see that
+ * agent. Stored lines are recognised by this end: when the words change, keep the old ones here too.
+ */
+export const FAILED_TASK_HANDOVER_SUFFIX = ' could not be told about this task. Try again.';
+export const FAILED_TASK_HANDOVER_WITHOUT_NAME = `An agent${FAILED_TASK_HANDOVER_SUFFIX}`;
+
+/**
+ * One stored value (`old_value` or `new_value`) of a task's history as its
+ * reader may see it: lines that hold a person (`assignee_id`, `assignee`, or
+ * an additional assignee change) keep the value only when every reader may see
+ * that person, and otherwise read `'someone else'`. The failed hand-over line
+ * (`agent_progress`, `old_value = 'failed'`, ending in `FAILED_TASK_HANDOVER_SUFFIX`)
+ * keeps the agent's name only when every reader may see that agent's account,
+ * and otherwise reads `FAILED_TASK_HANDOVER_WITHOUT_NAME`. Non-person lines,
+ * NULL, self-written agent progress and full-view readers get the stored value
+ * unchanged. So does the line of a sign-off: the task itself shows whom it was
+ * asked of. `hidden` stands in place of the two texts, to ask whether a value is kept.
+ */
+export function toldTaskActivityValueSql(
+  value: SQLWrapper,
+  entry: Readonly<{ action?: SQLWrapper; field?: SQLWrapper; oldValue?: SQLWrapper; actingAgentEmployeeId?: SQLWrapper; hidden?: SQLWrapper }>,
+  reader: PeopleViewer | Readonly<{
+    orgId: string;
+    fullViews: readonly SQL[];
+    readerIds: readonly string[];
+    seen: (personId: SQLWrapper) => SQL;
+  }>,
+): SQL<string | null> {
+  if ('guest' in reader && !reader.guest) return sql<string | null>`${value}`;
+  const action = entry.action ?? taskActivity.action;
+  const field = entry.field ?? taskActivity.field;
+  const oldValue = entry.oldValue ?? taskActivity.old_value;
+  const actingAgentId = entry.actingAgentEmployeeId ?? taskActivity.acting_agent_employee_id;
+  const holdsPerson = sql`(COALESCE(${field} IN ('assignee_id', 'assignee'), false)
+    OR COALESCE(${action} IN ('added_an_assignee', 'removed_an_assignee'), false))`;
+  const failedHandover = sql`(COALESCE(${action} = 'agent_progress', false)
+    AND COALESCE(${oldValue} = 'failed', false)
+    AND COALESCE(right(${value}, ${FAILED_TASK_HANDOVER_SUFFIX.length}) = ${FAILED_TASK_HANDOVER_SUFFIX}, false))`;
+  const anchor = 'guest' in reader
+    ? sql`${reader.userId}::text`
+    : sql`(SELECT activity_anchor.user_id
+        FROM unnest(${sql.param([...new Set(reader.readerIds)])}::text[]) activity_anchor(user_id)
+        WHERE NOT ${fullWorkspaceViewSql(sql.raw('activity_anchor.user_id'), sql`${reader.orgId}`)}
+        LIMIT 1)`;
+  const fullView = 'guest' in reader ? sql`` : sql` OR (${sql.join([...reader.fullViews], sql` AND `)})`;
+  const alsoSeen = 'guest' in reader ? sql`` : sql` AND ${reader.seen(sql.raw('activity_person.id'))}`;
+  const visibleRoomPeople = sql`(
+        SELECT visible_anchor.user_id FROM (SELECT ${anchor} AS user_id) visible_anchor
+        WHERE visible_anchor.user_id IS NOT NULL
+        UNION
+        ${sharedSpacePeopleSql({ orgId: reader.orgId, userId: anchor })}
+      ) activity_room_person
+      JOIN ${users} activity_person ON activity_person.id = activity_room_person.user_id`;
+  return sql<string | null>`CASE
+    WHEN (NOT ${holdsPerson} AND NOT ${failedHandover}) OR ${value} IS NULL${fullView} THEN ${value}
+    WHEN ${failedHandover} THEN CASE
+      WHEN EXISTS (
+        SELECT 1 FROM ${visibleRoomPeople}
+        JOIN ${agentEmployees} activity_agent
+          ON activity_agent.id = ${actingAgentId}
+         AND activity_agent.org_id = ${reader.orgId}
+         AND activity_agent.user_id = activity_person.id
+        WHERE true${alsoSeen}
+      ) THEN ${value}
+      ELSE ${entry.hidden ?? FAILED_TASK_HANDOVER_WITHOUT_NAME}
+    END
+    WHEN EXISTS (
+      SELECT 1 FROM ${visibleRoomPeople}
+      WHERE (activity_person.id = ${value}
+          OR (COALESCE(${field} = 'assignee', false) AND activity_person.name = ${value}))${alsoSeen}
+    ) THEN ${value}
+    ELSE ${entry.hidden ?? sql`'someone else'`}
+  END`;
 }
 
 /**
@@ -259,9 +315,9 @@ export function topLevelTaskForSql(userId: string, orgId: string): SQL {
  * `visible_user_ids`), to carry onto a task made from it (a duplicate, the
  * next occurrence of a recurring task) so the copy is hidden from the same
  * people. `alsoNamed` are the people the original names in other ways that
- * the copy does not keep (its creator, co-assignees, watchers): they become
- * named viewers of the copy, so it reaches the same people. Undefined for a
- * task that is not restricted.
+ * the copy does not keep (its creator, its co-assignees, or an assignee left
+ * out of the copy): they become named viewers of the copy, so it reaches the
+ * same people. Undefined for a task that is not restricted.
  */
 export function taskRestrictionMetadata(
   metadata: unknown,

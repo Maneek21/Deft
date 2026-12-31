@@ -1,11 +1,12 @@
 import { mayAssign, type AssigneeOptions } from './resolve-assignee.js';
 import { and, desc, eq, getTableColumns, lt, or, sql } from 'drizzle-orm';
-import { orgMembers, taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
+import { orgMembers, taskAssignees, taskLabels, tasks } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { invalidTaskParentAncestryColumnSql, normalizeTaskParentId } from './task-parent.js';
 import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -17,22 +18,13 @@ export function isRecurrenceTerminalStatus(status: unknown): status is Recurrenc
 }
 
 /**
- * Copy a restricted task's audience, keeping its creator, co-assignees and the
- * watchers who may see it (whom the copy does not carry over), so the copy
- * reaches the same people and no one else. Undefined for unrestricted tasks.
+ * Keep the original creator and co-assignees as named viewers on a restricted copy.
  */
 export async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }, executor: Pick<typeof db, 'select'> = db) {
   if (!taskRestrictionMetadata(task.metadata)) return undefined;
-  const [coAssignees, watchers] = await Promise.all([
-    executor.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
-    executor.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
-  ]);
-  const seeingWatchers: string[] = [];
-  for (const { user_id: watcher } of watchers) {
-    const [seen] = await executor.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
-    if (seen) seeingWatchers.push(watcher);
-  }
-  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id), ...seeingWatchers]);
+  const coAssignees = await executor.select({ user_id: taskAssignees.user_id }).from(taskAssignees)
+    .where(eq(taskAssignees.task_id, task.id));
+  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id)]);
 }
 
 export type SpawnNextRecurringTaskParams = {
@@ -61,7 +53,8 @@ export type SpawnNextRecurringTaskResult = {
  *
  * It keeps its assignee, except someone who has left the workspace, and
  * someone's personal agent when nobody on its owner's side finished this one:
- * then nobody has given it the next.
+ * then nobody has given it the next. On a restricted task that agent is still
+ * named as a viewer, so the next occurrence stays open to the same people.
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
@@ -78,8 +71,6 @@ export async function spawnNextRecurringTaskIfNeeded(
   }
 
   const taskId = params.task.id;
-  // A restricted task's next occurrence is hidden from the same people.
-  const restriction = await restrictionForCopy(params.task, executor);
 
   const makeNext = async (tx: CoreDatabaseTransaction): Promise<SpawnNextRecurringTaskResult> => {
     // The updated task, locked: closing it twice at once, or closing it,
@@ -89,6 +80,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       .select({
         ...getTableColumns(tasks),
         assignee_left: sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers} seat WHERE seat.org_id = tasks.org_id AND seat.user_id = tasks.assignee_id AND NOT seat.is_active)`,
+        parent_ancestry_invalid: invalidTaskParentAncestryColumnSql,
       })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
@@ -96,6 +88,8 @@ export async function spawnNextRecurringTaskIfNeeded(
     if (!recurringTask || recurringTask.is_deleted || !recurringTask.recurrence) {
       return { created: false, nextTaskId: null };
     }
+    // A restricted task's next occurrence is hidden from the same people. Asked of the locked task, not of what the caller read.
+    const restriction = await restrictionForCopy(recurringTask, tx);
 
     const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
     const series = and(
@@ -129,6 +123,15 @@ export async function spawnNextRecurringTaskIfNeeded(
 
     const assigneeId = recurringTask.assignee_id;
     const stays = assigneeId && !recurringTask.assignee_left && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
+    // A personal agent left out as assignee is still named as a viewer on a restricted copy.
+    const metadata = restriction && assigneeId && !recurringTask.assignee_left && !stays
+      ? taskRestrictionMetadata(restriction, [assigneeId])
+      : restriction;
+    // The maker of a restricted task is one of its people. An account that only signs the change (a merged pull request) is not.
+    const [opens] = restriction ? await tx.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, taskId), visibleTaskSql(params.actorUserId))).limit(1) : [recurringTask];
+    const inheritedParentId = normalizeTaskParentId(recurringTask.parent_task_id);
+    const parentTaskId = inheritedParentId && !recurringTask.parent_ancestry_invalid ? inheritedParentId : null;
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
@@ -141,11 +144,11 @@ export async function spawnNextRecurringTaskIfNeeded(
       assignee_id: stays ? assigneeId : null,
       due_date: nextDue,
       estimation: recurringTask.estimation,
-      parent_task_id: recurringTask.parent_task_id,
+      parent_task_id: parentTaskId,
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
-      created_by: params.actorUserId,
-      metadata: restriction,
+      created_by: opens ? params.actorUserId : recurringTask.created_by,
+      metadata,
     }).returning({ id: tasks.id, assignee_id: tasks.assignee_id });
 
     if (clone) {

@@ -30,6 +30,7 @@ import { Copy, GripVertical, Link2, ListChecks, MoreHorizontal, OctagonMinus, Re
 import { statusLabel } from '@/lib/task-status-labels';
 import { useToast, withdrawToast } from './toast';
 import { deletedProjectText } from '@/lib/deleted-project';
+import { pausedResponseMessage } from '@/lib/paused-notice';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
 import { taskDue, type TaskDue } from '@/lib/task-due';
@@ -670,8 +671,8 @@ export function TaskReactionBar({
         ? await api.delete(`/api/tasks/${taskId}/reactions/${encodeURIComponent(emoji)}`)
         : await api.post(`/api/tasks/${taskId}/reactions`, { emoji });
       if (!res.ok) {
-        const notice = await deletedProjectText(res);
-        if (notice) toast({ message: notice, tone: 'error' });
+        const notice = await pausedResponseMessage(res) ?? await deletedProjectText(res);
+        if (notice) toast({ message: notice, tone: 'error', once });
         said = notice !== null;
         throw new Error('reaction failed');
       }

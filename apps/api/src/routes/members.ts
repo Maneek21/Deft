@@ -1066,7 +1066,7 @@ memberRoutes.get('/', async (c) => {
         )
       );
 
-    // Clear expired statuses
+    // Mask expired statuses on read without mutating the database
     const now = new Date();
     const channelConnectedWindowMs = 5 * 60_000;
     // Evaluate only visible members. Neither the policy nor its audience leaves this route.
@@ -1095,7 +1095,6 @@ memberRoutes.get('/', async (c) => {
     const peopleNames = new Map(members
       .filter((member) => member.kind === 'human' && ['owner', 'admin', 'member'].includes(member.role))
       .map((member) => [member.id, member.name]));
-    const expiredStatusUserIds: string[] = [];
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       // @claude never means somebody else's own agent.
@@ -1132,17 +1131,8 @@ memberRoutes.get('/', async (c) => {
         ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone && agent_creator ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
-      if (m.status_expires_at && new Date(m.status_expires_at) < now) {
-        expiredStatusUserIds.push(m.id);
-        return { ...m, status_emoji: null, status_text: null, status_expires_at: null };
-      }
-      return m;
+      return withoutEndedStatus(m, now.getTime());
     });
-    if (expiredStatusUserIds.length > 0) {
-      // Auto-clear expired statuses in one batched fire-and-forget DB update
-      db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })
-        .where(inArray(users.id, expiredStatusUserIds)).catch(() => {});
-    }
 
     return c.json(result);
   } catch (err) {

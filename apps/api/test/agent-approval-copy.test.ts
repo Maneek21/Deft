@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText, sameAnswerAgain, withoutProposalClaims } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText, refusedMoveCopy, sameAnswerAgain, withoutProposalClaims } from '../src/lib/agent-approval-copy.js';
+import { TASK_STATUSES } from '../src/lib/task-priority.js';
 
 test('a status refused for a task as it is, alone or among several, is not offered for another approval', () => {
   assert.equal(sameAnswerAgain('update_task_status', 'Invalid status transition from cancelled to done. Allowed: todo'), true);
+  assert.equal(sameAnswerAgain('close_task', refusedMoveCopy('done')), true);
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'INVALID_STATUS_TRANSITION: Cannot move every selected task to done'), true);
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'Task not found: HALL-9'), true);
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'TASK_NOT_FOUND: One or more tasks were not found or are not accessible'), true);
   assert.equal(sameAnswerAgain('bulk_update_tasks', 'The database is busy'), false);
   assert.equal(sameAnswerAgain('create_task', 'Task not found'), false);
+});
+
+test('a refused move names the status that was asked for, or says that there is none', () => {
+  for (const status of TASK_STATUSES) assert.match(refusedMoveCopy(status), new RegExp(`^This task can’t go to “${status === 'todo' ? 'to do' : status.replace('_', ' ')}” from the status it has now\\.`));
+  for (const none of ['finished', '', null, 7, undefined]) assert.equal(refusedMoveCopy(none), 'The status that was asked for does not exist. Nothing was changed.');
 });
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {

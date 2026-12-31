@@ -2,7 +2,8 @@
  * GET /api/dashboard after its two per-item loops became at most three statements and its reads started to overlap:
  * the same bytes as before (speed-dashboard-before.test.ts, the route as it was) on the same rows, for every kind of
  * viewer, with far fewer statements and no more rows. The clock of `Date` stands still for each pair of calls, so the
- * two answers agree in every byte, their time of answer too. Time per call is printed, not asserted.
+ * two answers agree in every byte, their time of answer too. Outside the loops, Home saves four statements for
+ * the task lists and a fifth when recent activity has rows. Time per call is printed, not asserted.
  *
  * Messages of one and the same time are the one case the route as it was gave no rule for. The rows compared above
  * have none; a test of their own has them.
@@ -40,16 +41,20 @@ let fx: DrivesFixture;
 
 // What one request asks of the database: every statement of the app's connections, the rows each returns, and the
 // time each takes. The fixture's own connection is left out, and so is the setting a new connection is given.
-const counter = { on: false, statements: 0, rows: 0, ms: 0, texts: [] as string[] };
+const ASSIGNEE_BATCH_SQL = /with\s+candidate_links\s+as\s+materialized\b/i;
+const counter = { on: false, statements: 0, rows: 0, assigneeRows: 0, ms: 0, texts: [] as string[] };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
   if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
   const started = performance.now();
+  const isAssigneeBatch = ASSIGNEE_BATCH_SQL.test(text);
   const done = (result?: { rows?: unknown[] }) => {
+    const count = result?.rows?.length ?? 0;
     counter.statements += 1;
     counter.texts.push(text);
-    counter.rows += result?.rows?.length ?? 0;
+    counter.rows += count;
+    if (isAssigneeBatch) counter.assigneeRows += count;
     counter.ms += performance.now() - started;
   };
   const last = args.length - 1;
@@ -236,7 +241,7 @@ after(async () => {
 
 /** One request, with what it asked of the database. */
 async function call(userId: string, path: string) {
-  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, texts: [] });
+  Object.assign(counter, { on: true, statements: 0, rows: 0, assigneeRows: 0, ms: 0, texts: [] });
   const started = performance.now();
   const response = await fx.request(userId, 'GET', path);
   const bytes = Buffer.from(await response.arrayBuffer());
@@ -244,7 +249,7 @@ async function call(userId: string, path: string) {
   counter.on = false;
   const text = bytes.toString('utf8');
   assert.equal(response.status, 200, text);
-  return { bytes, text, statements: counter.statements, texts: counter.texts, rows: counter.rows, ms: counter.ms, wall };
+  return { bytes, text, statements: counter.statements, texts: counter.texts, rows: counter.rows, assigneeRows: counter.assigneeRows, ms: counter.ms, wall };
 }
 
 /** The route as it was and as it is, asked at one instant. Only `Date` stands still; `performance.now` runs on. */
@@ -337,7 +342,7 @@ async function inTurn(label: string, userId: string, paths: Record<'before' | 'a
     for (let round = -WARM; round < ROUNDS; round += 1) {
       const one = {} as Record<'before' | 'after', Pooled>;
       for (const side of round % 2 ? ['after', 'before'] as const : ['before', 'after'] as const) one[side] = await pooled(userId, paths[side]);
-      assertSameBytes(one.after.bytes, one.before.bytes, `${label}, round ${round}`);
+      assertSameBytes(paths.before.startsWith('/api/before') ? withoutAdditionalAssignees(one.after.bytes) : one.after.bytes, one.before.bytes, `${label}, round ${round}`);
       if (round >= 0) { runs.before.push(one.before); runs.after.push(one.after); }
     }
   } finally {
@@ -386,14 +391,34 @@ type Answer = { text: string; statements: number; texts: string[] };
 /**
  * The chats' and projects' statements counted for themselves, so that statements left out elsewhere can hide none
  * among them: before, one per chat, one more per unread one and three per project; now three at most. Everything
- * else is sent as often as before, but for the four lists now drawn from My Work.
+ * else is sent as often as before except the four lists drawn from My Work, the task details joined to activity,
+ * the two candidate/scope statements when agent actions are narrowed, and the batch co-assignee statement when My
+ * Work is non-empty.
  */
 function assertLoops(was: Answer, is: Answer, size: { all: number; unread: number }, line: string) {
   const loops = (side: Answer) => side.texts.filter((text) => LOOP_STATEMENT.test(text)).length;
   const body = JSON.parse(was.text);
   assert.equal(loops(was), size.all + size.unread + 3 * body.projects.length, `the loops' statements before: ${line}`);
   assert.ok(loops(is) <= 3, `${loops(is)} statements for chats and projects: ${line}`);
-  assert.equal(is.statements - loops(is), was.statements - loops(was) - 4, `the other statements: ${line}`);
+  const narrowedActions = is.texts.some((text) => /from "agent_actions" left join "agent_employees"/i.test(text) && /source_space_id/i.test(text)) ? 2 : 0;
+  const extraAssignees = is.texts.filter((text) => ASSIGNEE_BATCH_SQL.test(text)).length;
+  assert.equal(extraAssignees, body.my_work.length > 0 ? 1 : 0, `additional_assignees batch statement: ${line}`);
+  const saved = (body.recent_activity.length > 0 ? 5 : 4) - narrowedActions - extraAssignees;
+  assert.equal(is.statements - loops(is), was.statements - loops(was) - saved, `the other statements: ${line}`);
+}
+
+const WORK_BUCKETS = ['my_work', 'due_today', 'due_this_week', 'in_progress', 'overdue'] as const;
+
+/** Verify and strip `additional_assignees` on live Home work rows for byte parity with the previous route. */
+function withoutAdditionalAssignees(bytes: Buffer): Buffer {
+  const body = JSON.parse(bytes.toString('utf8'));
+  for (const key of WORK_BUCKETS) {
+    for (const task of body[key] as Array<Record<string, unknown>>) {
+      assert.ok(Array.isArray(task.additional_assignees), `${key} task missing additional_assignees`);
+      delete task.additional_assignees;
+    }
+  }
+  return Buffer.from(JSON.stringify(body), 'utf8');
 }
 
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
@@ -429,7 +454,7 @@ test('Home answers the same bytes as before, with at most three statements for i
     for (const zone of ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles']) {
       const id = fx.people[who];
       const { was, is, at } = await pair(id, zone);
-      assertSameBytes(is.bytes, was.bytes, `${who}${zone}`);
+      assertSameBytes(withoutAdditionalAssignees(is.bytes), was.bytes, `${who}${zone}`);
       assert.equal(JSON.parse(was.text).date, at, 'the clock stood still');
 
       const { all, unread } = await chats(id);
@@ -443,7 +468,7 @@ test('Home answers the same bytes as before, with at most three statements for i
       // The old loops were `all + unread + 3 * projects` statements; together they are now three at most.
       assert.ok(is.statements - rest <= 3, line);
       assert.ok(is.statements <= was.statements, line);
-      assert.ok(is.rows <= was.rows, line);
+      assert.ok(is.rows - is.assigneeRows <= was.rows, line);
       assertLoops(was, is, { all, unread }, line);
       await atThePool(t, `${who}${zone}`, id, zone, 'none');
       if (who === 'outsider') assert.equal(measured.at(-1)!.after.peak, 1, `nothing to read, one connection: ${line}`);
@@ -500,7 +525,7 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   }
 
   const { was, is } = await pair(person, '');
-  assertSameBytes(is.bytes, was.bytes, 'many chats');
+  assertSameBytes(withoutAdditionalAssignees(is.bytes), was.bytes, 'many chats');
 
   const { all, unread } = await chats(person);
   assert.deepEqual([all, unread], [230, 220]);
@@ -515,7 +540,7 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   t.diagnostic(line);
   assert.ok(rest > 0, `the counter missed statements: ${line}`);
   assert.ok(is.statements - rest <= 3, line);
-  assert.ok(is.rows <= was.rows, line);
+  assert.ok(is.rows - is.assigneeRows <= was.rows, line);
   assertLoops(was, is, { all, unread }, line);
   await atThePool(t, 'many chats', person, '', 'none');
 });
@@ -579,7 +604,7 @@ test('of messages of one time the one with the highest id is read, every time, o
     // With the lower ids a microsecond earlier there is nothing left to choose, and the route as it was answers these
     // very bytes: the choice made above is one it could have made, and no new outcome is possible.
     await lowerIds('-');
-    assertSameBytes(tied, await answer('/api/before'), `as before, mentions on -${crowdOn}`);
+    assertSameBytes(withoutAdditionalAssignees(tied), await answer('/api/before'), `as before, mentions on -${crowdOn}`);
     await atThePool(t, `mentions on -${crowdOn}, times apart`, person, '', 'mention names');
     await lowerIds('+');
   }
@@ -603,7 +628,7 @@ test('twelve waiting document comments fill the pool, before and after, and no f
   }
 
   const { was, is } = await pair(person, '');
-  assertSameBytes(is.bytes, was.bytes, 'waiting comments');
+  assertSameBytes(withoutAdditionalAssignees(is.bytes), was.bytes, 'waiting comments');
   // A waiting comment's place is named by its own preview only, so all twelve names say all twelve were read.
   const named = JSON.parse(was.text).agent_activity
     .filter((action: { target?: { name?: string } }) => action.target?.name?.startsWith('Waiting on '));
@@ -636,7 +661,7 @@ test('the lists of one\'s own tasks: none, only a shared task, and one row in ea
       if (!one.task.own) await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, person]);
     }
     const { was, is } = await pair(person, '?tz=UTC');
-    assertSameBytes(is.bytes, was.bytes, one.name);
+    assertSameBytes(withoutAdditionalAssignees(is.bytes), was.bytes, one.name);
     const body = JSON.parse(was.text);
     assert.equal(body.my_work.length, one.open, one.name);
     assert.deepEqual(lists.map((list) => body[list].length), lists.map((list) => (one.held.includes(list) ? 1 : 0)), one.name);
@@ -674,7 +699,7 @@ test('weekly tasks keep date then priority order, and shared tasks are in each l
   const shared = await task(work, { assignee: fx.people.member, due: day(1), status: 'in_progress' });
   await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), shared, assignee]);
   const { was, is } = await pair(assignee, '?tz=UTC');
-  assertSameBytes(is.bytes, was.bytes, 'weekly order');
+  assertSameBytes(withoutAdditionalAssignees(is.bytes), was.bytes, 'weekly order');
   const body = JSON.parse(is.text);
   const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
   assert.deepEqual(ids(body.due_this_week), [high, shared, low, last]);
@@ -741,7 +766,8 @@ const EMPTY_STATEMENTS = { noZone: [18, 14], zone: [16, 12] } as const;
 /**
  * What every compared fixture must show at the pool; the last test and the check after it share it.
  *
- * A viewer with nothing to read (the outsider, three zones, each measured twice) sends four statements fewer than
+ * An empty activity list already skipped the task details query. A viewer with nothing to read (the outsider,
+ * three zones, each measured twice) therefore sends exactly four statements fewer than
  * before, the four lists of their own tasks: 18 -> 14 with no zone asked for and 16 -> 12 with one, the zone sparing
  * the two lookups of the person's and the workspace's own. (Two of each count begin and end the snapshot the agent
  * actions are read on.) Both hold one connection. The time those four statements

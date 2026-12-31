@@ -1,5 +1,6 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
+import { loadActionRequesterIds, type RequesterActionRow } from './agent-action-requester.js';
 import type { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { projectUpdatesVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -12,7 +13,7 @@ const PROJECT_KEYS = ['resolved_project_id', 'project_id'];
 const ROOM_KEYS = ['resolved_space_id', 'space_id'];
 /** Said by a task, so never without knowing which. */
 const SAID_BY_TASK: ReadonlySet<string> = new Set(['create_task', 'task_create', 'task_update', 'update_task_status', 'assign_task', 'comment_on_task', 'set_due_date',
-  'add_dependency']);
+  'set_priority', 'add_label', 'add_dependency']);
 /** Once done, their lines name nothing in a room (agent-action-confirmation.ts), but may need what was done: a time, a count, a link. */
 const SAID_WITHOUT_NAMES: ReadonlySet<string> = new Set(['create_reminder', 'app_reminder_propose', 'link_decision_to_tasks', 'mark_decision_implemented', 'post_thread_reply',
   'wiki_write', 'add_knowledge', 'note_to_wiki', 'create_note', 'create_document', 'comment_on_document', 'edit_document', 'write_canvas']);
@@ -24,19 +25,23 @@ function namesUnder(keys: readonly string[], ...fields: unknown[]): string[] {
 
 /**
  * Whether the conversation is one person's own, so that nobody else reads the
- * line: with Defty, or with the agent that proposed all of `actions`. Told by
- * who is in it. Who wrote the message doesn't tell: Defty also makes proposals
- * of what one person writes to another.
+ * line: with Defty, or with the agent that proposed all of `actions`, and that
+ * person asked for all of them (agent-action-requester.ts).
  */
-export async function isOwnChat(tx: Pick<typeof db, 'select'>, orgId: string, spaceId: string, actions: ReadonlyArray<{ agent_employee_id: string | null }>): Promise<boolean> {
+export async function isOwnChat(tx: Pick<typeof db, 'select' | 'execute'>, orgId: string, spaceId: string,
+  actions: readonly RequesterActionRow[], requesters?: ReadonlyMap<string, string>): Promise<boolean> {
   const members = await tx.select({
+    id: users.id,
     person: sql<boolean>`(${users.kind} = 'human' AND NOT ${users.is_agent})`,
     defty: sql<boolean>`(${users.email} = ${DEFTY_EMAIL})`,
     // An agent reads through its employees, which can share one account.
     employees: sql<string[]>`ARRAY(SELECT reader.id FROM agent_employees reader
       WHERE reader.user_id = ${users.id} AND reader.org_id = ${orgId} AND reader.is_active AND NOT reader.is_deleted)`,
   }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id)).where(eq(spaceMembers.space_id, spaceId));
-  return members.filter((member) => member.person).length === 1
+  const people = members.filter((member) => member.person);
+  if (people.length !== 1) return false;
+  const requesterOf = requesters ?? await loadActionRequesterIds(actions, tx);
+  return actions.every((row) => requesterOf.get(row.id) === people[0]!.id)
     && members.every((member) => member.person || member.defty || member.employees.every((id) => actions.every((row) => row.agent_employee_id === id)));
 }
 

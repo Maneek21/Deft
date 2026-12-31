@@ -223,6 +223,21 @@ dbTest('another member cannot approve, start, resume or cancel a plan; its creat
   assert.equal((await post(appAs(OWNER), `/api/agent-plans/${planId}/abort`)).status, 200);
   assert.equal((await client.query('SELECT status FROM agent_plans WHERE id = $1', [planId])).rows[0].status, 'failed');
 
+  // Whoever decides on somebody's plan is answered with its id and status; its creator with the plan.
+  const begun = [{ ...NATIVE_STEP, description: 'CANARY-decided-step' }];
+  const decided = await insertPlanRow(CREATOR, begun, 'paused');
+  await client.query(`UPDATE agent_plans SET title = 'CANARY-decided-title', error = 'CANARY-decided-error', context = context || '{"done":{"result":"CANARY-decided-result"}}',
+    steps = jsonb_set(steps, '{0,result}', '"CANARY-decided-result"') WHERE id = $1`, [decided]);
+  const answers = async (person: string, verb: string) => (await post(appAs(person), `/api/agent-plans/${decided}/${verb}`)).json();
+  assert.deepEqual(await answers(ADMIN, 'approve'), { id: decided, status: 'approved' });
+  assert.deepEqual(await answers(OWNER, 'abort'), { id: decided, status: 'failed' });
+  await client.query("UPDATE agent_plans SET status = 'paused' WHERE id = $1", [decided]);
+  for (const verb of ['approve', 'abort']) {
+    const answer = await answers(CREATOR, verb);
+    assert.equal(answer.title, 'CANARY-decided-title', verb);
+    assert.equal(answer.steps[0].result, 'CANARY-decided-result', verb);
+  }
+
   // The creator keeps every verb on their own plan.
   const own = await insertPlanRow(CREATOR, [NATIVE_STEP]);
   const creator = appAs(CREATOR);

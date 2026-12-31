@@ -246,6 +246,12 @@ test('the dialog says what stays, and how to get a copy of an app that is on or 
   await page.dialog.getByText('For a copy, turn the app on first, open each list and choose “Export this list”, up to 10,000 rows each.', { exact: true }).waitFor();
 });
 
+test('the dialog says that a copy leaves out archived records', async () => {
+  const page = await open((sent) => sent.path.endsWith('/deletion') ? { body: deletion({ counts: { ...COUNTS, archived_records: 3 } }) } : null);
+  await page.ask();
+  await page.dialog.getByText('For a copy, open each list first and choose “Export this list”, up to 10,000 rows each. Archived records are not in it, unless you restore them first.', { exact: true }).waitFor();
+});
+
 test('Recently deleted brings an app back, and says when it is still off', async () => {
   const page = await open((sent) => {
     if (sent.path === '/api/module-installations/d1/restore') { page.state.deleted = page.state.deleted.slice(1); return { body: { installation: { id: 'd1', slug: 'vendors', enabled: true } } }; }

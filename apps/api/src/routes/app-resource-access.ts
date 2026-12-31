@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { getAppRunRuntime } from "../lib/app-run-runtime.js";
+import { AppRunError } from "../lib/app-run-errors.js";
 import { resourceSyncWebAuthority, ResourceSyncWebAuthenticationError } from "../lib/app-resource-sync-web-authority.js";
 import { AppResourceAccessService } from "../lib/app-resource-access-service.js";
 import { PrivateResourceAccessError } from "../lib/app-resource-access-contract.js";
@@ -26,6 +27,9 @@ async function caller(c: Context) {
     } };
 }
 function fail(c: Context, e: unknown) {
+  if (e instanceof AppRunError && e.code === "APP_RUNS_DISABLED") {
+    return c.json({ error: e.message, code: e.code }, 503);
+  }
   if (e instanceof PrivateResourceAccessError || e instanceof ResourceSyncWebAuthenticationError || e instanceof AppError) {
     return c.json({ error: e.message, code: e.code }, e.status);
   }

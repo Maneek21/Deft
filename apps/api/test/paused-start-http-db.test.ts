@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
-import { PAUSED_REASONS, _setPausedStartForTest, isRefusedWhilePaused } from '../src/lib/paused-start.js';
+import { MODULE_LIMITS } from '@deft/shared/modules';
+import { PAUSED_REASONS, _setPausedStartForTest, assertPausedStartSettingValid, isRefusedWhilePaused, parsePausedStartSetting } from '../src/lib/paused-start.js';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
 const RUN = crypto.randomUUID();
@@ -89,17 +90,139 @@ test('the refusal rule: writes refused everywhere except login, refresh, logout 
     ['POST', '/api/auth/reset-password'], ['PATCH', '/api/auth/password'], ['POST', '/api/invites/accept/x'],
     ['GET', '/api/agent-channel/v1/events'], ['GET', '/api/agent-channel/v1/connect'], ['HEAD', '/api/agent-channel/v1/events'],
     ['GET', '/api/ics/my-feed-url'], ['GET', '/api/ics/feed/token'], ['HEAD', '/api/ics/feed/token'],
-    ['GET', '/api/attention'], ['GET', '/api/members'], ['GET', '/api/agent/conversations'],
+    ['GET', '/api/attention'], ['GET', '/api/agent/conversations'],
     ['GET', '/api/spaces/x/canvas'], ['HEAD', '/api/spaces/x/canvas/'],
   ] as const) assert.equal(isRefusedWhilePaused(method, path), true, `${method} ${path}`);
   for (const [method, path] of [
     ['GET', '/api/tasks'], ['HEAD', '/api/tasks'], ['OPTIONS', '/api/tasks'], ['POST', '/api/auth/login'],
     ['POST', '/api/auth/refresh'], ['POST', '/api/auth/logout'], ['POST', '/api/auth/login/'], ['GET', '/health'],
     ['GET', '/api/agent-channel/v1/contract'], ['OPTIONS', '/api/agent-channel/v1/events'], ['GET', '/api/ics/subscriptions'],
-    ['GET', '/api/auth/onboarding'], ['GET', '/api/members/directory'],
+    ['GET', '/api/auth/onboarding'], ['GET', '/api/members'], ['GET', '/api/members/directory'],
   ] as const) assert.equal(isRefusedWhilePaused(method, path), false, `${method} ${path}`);
   _setPausedStartForTest(false);
   assert.equal(isRefusedWhilePaused('POST', '/api/tasks'), false);
+});
+
+test('paused app lists and totals have the same contents and access and leave the workspace unchanged', async () => {
+  const { getBundledModule } = await import('../src/lib/bundled-modules.js');
+  const { humanModuleActor, installModuleFromManifest } = await import('../src/lib/module-service.js');
+  const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+  const { accessToken } = await login();
+  const base = '/api/modules/contacts';
+  const read = async (token?: string, more: object = {}) => {
+    const answers = [];
+    for (const [path, body] of [
+      ['query', { collection_key: 'deals', search: 'Gate' }],
+      ['summary', { collection_key: 'deals', group_field: 'stage', value_field: 'value' }],
+    ] as const) {
+      const response = await app.request(`${base}/records/${path}`, json({ ...body, ...more }, token));
+      answers.push({ status: response.status, body: await response.json() });
+    }
+    return answers;
+  };
+  await withClient(async c => {
+    try {
+      const actor = humanModuleActor({ orgId: ORG_ID, userId: USER_ID, role: 'owner', source: 'rest' });
+      const installed = await installModuleFromManifest(actor, getBundledModule('contacts')!, { source: 'bundled' });
+      const created = await app.request(base + '/records', json({
+        collection_key: 'deals', data: { name: 'Gate', stage: 'lead', value: 7 },
+        expected_manifest_digest: installed.manifest_digest, idempotency_key: crypto.randomUUID(),
+      }, accessToken));
+      assert.equal(created.status, 201);
+      const agent = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, bcryptRounds: 4 });
+      const live = await read(accessToken);
+      assert.deepEqual(live.map(answer => answer.status), [200, 200]);
+      assert.equal(live[0]!.body.records[0].data.name, 'Gate');
+      assert.equal(live[1]!.body.groups[0].total, '7');
+      // The longest filters a list can ask for: 16, as large together as a whole app
+      // file may be. Those in the address of the page hold 8192 characters at most.
+      const longest = { search: '\u6f22'.repeat(500), filters: Array.from({ length: 16 }, () => ({
+        field: 'name', operator: 'contains', value: '\u6f22'.repeat(Math.ceil(MODULE_LIMITS.manifest_bytes / 16 / 3)) })) };
+      assert.ok(Buffer.byteLength(JSON.stringify(longest)) > MODULE_LIMITS.manifest_bytes);
+      const liveLongest = await read(accessToken, longest);
+      assert.deepEqual(liveLongest.map(answer => answer.status), [200, 200]);
+
+      // Every insert or update makes a new tuple, even if the values are the same.
+      // Compare live row versions directly, without waiting for statistics to flush.
+      const tables = await c.query(`SELECT format(
+        'SELECT %L AS name, array_agg((xmin::text, ctid)::text ORDER BY ctid) AS versions FROM public.%I WHERE %I::text = $1',
+        t.tablename, t.tablename, CASE WHEN t.tablename = 'orgs' THEN 'id' ELSE 'org_id' END) AS statement
+        FROM pg_tables t WHERE t.schemaname='public' AND (t.tablename='orgs' OR EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=t.tablename AND column_name='org_id'))`);
+      const snapshot = async () => (await c.query(tables.rows.map(row => row.statement).join(' UNION ALL ') +
+        " UNION ALL SELECT 'users', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM users WHERE id IN ($2,$3) ORDER BY name",
+      [ORG_ID, USER_ID, AGENT_USER_ID])).rows;
+      _setPausedStartForTest(true);
+      const before = await snapshot();
+      assert.deepEqual(await read(accessToken), live);
+      assert.deepEqual(await read(accessToken, longest), liveLongest);
+      assert.deepEqual(await snapshot(), before);
+      for (const path of ['records', 'records/export', 'records/query/x', 'records/query/', 'records/summary/',
+        'records/%71uery', 'import/preview', 'import/commit', 'merge/preview', 'merge/commit', 'saved-views',
+        'date-reminders', 'date-reminders/x', 'records/x/restore']) {
+        const res = await app.request(base + '/' + path, json({}, accessToken));
+        assert.equal(res.status, 503, path);
+        assert.equal((await res.json()).code, 'PAUSED', path);
+      }
+      const checkAccess = async (token: string | undefined, status: number) => {
+        _setPausedStartForTest(false);
+        const refused = await read(token);
+        assert.deepEqual(refused.map(answer => answer.status), [status, status]);
+        _setPausedStartForTest(true);
+        assert.deepEqual(await read(token), refused);
+      };
+      await checkAccess(undefined, 401);
+      await checkAccess(agent.raw, 401);
+      await c.query("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 404);
+      await c.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [ORG_ID, USER_ID]);
+      await checkAccess(accessToken, 403);
+    } finally {
+      await c.query("UPDATE org_members SET role='owner', is_active=true WHERE org_id=$1 AND user_id=$2", [ORG_ID, USER_ID]);
+      for (const table of ['mcp_tokens', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'audit_log']) {
+        await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [ORG_ID]);
+      }
+    }
+  });
+});
+
+test('a request for an app list or its totals holds at most 1 MB, paused or not', async () => {
+  const { accessToken } = await login();
+  const limit = 1024 * 1024;
+  const chunk = new TextEncoder().encode(' '.repeat(64 * 1024));
+  for (const paused of [false, true]) {
+    _setPausedStartForTest(paused);
+    for (const path of ['query', 'summary']) {
+      const send = (body: BodyInit, headers: Record<string, string> = {}, token: string | null = accessToken) =>
+        app.request(`/api/modules/contacts/records/${path}`, {
+          method: 'POST', body, duplex: 'half',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+        } as RequestInit);
+      const label = `${path}, ${paused ? 'paused' : 'running'}`;
+      const fits = '{}'.padEnd(limit);
+      const over = '{}'.padEnd(limit + 1);
+      for (const headers of [(text: string) => ({ 'Content-Length': String(text.length) }), () => ({})]) {
+        assert.equal((await send(fits, headers(fits))).status, 400, `${label}: at the limit the content is read`);
+        const refused = await send(over, headers(over));
+        assert.equal(refused.status, 413, `${label}: over the limit`);
+        assert.deepEqual(await refused.json(), { error: 'This request is too large.', code: 'PAYLOAD_TOO_LARGE' });
+      }
+      // Sent piece by piece without a length: reading stops at the limit.
+      let sent = 0;
+      const endless = () => new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.length;
+          if (sent > 8 * limit) controller.close(); else controller.enqueue(chunk);
+        },
+      });
+      assert.equal((await send(endless())).status, 413, `${label}: without a length`);
+      assert.ok(sent < 2 * limit, `${label}: ${sent} bytes were taken`);
+      // Nobody signed in: refused before the content is read.
+      sent = 0;
+      assert.equal((await send(endless(), {}, null)).status, 401, `${label}: signed out`);
+      assert.ok(sent < limit, `${label}: ${sent} bytes were taken for a signed-out request`);
+    }
+  }
 });
 
 test('the paused reason reaches only signed-in people, through GET /api/auth/me', async () => {
@@ -129,6 +252,43 @@ test('the paused reason reaches only signed-in people, through GET /api/auth/me'
     const refused = await app.request('/api/tasks', json({ title: 'x' }));
     assert.equal(refused.status, 503);
     assert.doesNotMatch(await refused.text(), /restore_review|billing|emergency_stop|reason/);
+  }
+});
+
+test('paused billing reason is read_only for a guest and billing for other roles; DEFT_PAUSED_REASON rejects read_only', async () => {
+  const { accessToken } = await login();
+  const me = () => app.request('/api/auth/me', { headers: { Authorization: `Bearer ${accessToken}` } });
+  const setRole = (role: string) => withClient((c) =>
+    c.query('UPDATE org_members SET role = $1 WHERE org_id = $2 AND user_id = $3', [role, ORG_ID, USER_ID]));
+
+  try {
+    _setPausedStartForTest(true, 'billing');
+    for (const role of ['owner', 'admin', 'member']) {
+      await setRole(role);
+      const res = await me();
+      assert.equal(res.status, 200, role);
+      assert.deepEqual((await res.json()).paused, { reason: 'billing' }, role);
+    }
+
+    await setRole('guest');
+    const guestBilling = await me();
+    assert.equal(guestBilling.status, 200);
+    const guestText = await guestBilling.text();
+    assert.deepEqual(JSON.parse(guestText).paused, { reason: 'read_only' });
+    assert.doesNotMatch(guestText, /billing/i);
+
+    for (const reason of ['restore_review', 'emergency_stop'] as const) {
+      _setPausedStartForTest(true, reason);
+      const res = await me();
+      assert.equal(res.status, 200, reason);
+      assert.deepEqual((await res.json()).paused, { reason }, reason);
+    }
+
+    for (const start of ['true', 'false', undefined]) {
+      assert.throws(() => assertPausedStartSettingValid(parsePausedStartSetting(start, 'read_only')), /DEFT_PAUSED_REASON must be one of/);
+    }
+  } finally {
+    await setRole('owner');
   }
 });
 
@@ -297,7 +457,7 @@ test('paused: a GET that writes is refused (feed address, public feed); one left
 
 test('paused: shared-state GET writes are refused, personal onboarding bookkeeping stays open', async () => {
   _setPausedStartForTest(true);
-  for (const path of ['/api/attention', '/api/agent/conversations', '/api/members', `/api/spaces/${crypto.randomUUID()}/canvas`]) {
+  for (const path of ['/api/attention', '/api/agent/conversations', `/api/spaces/${crypto.randomUUID()}/canvas`]) {
     for (const method of ['GET', 'HEAD']) {
       const res = await app.request(path, { method });
       assert.equal(res.status, 503, `${method} ${path} must be refused before auth or handler writes`);
@@ -307,6 +467,117 @@ test('paused: shared-state GET writes are refused, personal onboarding bookkeepi
   const onboarding = await app.request('/api/auth/onboarding', { headers: { Authorization: `Bearer ${accessToken}` } });
   assert.equal(onboarding.status, 200);
   assert.equal((await onboarding.json()).user_id, USER_ID);
+});
+
+test('paused: GET /api/members matches open answers byte for byte and leaves the database unchanged', async () => {
+  const { issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+  const hash = await bcrypt.hash(PASSWORD, 4);
+  const memberId = `paused-member-${RUN}`;
+  const guestId = `paused-guest-${RUN}`;
+  const sharedSpaceId = crypto.randomUUID();
+  const memberEmail = `${memberId}@test.local`;
+  const guestEmail = `${guestId}@test.local`;
+  const signInAs = async (email: string) => {
+    const res = await app.request('/api/auth/login', json({ email, password: PASSWORD }));
+    assert.equal(res.status, 200, `login for ${email}`);
+    return (await res.json() as { accessToken: string }).accessToken;
+  };
+  const readMembers = async (token: string, method = 'GET') => {
+    const res = await app.request('/api/members', { method, headers: { Authorization: `Bearer ${token}` } });
+    return { status: res.status, text: await res.text() };
+  };
+
+  try {
+    await withClient(async (c) => {
+      await c.query(
+        `INSERT INTO users (id, email, name, password_hash, email_verified, status_emoji, status_text, status_expires_at)
+         VALUES ($1, $2, 'Paused Member', $3, true, '🔕', 'Do Not Disturb', now() - interval '10 minutes')`,
+        [memberId, memberEmail, hash],
+      );
+      await c.query(
+        `INSERT INTO users (id, email, name, password_hash, email_verified) VALUES ($1, $2, 'Paused Guest', $3, true)`,
+        [guestId, guestEmail, hash],
+      );
+      await c.query(
+        `INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'member'), ($4, $2, $5, 'guest'), ($6, $2, $7, 'member')`,
+        [crypto.randomUUID(), ORG_ID, memberId, crypto.randomUUID(), guestId, crypto.randomUUID(), AGENT_USER_ID],
+      );
+      await c.query(
+        `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-members-shared', 'private', $3)`,
+        [sharedSpaceId, ORG_ID, USER_ID],
+      );
+      await c.query(
+        `INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+        [crypto.randomUUID(), sharedSpaceId, USER_ID, crypto.randomUUID(), guestId],
+      );
+    });
+
+    const [ownerToken, memberToken, guestToken] = await Promise.all([
+      login().then((s) => s.accessToken),
+      signInAs(memberEmail),
+      signInAs(guestEmail),
+    ]);
+    const agent = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, bcryptRounds: 4 });
+
+    await withClient(async (c) => {
+      const orgTables = await c.query(`SELECT format(
+        'SELECT %L AS name, array_agg((xmin::text, ctid)::text ORDER BY ctid) AS versions FROM public.%I WHERE %I::text = $1',
+        t.tablename, t.tablename, CASE WHEN t.tablename = 'orgs' THEN 'id' ELSE 'org_id' END) AS statement
+        FROM pg_tables t WHERE t.schemaname='public' AND (t.tablename='orgs' OR EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=t.tablename AND column_name='org_id'))`);
+      const snapshot = async () => (await c.query(
+        orgTables.rows.map((row) => row.statement).join(' UNION ALL ') +
+        " UNION ALL SELECT 'users', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM users WHERE id IN ($2,$3,$4,$5)" +
+        " UNION ALL SELECT 'space_members', array_agg((xmin::text, ctid)::text ORDER BY ctid) FROM space_members WHERE space_id = $6 ORDER BY name",
+        [ORG_ID, USER_ID, AGENT_USER_ID, memberId, guestId, sharedSpaceId],
+      )).rows;
+
+      // Taken before the first read, so that a read which writes shows also when Deft is open.
+      const before = await snapshot();
+      _setPausedStartForTest(false);
+      const openOwner = await readMembers(ownerToken);
+      const openMember = await readMembers(memberToken);
+      const openGuest = await readMembers(guestToken);
+      const openAgent = await readMembers(agent.raw);
+
+      assert.equal(openOwner.status, 200);
+      assert.equal(openMember.status, 200);
+      assert.equal(openGuest.status, 200);
+      assert.equal(openAgent.status, 401);
+
+      const ownerList = JSON.parse(openOwner.text) as Array<{ id: string; status_emoji: string | null; status_text: string | null; status_expires_at: string | null }>;
+      const memberRow = ownerList.find((row) => row.id === memberId);
+      assert.ok(memberRow, 'member must appear in owner list');
+      assert.equal(memberRow.status_emoji, null);
+      assert.equal(memberRow.status_text, null);
+      assert.equal(memberRow.status_expires_at, null);
+
+      const guestList = JSON.parse(openGuest.text) as Array<{ id: string }>;
+      assert.ok(guestList.some((row) => row.id === USER_ID), 'guest sees shared-space peer');
+      assert.ok(!guestList.some((row) => row.id === memberId), 'guest does not see unshared member');
+
+      _setPausedStartForTest(true);
+      assert.deepEqual(await readMembers(ownerToken), openOwner);
+      assert.deepEqual(await readMembers(memberToken), openMember);
+      assert.deepEqual(await readMembers(guestToken), openGuest);
+      assert.deepEqual(await readMembers(agent.raw), openAgent);
+      assert.deepEqual(await readMembers(memberToken, 'HEAD'), { status: 200, text: '' });
+      assert.deepEqual(await readMembers(agent.raw, 'HEAD'), { status: 401, text: '' });
+      assert.deepEqual(await snapshot(), before);
+      const { rows: [stored] } = await c.query('SELECT status_text FROM users WHERE id = $1', [memberId]);
+      assert.equal(stored.status_text, 'Do Not Disturb', 'the ended status is left out of the answer and stays stored');
+    });
+  } finally {
+    _setPausedStartForTest(false);
+    await withClient(async (c) => {
+      await c.query('DELETE FROM mcp_tokens WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM space_members WHERE space_id = $1', [sharedSpaceId]);
+      await c.query('DELETE FROM spaces WHERE id = $1', [sharedSpaceId]);
+      await c.query('DELETE FROM web_sessions WHERE user_id IN ($1, $2)', [memberId, guestId]);
+      await c.query('DELETE FROM org_members WHERE user_id IN ($1, $2, $3)', [memberId, guestId, AGENT_USER_ID]);
+      await c.query('DELETE FROM users WHERE id IN ($1, $2)', [memberId, guestId]);
+    });
+  }
 });
 
 test('paused: live source resolution and adapter initialization are refused before journals or factories', async () => {
@@ -320,5 +591,56 @@ test('paused: live source resolution and adapter initialization are refused befo
       assert.equal(res.status, 503, `${method} ${path}`);
       if (method === 'GET') assert.equal((await res.json()).code, 'PAUSED');
     }
+  }
+});
+
+test('paused: GET /api/drives and GET /api/spaces/:id/documents read without creating a drive; open creates Workspace as before', async () => {
+  const spaceId = crypto.randomUUID();
+  const otherSpaceId = crypto.randomUUID();
+  const countDrives = () => withClient(async (c) =>
+    Number((await c.query('SELECT count(*)::int AS n FROM drives WHERE org_id = $1', [ORG_ID])).rows[0].n));
+  await withClient(async (c) => {
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-docs-space', 'private', $3)`,
+      [spaceId, ORG_ID, USER_ID]);
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`,
+      [crypto.randomUUID(), spaceId, USER_ID]);
+    await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'paused-other-space', 'private', $3)`,
+      [otherSpaceId, ORG_ID, AGENT_USER_ID]);
+  });
+  try {
+    const { accessToken } = await login();
+    const auth = { headers: { Authorization: `Bearer ${accessToken}` } };
+
+    _setPausedStartForTest(true);
+    assert.equal(await countDrives(), 0);
+
+    // Access checks remain enforced while paused.
+    assert.equal((await app.request('/api/drives')).status, 401);
+    assert.equal((await app.request(`/api/spaces/${otherSpaceId}/documents`, auth)).status, 403);
+
+    const listPaused = await app.request('/api/drives', auth);
+    assert.equal(listPaused.status, 200);
+    assert.deepEqual((await listPaused.json()).drives, []);
+    assert.equal(await countDrives(), 0, 'GET /api/drives must not create the Workspace drive while paused');
+
+    const spaceDocsPaused = await app.request(`/api/spaces/${spaceId}/documents`, auth);
+    assert.equal(spaceDocsPaused.status, 200);
+    assert.equal(await countDrives(), 0, 'GET /api/spaces/:id/documents must not create the Workspace drive while paused');
+
+    // Open: GET /api/drives creates the Workspace drive as before.
+    _setPausedStartForTest(false);
+    const listOpen = await app.request('/api/drives', auth);
+    assert.equal(listOpen.status, 200);
+    const openDrives = (await listOpen.json()).drives as Array<{ system_key: string | null }>;
+    assert.ok(openDrives.some((d) => d.system_key === 'workspace'));
+    assert.equal(await countDrives(), 1);
+  } finally {
+    _setPausedStartForTest(false);
+    await withClient(async (c) => {
+      await c.query('DELETE FROM drive_members WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM drives WHERE org_id = $1', [ORG_ID]);
+      await c.query('DELETE FROM space_members WHERE space_id IN ($1, $2)', [spaceId, otherSpaceId]);
+      await c.query('DELETE FROM spaces WHERE id IN ($1, $2)', [spaceId, otherSpaceId]);
+    });
   }
 });

@@ -169,3 +169,28 @@ test('the search tool of connected assistants follows the same rule', async () =
   assert.deepEqual(await names('docs\\web-3.4'), ['path']);
   assert.deepEqual(await names('4.2'), ['hook']);
 });
+
+test('a top-level pre code message matches its visible code and never its markup tags', async () => {
+  assert.deepEqual(await found('bake_bread'), ['code']);
+  for (const hidden of ['<pre>', '</pre>', '<code>', 'pre', 'language-python']) {
+    assert.deepEqual(await found(hidden), [], hidden);
+  }
+});
+
+test('a message starting with a non-block-first tag still treats nested pre as HTML', async () => {
+  const id = randomUUID();
+  ids.set(id, 'divPre');
+  await c.query(
+    'INSERT INTO messages(id,org_id,space_id,user_id,content,metadata) VALUES($1,$2,$3,$4,$5,$6)',
+    [id, org, room, me, '<div><pre><code>def knead_dough(): return 1</code></pre></div>', {}],
+  );
+  try {
+    assert.deepEqual(await found('knead_dough'), ['divPre']);
+    for (const hidden of ['div', 'pre', 'code', '<pre>']) {
+      assert.deepEqual(await found(hidden), [], hidden);
+    }
+  } finally {
+    ids.delete(id);
+    await c.query('DELETE FROM messages WHERE id=$1', [id]);
+  }
+});

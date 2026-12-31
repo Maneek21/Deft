@@ -114,12 +114,10 @@ async function hydrateApprovals(
   viewer: { id: string; org_id: string; role?: string },
   storedRows: Array<typeof attentionItems.$inferSelect>,
 ) {
-  // M7 fix round 5: a draft's item body only for its requester (an item raised before says it too).
-  const rows = await withReaderDraftItemBodies(storedRows);
-  const actionIds = rows
+  const actionIds = storedRows
     .filter((item) => item.source_type === 'agent_action')
     .map((item) => item.source_id);
-  if (actionIds.length === 0) return rows.map((item) => ({ ...projectAttentionItem(item), approval: null }));
+  if (actionIds.length === 0) return storedRows.map((item) => ({ ...projectAttentionItem(item), approval: null }));
 
   const theseActions = and(inArray(agentActions.id, actionIds), eq(agentActions.org_id, viewer.org_id));
   // The review gate planned only for the kinds of these actions, read on the
@@ -164,11 +162,19 @@ async function hydrateApprovals(
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(action, viewer.id);
     return [action.id, { ...shown, ...facts.get(action.id), ...reviewAuthority.get(action.id), receipt: receipts.get(action.id) ?? null }] as const;
   }));
-  return rows.filter((item) => item.source_type !== 'agent_action' || byId.has(item.source_id)).map((item) => ({
+  // The words of a request only for whom its card is told in full; a draft's item body only for its requester
+  // (M7 fix round 5, an item raised before says it too).
+  const rows = await withReaderDraftItemBodies(storedRows.filter((item) => item.source_type !== 'agent_action' || byId.has(item.source_id)),
+    new Set(actions.flatMap((action) => (action.content_redacted ? [] : [action.id]))));
+  return rows.map((item) => ({
     ...projectAttentionItem(item),
     approval: item.source_type === 'agent_action' ? byId.get(item.source_id) ?? null : null,
   }));
 }
+
+/** The requests whose card tells the viewer what they hold: their items' words follow the card, so nothing is asked twice. */
+const toldByCard = (items: ReadonlyArray<{ approval: { id: string; content_redacted?: boolean } | null }>) =>
+  new Set(items.flatMap(({ approval }) => (approval && !approval.content_redacted ? [approval.id] : [])));
 
 /** A guest's own notices with the way into the meeting (lib/event-replies.ts): only in what they read here, never in a live update or a browser alert. */
 async function withGuestMeetings<T extends { id: string; kind: string; source_type: string; source_id: string }>(viewer: { id: string; org_id: string }, items: T[]) {
@@ -282,7 +288,7 @@ attentionRoutes.get('/', async (c) => {
 
   return c.json({
     // M7 fix round 5: after the visibility re-read, which reloads each stored body.
-    items: await withGuestMeetings(user, await projectAttentionItemsForReader(finalRows)),
+    items: await withGuestMeetings(user, await projectAttentionItemsForReader(finalRows, toldByCard(finalRows))),
     counts,
     next_cursor: nextCursor,
   });
@@ -336,7 +342,7 @@ attentionRoutes.get('/:id', async (c) => {
   if (visible.length === 0) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   const [hydrated] = await filterVisibleAttentionItems(user.id, await hydrateApprovals(user, visible));
   if (!hydrated) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-  return c.json({ item: (await withGuestMeetings(user, await projectAttentionItemsForReader([hydrated])))[0] });
+  return c.json({ item: (await withGuestMeetings(user, await projectAttentionItemsForReader([hydrated], toldByCard([hydrated]))))[0] });
 });
 
 attentionRoutes.post('/:id/seen', async (c) => {

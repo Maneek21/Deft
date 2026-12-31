@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { forwardedMarkdown } from '../lib/forwarded-answer';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { tapFaults } from '../../test/mounted/tap-area';
 
@@ -23,10 +24,14 @@ before(async () => {
   const result = await build({
     stdin: { contents: `import './test/mounted/defty-chat-harness';
 import { createRoot } from 'react-dom/client';
+import { Editor } from '@tiptap/core';
+import { StarterKitWithOwnClasses } from '@deft/doc-schema/own-classes';
+import { editBoxHint, handleEditBoxKeyDown, isSelectionInCode } from './src/components/message-edit-box';
 import { Toasts } from './src/components/toast';
 import { SavedMessages } from './src/components/saved-messages';
 import { unsavedNow } from './src/lib/unsaved-changes';
 window.__unsaved = unsavedNow;
+window.__editBoxUnit = { Editor, StarterKitWithOwnClasses, editBoxHint, handleEditBoxKeyDown, isSelectionInCode };
 const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
 const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
@@ -81,6 +86,16 @@ async function open({ phone = false, thread = true, theme = 'light' as 'light' |
   await page.addScriptTag({ content: js });
   await (thread ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
   return { page, errors, close: () => context.close() };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms: ${label}`)), ms);
+    Promise.resolve(promise).then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
 }
 
 const reply = (page: any, id: string) => page.locator(`[data-thread-reply="${id}"]`);
@@ -1196,4 +1211,368 @@ test('after a lost connection the saved messages are read once, for the room, th
     await page.getByRole('dialog', { name: 'Saved messages' }).getByText('I will write').waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
+
+test('unit: handleEditBoxKeyDown respects IME composition (including keyCode 229), code-block shortcuts, and context-aware editBoxHint', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const result = await page.evaluate(() => {
+      const { Editor, StarterKitWithOwnClasses, editBoxHint, handleEditBoxKeyDown, isSelectionInCode } = (window as any).__editBoxUnit;
+      const makeEvent = (overrides: Record<string, unknown>) => {
+        let prevented = false;
+        let stopped = false;
+        return {
+          key: 'Enter',
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          isComposing: false,
+          keyCode: 13,
+          preventDefault: () => { prevented = true; },
+          stopPropagation: () => { stopped = true; },
+          ...overrides,
+          get prevented() { return prevented; },
+          get stopped() { return stopped; },
+        };
+      };
+
+      const hints = {
+        proseNonMac: editBoxHint(false, false),
+        proseMac: editBoxHint(false, true),
+        codeNonMac: editBoxHint(true, false),
+        codeMac: editBoxHint(true, true),
+      };
+
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const proseEditor = new Editor({
+        element: host,
+        content: '<p>hello</p>',
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false, trailingNode: false })],
+      });
+      proseEditor.commands.focus('end');
+      const proseInCode = isSelectionInCode(proseEditor.state);
+      let saves = 0;
+      let cancels = 0;
+      const actions = { onSave: () => { saves += 1; }, onCancel: () => { cancels += 1; } };
+
+      const composingTrue = makeEvent({ key: 'Enter', isComposing: true, keyCode: 13 });
+      const composing229 = makeEvent({ key: 'Enter', isComposing: false, keyCode: 229 });
+      const esc229 = makeEvent({ key: 'Escape', isComposing: false, keyCode: 229 });
+      const shiftEnter = makeEvent({ key: 'Enter', shiftKey: true });
+      const plainEnter = makeEvent({ key: 'Enter' });
+      const plainEsc = makeEvent({ key: 'Escape', keyCode: 27 });
+
+      const prose = {
+        proseInCode,
+        composingTrueRet: handleEditBoxKeyDown(proseEditor.view, composingTrue, actions),
+        composingTruePrevented: composingTrue.prevented,
+        composing229Ret: handleEditBoxKeyDown(proseEditor.view, composing229, actions),
+        composing229Prevented: composing229.prevented,
+        esc229Ret: handleEditBoxKeyDown(proseEditor.view, esc229, actions),
+        esc229Stopped: esc229.stopped,
+        shiftEnterRet: handleEditBoxKeyDown(proseEditor.view, shiftEnter, actions),
+        savesBeforePlainEnter: saves,
+        cancelsBeforePlainEsc: cancels,
+        plainEnterRet: handleEditBoxKeyDown(proseEditor.view, plainEnter, actions),
+        plainEnterPrevented: plainEnter.prevented,
+        savesAfterPlainEnter: saves,
+        plainEscRet: handleEditBoxKeyDown(proseEditor.view, plainEsc, actions),
+        plainEscStopped: plainEsc.stopped,
+        cancelsAfterPlainEsc: cancels,
+      };
+      proseEditor.destroy();
+
+      const codeEditor = new Editor({
+        element: host,
+        content: '<pre><code>let a = 1;</code></pre>',
+        extensions: [StarterKitWithOwnClasses.configure({ heading: false, link: false, trailingNode: false })],
+      });
+      codeEditor.commands.focus('end');
+      const codeInCode = isSelectionInCode(codeEditor.state);
+      let codeSaves = 0;
+      const codeActions = { onSave: () => { codeSaves += 1; }, onCancel: () => {} };
+
+      const code229 = makeEvent({ key: 'Enter', keyCode: 229 });
+      handleEditBoxKeyDown(codeEditor.view, code229, codeActions);
+      const after229 = codeEditor.state.doc.firstChild?.textContent ?? '';
+
+      const codeEnter = makeEvent({ key: 'Enter' });
+      const codeEnterRet = handleEditBoxKeyDown(codeEditor.view, codeEnter, codeActions);
+      const codeShiftEnter = makeEvent({ key: 'Enter', shiftKey: true });
+      const codeShiftRet = handleEditBoxKeyDown(codeEditor.view, codeShiftEnter, codeActions);
+      const afterNewlines = codeEditor.state.doc.firstChild?.textContent ?? '';
+      const savesAfterNewlines = codeSaves;
+
+      const codeCtrlEnter = makeEvent({ key: 'Enter', ctrlKey: true });
+      const ctrlRet = handleEditBoxKeyDown(codeEditor.view, codeCtrlEnter, codeActions);
+      const codeMetaEnter = makeEvent({ key: 'Enter', metaKey: true });
+      const metaRet = handleEditBoxKeyDown(codeEditor.view, codeMetaEnter, codeActions);
+      codeEditor.commands.exitCode();
+      const afterExitInCode = isSelectionInCode(codeEditor.state);
+
+      codeEditor.destroy();
+      host.remove();
+      return {
+        hints,
+        prose,
+        code: {
+          codeInCode,
+          after229,
+          codeEnterRet,
+          codeEnterPrevented: codeEnter.prevented,
+          codeShiftRet,
+          codeShiftPrevented: codeShiftEnter.prevented,
+          afterNewlines,
+          savesAfterNewlines,
+          ctrlRet,
+          metaRet,
+          codeSaves,
+          afterExitInCode,
+        },
+      };
+    });
+
+    assert.deepEqual(result.hints, {
+      proseNonMac: 'Escape to cancel \u00b7 Enter to save',
+      proseMac: 'Escape to cancel \u00b7 Enter to save',
+      codeNonMac: 'Escape to cancel \u00b7 Ctrl+Enter to save',
+      codeMac: 'Escape to cancel \u00b7 Cmd+Enter to save',
+    });
+    assert.deepEqual(result.prose, {
+      proseInCode: false,
+      composingTrueRet: true,
+      composingTruePrevented: false,
+      composing229Ret: true,
+      composing229Prevented: false,
+      esc229Ret: false,
+      esc229Stopped: true,
+      shiftEnterRet: false,
+      savesBeforePlainEnter: 0,
+      cancelsBeforePlainEsc: 0,
+      plainEnterRet: true,
+      plainEnterPrevented: true,
+      savesAfterPlainEnter: 1,
+      plainEscRet: true,
+      plainEscStopped: true,
+      cancelsAfterPlainEsc: 1,
+    });
+    assert.deepEqual(result.code, {
+      codeInCode: true,
+      after229: 'let a = 1;',
+      codeEnterRet: true,
+      codeEnterPrevented: true,
+      codeShiftRet: true,
+      codeShiftPrevented: true,
+      afterNewlines: 'let a = 1;\n\n',
+      savesAfterNewlines: 0,
+      ctrlRet: true,
+      metaRet: true,
+      codeSaves: 2,
+      afterExitInCode: false,
+    });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('thread EditBox: composition Enter (incl. keyCode 229) never saves, keyCode 229 Escape stays open, Shift+Enter keeps break, and prose hint stays short', async () => {
+  const { page, errors, close } = await open({ onDocument: true });
+  try {
+    await openMenu(page, 'r1');
+    await pick(page, 'Edit');
+    const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
+    await box.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+    const hint = (await reply(page, 'r1').getByText('Escape to cancel').innerText()).trim();
+    assert.equal(hint, 'Escape to cancel \u00b7 Enter to save');
+
+    // Neither isComposing Enter nor Safari keyCode 229 Enter saves the edit.
+    await box.evaluate((el: HTMLElement) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    await withTimeout(
+      page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))),
+      5_000,
+      'composition settle',
+    );
+    assert.equal(await box.count(), 1, 'edit box stays open on composition Enter/Escape');
+    assert.equal(await reply(page, 'r2').count(), 1, 'thread stays open on keyCode 229 Escape');
+    assert.deepEqual(await calls(page, 'PATCH'), []);
+
+    // Shift+Enter keeps a prose break; plain Enter saves.
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('next line');
+    assert.deepEqual(await calls(page, 'PATCH'), []);
+    await page.keyboard.press('Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.deepEqual(await calls(page, 'PATCH'), ['/api/messages/r1']);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /<br\s*\/?>next line<\/p>$/);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('thread EditBox in code block: Enter and Shift+Enter insert newlines; Ctrl+Enter, Meta+Enter, and Save button save and return focus', async () => {
+  const { page, errors, close } = await open();
+  const codeHint = process.platform === 'darwin'
+    ? 'Escape to cancel \u00b7 Cmd+Enter to save'
+    : 'Escape to cancel \u00b7 Ctrl+Enter to save';
+  try {
+    // Replace r1 with a code-block reply via live edit before editing.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><code>const a = 1;</code></pre>',
+      edited_at: '2026-10-22T10:04:00.000Z',
+    });
+    await reply(page, 'r1').locator('pre').getByText('const a = 1;').waitFor();
+
+    const startCodeEdit = async () => {
+      await openMenu(page, 'r1');
+      await pick(page, 'Edit');
+      const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
+      await box.waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await reply(page, 'r1').getByText(codeHint, { exact: true }).waitFor();
+      return box;
+    };
+
+    // Enter and Shift+Enter add newlines inside code; Ctrl+Enter saves and returns focus to menu button.
+    let box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('const b = 2;');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('const c = 3;');
+    assert.deepEqual(await calls(page, 'PATCH'), [], 'Enter and Shift+Enter in code do not save');
+    assert.equal((await box.locator('pre').innerText()).trim(), 'const a = 1;\nconst b = 2;\nconst c = 3;');
+    // Hold PATCH across the key chord (matching real network I/O and the held focus-return test above)
+    // so focusMenuButton's rAF always runs after EditBox has unmounted.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__answers['PATCH /api/messages/r1'] = new Promise((resolve) => { w.__answerPatch = resolve; });
+    });
+    await page.keyboard.press('Control+Enter');
+    await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH' && c.path === '/api/messages/r1'));
+    await page.evaluate(() => {
+      const w = window as any;
+      const answer = w.__answerPatch;
+      delete w.__answers['PATCH /api/messages/r1'];
+      answer({ status: 200, body: {} });
+    });
+    await box.waitFor({ state: 'detached' });
+    assert.deepEqual(await calls(page, 'PATCH'), ['/api/messages/r1']);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /const a = 1;\nconst b = 2;\nconst c = 3;/);
+    await page.waitForFunction(() => document.activeElement?.matches('[data-thread-reply="r1"] [data-reply-more]'));
+
+    // Meta+Enter saves from code.
+    box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('// meta');
+    await page.keyboard.press('Meta+Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.equal((await calls(page, 'PATCH')).length, 2);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /\/\/ meta/);
+
+    // Clicking the Save button (✓) saves from code.
+    box = await startCodeEdit();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('// click');
+    await reply(page, 'r1').getByRole('button', { name: 'Save message' }).click();
+    await box.waitFor({ state: 'detached' });
+    assert.equal((await calls(page, 'PATCH')).length, 3);
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /\/\/ click/);
+
+    // Top-level <pre> HTML still sanitizes embedded scripts, and angle-bracket plain text stays non-HTML.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><script>window.__xss=1</script><code>safe</code></pre>',
+      edited_at: '2026-10-22T10:05:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre').getByText('safe', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('script').count(), 0);
+    assert.equal(await page.evaluate(() => (window as any).__xss), undefined);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<hello world>',
+      edited_at: '2026-10-22T10:06:00.000Z',
+    });
+    await reply(page, 'r2').locator('div.message-content').waitFor({ state: 'attached' });
+    assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<https://example.com>',
+      edited_at: '2026-10-22T10:07:00.000Z',
+    });
+    await reply(page, 'r2').locator('div.message-content a[href="https://example.com"]').getByText('https://example.com', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('span.message-content').count(), 0);
+
+    // Legacy mention markers stay literal inside <pre>/<code> while still rendering outside code.
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre><code>&lt;@u1|Sam&gt;</code></pre>',
+      edited_at: '2026-10-22T10:08:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre code').getByText('<@u1|Sam>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('pre span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<p>Ping &lt;@u2|Lee&gt; <code>&lt;@u1|Sam&gt;</code></p>',
+      edited_at: '2026-10-22T10:09:00.000Z',
+    });
+    await reply(page, 'r2').locator('span.message-content').getByText('@Lee', { exact: true }).waitFor();
+    await reply(page, 'r2').locator('span.message-content code').getByText('<@u1|Sam>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('code span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r1', space_id: 's1', parent_id: 'm1', content: '<pre title="a > </pre>">&lt;@u1|Quoted&gt;</pre>',
+      edited_at: '2026-10-22T10:10:00.000Z',
+    });
+    await reply(page, 'r1').locator('span.message-content pre').getByText('<@u1|Quoted>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r1').locator('pre span').count(), 0);
+
+    await deliver(page, 'message:edited', {
+      id: 'r2', space_id: 's1', parent_id: 'm1', content: '<pre title=docs/>&lt;@u1|Slash&gt;</pre>',
+      edited_at: '2026-10-22T10:11:00.000Z',
+    });
+    await reply(page, 'r2').locator('span.message-content pre').getByText('<@u1|Slash>', { exact: true }).waitFor();
+    assert.equal(await reply(page, 'r2').locator('pre span').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('forwarded code-only answer renders sanitized pre/code without stripping', { timeout: 30_000 }, async () => {
+  const forwardedCode = '<blockquote><pre><code>const ship = 42;</code></pre></blockquote><p><em>Forwarded from #ops</em></p>';
+  assert.equal(forwardedMarkdown(forwardedCode), null);
+  const { page, errors, close } = await withTimeout(open(), 15_000, 'open thread page');
+  try {
+    await withTimeout(deliver(page, 'message:new', {
+      id: 'r3',
+      space_id: 's1',
+      parent_id: 'm1',
+      user_id: 'u-lee',
+      user_name: 'Lee Moreau',
+      user_kind: 'human',
+      user_avatar: null,
+      content: forwardedCode,
+      metadata: { forwarded_answer: true },
+      is_deleted: false,
+      edited_at: null,
+      created_at: '2026-10-22T10:12:00.000Z',
+      reactions: [],
+      file_ids: [],
+    }), 10_000, 'deliver forwarded code reply');
+    await withTimeout(
+      reply(page, 'r3').locator('span.message-content blockquote pre code').getByText('const ship = 42;', { exact: true }).waitFor(),
+      10_000,
+      'wait for forwarded code block',
+    );
+    await withTimeout(
+      reply(page, 'r3').locator('span.message-content').getByText('Forwarded from #ops', { exact: true }).waitFor(),
+      10_000,
+      'wait for forwarded label',
+    );
+    assert.equal(await withTimeout(reply(page, 'r3').locator('div.message-content').count(), 5_000, 'count markdown wrappers'), 0);
+    const rendered: string = await withTimeout(reply(page, 'r3').locator('span.message-content').innerText(), 5_000, 'read forwarded reply text');
+    assert.doesNotMatch(rendered, /<\/?(?:blockquote|pre|code|p|em)\b/i);
+    assert.deepEqual(errors, []);
+  } finally {
+    await withTimeout(close(), 5_000, 'close thread context');
+  }
 });

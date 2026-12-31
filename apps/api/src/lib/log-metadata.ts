@@ -97,7 +97,7 @@ export function logStartupHint(error: unknown): string {
     const message = error instanceof Error ? error.message : undefined;
     if (typeof message !== 'string') return 'Unclassified fatal error';
     for (const [prefix, hint] of STARTUP_HINTS) if (message.startsWith(prefix)) return hint;
-    if (message.includes('hosted-only setting')) return 'Hosted-only settings require DEFT_HOSTED=true; otherwise remove DEFT_SETUP_TOKEN_*, DEFT_SEAT_* / DEFT_CELL_ID, DEFT_HOSTED_SEATS_URL and DEFT_HOSTED_LIMIT_* settings.';
+    if (message.includes('hosted-only setting')) return 'Hosted-only settings require DEFT_HOSTED=true; otherwise remove DEFT_SETUP_TOKEN_*, DEFT_SEAT_* / DEFT_CELL_ID, DEFT_HOSTED_SEATS_URL, DEFT_HOSTED_MAIL and DEFT_HOSTED_LIMIT_* settings.';
   } catch { /* Malformed error objects must not break the fatal handler. */ }
   return 'Unclassified fatal error';
 }

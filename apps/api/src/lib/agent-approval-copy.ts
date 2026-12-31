@@ -143,10 +143,21 @@ const NEEDS_APPROVAL: Array<[first: RegExp, then: RegExp]> = [
   [CARD, DECIDE],
 ];
 
+const STATUS_WORDS = new Map<unknown, string>([
+  ['backlog', 'backlog'], ['todo', 'to do'], ['in_progress', 'in progress'], ['in_review', 'in review'], ['done', 'done'], ['cancelled', 'cancelled'],
+]);
+/**
+ * What a person reads when the change of status they approved is refused for the task as it is. It is kept with the
+ * request, for everybody who reads that: the task's own status is read on the task.
+ */
+export const refusedMoveCopy = (asked: unknown) => (STATUS_WORDS.has(asked)
+  ? `This task can’t go to “${STATUS_WORDS.get(asked)}” from the status it has now. Nothing was changed. Open the task to see its status.`
+  : 'The status that was asked for does not exist. Nothing was changed.');
+
 /** A change of status refused for the task, or for one of several, as it is: running it again gives the same answer. */
 export const sameAnswerAgain = (actionName: string, error: string) =>
   ['update_task_status', 'close_task', 'reopen_task', 'bulk_update_tasks'].includes(actionName)
-  && /^(?:Task not found|Invalid status\b|INVALID_STATUS_TRANSITION\b|TASK_NOT_FOUND\b)/.test(error);
+  && /^(?:Task not found|Invalid status\b|This task can’t go to |INVALID_STATUS_TRANSITION\b|TASK_NOT_FOUND\b)/.test(error);
 
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(reply: string, outcome: string): string {

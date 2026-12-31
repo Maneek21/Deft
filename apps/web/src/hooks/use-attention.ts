@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { onConnectionReturn } from '@/lib/connection-return';
-import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
+import { keepingRefusal, listWorked, LoadError, PausedLoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 import { groupReloads } from '@/lib/visible-refresh';
 import { publishInboxCount } from '@/hooks/use-inbox-count';
@@ -80,7 +80,8 @@ async function fetchAttention(key: string): Promise<AttentionResponse> {
   const response = await api.get(sessionSWRPath(key));
   if (!isActiveSessionCacheKey(key)) { await response.body?.cancel(); throw new Error('Attention access changed.'); }
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string } | null;
+    const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+    if (response.status === 503 && body?.code === 'PAUSED') throw new PausedLoadError();
     throw new LoadError(response.status, body?.error ?? 'Failed to load attention');
   }
   const value = await response.json();

@@ -27,6 +27,7 @@ import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { tagForGuest, tagIdsToldToGuest } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
+import { withAdditionalAssignees } from '../lib/task-additional-assignees.js';
 
 export const searchRoutes = new Hono();
 
@@ -411,7 +412,7 @@ searchRoutes.get('/', async (c) => {
         taskConditions.push(ilike(tasks.title, pattern));
       }
 
-      return db.select({
+      const rows = await db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority,
         project_prefix: projects.prefix, project_name: projects.name,
@@ -421,6 +422,7 @@ searchRoutes.get('/', async (c) => {
         .where(and(...taskConditions, visibleTaskCondition(user.id, user.org_id)))
         .orderBy(desc(tasks.updated_at))
         .limit(5);
+      return withAdditionalAssignees(rows, { orgId: user.org_id, userId: user.id, context: c });
     });
 
     // Search people (searchPeopleGroup).

@@ -3072,7 +3072,13 @@ test('operators can cancel and retry a live channel delivery', async () => {
   const cancel = await operatorApp.request(`/api/agent-employees/${employeeId}/channel-events/${event.id}/cancel`, {
     method: 'POST',
   });
-  assert.equal(cancel.status, 200, await cancel.text());
+  const answered = async (response: Response, status: string) => {
+    const body = await response.json() as any;
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.deepEqual(body, { event: { id: event.id, status, updated_at: body.event?.updated_at } });
+    assert.ok(!Number.isNaN(Date.parse(body.event.updated_at)));
+  };
+  await answered(cancel, 'cancelled');
 
   let [recorded] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id)).limit(1);
   assert.equal(recorded?.status, 'cancelled');
@@ -3080,7 +3086,7 @@ test('operators can cancel and retry a live channel delivery', async () => {
   const retry = await operatorApp.request(`/api/agent-employees/${employeeId}/channel-events/${event.id}/retry`, {
     method: 'POST',
   });
-  assert.equal(retry.status, 200, await retry.text());
+  await answered(retry, 'pending');
 
   [recorded] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id)).limit(1);
   assert.equal(recorded?.status, 'pending');

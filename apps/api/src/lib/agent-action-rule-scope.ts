@@ -1,8 +1,9 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { and, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { captureActionSql, employeeActionSql, type ReviewGateScope } from './agent-action-review-gate.js';
+import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
-  ACTION_TARGETS, MODULE_GOVERNED_WRITE_ACTION_NAMES, actionNamesRoomSql, actionNamesWikiSql, namedTargetSql, restrictedEmployeeActionSql, type ActionTarget,
+  ACTION_TARGETS, MODULE_GOVERNED_WRITE_ACTION_NAMES, actionNamesRoomSql, actionNamesWikiSql, namedTargetSql, restrictedEmployeeActionSql, visibleModuleActionSql, type ActionTarget,
 } from './module-action-visibility.js';
 
 /**
@@ -63,3 +64,10 @@ export async function readActionRuleScope(tx: Reader, fromWhere: SQL): Promise<A
 
 /** Two reads that answer as one: the scope, then the rules it narrows. */
 export const ONE_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
+export function visibleActionSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
+  return and(
+    scope && !scope.gate.captures ? sql`NOT ${captureActionSql()}` : visibleCaptureActionSql(user),
+    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }, scope),
+  );
+}

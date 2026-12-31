@@ -20,6 +20,7 @@
 // Cloudflare.
 
 import { logNumber } from './log-metadata.js';
+import { isPausedStart } from './paused-start.js';
 
 /** One ICE server, in the shape RTCPeerConnection takes. */
 export type IceServer = { urls: string[]; username?: string; credential?: string };
@@ -186,6 +187,8 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
   };
 
   return async () => {
+    // A paused start calls nothing outside, logs nothing and stores no backoff.
+    if (isPausedStart()) return DEFAULT_STUN_SERVERS;
     const settings = turnSettings(env);
     if (!settings) return DEFAULT_STUN_SERVERS;
     const same = (entry: Identity | null) => entry?.keyId === settings.keyId && entry.token === settings.token && entry.apiUrl === settings.apiUrl;

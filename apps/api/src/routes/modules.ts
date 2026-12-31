@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from '../lib/request-body.js';
 import { z } from 'zod';
 import {
   MODULE_LIMITS,
@@ -144,6 +145,14 @@ const updateBodySchema = z
   });
 const archiveBodySchema = ModuleRecordArchiveRequestSchema.omit({ record_id: true });
 const recordQueryBodySchema = ModuleRecordQueryRequestSchema.omit({ module_id: true });
+/**
+ * The most a request for a list of records, or for its totals, may hold. These
+ * two stay open while the workspace is read-only (lib/paused-start.ts).
+ */
+const recordReadBodyLimit = bodyLimit({
+  maxSize: 1024 * 1024,
+  onError: (c) => c.json({ error: 'This request is too large.', code: 'PAYLOAD_TOO_LARGE' }, 413),
+});
 const resourceRelationReplaceBodySchema = z.strictObject({
   refs: ResourceRelationReplaceInputV1Schema.shape.refs,
   expected_revision: ResourceRelationReplaceInputV1Schema.shape.expected_revision,
@@ -451,7 +460,7 @@ moduleRoutes.get('/:slug/records', async (c) => {
   }
 });
 
-moduleRoutes.post('/:slug/records/summary', async (c) => {
+moduleRoutes.post('/:slug/records/summary', recordReadBodyLimit, async (c) => {
   try {
     const actor = actorFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
@@ -463,7 +472,7 @@ moduleRoutes.post('/:slug/records/summary', async (c) => {
   }
 });
 
-moduleRoutes.post('/:slug/records/query', async (c) => {
+moduleRoutes.post('/:slug/records/query', recordReadBodyLimit, async (c) => {
   try {
     const actor = actorFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));

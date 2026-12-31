@@ -21,6 +21,7 @@ import { useEffect } from 'react';
 import type { Socket } from 'socket.io-client';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { api } from '@/lib/api';
+import { isPausedLoadError, PausedLoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 
 /** `count_only` leaves the list out; a server that does not know it answers with one row and the same counts. */
@@ -44,7 +45,11 @@ async function fetchCount(): Promise<InboxCounts | null> {
   countReads += 1;
   try {
     const res = await api.get(INBOX_COUNT_KEY);
-    if (!res.ok) throw new Error(`Unable to load the count (${res.status})`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { code?: unknown } | null;
+      if (res.status === 503 && body?.code === 'PAUSED') throw new PausedLoadError();
+      throw new Error(`Unable to load the count (${res.status})`);
+    }
     const body = await res.json() as { counts?: { needs_you?: { unseen?: number; count?: number } } };
     return inboxCountsFrom(body.counts);
   } finally {
@@ -198,6 +203,8 @@ export function useInboxCount() {
     failed: settledRead && !data,
     /** The open count is not known and will not be until a read works: failed, or the answer left it out. */
     openFailed: settledRead && open === null,
+    /** Refused because the workspace is paused, with no earlier count held. */
+    paused: settledRead && open === null && isPausedLoadError(error),
     /** Reads the count again. */
     retry: () => { void mutate(); },
   };
