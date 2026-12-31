@@ -159,27 +159,29 @@ export function csvFileResponse(file: TaskCsvFile): Response {
 export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(user.id, signal, async (out) => {
     const days = await tableDays(requestedTz, user);
-    const { ids, projectName } = await db.transaction(async (tx) => {
+    const { ids, checkedIds, projectName } = await db.transaction(async (tx) => {
       const projectName = query.projectId ? await projectNameFor(tx, query.projectId, user) : null;
       const ids = await exportOrder(tx, query, user, days);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'No tasks match. Change the filters and try again.');
+      const writtenParents = new Set<string>();
       // appendFile, not write: write may store only a part.
       await out.appendFile(`\uFEFF${csvLine(TASK_CSV_HEADERS)}`);
       for (let start = 0; start < ids.length; start += PAGE_ROWS) {
         signal?.throwIfAborted();
-        await out.appendFile(await csvPage(tx, ids.slice(start, start + PAGE_ROWS), user, days.tz));
+        await out.appendFile(await csvPage(tx, ids.slice(start, start + PAGE_ROWS), user, days.tz, writtenParents));
       }
-      return { ids, projectName };
+      const checkedIds = writtenParents.size === 0 ? ids : [...new Set([...ids, ...writtenParents])];
+      return { ids, checkedIds, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // What is not sent has no entry: re-check membership, person-list right, asked project, and every written row freshly.
+    // What is not sent has no entry: re-check membership, person-list right, asked project, and every written task/parent key freshly.
     await stillAskedFor(user, signal);
     if (query.personId !== null) {
       const refusal = await personListRefusal(user, query.personId);
       if (refusal) throw new TaskExportError(refusal.status as 403 | 404, refusal.body.code, refusal.body.error);
     }
     if (query.projectId) await projectNameFor(db, query.projectId, user);
-    if (await countStillReadableTasks(db, user, ids) < ids.length) throw exportAccessChangedError();
+    if (await countStillReadableTasks(db, user, checkedIds) < checkedIds.length) throw exportAccessChangedError();
     // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
     if (!isPausedStart()) await logAuditEvent({
@@ -324,7 +326,7 @@ async function exportOrder(tx: Tx, query: TaskTableQuery, user: Viewer, days: Aw
   return [...ordered];
 }
 
-async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise<string> {
+async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string, writtenParents: Set<string>): Promise<string> {
   const rows = await tx.select({
     id: tasks.id,
     number: tasks.number,
@@ -379,6 +381,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
   const labelsOf = namesByTask(labelRows);
   const completedAt = new Map(completedRows.map((row) => [row.task_id, row.at]));
   const parentKeys = new Map(parentRows.map((row) => [row.id, `${row.prefix}-${row.number}`]));
+  for (const parentId of parentKeys.keys()) writtenParents.add(parentId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const day = dayInZone(tz);
   return ids.map((id) => {

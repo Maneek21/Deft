@@ -708,3 +708,61 @@ test('re-checking 5,000 exported tasks costs at most a quarter of reading them',
     await c.query(`DELETE FROM projects WHERE id = $1`, [benchProject]);
   }
 });
+
+test('a task export refuses when a written parent key becomes restricted or the person is deactivated mid-read', async () => {
+  for (const person of [owner, admin, member, guest]) exporting.delete(person);
+  const runWhileReading = async (meanwhile: () => Promise<unknown>, run: () => Promise<Response>) => {
+    const orig = pg.Client.prototype.query as any;
+    let did = false;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+      const answered = orig.apply(this, args);
+      if (this === c || did || !text.includes('"task_labels"')) return answered;
+      did = true;
+      return answered.then(async (rows: unknown) => {
+        await meanwhile();
+        return rows;
+      });
+    } as any;
+    try {
+      const res = await run();
+      assert.equal(did, true, 'change ran while rows were being read');
+      return res;
+    } finally {
+      pg.Client.prototype.query = orig;
+    }
+  };
+
+  try {
+    const auditsBefore = (await audits(member)).length;
+
+    // 1. Parent outside the export (CAF-2, status=done) whose key was written on its child (CAF-4, status=todo) becomes restricted: 409, no audit entry.
+    const baselineRows = await exported('member', `project_id=${project}&status=todo`);
+    const childRow = baselineRows.find((row) => row.Key === 'CAF-4');
+    assert.equal(childRow?.['Parent key'], 'CAF-2');
+    assert.equal(baselineRows.some((row) => row.Key === 'CAF-2'), false);
+    const auditsAfterBaseline = (await audits(member)).length;
+    assert.equal(auditsAfterBaseline, auditsBefore + 1);
+
+    const parentRestricted = await runWhileReading(
+      () => c.query(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [id.child]),
+      () => get('member', `project_id=${project}&status=todo`),
+    );
+    assert.equal(parentRestricted.status, 409, await parentRestricted.clone().text());
+    assert.equal((await parentRestricted.json() as { code: string }).code, 'CONFLICT');
+    assert.equal((await audits(member)).length, auditsAfterBaseline);
+    await c.query(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [id.child]);
+
+    // 2. Person is deactivated while the file is read: 403, no audit entry.
+    const deactivated = await runWhileReading(
+      () => c.query(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [org, member]),
+      () => get('member', `project_id=${project}`),
+    );
+    assert.equal(deactivated.status, 403, await deactivated.clone().text());
+    assert.equal((await deactivated.json() as { code: string }).code, 'ORG_MEMBERSHIP_INACTIVE');
+    assert.equal((await audits(member)).length, auditsAfterBaseline);
+  } finally {
+    await c.query(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [id.child]);
+    await c.query(`UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2`, [org, member]);
+  }
+});

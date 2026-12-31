@@ -90,15 +90,19 @@ function seesHoursOfSql(viewer: TimeViewer, person: SQLWrapper, lead: SQLWrapper
   END, false)`;
 }
 
-/** The entries of the workspace this person may see. Needs `tasks` and `projects` joined. */
-function visibleTimeSql(viewer: TimeViewer): SQL {
+/** Access to an entry of this workspace, whether or not the entry was deleted. Needs `tasks` and `projects` joined. */
+function timeAccessSql(viewer: TimeViewer): SQL {
   return and(
     eq(taskTimeEntries.org_id, viewer.org_id),
     eq(tasks.org_id, viewer.org_id),
     eq(projects.org_id, viewer.org_id),
-    eq(taskTimeEntries.is_deleted, false),
     seesHoursOfSql(viewer, taskTimeEntries.user_id, projects.lead_id),
   )!;
+}
+
+/** The entries of the workspace this person may see. Needs `tasks` and `projects` joined. */
+function visibleTimeSql(viewer: TimeViewer): SQL {
+  return and(timeAccessSql(viewer), eq(taskTimeEntries.is_deleted, false))!;
 }
 /** Whether they see the hours of everyone, or of everyone in the project of the statement around it. */
 const seesEveryoneSql = (viewer: TimeViewer) => seesHoursOfSql(viewer, sql`NULL::text`, sql`NULL::text`);
@@ -370,33 +374,27 @@ export async function timeFilters(viewer: TimeViewer) {
 }
 
 /**
- * Counts how many of `ids` (one array parameter) `viewer` may still read under
- * `visibleTimeSql`, and for entries whose task title/note went into the file
- * (`openIds`), that the task itself is still open to `viewer`.
+ * Counts how many of `ids` (paired with whether each written row carried a task
+ * title or someone else's note) `viewer` may still read under `timeAccessSql`
+ * and, where `needs_task` is true, `visibleTaskCondition`.
  */
 async function countStillVisibleTime(
   reader: Reader,
   viewer: TimeViewer,
   ids: readonly string[],
-  openIds: readonly string[] = [],
+  needsTask: readonly boolean[],
 ): Promise<number> {
   if (ids.length === 0) return 0;
-  const taskCheck = openIds.length === 0
-    ? undefined
-    : openIds.length === ids.length
-      ? visibleTaskCondition(viewer.id, viewer.org_id)
-      : sql`(NOT (${taskTimeEntries.id} = ANY(${sql.param([...openIds])}::text[])) OR ${visibleTaskCondition(viewer.id, viewer.org_id)})`;
-  const [row] = await reader
-    .select({ total: sql<number>`count(*)::int` })
-    .from(taskTimeEntries)
-    .innerJoin(tasks, eq(tasks.id, taskTimeEntries.task_id))
-    .innerJoin(projects, eq(projects.id, tasks.project_id))
-    .where(and(
-      visibleTimeSql(viewer),
-      sql`${taskTimeEntries.id} = ANY(${sql.param([...ids])}::text[])`,
-      taskCheck,
-    ));
-  return row?.total ?? 0;
+  const result = await reader.execute(sql`
+    SELECT count(*)::int AS total
+    FROM unnest(${sql.param([...ids])}::text[], ${sql.param([...needsTask])}::boolean[]) AS asked(id, needs_task)
+    JOIN ${taskTimeEntries} ON ${taskTimeEntries.id} = asked.id
+    JOIN ${tasks} ON ${tasks.id} = ${taskTimeEntries.task_id}
+    JOIN ${projects} ON ${projects.id} = ${tasks.project_id}
+    WHERE ${timeAccessSql(viewer)}
+      AND (NOT asked.needs_task OR ${visibleTaskCondition(viewer.id, viewer.org_id)})
+  `);
+  return Number((result as unknown as { rows: Array<{ total: number }> }).rows[0]?.total ?? 0);
 }
 
 /** For the file (lib/task-time-export.ts): the same entries as the page, in the same order, all of them. */

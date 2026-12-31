@@ -17,14 +17,14 @@ const csvRow = ({ day, person, project, task, minutes, note }: TimeRow) => csvLi
 
 export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(viewer.id, signal, async (out) => {
-    const { ids, openIds, projectName } = await db.transaction(async (tx) => {
+    const { ids, needsTask, projectName } = await db.transaction(async (tx) => {
       const { projectName } = await timeExportReads.requireScope(tx, viewer, query);
       const ids = await timeExportReads.chosenIds(tx, timeExportReads.chosenTimeSql(viewer, query), TIME_EXPORT_MAX_ROWS + 1);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'There are no hours to download. Choose another period.');
       if (ids.length > TIME_EXPORT_MAX_ROWS) {
         throw new TaskExportError(422, 'EXPORT_TOO_LARGE', `This is more than ${TIME_EXPORT_MAX_ROWS.toLocaleString('en-US')} entries. Choose a shorter period, then try again.`);
       }
-      const openIds: string[] = [];
+      const needsTask: boolean[] = [];
       await out.appendFile(`\uFEFF${csvLine(HEADERS)}`);
       for (let start = 0; start < ids.length; start += PAGE_ROWS) {
         signal?.throwIfAborted();
@@ -34,17 +34,17 @@ export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal
         const lines: string[] = [];
         for (const id of page) {
           const row = found.get(id)!;
-          if (row.task.state === 'open') openIds.push(id);
+          needsTask.push(row.task.state === 'open' || (!row.mine && row.note !== null && row.note !== ''));
           lines.push(csvRow(row));
         }
         await out.appendFile(lines.join(''));
       }
-      return { ids, openIds, projectName };
+      return { ids, needsTask, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
     await stillAskedFor(viewer, signal);
     await timeExportReads.requireScope(db, viewer, query);
-    if (await timeExportReads.countStillVisibleTime(db, viewer, ids, openIds) < ids.length) {
+    if (await timeExportReads.countStillVisibleTime(db, viewer, ids, needsTask) < ids.length) {
       throw exportAccessChangedError();
     }
     // As for tasks: no file leaves without its entry, and a paused install writes none.
