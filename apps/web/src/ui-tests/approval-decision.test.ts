@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import type { AgentAction } from '../components/agent-action-card';
 import { roomActions } from '../hooks/use-room-receipts';
 import { checkApproval, decideApproval, isCheckingApproval, keepAcceptedInPart, keptActions, readRestOf, RUNNING_ACTION_READ_MS, watchApprovals } from '../lib/approval-decision';
+import { widgetApi } from '../app/(app)/dashboard/lib/facade';
 import { getAgentActionDisplayStatus } from '../lib/agent-action-presentation';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS } from '../hooks/use-room-pending-approvals-refresh';
 import { cannotUndo, undoAgentAction, undoneHere } from '../lib/agent-action-undo';
@@ -394,4 +395,238 @@ test('what was decided here is marked, so its line can still name the task', asy
   posts = { body: RAN };
   await decideApproval('needs_you', waiting(), 'approve');
   assert.equal(keptIn('needs_you')[0]?.decided_here, true);
+});
+
+const BUSY_TEXT = 'Approvals are busy right now. Try again in a moment.';
+const busyResponse = (retryAfter?: string) => new Response(
+  JSON.stringify({ error: BUSY_TEXT, code: 'APPROVAL_BUSY' }),
+  { status: 503, headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter } },
+);
+
+test('a 503 APPROVAL_BUSY response waits Retry-After (1-10 s plus jitter) and retries the same request once across cards and dashboard facade', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const postBodies: unknown[] = [];
+  const calls: string[] = [];
+  const queue: Array<() => Response> = [
+    () => busyResponse('3'),
+    () => new Response(JSON.stringify(RAN), { status: 200 }),
+  ];
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+    if (method === 'POST') postBodies.push(JSON.parse(String(init?.body ?? '{}')));
+    return queue.shift()!();
+  };
+
+  const pending = decideApproval('needs_you', { ...waiting(), action: 'task_update' }, 'approve', 'mark-1');
+  await turns();
+  assert.equal(calls.length, 1, 'first request sent immediately');
+  assert.equal(isCheckingApproval('a1'), false, 'stays in press state while waiting');
+  assert.deepEqual(keptActions(), [], 'nothing settled while waiting');
+
+  // Still waiting just before Retry-After elapses.
+  t.mock.timers.tick(2_999);
+  await turns();
+  assert.equal(calls.length, 1, 'does not retry before Retry-After');
+
+  // Fires within Retry-After + small random jitter.
+  t.mock.timers.tick(600);
+  const answer = await pending;
+  assert.equal(answer.status, 'approved');
+  assert.deepEqual(calls, ['POST /api/agent/actions/a1/approve', 'POST /api/agent/actions/a1/approve']);
+  assert.deepEqual(postBodies, [{ task_change_mark: 'mark-1' }, { task_change_mark: 'mark-1' }], 'body goes unchanged on retry');
+
+  // Retry-After bounds: 0 clamps to >= 1 s; 60 clamps to <= 10 s + jitter.
+  for (const [header, notBefore, readyBy] of [['0', 999, 600], ['60', 9_999, 600]] as const) {
+    calls.length = 0;
+    postBodies.length = 0;
+    queue.push(() => busyResponse(header), () => new Response(JSON.stringify({ success: true }), { status: 200 }));
+    const req = widgetApi.approveAgentAction('a2', 'mark-2');
+    await turns();
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(notBefore);
+    await turns();
+    assert.equal(calls.length, 1, `Retry-After ${header} waits at least ${notBefore + 1} ms`);
+    t.mock.timers.tick(readyBy);
+    assert.equal(await req, true);
+    assert.deepEqual(calls, ['POST /api/agent/actions/a2/approve', 'POST /api/agent/actions/a2/approve']);
+    assert.deepEqual(postBodies, [{ task_change_mark: 'mark-2' }, { task_change_mark: 'mark-2' }]);
+  }
+
+  // Dashboard reject also retries once on 503 APPROVAL_BUSY.
+  calls.length = 0;
+  queue.push(() => busyResponse('1'), () => new Response(JSON.stringify({ success: true }), { status: 200 }));
+  const rej = widgetApi.rejectAgentAction('a3');
+  await turns();
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1_600);
+  assert.equal(await rej, true);
+  assert.deepEqual(calls, ['POST /api/agent/actions/a3/reject', 'POST /api/agent/actions/a3/reject']);
+});
+
+test('two consecutive 503 APPROVAL_BUSY responses stop after two requests and show the busy sentence', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+    return busyResponse('1');
+  };
+
+  const cardReq = decideApproval('needs_you', waiting(), 'approve');
+  // Attach rejection handler before advancing timers so Node does not flag an unhandled rejection.
+  const cardOutcome = cardReq.then(() => null, (err: Error) => err);
+  await turns();
+  t.mock.timers.tick(1_600);
+  const cardErr = await cardOutcome;
+  assert.ok(cardErr instanceof Error);
+  assert.equal(cardErr.message, BUSY_TEXT);
+  assert.deepEqual(calls, ['POST /api/agent/actions/a1/approve', 'POST /api/agent/actions/a1/approve']);
+
+  calls.length = 0;
+  const dashOutcome = widgetApi.approveAgentAction('a1').then(() => null, (err: Error) => err);
+  await turns();
+  t.mock.timers.tick(1_600);
+  const dashErr = await dashOutcome;
+  assert.ok(dashErr instanceof Error);
+  assert.equal(dashErr.message, BUSY_TEXT);
+  assert.deepEqual(calls, ['POST /api/agent/actions/a1/approve', 'POST /api/agent/actions/a1/approve']);
+
+  calls.length = 0;
+  const rejReq = widgetApi.rejectAgentAction('a1');
+  await turns();
+  t.mock.timers.tick(1_600);
+  assert.equal(await rejReq, false);
+  assert.deepEqual(calls, ['POST /api/agent/actions/a1/reject', 'POST /api/agent/actions/a1/reject']);
+});
+
+test('503 with another code, unreadable 503, and network faults are never retried', async () => {
+  const postCalls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      postCalls.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+      return new Response(JSON.stringify({ error: 'Service down', code: 'SERVICE_UNAVAILABLE' }), { status: 503, headers: { 'Retry-After': '1' } });
+    }
+    return new Response(JSON.stringify(row({ approval_status: 'pending', executed_at: null, result: null })), { status: 200 });
+  };
+  await assert.rejects(decideApproval('needs_you', waiting(), 'approve'), /Service down/);
+  assert.equal(postCalls.length, 1, 'card sends one POST for 503 with another code');
+
+  postCalls.length = 0;
+  await assert.rejects(widgetApi.approveAgentAction('a1'), /Service down/);
+  assert.equal(postCalls.length, 1, 'dashboard sends one POST for 503 with another code');
+
+  // Unreadable 503 body: one POST only.
+  postCalls.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      postCalls.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+      return new Response('<html>503</html>', { status: 503, headers: { 'Retry-After': '1' } });
+    }
+    return new Response(JSON.stringify(row({ approval_status: 'pending', executed_at: null, result: null })), { status: 200 });
+  };
+  await decideApproval('needs_you', waiting(), 'approve');
+  assert.equal(postCalls.length, 1, 'card sends one POST for unreadable 503');
+  postCalls.length = 0;
+  await assert.rejects(widgetApi.approveAgentAction('a1'), /Deft could not be reached/);
+  assert.equal(postCalls.length, 1, 'dashboard sends one POST for unreadable HTML 503');
+
+  // Network fault: one POST only.
+  postCalls.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      postCalls.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+      throw new TypeError('network');
+    }
+    return new Response(JSON.stringify(row({ approval_status: 'pending', executed_at: null, result: null })), { status: 200 });
+  };
+  await decideApproval('needs_you', waiting(), 'approve');
+  assert.equal(postCalls.length, 1, 'card sends one POST on network fault');
+
+  postCalls.length = 0;
+  await assert.rejects(widgetApi.approveAgentAction('a1'), /network/);
+  assert.equal(postCalls.length, 1, 'dashboard sends one POST on network fault');
+});
+
+test('signing out or switching account while waiting cancels the retry so no second request is sent', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const nextScope of [null, 'org:other:s:0'] as const) {
+    setActiveSessionCacheScope(`org:wait-${nextScope}:s:0`);
+    const calls: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+      return busyResponse('2');
+    };
+
+    const cardOutcome = decideApproval('needs_you', waiting(), 'approve').then(() => null, (err: Error) => err);
+    await turns();
+    assert.equal(calls.length, 1);
+    setActiveSessionCacheScope(nextScope);
+    t.mock.timers.tick(2_600);
+    const cardErr = await cardOutcome;
+    assert.ok(cardErr instanceof Error);
+    assert.match(cardErr.message, /Someone else is signed in now/);
+    assert.equal(calls.length, 1, `card sends no retry when scope changes to ${String(nextScope)}`);
+
+    setActiveSessionCacheScope(`org:wait-dash-${nextScope}:s:0`);
+    calls.length = 0;
+    const dashOutcome = widgetApi.approveAgentAction('a1').then(() => null, (err: Error) => err);
+    await turns();
+    assert.equal(calls.length, 1);
+    setActiveSessionCacheScope(nextScope);
+    t.mock.timers.tick(2_600);
+    const dashErr = await dashOutcome;
+    assert.ok(dashErr instanceof Error);
+    assert.match(dashErr.message, /Someone else is signed in now/);
+    assert.equal(calls.length, 1, `dashboard approve sends no retry when scope changes to ${String(nextScope)}`);
+
+    setActiveSessionCacheScope(`org:wait-rej-${nextScope}:s:0`);
+    calls.length = 0;
+    const rejReq = widgetApi.rejectAgentAction('a1');
+    await turns();
+    assert.equal(calls.length, 1);
+    setActiveSessionCacheScope(nextScope);
+    t.mock.timers.tick(2_600);
+    assert.equal(await rejReq, false);
+    assert.equal(calls.length, 1, `dashboard reject sends no retry when scope changes to ${String(nextScope)}`);
+  }
+});
+
+test('another account signed in by another tab while waiting cancels the retry, a renewed sign-in of the same one does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = { window: Object.getOwnPropertyDescriptor(globalThis, 'window'), localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage') };
+  const stored = new Map<string, string>();
+  const signIn = (id: string, sid: string) => stored.set('deft-access-token', `h.${Buffer.from(JSON.stringify({ id, org_id: 'org', sid })).toString('base64url')}.s`);
+  const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { localStorage: storage, location: { href: 'https://deft.test/' } }) });
+  try {
+    for (const [next, sid, requests] of [['other', 's1', 1], ['u', 's2', 2]] as const) {
+      setActiveSessionCacheScope(`org:tabs-${next}:s:0`);
+      signIn('u', 's1');
+      let calls = 0;
+      globalThis.fetch = async (input) => {
+        if (!String(input).endsWith('/a1/approve')) throw new TypeError('network'); // error reports, and what earlier tests read again
+        calls += 1;
+        return calls === 1 ? busyResponse('2') : new Response(JSON.stringify(RAN));
+      };
+      const outcome = decideApproval('needs_you', waiting(), 'approve').then(() => null, (err: Error) => err);
+      await turns();
+      assert.equal(calls, 1);
+      signIn(next, sid);
+      t.mock.timers.tick(2_600);
+      const error = await outcome;
+      assert.equal(calls, requests);
+      if (requests === 1) assert.match(error?.message ?? '', /Someone else is signed in now/);
+      else assert.equal(error, null);
+    }
+  } finally {
+    for (const [name, was] of Object.entries(before)) {
+      if (was) Object.defineProperty(globalThis, name, was);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
 });

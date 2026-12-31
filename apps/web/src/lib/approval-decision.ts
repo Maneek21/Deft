@@ -11,7 +11,7 @@
 // which settles when a later read of it says how it ended.
 import type { AgentAction } from '@/components/agent-action-card';
 import { getAgentActionDisplayStatus, getAppRunReference, settledApprovalSnapshot } from '@/lib/agent-action-presentation';
-import { api } from '@/lib/api';
+import { api, storedAccount } from '@/lib/api';
 import { actionFromApproval } from '@/lib/approval-action';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 
@@ -258,19 +258,72 @@ export async function checkApproval(id: string): Promise<ApprovalAnswer> {
 
 // ── The decision ──
 
+const BUSY_MIN_WAIT_MS = 1_000;
+const BUSY_MAX_WAIT_MS = 10_000;
+const BUSY_JITTER_MS = 500;
+
+/** Wait before retrying a 503 APPROVAL_BUSY response: Retry-After clamped to 1–10 s plus a small random spread. */
+function approvalBusyWaitMs(retryAfter: string | null): number {
+  const seconds = retryAfter !== null && /^\s*\d+(?:\.\d+)?\s*$/.test(retryAfter) ? Number(retryAfter) : 1;
+  const base = Math.min(BUSY_MAX_WAIT_MS, Math.max(BUSY_MIN_WAIT_MS, Math.round(seconds * 1_000)));
+  return base + Math.floor(Math.random() * BUSY_JITTER_MS);
+}
+
+/**
+ * Sends one approval decision request. On exactly 503 with code APPROVAL_BUSY
+ * (nothing was claimed or run), waits Retry-After (1–10 s plus a small random
+ * spread) and sends the same request once more unless the signed-in session
+ * changed meanwhile. Any other status, unreadable body, or network fault is
+ * returned without retrying.
+ */
+export async function postApprovalDecision(
+  id: string,
+  decision: ApprovalDecision,
+  payload?: Record<string, unknown>,
+): Promise<{ response: Response | null; body: unknown; error?: unknown; scope: string | null; sessionChanged: boolean }> {
+  const scope = getActiveSessionCacheScope();
+  // Another tab may have signed somebody else in, and this one not have heard of it yet.
+  const account = storedAccount();
+  const url = `${path(id)}/${decision}`;
+  const send = async () => {
+    try {
+      const response = payload === undefined ? await api.post(url) : await api.post(url, payload);
+      const body: unknown = await response.json().catch(() => null);
+      return { response, body };
+    } catch (error) {
+      return { response: null, body: null, error };
+    }
+  };
+
+  let attempt = await send();
+  if (scope !== getActiveSessionCacheScope()) {
+    return { ...attempt, scope, sessionChanged: true };
+  }
+  if (attempt.response?.status === 503 && isRecord(attempt.body) && attempt.body.code === 'APPROVAL_BUSY') {
+    const waitMs = approvalBusyWaitMs(attempt.response.headers.get('Retry-After'));
+    await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+    if (scope !== getActiveSessionCacheScope() || account !== storedAccount()) {
+      return { ...attempt, scope, sessionChanged: true };
+    }
+    attempt = await send();
+    if (scope !== getActiveSessionCacheScope()) {
+      return { ...attempt, scope, sessionChanged: true };
+    }
+  }
+  return { ...attempt, scope, sessionChanged: false };
+}
+
 /**
  * Sends the decision and answers with what came of it. Throws what the server
  * said when it refused. `group` is where the card is shown (an Inbox lane, a
  * message id), where what came of it stays.
  */
 export async function decideApproval(group: string, action: AgentAction, decision: ApprovalDecision, taskChangeMark?: string): Promise<ApprovalAnswer> {
-  const scope = getActiveSessionCacheScope();
-  const samePerson = () => { if (scope !== getActiveSessionCacheScope()) throw new Error('Someone else is signed in now.'); };
-  let response: Response | null = null;
   // A request that broke off may have arrived all the same.
   const payload = decision === 'approve' && taskChangeMark ? { task_change_mark: taskChangeMark } : {};
-  try { response = await api.post(`${path(action.id)}/${decision}`, payload); } catch { /* read again below */ }
-  const said: unknown = response ? await response.json().catch(() => null) : null;
+  const { response, body: said, scope, sessionChanged } = await postApprovalDecision(action.id, decision, payload);
+  const samePerson = () => { if (scope !== getActiveSessionCacheScope()) throw new Error('Someone else is signed in now.'); };
+  if (sessionChanged) throw new Error('Someone else is signed in now.');
   samePerson();
   const body: ApprovalAnswer | null = isRecord(said) ? said : null;
 
@@ -290,7 +343,7 @@ export async function decideApproval(group: string, action: AgentAction, decisio
     if (body.code === 'TASK_CHANGED' && typeof body.task_change_mark === 'string') {
       throw new TaskChangedError(body.error, action.id, body.task_change_mark);
     }
-    const broke = response.status >= 500;
+    const broke = response.status >= 500 && !(response.status === 503 && body.code === 'APPROVAL_BUSY');
     const now = broke || NO_LONGER_WAITING.includes(body.code) || response.status === 404 ? await reread() : null;
     if (now === null || now === 'gone' || now.approval_status === 'pending') throw new Error(body.error);
     return finish(broke ? cameThrough(now) : { ...answerOf(now), ...noted(now) });

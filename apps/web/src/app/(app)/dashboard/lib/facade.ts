@@ -15,7 +15,7 @@
 import { api } from '@/lib/api';
 import { getUserTimezone } from '@/lib/time';
 import { actionFromApproval, type ApprovalAction } from '@/lib/approval-action';
-import { TaskChangedError } from '@/lib/approval-decision';
+import { postApprovalDecision, TaskChangedError } from '@/lib/approval-decision';
 import { getApprovalMutationStatus, retryableApprovalMessage } from '@/lib/agent-action-presentation';
 import { resolvePrepReportName } from './dashboard-helpers';
 
@@ -286,9 +286,11 @@ export const widgetApi: WidgetApiFacade = {
   },
 
   approveAgentAction: async (id, mark) => {
-    const res = await api.post(`/api/agent/actions/${id}/approve`, mark ? { task_change_mark: mark } : {});
-    if (!res.ok) {
-      const failure = await res.json().catch(() => null);
+    const { response, body, error, sessionChanged } = await postApprovalDecision(id, 'approve', mark ? { task_change_mark: mark } : {});
+    if (sessionChanged) throw new Error('Someone else is signed in now.');
+    if (error) throw error;
+    if (!response?.ok) {
+      const failure = body && typeof body === 'object' ? body as { error?: unknown; code?: unknown; task_change_mark?: unknown } : null;
       if (typeof failure?.error !== 'string') return false;
       if (failure.code === 'TASK_CHANGED' && typeof failure.task_change_mark === 'string') {
         throw new TaskChangedError(failure.error, id, failure.task_change_mark);
@@ -296,12 +298,14 @@ export const widgetApi: WidgetApiFacade = {
       throw new Error(failure.error);
     }
     // An approve that failed or left the action pending answers 200 too.
-    const body = await res.json().catch(() => ({ status: 'approved' }));
-    return getApprovalMutationStatus(body, 'approved') === 'approved' && retryableApprovalMessage(body) === null;
+    const parsed = body ?? { status: 'approved' };
+    return getApprovalMutationStatus(parsed, 'approved') === 'approved' && retryableApprovalMessage(parsed) === null;
   },
   rejectAgentAction: async id => {
-    const res = await api.post(`/api/agent/actions/${id}/reject`);
-    return res.ok;
+    const { response, error, sessionChanged } = await postApprovalDecision(id, 'reject');
+    if (sessionChanged) return false;
+    if (error) throw error;
+    return Boolean(response?.ok);
   },
   generateStandupResult: async () => {
     const r = await fetchJson<{ standup?: Standup }>(

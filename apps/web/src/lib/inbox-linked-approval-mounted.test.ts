@@ -20,7 +20,7 @@ export const useRouter = () => router;
 export const usePathname = () => window.location.pathname;
 export const useSearchParams = () => new URLSearchParams(window.location.search);`,
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
-  '@/lib/api': `export const api = {
+  '@/lib/api': `export const storedAccount = () => null; export const api = {
   get: (p) => fetch(p),
   post: (p, body) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
 };`,

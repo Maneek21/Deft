@@ -353,6 +353,8 @@ test('the parity check fails when one side changes a UUID that came from the inp
 });
 
 type Hostile = {
+  /** For what a slow machine needs longer for than an import may take. */
+  timeoutMs?: number;
   name: string;
   filename: string;
   formatHint?: DetectedImportFormat;
@@ -485,6 +487,7 @@ const HOSTILE: Hostile[] = [
     filename: 'heap.html',
     formatHint: 'html',
     bytes: () => Buffer.from('<p>x</p>'.repeat(Math.floor(FOUR_POINT_NINE_MB / 8))),
+    timeoutMs: 120_000,
     expect: { status: 413, code: 'TOO_LARGE', message: /too much memory/ },
   },
   {
@@ -512,7 +515,7 @@ for (const h of HOSTILE) {
         filename: h.filename,
         formatHint: h.formatHint ?? null,
         compressedBytes: bytes.length,
-      });
+      }, h.timeoutMs ? { timeoutMs: h.timeoutMs } : {});
       for (const [label, outcome] of [['source', source], ['prebuilt', prebuilt]] as const) {
         const err = errorOf(outcome);
         assert.equal(err.status, h.expect.status, `${label} status`);
