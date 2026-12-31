@@ -208,7 +208,10 @@ test('a request that waits, is being run, was dismissed, ran out or failed is re
   // The closed task is not open to them either, whoever asks for it, and Ada is not at the desk.
   const rest = all.filter(({ name }) => !name.startsWith('closed'));
   await told(rest, ['olga']);
-  await told(rest.filter(({ name }) => !name.startsWith('post,')), ['ada']);
+  const atTheDesk = rest.filter(({ name }) => /^(post|message to a room|message to a thread),/.test(name));
+  assert.equal(atTheDesk.length, 15);
+  await told(rest.filter((action) => !atTheDesk.includes(action)), ['ada']);
+  await hidden(atTheDesk, ['ada']);
 });
 
 test('once it was done, everybody who may see what it touched reads it', { skip }, async () => {
@@ -266,10 +269,13 @@ test('an action that was done and does not say in its result what it touched sta
     await stored('comment on nothing', 'task_update', { task_id: 'GRD-2' }, { id: randomUUID() }),
     await stored('comment by key', 'task_update', { task_id: 'GRD-2' }, { id: closedTask, title: closedNames[1] }),
     await stored('comment being written', 'task_update', { task_id: openTask }, { id: openTask }, 'NULL'),
-    await stored('message without a room', 'send_message', { target: { space_id: desk } }, { message_id: randomUUID() }),
+    await stored('message whose result names no room', 'send_message', { target: { space_id: desk } }, { message_id: randomUUID() }),
   ];
   await hidden(all);
-  await told(all, ['ana', 'olga', 'ada']);
+  await told(all, ['ana', 'olga']);
+  const atTheDesk = all.splice(-1);
+  await told(all, ['ada']);
+  for (const { action, told: where, withheld } of await reads('ada', atTheDesk)) assert.deepEqual([where, withheld], [[], true], action.name);
 });
 
 test('a guest who asks does not decide, and reads it once it was done; an agent reads its own', { skip }, async () => {

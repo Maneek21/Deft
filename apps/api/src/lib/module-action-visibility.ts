@@ -355,18 +355,21 @@ export function actionSinceWikiReadersSql(orgId: string | SQL, writtenAt: SQLWra
  *  - wiki pages: `page_id`, the frozen proposal target
  *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
  *    and `slug` (completed writes keep only the slug; unique per workspace);
- *  - rooms: `space_id`, `resolved_space_id`, a note's `visibility_space_id`,
- *    and `space_name` matched as
+ *  - rooms: `space_id` (of a message's `target` too), `resolved_space_id`, a
+ *    note's `visibility_space_id`, and `space_name` matched as
  *    execution matches it (resolve-space-target.ts: trimmed, `#` dropped,
  *    lowercased, punctuation to `-`, exact or partial), archived rooms and
  *    DMs included;
- *  - the rooms of named messages: `message_id` and `parent_message_id` in
- *    params, result or before/after state.
+ *  - the rooms of named messages: `message_id`, `parent_message_id` and
+ *    `thread_id` in params, result or before/after state, and the `thread_id`
+ *    of a message's `target`.
  * Any other reference that resolves to nothing in the workspace adds nothing.
  */
 function actionTargetsReadableSql(userId: string | SQL): SQL {
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') =>
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id' | 'thread_id') =>
     sql.join(namedInAction(key), sql`, `);
+  // Where a message is to go, as `send_message` keeps it: `target: { space_id }` or `target: { thread_id }`.
+  const inTarget = (key: 'space_id' | 'thread_id') => sql`${agentActions.params}->'target'->>${sql.raw(`'${key}'`)}`;
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
@@ -399,13 +402,13 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
+        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')}, ${inTarget('space_id')})
           OR (COALESCE(${requestedRoom}, '') <> ''
             AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
+        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')}, ${ids('thread_id')}, ${inTarget('thread_id')})
         AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
 }
 
