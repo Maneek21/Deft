@@ -1140,8 +1140,23 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
           scope={scope} selfId={user?.id ?? null} canShareOutside={Boolean(user) && user?.role !== 'guest' && document.kind !== 'spreadsheet'} onClose={() => setDialog(null)} />
       )}
       {dialog === 'move' && canEdit && (
-        <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}
-          onMoved={(linksWorkAgain) => { void revalidate(); setMessage({ tone: 'info', text: linksWorkAgain ? `Moved. ${LINKS_WORK_AGAIN}` : 'Moved.' }); }} onClose={() => setDialog(null)} />
+        <DocumentMoveDialog
+          documentId={documentId}
+          scope={scope}
+          currentDriveId={document.drive.id}
+          currentFolderId={document.folder_id}
+          currentParentDocumentId={document.parent_document_id}
+          kind={document.kind ?? 'document'}
+          paused={Boolean(paused)}
+          onMoved={(linksWorkAgain) => {
+            void revalidate();
+            setMessage({
+              tone: 'info',
+              text: linksWorkAgain ? `Moved. ${LINKS_WORK_AGAIN}` : 'Moved.',
+            });
+          }}
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog === 'delete' && canEdit && (
         <AppDialog

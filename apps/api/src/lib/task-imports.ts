@@ -534,10 +534,14 @@ export async function undoableTaskImports(actor: Actor) {
  * task, a document, a page, an app's record, a mention). Notices, nudges and
  * marks of possible duplicates are made by Deft itself and keep nothing.
  * The used tasks are worked out once, for all of them: the tasks are held
- * meanwhile. Tables without an org_id are read through `mine`, which has it.
+ * meanwhile. Tables without an org_id are read through `mine`, which has it:
+ * in the end only its tasks count. Links and subtasks are asked for with the
+ * ids themselves: joined to `mine`, which the planner takes for one task, their
+ * whole tables could be read again for every task.
  */
 async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Promise<{ removed: string[]; kept: number }> {
   const org = sql`${row.org_id}::text`;
+  const ids = sql`${sql.param(row.made.map((task) => task.id))}::text[]`;
   const result = await tx.execute(sql`
     WITH made AS MATERIALIZED (
       SELECT entry->>'id' AS id, entry->'label_ids' AS label_ids, entry->'assignee_ids' AS assignee_ids
@@ -563,8 +567,8 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT id FROM (SELECT * FROM people_then EXCEPT SELECT * FROM people_now) gone
       UNION SELECT id FROM (SELECT * FROM people_now EXCEPT SELECT * FROM people_then) added
       UNION SELECT w.task_id FROM task_watchers w JOIN mine ON mine.id = w.task_id
-      UNION SELECT l.source_task_id FROM task_relationships l JOIN mine ON mine.id = l.source_task_id
-      UNION SELECT l.target_task_id FROM task_relationships l JOIN mine ON mine.id = l.target_task_id
+      UNION SELECT source_task_id FROM task_relationships WHERE source_task_id = ANY(${ids})
+      UNION SELECT target_task_id FROM task_relationships WHERE target_task_id = ANY(${ids})
       UNION SELECT c.task_id FROM task_comments c JOIN mine ON mine.id = c.task_id WHERE c.org_id = ${org}
       UNION SELECT r.task_id FROM task_reactions r JOIN mine ON mine.id = r.task_id WHERE r.org_id = ${org}
       UNION SELECT f.task_id FROM task_attachments f JOIN mine ON mine.id = f.task_id WHERE f.org_id = ${org}
@@ -587,8 +591,7 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
         JOIN mine ON mine.id = ref->>'resource_id'
         WHERE n.org_id = ${org} AND n.is_deleted = false AND n.current_refs <> '[]'::jsonb AND ref->>'resource_type' = 'task'
       UNION SELECT mine.id FROM project_updates u JOIN mine ON strpos(u.note, mine.id) > 0 WHERE u.org_id = ${org} AND u.deleted_at IS NULL AND strpos(u.note, 'deft') > 0
-      UNION SELECT child.parent_task_id FROM tasks child JOIN mine ON mine.id = child.parent_task_id LEFT JOIN made ON made.id = child.id
-        WHERE child.org_id = ${org} AND child.is_deleted = false AND made.id IS NULL
+      UNION SELECT parent_task_id FROM tasks WHERE org_id = ${org} AND is_deleted = false AND parent_task_id = ANY(${ids}) AND id <> ALL(${ids})
     )
     SELECT mine.id, mine.parent_task_id, used.id IS NULL AS untouched FROM mine LEFT JOIN used ON used.id = mine.id`);
   const found = (result as unknown as { rows: Array<{ id: string; parent_task_id: string | null; untouched: boolean }> }).rows;
