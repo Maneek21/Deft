@@ -83,10 +83,14 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
  */
 async function sendOne(scheduledId: string): Promise<boolean> {
   let announced: (() => void) | undefined;
+  // The wait of a message's notices ends when it was shown, when its try failed, and in any case at the end.
+  const release = () => {
+    announced?.();
+    announced = undefined;
+  };
   try {
     const result = await againAfterDeadlock(async () => {
-      announced?.();
-      announced = undefined;
+      release();
       try {
         return await db.transaction(async (tx) => {
           const [claimed] = await tx
@@ -157,7 +161,6 @@ async function sendOne(scheduledId: string): Promise<boolean> {
             content: scheduled.content,
             parentId: null,
           });
-          announced?.();
           announced = announcingMessage(message.id);
 
           const attachmentIds = Array.from(new Set(extractLegacyAttachmentIds(scheduled.content)));
@@ -231,8 +234,7 @@ async function sendOne(scheduledId: string): Promise<boolean> {
           };
         });
       } catch (error) {
-        announced?.();
-        announced = undefined;
+        release();
         throw error;
       }
     });
@@ -269,12 +271,9 @@ async function sendOne(scheduledId: string): Promise<boolean> {
       typedContent: result.message.content,
       parentId: null,
     });
-    announced?.();
-    announced = undefined;
-
     return true;
   } finally {
-    announced?.();
+    release();
   }
 }
 
