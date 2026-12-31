@@ -8,6 +8,16 @@ type SessionClaims = Readonly<{
 }>;
 
 let activeSessionCacheScope: string | null = null;
+const scopeChangeListeners = new Set<(nextScope: string | null, prevScope: string | null) => void>();
+
+export function onActiveSessionCacheScopeChange(
+  listener: (nextScope: string | null, prevScope: string | null) => void,
+): () => void {
+  scopeChangeListeners.add(listener);
+  return () => {
+    scopeChangeListeners.delete(listener);
+  };
+}
 
 function decodeSessionClaims(token: string | null): SessionClaims | null {
   if (!token) return null;
@@ -51,7 +61,13 @@ export function createSessionCacheScope(input: Readonly<{
 }
 
 export function setActiveSessionCacheScope(scope: string | null): void {
+  const prev = activeSessionCacheScope;
   activeSessionCacheScope = scope;
+  if (prev !== scope) {
+    for (const listener of [...scopeChangeListeners]) {
+      listener(scope, prev);
+    }
+  }
 }
 
 export function getActiveSessionCacheScope(): string | null {

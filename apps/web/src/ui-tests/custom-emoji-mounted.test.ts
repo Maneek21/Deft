@@ -34,22 +34,27 @@ import React, { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthContext } from './src/lib/auth-context';
 import { setActiveSessionCacheScope } from './src/lib/session-cache';
+import { clearSessionLocalData } from './src/lib/session-local-data';
 import { displayEmoji } from './src/lib/emoji-data';
 import { EmojiPicker } from './src/components/emoji-picker';
 import { CustomEmojiReaction } from './src/components/custom-emoji';
 import {
+  ALLOWED_CUSTOM_EMOJI_TYPE_MAP,
   isValidCustomEmojiImageUrl,
   isValidCustomEmojiName,
   parseCustomEmojiToken,
+  resolveAllowedCustomEmojiType,
   searchCustomEmoji,
   useCustomEmoji,
   validateCustomEmojiRows,
 } from './src/hooks/use-custom-emoji';
 
 window.__customEmojiHelpers = {
+  ALLOWED_CUSTOM_EMOJI_TYPE_MAP,
   isValidCustomEmojiName,
   isValidCustomEmojiImageUrl,
   parseCustomEmojiToken,
+  resolveAllowedCustomEmojiType,
   validateCustomEmojiRows,
   searchCustomEmoji,
 };
@@ -63,12 +68,13 @@ function ReactionRow({ reactions, onToggle }) {
   const { byId, sessionCacheScope, role } = useCustomEmoji({ enabled: hasCustom });
   return (
     <div data-testid="reaction-row" className="flex flex-wrap gap-1.5">
-      {reactions.map((reaction) => (
+      {reactions.map((reaction, idx) => (
         <button
-          key={reaction.emoji}
+          key={reaction.emoji + '-' + idx}
           type="button"
           className="deft-chip justify-center"
           data-reaction-token={reaction.emoji}
+          data-reaction-index={idx}
           onClick={() => onToggle(reaction.emoji)}
         >
           {parseCustomEmojiToken(reaction.emoji) ? (
@@ -134,9 +140,25 @@ function Harness() {
         ...(next.sessionCacheScope !== undefined ? { sessionCacheScope: next.sessionCacheScope } : {}),
       }));
     },
-    setReactions(next) { setReactions(next); },
-    setShowReactions(next) { setShowReactions(next); },
-    getToggled() { return toggled; },
+    setReactions(next) {
+      setReactions(next);
+    },
+    setShowReactions(next) {
+      setShowReactions(next);
+    },
+    endSession() {
+      setActiveSessionCacheScope(null);
+      localStorage.removeItem('deft-access-token');
+      clearSessionLocalData();
+      setAuth((prev) => ({
+        ...prev,
+        user: null,
+        sessionCacheScope: null,
+      }));
+    },
+    getToggled() {
+      return toggled;
+    },
   };
 
   return (
@@ -171,8 +193,9 @@ const SPY_INIT_SCRIPT = `
 (() => {
   const fetches = [];
   const createdUrls = [];
+  const createdBlobMeta = [];
   const revokedUrls = [];
-  window.__spies = { fetches, createdUrls, revokedUrls };
+  window.__spies = { fetches, createdUrls, createdBlobMeta, revokedUrls };
 
   const origFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
@@ -203,6 +226,12 @@ const SPY_INIT_SCRIPT = `
   URL.createObjectURL = (obj) => {
     const url = origCreate(obj);
     createdUrls.push(url);
+    createdBlobMeta.push({
+      url,
+      isFile: obj instanceof File,
+      type: obj instanceof Blob ? obj.type : null,
+      size: obj instanceof Blob ? obj.size : null,
+    });
     return url;
   };
   URL.revokeObjectURL = (url) => {
@@ -255,6 +284,9 @@ before(async () => {
     'src/components/custom-emoji-manager.tsx',
   ]);
   cldrJson = readFileSync(path.join(web, 'public/emoji/cldr-en-v1.json'), 'utf8');
+  const extraNodePaths = process.env.NODE_PATH
+    ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean)
+    : undefined;
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true,
@@ -263,6 +295,7 @@ before(async () => {
     format: 'iife',
     jsx: 'automatic',
     banner: { js: 'var process = { env: {} };' },
+    ...(extraNodePaths && extraNodePaths.length > 0 ? { nodePaths: extraNodePaths } : {}),
     alias: {
       'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
       '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
@@ -288,6 +321,7 @@ type MountOptions = {
   viewport?: { width: number; height: number };
   initConfig?: Record<string, unknown>;
   onApiRoute?: (route: any, url: URL) => void | Promise<void>;
+  useClock?: boolean;
 };
 
 async function mountPage(t: TestContext, options: MountOptions = {}) {
@@ -300,6 +334,9 @@ async function mountPage(t: TestContext, options: MountOptions = {}) {
   await context.addInitScript(SPY_INIT_SCRIPT);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
+  if (options.useClock) {
+    await page.clock.install();
+  }
   const pageErrors: string[] = [];
   page.on('pageerror', (error: Error) => pageErrors.push(error.message));
 
@@ -529,18 +566,38 @@ test('authenticated blob fetch uses cache no-store, rejects non-raster/oversized
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
 
-  // Restore member role so fox reloads, then test unmount revocation.
-  await evalBounded(page, () => (window as any).__harness.setAuthState({ user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' } }));
+  // Restore member role so fox reloads, then verify unmount keeps it warm within idle TTL and remount reuses it.
+  await evalBounded(page, () => {
+    (window as any).__harness.setAuthState({
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+    });
+  });
   await foxImg.waitFor();
-  await evalBounded(page, () => (window as any).__harness.setShowReactions(false));
-  await page.waitForFunction(() => (window as any).__spies.revokedUrls.length === (window as any).__spies.createdUrls.length);
+  const warmFoxSrc = await foxImg.getAttribute('src');
+  assert.ok(warmFoxSrc?.startsWith('blob:'));
+  const imgFetchCountBeforeUnmount = await evalBounded(page, () => {
+    return (window as any).__spies.fetches.filter(
+      (f: any) => new URL(f.url).pathname === `/api/files/emoji/${'11111111-1111-4111-8111-111111111111'}.png`,
+    ).length;
+  });
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(false);
+  });
+  await waitForFrames(page);
 
-  // Remount, verify focus revalidation clearing stale rows when server returns empty catalog (removal revokes blob URL).
+  // Remount within TTL reuses cached blob URL without a second fetch; then focus revalidation clearing stale rows revokes immediately.
   await evalBounded(page, () => {
     (window as any).__harness.setReactions([{ emoji: 'custom:ce-fox', count: 1, users: ['u-member'] }]);
     (window as any).__harness.setShowReactions(true);
   });
   await foxImg.waitFor();
+  assert.equal(await foxImg.getAttribute('src'), warmFoxSrc);
+  const imgFetchCountAfterRemount = await evalBounded(page, () => {
+    return (window as any).__spies.fetches.filter(
+      (f: any) => new URL(f.url).pathname === `/api/files/emoji/${'11111111-1111-4111-8111-111111111111'}.png`,
+    ).length;
+  });
+  assert.equal(imgFetchCountAfterRemount, imgFetchCountBeforeUnmount);
   currentCatalog = [];
   const focusRes = page.waitForResponse((res: any) => new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
   await evalBounded(page, () => window.dispatchEvent(new Event('focus')));
@@ -678,14 +735,27 @@ test('Add emoji form validates inputs, prevents double submit, retains form on 4
 
   await nameInput.fill('Party_Fox');
   await fileInput.setInputFiles({ name: 'big.png', mimeType: 'image/png', buffer: OVERSIZED_PNG });
+  await waitForFrames(page);
+  assert.equal(await picker.locator('img[alt="Emoji preview"]').count(), 0, 'oversized file must not render preview');
+  assert.equal(await evalBounded(page, () => (window as any).__spies.createdUrls.length), 0);
   await submitBtn.click();
   await picker.getByRole('alert').filter({ hasText: /256 KB/i }).waitFor();
   assert.equal(uploadCalls, 0);
 
-  // Valid file creates 40px preview blob URL and revokes previous preview URL.
-  await fileInput.setInputFiles({ name: 'fox.png', mimeType: 'image/png', buffer: VALID_PNG });
+  // Valid file creates 40px preview blob URL and choosing another valid file revokes the previous preview URL.
+  await fileInput.setInputFiles({ name: 'fox-first.png', mimeType: 'image/png', buffer: VALID_PNG });
   await picker.locator('img[alt="Emoji preview"]').waitFor();
-  await page.waitForFunction(() => (window as any).__spies.revokedUrls.length >= 1);
+  const firstPreviewSrc = await picker.locator('img[alt="Emoji preview"]').getAttribute('src');
+  assert.ok(firstPreviewSrc?.startsWith('blob:'));
+  await fileInput.setInputFiles({ name: 'fox.png', mimeType: 'image/png', buffer: VALID_PNG });
+  await page.waitForFunction((prev: string) => {
+    const img = document.querySelector('[role="dialog"][aria-label="Emoji"] img[alt="Emoji preview"]');
+    const src = img?.getAttribute('src');
+    return Boolean(src && src.startsWith('blob:') && src !== prev);
+  }, firstPreviewSrc);
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, firstPreviewSrc);
 
   // Rapid double-submit sends only ONE POST while first upload is held (tests both disabled button and synchronous submittingRef).
   const firstUploadRes = page.waitForResponse((res: any) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/emoji', { timeout: 5_000 });
@@ -779,18 +849,16 @@ test('Manage view gates Delete to creator/owner/admin, confirms Delete :name:?, 
   await picker.getByRole('button', { name: 'Delete :own_parrot:', exact: true }).waitFor();
   assert.equal(await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).count(), 0);
 
-  // Promote to admin -> Delete :party_fox: appears; capture live reaction blob URL after role update.
-  await evalBounded(page, () => (window as any).__harness.setAuthState({
-    user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'admin' },
-  }));
+  // Promote to admin -> Delete :party_fox: appears while live shared reaction blob URL stays active.
+  await evalBounded(page, () => {
+    (window as any).__harness.setAuthState({
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'admin' },
+    });
+  });
   const deleteFoxBtn = picker.getByRole('button', { name: 'Delete :party_fox:', exact: true });
   await deleteFoxBtn.waitFor();
-  await page.waitForFunction((prev: string) => {
-    const src = document.querySelector('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]')?.getAttribute('src');
-    return Boolean(src && src.startsWith('blob:') && src !== prev);
-  }, initialFoxSrc);
   const foxSrcBeforeDelete = await foxReactionImg.getAttribute('src');
-  assert.ok(foxSrcBeforeDelete?.startsWith('blob:') && foxSrcBeforeDelete !== initialFoxSrc);
+  assert.equal(foxSrcBeforeDelete, initialFoxSrc);
 
   // Inline confirmation Cancel aborts without deleting.
   await deleteFoxBtn.click();
@@ -941,5 +1009,668 @@ test('upload 403 wipes cached catalog immediately, delete survives 500 refresh G
   assert.equal(await picker.getByText(':own_parrot:').isVisible(), true);
   await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction((url: string) => (window as any).__spies.revokedUrls.includes(url), foxBeforeDelete);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('40 mounted reactions of the same custom emoji share 1 HTTP fetch and 1 blob URL', async (t) => {
+  let imageFetches = 0;
+  let sawImageFetch!: () => void;
+  const imageFetchArrived = new Promise<void>((resolve) => {
+    sawImageFetch = resolve;
+  });
+  let releaseImageFetch!: () => void;
+  const imageFetchHold = new Promise<void>((resolve) => {
+    releaseImageFetch = resolve;
+  });
+  t.after(() => {
+    releaseImageFetch();
+  });
+
+  const fortyReactions = Array.from({ length: 40 }, () => ({
+    emoji: 'custom:ce-fox',
+    count: 1,
+    users: ['u-member'],
+  }));
+
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: fortyReactions,
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        imageFetches += 1;
+        sawImageFetch();
+        await withTimeout(imageFetchHold, 'held shared image fetch', 5_000).catch(() => {});
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  await withTimeout(imageFetchArrived, 'shared fox image request', 5_000);
+  await waitForFrames(page);
+  assert.equal(imageFetches, 1, '40 mounted reactions must start only 1 HTTP fetch');
+  releaseImageFetch();
+
+  await page.waitForFunction(() => {
+    const imgs = document.querySelectorAll('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+    return imgs.length === 40;
+  });
+
+  const summary = await evalBounded(page, () => {
+    const imgs = [...document.querySelectorAll('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]')];
+    const srcs = imgs.map((el) => el.getAttribute('src') ?? '');
+    const spies = (window as any).__spies;
+    return {
+      count: imgs.length,
+      uniqueSrcs: [...new Set(srcs)],
+      createdCount: spies.createdUrls.length,
+      revokedCount: spies.revokedUrls.length,
+      imageFetchCount: spies.fetches.filter(
+        (f: any) => new URL(f.url).pathname.startsWith('/api/files/emoji/'),
+      ).length,
+    };
+  });
+
+  assert.equal(summary.count, 40);
+  assert.equal(summary.uniqueSrcs.length, 1);
+  assert.ok(summary.uniqueSrcs[0]?.startsWith('blob:'));
+  assert.equal(summary.createdCount, 1);
+  assert.equal(summary.revokedCount, 0);
+  assert.equal(summary.imageFetchCount, 1);
+  assert.equal(imageFetches, 1);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('reopening picker within idle TTL makes 0 second requests and revokes object URL after idle TTL expires', async (t) => {
+  let imageFetches = 0;
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        imageFetches += 1;
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  const foxImg = picker.locator('img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const firstSrc = await foxImg.getAttribute('src');
+  assert.ok(firstSrc?.startsWith('blob:'));
+  assert.equal(imageFetches, 1);
+
+  // Close picker and wait 30s (within 45s idle TTL): URL must NOT be revoked.
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await page.clock.fastForward(30_000);
+  const revokedBeforeTtl = await evalBounded(page, () => (window as any).__spies.revokedUrls.length);
+  assert.equal(revokedBeforeTtl, 0, 'idle URL stays warm before 45s TTL');
+
+  // Reopen picker within TTL: 0 second requests and same blob URL reused.
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await foxImg.waitFor();
+  assert.equal(await foxImg.getAttribute('src'), firstSrc);
+  assert.equal(imageFetches, 1, 'reopening picker within TTL makes 0 second requests');
+
+  // Advancing another 30s while open does not revoke because reopen cancelled the idle timer.
+  await page.clock.fastForward(30_000);
+  const revokedWhileOpen = await evalBounded(page, () => (window as any).__spies.revokedUrls.length);
+  assert.equal(revokedWhileOpen, 0, 'reopening cancelled previous idle timer');
+
+  // Close picker again: still alive at 44s, revoked once 45s TTL expires.
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await page.clock.fastForward(44_000);
+  const revokedAt44s = await evalBounded(page, () => (window as any).__spies.revokedUrls.length);
+  assert.equal(revokedAt44s, 0);
+
+  await page.clock.fastForward(2_000);
+  const revokedAfterTtl = await evalBounded(page, () => [...(window as any).__spies.revokedUrls]);
+  assert.deepEqual(revokedAfterTtl, [firstSrc]);
+
+  // Reopening after TTL expiry fetches fresh image.
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await foxImg.waitFor();
+  assert.equal(imageFetches, 2);
+  const secondSrc = await foxImg.getAttribute('src');
+  assert.ok(secondSrc?.startsWith('blob:') && secondSrc !== firstSrc);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('session change, session end, role demotion, deletion, and list removal revoke object URLs immediately before idle TTL', async (t) => {
+  let catalog = [FOX_ITEM, PARROT_ITEM];
+
+  const { page, pageErrors } = await mountPage(t, {
+    useClock: true,
+    initConfig: {
+      scope: 'org-1:u-admin:s1:1',
+      user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+      reactions: [{ emoji: 'custom:ce-fox', count: 1, users: ['u-admin'] }],
+    },
+    onApiRoute: async (route, url) => {
+      const method = route.request().method();
+      if (url.pathname === '/api/emoji' && method === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(catalog),
+        });
+      }
+      if (url.pathname.startsWith('/api/emoji/') && method === 'DELETE') {
+        const id = decodeURIComponent(url.pathname.slice('/api/emoji/'.length));
+        catalog = catalog.filter((item) => item.id !== id);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true }),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url || url.pathname === PARROT_ITEM.image_url) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  const foxImg = page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]');
+  await foxImg.waitFor();
+  const srcForRemoval = await foxImg.getAttribute('src');
+  assert.ok(srcForRemoval?.startsWith('blob:'));
+
+  // 1. Disappearance from workspace list revokes immediately (0ms clock advance).
+  catalog = [PARROT_ITEM];
+  const removedListRes = page.waitForResponse(
+    (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await removedListRes;
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, srcForRemoval);
+
+  // 2. Deletion revokes immediately (0ms clock advance).
+  catalog = [FOX_ITEM, PARROT_ITEM];
+  const restoredListRes = page.waitForResponse(
+    (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await restoredListRes;
+  await foxImg.waitFor();
+  const srcForDelete = await foxImg.getAttribute('src');
+  assert.ok(srcForDelete?.startsWith('blob:'));
+
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await picker.getByRole('button', { name: 'Manage', exact: true }).click();
+  await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
+  await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, srcForDelete);
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+
+  // 3. Role demotion to guest revokes immediately (including idle cached entries).
+  catalog = [FOX_ITEM, PARROT_ITEM];
+  const reloadBeforeDemote = page.waitForResponse(
+    (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await reloadBeforeDemote;
+  await foxImg.waitFor();
+  const srcForDemotion = await foxImg.getAttribute('src');
+  assert.ok(srcForDemotion?.startsWith('blob:'));
+
+  // Demote while reaction is mounted: immediate revoke.
+  await evalBounded(page, () => {
+    (window as any).__harness.setAuthState({
+      user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'guest' },
+    });
+  });
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, srcForDemotion);
+
+  // 4. Session scope change revokes immediately (even for idle cached entries).
+  await evalBounded(page, () => {
+    (window as any).__harness.setAuthState({
+      user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'admin' },
+    });
+  });
+  await foxImg.waitFor();
+  const srcForScopeChange = await foxImg.getAttribute('src');
+  assert.ok(srcForScopeChange?.startsWith('blob:'));
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(false);
+  });
+  await evalBounded(page, () => {
+    (window as any).__harness.setAuthState({
+      sessionCacheScope: 'org-2:u-other:s2:2',
+      orgId: 'org-2',
+      user: { id: 'u-other', name: 'Other User', email: 'other@deft.test', role: 'member' },
+    });
+  });
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, srcForScopeChange);
+
+  // 5. Session end (onSessionEnd) revokes idle cached entry immediately.
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(true);
+  });
+  await foxImg.waitFor();
+  const srcForSessionEnd = await foxImg.getAttribute('src');
+  assert.ok(srcForSessionEnd?.startsWith('blob:'));
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(false);
+  });
+  await evalBounded(page, () => {
+    (window as any).__harness.endSession();
+  });
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, srcForSessionEnd);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('failed load is not cached and transient failure retries once on window focus across multiple mounted consumers', async (t) => {
+  let foxStatus = 404;
+  let foxCalls = 0;
+  let parrotStatus = 503;
+  let parrotCalls = 0;
+
+  const { page, pageErrors } = await mountPage(t, {
+    initConfig: {
+      scope: 'org-1:u-member:s1:1',
+      user: { id: 'u-member', name: 'Mira Chen', email: 'mira@deft.test', role: 'member' },
+      reactions: [
+        { emoji: 'custom:ce-fox', count: 1, users: ['u-member'] },
+      ],
+    },
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([FOX_ITEM, PARROT_ITEM]),
+        });
+      }
+      if (url.pathname === FOX_ITEM.image_url) {
+        foxCalls += 1;
+        if (foxStatus !== 200) {
+          return route.fulfill({
+            status: foxStatus,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Not found' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      if (url.pathname === PARROT_ITEM.image_url) {
+        parrotCalls += 1;
+        if (parrotStatus !== 200) {
+          return route.fulfill({
+            status: parrotStatus,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Unavailable' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+          body: VALID_PNG,
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // Non-transient 404 shows fallback, does not retry on focus, and is NOT cached on remount.
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  assert.equal(foxCalls, 1);
+
+  const focusListRes = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await focusListRes;
+  await waitForFrames(page);
+  assert.equal(foxCalls, 1, 'non-transient 404 does not auto-retry on focus');
+
+  foxStatus = 200;
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(false);
+  });
+  await evalBounded(page, () => {
+    (window as any).__harness.setShowReactions(true);
+  });
+  await page.locator('[data-reaction-token="custom:ce-fox"] img[alt=":party_fox:"]').waitFor();
+  assert.equal(foxCalls, 2, 'remounting after failure retries because failures are never cached');
+
+  // 8 mounted consumers hit transient 503 -> 1 initial fetch, then 1 deduplicated focus retry across all 8.
+  const eightParrots = Array.from({ length: 8 }, () => ({
+    emoji: 'custom:ce-parrot',
+    count: 1,
+    users: ['u-member'],
+  }));
+  await evalBounded(page, (next: typeof eightParrots) => {
+    (window as any).__harness.setReactions(next);
+  }, eightParrots);
+
+  await page.waitForFunction(() => {
+    return document.querySelectorAll('[data-reaction-token="custom:ce-parrot"] [aria-label="Unavailable emoji"]').length === 8;
+  });
+  assert.equal(parrotCalls, 1, '8 mounted consumers share 1 initial failed fetch');
+
+  parrotStatus = 200;
+  const retryParrotRes = page.waitForResponse(
+    (res: any) => new URL(res.url()).pathname === PARROT_ITEM.image_url && res.status() === 200,
+    { timeout: 5_000 },
+  );
+  await evalBounded(page, () => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await retryParrotRes;
+
+  await page.waitForFunction(() => {
+    return document.querySelectorAll('[data-reaction-token="custom:ce-parrot"] img[alt=":own_parrot:"]').length === 8;
+  });
+  await waitForFrames(page);
+  assert.equal(parrotCalls, 2, 'window focus triggers exactly 1 retry across all 8 mounted consumers');
+
+  const parrotSrcs = await evalBounded(page, () => {
+    const imgs = [...document.querySelectorAll('[data-reaction-token="custom:ce-parrot"] img[alt=":own_parrot:"]')];
+    return [...new Set(imgs.map((el) => el.getAttribute('src') ?? ''))];
+  });
+  assert.equal(parrotSrcs.length, 1);
+  assert.ok(parrotSrcs[0]?.startsWith('blob:'));
+  assert.deepEqual(pageErrors, []);
+});
+
+test('picker with 18 custom emoji caps concurrent image fetches at 6 and cancels queued unstarted loads on close', async (t) => {
+  const manyItems = Array.from({ length: 18 }, (_, index) => {
+    const suffix = String(index).padStart(12, '0');
+    return {
+      id: `ce-many-${index}`,
+      name: `emoji_${index}`,
+      image_url: `/api/files/emoji/aaaaaaaa-aaaa-4aaa-8aaa-${suffix}.png`,
+      uploaded_by: 'u-member',
+    };
+  });
+
+  const requestedPaths: string[] = [];
+  const pendingResolvers = new Map<string, () => void>();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let notifyArrival: (() => void) | null = null;
+
+  const waitForRequestCount = (target: number) =>
+    withTimeout(
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (requestedPaths.length >= target) {
+            notifyArrival = null;
+            resolve();
+          }
+        };
+        notifyArrival = check;
+        check();
+      }),
+      `request count ${target}`,
+      5_000,
+    );
+
+  t.after(() => {
+    for (const release of pendingResolvers.values()) {
+      release();
+    }
+    pendingResolvers.clear();
+  });
+
+  const { page, pageErrors } = await mountPage(t, {
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(manyItems),
+        });
+      }
+      if (url.pathname.startsWith('/api/files/emoji/')) {
+        requestedPaths.push(url.pathname);
+        inFlight += 1;
+        if (inFlight > maxInFlight) {
+          maxInFlight = inFlight;
+        }
+        notifyArrival?.();
+        await new Promise<void>((resolve) => {
+          pendingResolvers.set(url.pathname, resolve);
+        });
+        pendingResolvers.delete(url.pathname);
+        inFlight -= 1;
+        return route
+          .fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' },
+            body: VALID_PNG,
+          })
+          .catch(() => {});
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+
+  // Wait for first 6 concurrent requests and verify cap holds.
+  await waitForRequestCount(6);
+  await waitForFrames(page);
+  assert.equal(requestedPaths.length, 6, 'at most 6 image fetches start initially');
+  assert.equal(inFlight, 6);
+  assert.equal(maxInFlight, 6);
+  assert.deepEqual(
+    requestedPaths,
+    manyItems.slice(0, 6).map((item) => item.image_url),
+  );
+
+  // Release first 2 -> next 2 from FIFO queue start, cap remains 6.
+  pendingResolvers.get(manyItems[0]!.image_url)?.();
+  pendingResolvers.get(manyItems[1]!.image_url)?.();
+  await waitForRequestCount(8);
+  await waitForFrames(page);
+  assert.equal(requestedPaths.length, 8);
+  assert.equal(maxInFlight, 6);
+  assert.deepEqual(
+    requestedPaths.slice(6, 8),
+    manyItems.slice(6, 8).map((item) => item.image_url),
+    'queued loads drain in FIFO order',
+  );
+
+  // Close picker while 6 fetches are in flight and 10 are still queued.
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+
+  // Release all remaining in-flight routes: zero of the 10 queued unstarted items may start.
+  for (const release of [...pendingResolvers.values()]) {
+    release();
+  }
+  await waitForFrames(page);
+  assert.equal(requestedPaths.length, 8, 'queued unstarted loads are cancelled cleanly on close');
+  assert.equal(maxInFlight, 6);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('CustomEmojiManager upload preview builds safe blob URL only for allowlisted MIME types and rejects others', async (t) => {
+  const { page, pageErrors } = await mountPage(t, {
+    onApiRoute: async (route, url) => {
+      if (url.pathname === '/api/emoji') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([]),
+        });
+      }
+      return route.fulfill({ status: 404, body: '' });
+    },
+  });
+
+  // Verify allowlist map and fixed-literal resolver directly.
+  const resolverChecks = await evalBounded(page, () => {
+    const h = (window as any).__customEmojiHelpers;
+    return {
+      mapEntries: [...h.ALLOWED_CUSTOM_EMOJI_TYPE_MAP.entries()],
+      normalizedPng: h.resolveAllowedCustomEmojiType('IMAGE/PNG; charset=binary'),
+      normalizedWebp: h.resolveAllowedCustomEmojiType(' image/webp '),
+      rejectedSvg: h.resolveAllowedCustomEmojiType('image/svg+xml'),
+      rejectedHtml: h.resolveAllowedCustomEmojiType('text/html'),
+      rejectedEmpty: h.resolveAllowedCustomEmojiType(''),
+    };
+  });
+  assert.deepEqual(resolverChecks.mapEntries, [
+    ['image/png', 'image/png'],
+    ['image/jpeg', 'image/jpeg'],
+    ['image/gif', 'image/gif'],
+    ['image/webp', 'image/webp'],
+  ]);
+  assert.equal(resolverChecks.normalizedPng, 'image/png');
+  assert.equal(resolverChecks.normalizedWebp, 'image/webp');
+  assert.equal(resolverChecks.rejectedSvg, null);
+  assert.equal(resolverChecks.rejectedHtml, null);
+  assert.equal(resolverChecks.rejectedEmpty, null);
+
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await page.getByRole('button', { name: 'React' }).click();
+  await picker.waitFor();
+  await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await picker.getByRole('button', { name: 'Add emoji', exact: true }).click();
+
+  const fileInput = picker.getByLabel('Choose image');
+  const previewImg = picker.locator('img[alt="Emoji preview"]');
+
+  // Reject SVG, HTML, empty, and oversized files without creating any blob URL or preview img.
+  await fileInput.setInputFiles({
+    name: 'evil.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+  });
+  await waitForFrames(page);
+  assert.equal(await previewImg.count(), 0);
+
+  await fileInput.setInputFiles({
+    name: 'evil.html',
+    mimeType: 'text/html',
+    buffer: Buffer.from('<script>alert(1)</script>'),
+  });
+  await waitForFrames(page);
+  assert.equal(await previewImg.count(), 0);
+
+  await fileInput.setInputFiles({
+    name: 'empty.png',
+    mimeType: 'image/png',
+    buffer: Buffer.alloc(0),
+  });
+  await waitForFrames(page);
+  assert.equal(await previewImg.count(), 0);
+
+  await fileInput.setInputFiles({
+    name: 'huge.png',
+    mimeType: 'image/png',
+    buffer: OVERSIZED_PNG,
+  });
+  await waitForFrames(page);
+  assert.equal(await previewImg.count(), 0);
+
+  const createdBeforeValid = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+  assert.equal(createdBeforeValid, 0, 'rejected files must never call URL.createObjectURL');
+
+  // Allowlisted PNG constructs a fresh safe Blob (not raw File) with literal MIME type and blob: URL.
+  await fileInput.setInputFiles({
+    name: 'safe.png',
+    mimeType: 'image/png',
+    buffer: VALID_PNG,
+  });
+  await previewImg.waitFor();
+  const safePreviewSrc = await previewImg.getAttribute('src');
+  assert.ok(safePreviewSrc?.startsWith('blob:'));
+
+  const blobMeta = await evalBounded(page, () => (window as any).__spies.createdBlobMeta);
+  assert.equal(blobMeta.length, 1);
+  assert.equal(blobMeta[0].url, safePreviewSrc);
+  assert.equal(blobMeta[0].isFile, false, 'preview must construct a fresh safe Blob, never pass raw File');
+  assert.equal(blobMeta[0].type, 'image/png');
+  assert.equal(blobMeta[0].size, VALID_PNG.length);
+
+  // Switching back to a rejected type clears the preview and revokes the previous safe blob URL immediately.
+  await fileInput.setInputFiles({
+    name: 'evil-after.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+  });
+  await previewImg.waitFor({ state: 'detached' });
+  await page.waitForFunction((url: string) => {
+    return (window as any).__spies.revokedUrls.includes(url);
+  }, safePreviewSrc);
+  const createdAfterReject = await evalBounded(page, () => (window as any).__spies.createdUrls.length);
+  assert.equal(createdAfterReject, 1, 'subsequent rejected file must not create a new blob URL');
   assert.deepEqual(pageErrors, []);
 });

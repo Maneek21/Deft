@@ -1,10 +1,15 @@
 'use client';
 
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getActiveSessionCacheScope, sessionSWRKey, sessionSWRScope } from '@/lib/session-cache';
+import {
+  clearCustomEmojiImages,
+  pruneCustomEmojiImages,
+  revokeCustomEmojiImage,
+} from '@/components/custom-emoji';
 
 export type CustomEmojiItem = {
   id: string;
@@ -18,12 +23,36 @@ export type CustomEmojiMutationResult =
   | { ok: false; error: string; field?: 'name' | 'file' | 'form' };
 
 export const CUSTOM_EMOJI_MAX_BYTES = 256 * 1024;
-export const ALLOWED_CUSTOM_EMOJI_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
+export const ALLOWED_CUSTOM_EMOJI_TYPE_MAP: ReadonlyMap<string, string> = new Map([
+  ['image/png', 'image/png'],
+  ['image/jpeg', 'image/jpeg'],
+  ['image/gif', 'image/gif'],
+  ['image/webp', 'image/webp'],
 ]);
+export const ALLOWED_CUSTOM_EMOJI_TYPES = new Set<string>(ALLOWED_CUSTOM_EMOJI_TYPE_MAP.keys());
+
+export function resolveAllowedCustomEmojiType(rawType: string | null | undefined): string | null {
+  if (!rawType) {
+    return null;
+  }
+  const normalized = rawType.split(';')[0]!.trim().toLowerCase();
+  if (!ALLOWED_CUSTOM_EMOJI_TYPES.has(normalized)) {
+    return null;
+  }
+  const mapped = ALLOWED_CUSTOM_EMOJI_TYPE_MAP.get(normalized);
+  switch (mapped) {
+    case 'image/png':
+      return 'image/png';
+    case 'image/jpeg':
+      return 'image/jpeg';
+    case 'image/gif':
+      return 'image/gif';
+    case 'image/webp':
+      return 'image/webp';
+    default:
+      return null;
+  }
+}
 
 const PATH = '/api/emoji';
 const NAME_RE = /^[a-zA-Z0-9_]+$/;
@@ -146,6 +175,9 @@ async function readApiError(
 async function fetchCustomEmoji(key: string): Promise<CustomEmojiItem[]> {
   const capturedScope = sessionSWRScope(key);
   if (!capturedScope || capturedScope !== getActiveSessionCacheScope()) {
+    if (capturedScope) {
+      clearCustomEmojiImages(capturedScope);
+    }
     throw new Error('Session changed');
   }
   const seq = (latestSeqByKey.get(key) ?? 0) + 1;
@@ -154,10 +186,14 @@ async function fetchCustomEmoji(key: string): Promise<CustomEmojiItem[]> {
   const stale = () =>
     capturedScope !== getActiveSessionCacheScope() || seq !== latestSeqByKey.get(key);
   if (stale()) {
+    if (capturedScope !== getActiveSessionCacheScope()) {
+      clearCustomEmojiImages(capturedScope);
+    }
     await res.body?.cancel?.().catch(() => {});
     throw new Error('Stale response');
   }
   if (res.status === 401 || res.status === 403) {
+    clearCustomEmojiImages(capturedScope);
     return [];
   }
   if (!res.ok) {
@@ -165,9 +201,17 @@ async function fetchCustomEmoji(key: string): Promise<CustomEmojiItem[]> {
   }
   const payload: unknown = await res.json().catch(() => null);
   if (stale()) {
+    if (capturedScope !== getActiveSessionCacheScope()) {
+      clearCustomEmojiImages(capturedScope);
+    }
     throw new Error('Stale response');
   }
-  return validateCustomEmojiRows(payload);
+  const rows = validateCustomEmojiRows(payload);
+  pruneCustomEmojiImages(
+    capturedScope,
+    rows.map((row) => row.image_url),
+  );
+  return rows;
 }
 
 function validateUpload(name: string, file: File | null): CustomEmojiMutationResult | null {
@@ -180,7 +224,7 @@ function validateUpload(name: string, file: File | null): CustomEmojiMutationRes
   if (!file) {
     return { ok: false, error: 'Choose an image file', field: 'file' };
   }
-  if (file.type && !ALLOWED_CUSTOM_EMOJI_TYPES.has(file.type.toLowerCase())) {
+  if (file.type && !resolveAllowedCustomEmojiType(file.type)) {
     return { ok: false, error: 'Use a PNG, JPEG, GIF, or WebP image', field: 'file' };
   }
   if (file.size <= 0) {
@@ -210,6 +254,36 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
     () => (sessionCacheScope && activeDelete?.scope === sessionCacheScope ? activeDelete.id : null),
     () => null,
   );
+  const prevScopeRef = useRef<string | null>(sessionCacheScope);
+
+  useEffect(() => {
+    const prevScope = prevScopeRef.current;
+    prevScopeRef.current = sessionCacheScope;
+    if (prevScope && prevScope !== sessionCacheScope) {
+      clearCustomEmojiImages(prevScope);
+    }
+    if (
+      sessionCacheScope &&
+      (!isActiveNonGuest || getActiveSessionCacheScope() !== sessionCacheScope)
+    ) {
+      clearCustomEmojiImages(sessionCacheScope);
+    }
+  }, [sessionCacheScope, isActiveNonGuest]);
+
+  useEffect(() => {
+    if (!isActiveNonGuest || !key || !sessionCacheScope || !Array.isArray(data)) {
+      return;
+    }
+    if (getActiveSessionCacheScope() !== sessionCacheScope) {
+      clearCustomEmojiImages(sessionCacheScope);
+      return;
+    }
+    pruneCustomEmojiImages(
+      sessionCacheScope,
+      data.map((item) => item.image_url),
+    );
+  }, [isActiveNonGuest, key, sessionCacheScope, data]);
+
   const items = isActiveNonGuest && key && Array.isArray(data) ? data : EMPTY_ITEMS;
   const byId = useMemo<ReadonlyMap<string, CustomEmojiItem>>(
     () => (items.length === 0 ? EMPTY_MAP : new Map(items.map((item) => [item.id, item]))),
@@ -242,10 +316,12 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       try {
         const res = await api.upload(PATH, file, { fields: { name } });
         if (scope !== getActiveSessionCacheScope()) {
+          clearCustomEmojiImages(scope);
           return { ok: false, error: 'Session changed', field: 'form' };
         }
         if (!res.ok) {
           if ((res.status === 401 || res.status === 403) && scope === getActiveSessionCacheScope()) {
+            clearCustomEmojiImages(scope);
             void mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
           }
           const { error, code } = await readApiError(res, 'Could not add emoji');
@@ -287,20 +363,35 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
       if (activeDelete?.scope === scope) {
         return { ok: false, error: 'A delete is already in progress.' };
       }
+      const targetImageUrl = byId.get(id)?.image_url ?? null;
       activeDelete = { scope, id };
       notifyDelete();
       try {
         const res = await api.delete(`${PATH}/${encodeURIComponent(id)}`);
         if (scope !== getActiveSessionCacheScope()) {
+          clearCustomEmojiImages(scope);
           return { ok: false, error: 'Session changed' };
         }
         if (!res.ok) {
           if (scope === getActiveSessionCacheScope()) {
             if (res.status === 401 || res.status === 403) {
+              clearCustomEmojiImages(scope);
               void mutate?.(EMPTY_ITEMS, { revalidate: false }).catch(() => undefined);
             } else if (res.status === 404) {
+              if (targetImageUrl) {
+                revokeCustomEmojiImage(scope, targetImageUrl);
+              }
               void mutate?.(
-                (rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS),
+                (rows) => {
+                  if (!Array.isArray(rows)) {
+                    return EMPTY_ITEMS;
+                  }
+                  const removed = rows.find((r) => r.id === id);
+                  if (removed && removed.image_url !== targetImageUrl) {
+                    revokeCustomEmojiImage(scope, removed.image_url);
+                  }
+                  return rows.filter((r) => r.id !== id);
+                },
                 { revalidate: true },
               ).catch(() => undefined);
             }
@@ -308,9 +399,21 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
           const { error } = await readApiError(res, 'Could not delete emoji');
           return { ok: false, error };
         }
+        if (targetImageUrl) {
+          revokeCustomEmojiImage(scope, targetImageUrl);
+        }
         if (scope === getActiveSessionCacheScope()) {
           await mutate?.(
-            (rows) => (Array.isArray(rows) ? rows.filter((r) => r.id !== id) : EMPTY_ITEMS),
+            (rows) => {
+              if (!Array.isArray(rows)) {
+                return EMPTY_ITEMS;
+              }
+              const removed = rows.find((r) => r.id === id);
+              if (removed && removed.image_url !== targetImageUrl) {
+                revokeCustomEmojiImage(scope, removed.image_url);
+              }
+              return rows.filter((r) => r.id !== id);
+            },
             { revalidate: true },
           ).catch(() => undefined);
         }
@@ -327,7 +430,7 @@ export function useCustomEmoji(options?: { enabled?: boolean }) {
         }
       }
     },
-    [isActiveNonGuest, sessionCacheScope, mutate],
+    [isActiveNonGuest, sessionCacheScope, mutate, byId],
   );
 
   return {

@@ -1,9 +1,14 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, ImagePlus, Trash2 } from 'lucide-react';
-import type { CustomEmojiItem, CustomEmojiMutationResult } from '@/hooks/use-custom-emoji';
-import { CustomEmojiImage } from './custom-emoji';
+import {
+  CUSTOM_EMOJI_MAX_BYTES,
+  resolveAllowedCustomEmojiType,
+  type CustomEmojiItem,
+  type CustomEmojiMutationResult,
+} from '@/hooks/use-custom-emoji';
+import { CustomEmojiImage, revokeCustomEmojiImage } from './custom-emoji';
 
 type Props = {
   mode: 'add' | 'manage';
@@ -51,18 +56,65 @@ export function CustomEmojiManager({
   } | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
+  const previewUrlRef = useRef<string | null>(null);
+
+  const clearPreviewUrl = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
+    previewSeqRef.current += 1;
+    const seq = previewSeqRef.current;
+    let cancelled = false;
+    clearPreviewUrl();
+    setPreviewUrl(null);
     if (!file) {
-      setPreviewUrl(null);
       return;
     }
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
+    const allowedType = resolveAllowedCustomEmojiType(file.type);
+    if (!allowedType) {
+      return;
+    }
+    if (file.size <= 0 || file.size > CUSTOM_EMOJI_MAX_BYTES) {
+      return;
+    }
+    void (async () => {
+      try {
+        const bytes = await file.arrayBuffer();
+        if (cancelled || seq !== previewSeqRef.current) {
+          return;
+        }
+        if (bytes.byteLength <= 0 || bytes.byteLength > CUSTOM_EMOJI_MAX_BYTES) {
+          return;
+        }
+        const safeBlob = new Blob([new Uint8Array(bytes)], { type: allowedType });
+        const url = URL.createObjectURL(safeBlob);
+        if (!url.startsWith('blob:')) {
+          return;
+        }
+        if (cancelled || seq !== previewSeqRef.current) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        previewUrlRef.current = url;
+        setPreviewUrl(url);
+      } catch {
+        if (!cancelled && seq === previewSeqRef.current) {
+          clearPreviewUrl();
+          setPreviewUrl(null);
+        }
+      }
+    })();
     return () => {
-      URL.revokeObjectURL(url);
+      cancelled = true;
+      previewSeqRef.current += 1;
+      clearPreviewUrl();
     };
-  }, [file]);
+  }, [file, clearPreviewUrl]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,13 +142,19 @@ export function CustomEmojiManager({
       return;
     }
     setDeleteError(null);
+    const target = items.find((item) => item.id === id);
     const res = await onDelete(id);
     if (res.ok) {
+      if (sessionScope && target) {
+        revokeCustomEmojiImage(sessionScope, target.image_url);
+      }
       setConfirmId(null);
     } else {
       setDeleteError(res.error);
     }
   };
+
+  const safePreviewUrl = previewUrl && previewUrl.startsWith('blob:') ? previewUrl : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -135,11 +193,15 @@ export function CustomEmojiManager({
                   border: '1px solid var(--ghost-border)',
                 }}
               >
-                {previewUrl ? (
+                {safePreviewUrl ? (
                   <img
-                    src={previewUrl}
+                    src={safePreviewUrl}
                     alt="Emoji preview"
                     className="h-10 w-10 object-contain"
+                    onError={() => {
+                      clearPreviewUrl();
+                      setPreviewUrl(null);
+                    }}
                   />
                 ) : (
                   <ImagePlus
