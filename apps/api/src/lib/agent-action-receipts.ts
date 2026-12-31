@@ -237,8 +237,11 @@ async function checkPost(executor: Executor, orgId: string, messageId: string | 
 }
 
 /** In id order, so two undos that lock the same tasks wait for each other rather than deadlock. */
-function tasksById(executor: Executor, orgId: string, taskIds: readonly string[], lock: boolean) {
-  const query = executor.select({
+async function tasksById(executor: Executor, orgId: string, taskIds: readonly string[], lock: boolean) {
+  const asked = and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId));
+  // Held first and read after: a statement that waited for a row still sees the project as it was before the wait.
+  if (lock) await executor.select({ id: tasks.id }).from(tasks).where(asked).orderBy(tasks.id).for('update');
+  return executor.select({
     id: tasks.id,
     parent_task_id: tasks.parent_task_id,
     status: tasks.status,
@@ -246,8 +249,7 @@ function tasksById(executor: Executor, orgId: string, taskIds: readonly string[]
     writable: writableTaskCondition(),
     // In the database: a JavaScript date drops what is below a millisecond.
     changed: sql<boolean>`${tasks.updated_at} IS DISTINCT FROM ${tasks.created_at}`,
-  }).from(tasks).where(and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId))).orderBy(tasks.id);
-  return lock ? query.for('update') : query;
+  }).from(tasks).where(asked).orderBy(tasks.id);
 }
 
 /**
