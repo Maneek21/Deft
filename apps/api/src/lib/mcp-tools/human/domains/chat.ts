@@ -8,7 +8,7 @@ import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { holdRoomForMember, readableSpaceSql } from '../../../space-membership.js';
-import { directReply } from '../../../thread-turns.js';
+import { directReply, isNotHiddenMessageSql } from '../../../thread-turns.js';
 import { threadRootId } from '../../../thread-root.js';
 import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
@@ -413,6 +413,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
     WHERE m.org_id = ${ctx.org_id}
       AND m.is_deleted = false
+      AND ${isNotHiddenMessageSql(sql`m.metadata`)}
       AND s.is_archived = false
       AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND (${spaceResult.space ? sql`m.space_id = ${spaceResult.space.id}` : sql`true`})

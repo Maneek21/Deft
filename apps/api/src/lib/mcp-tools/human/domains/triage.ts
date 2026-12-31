@@ -2,7 +2,7 @@ import { withContentVisible } from '../../../action-content.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
-import { isNotHiddenMessageSql } from '../../../thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../../../thread-turns.js';
 import { documentTextParamsForViewer } from '../../../document-draft-params.js';
 import { nativeNotificationAccessSql } from '../../../native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../../../reply-notification-text.js';
@@ -133,6 +133,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       WHERE sm.user_id = ${ctx.user_id}
         AND s.is_archived = false
         AND m.is_deleted = false
+        AND ${isConversationMessageSql(sql`m.metadata`)}
         AND ${isNotHiddenMessageSql(sql`m.metadata`)}
         AND m.user_id != ${ctx.user_id}
         AND m.created_at > coalesce(sm.last_read_at, timestamp '1970-01-01')

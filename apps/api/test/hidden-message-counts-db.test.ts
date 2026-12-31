@@ -199,13 +199,17 @@ test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and
   assert.deepEqual(await get(alice, `/api/spaces/${groupDm}/recap`, 'POST'), { summary: 'No messages in this channel yet.', message_count: 0 });
 
   // 6. What a person's own connected app and an agent read as unread.
-  const visible = [`c1-${run}`, `c2-${run}`, `d1-${run}`, `d3-${run}`, `d4-${run}`, `g3-${run}`];
+  const visible = [`c1-${run}`, `c2-${run}`, `d1-${run}`, `d4-${run}`];
   const answer = (result: { isError?: boolean; content: Array<{ type: string; text?: string }> }) => {
     assert.notEqual(result.isError, true, JSON.stringify(result));
     return JSON.parse(result.content.find((item) => item.type === 'text')!.text!);
   };
-  const digest = answer(await humanAttentionDigest({ limit: 50 }, { org_id: org, user_id: alice, role: 'member', scopes: ['read:messages'] }) as any);
+  const appOfAlice = { org_id: org, user_id: alice, role: 'member', scopes: ['read:messages'] };
+  const digest = answer(await humanAttentionDigest({ limit: 50 }, appOfAlice) as any);
   assert.deepEqual((digest.unread_messages as Array<{ id: string }>).map((row) => row.id).sort(), visible, 'the digest of a connected app');
+  // Nothing new in the group: it shows the last messages instead, as the chat draws them.
+  const quiet = answer(await humanAttentionDigest({ limit: 50, space_id: groupDm }, appOfAlice) as any);
+  assert.deepEqual([quiet.unread_messages, quiet.recent_messages.messages.map((row: { id: string }) => row.id)], [[], [`g3-${run}`]]);
   const employee = `agent-${run}`;
   await client.query(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
     VALUES($1,$2,$3,'Bot',$1,'custom','','standard',true,true,'custom',$4)`, [employee, org, bot, alice]);
