@@ -128,18 +128,15 @@ export function DocumentSubpages({
   });
 
   // The open list reads again when a page of its drive changes (first at once,
-  // then at most once a second) and whenever the list is reopened.
+  // then at most once a second) and whenever the list is reopened with cached data.
   const mutateTreeRef = useRef(tree.mutate);
-  const reopenRef = useRef(false);
   useEffect(() => {
     mutateTreeRef.current = tree.mutate;
   });
   useEffect(() => {
     if (!expanded || !scope) return;
     const cached = treeKey ? cache.get(treeKey) : undefined;
-    const needsRefresh = reopenRef.current || cached?.data !== undefined || cached?.error !== undefined;
-    reopenRef.current = false;
-    if (needsRefresh) void mutateTreeRef.current();
+    if (cached?.data !== undefined) void mutateTreeRef.current();
     const token = api.getAccessToken();
     if (!token) return;
     const socket = getSocket(token);
@@ -195,7 +192,6 @@ export function DocumentSubpages({
     const next = !expanded;
     setExpanded(next);
     if (!next) {
-      reopenRef.current = true;
       setWriteError(null);
     }
   };

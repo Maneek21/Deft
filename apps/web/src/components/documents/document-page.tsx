@@ -426,6 +426,9 @@ const PULSE_MS = 1200;
 
 const NO_IDS: ReadonlySet<string> = new Set();
 
+/** Documents left while an update still waited to be read: read again as soon as they open. */
+const updatesNotRead = new Set<string>();
+
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
 /** How often who-wrote-what is read again (S6): it changes as the document is stored. */
@@ -694,6 +697,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (!scope) return;
     const token = api.getAccessToken();
     if (!token) return;
+    const place = `${scope}:${documentId}`;
+    if (updatesNotRead.delete(place)) readOnUpdateRef.current();
     const socket = getSocket(token);
     const readLater = atMostOnceEvery(() => {
       readOnUpdateRef.current();
@@ -706,7 +711,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     };
     socket.on('document:updated', onUpdated);
     return () => {
-      readLater.cancel();
+      if (readLater.cancel()) updatesNotRead.add(place);
       socket.off('document:updated', onUpdated);
     };
   }, [scope, documentId]);

@@ -107,7 +107,7 @@ window.addEventListener(DOCUMENT_UPDATED_EVENT, (event) => {
 function Harness() {
   const [docId, setDocId] = useState('doc1');
   window.__deftSetDocId = setDocId;
-  return docId ? createElement(DocumentPage, { documentId: docId }) : createElement('p', null, 'Left document');
+  return docId ? createElement(DocumentPage, { key: docId, documentId: docId }) : createElement('p', null, 'Left document');
 }
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Harness)));`,
       resolveDir: web,
@@ -174,9 +174,23 @@ async function openHarness(handlers: {
   docReply: () => { status: number; body: unknown };
   treeReply?: () => { status: number; body: unknown };
   waitForMentionedIn?: boolean;
+  holdIdleCallbacks?: boolean;
 }): Promise<MountedHarness> {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
   await context.clock.install({ time: CLOCK_START });
+  if (handlers.holdIdleCallbacks) {
+    await context.addInitScript(() => {
+      const queued: Array<() => void> = [];
+      (window as any).requestIdleCallback = (cb: () => void) => {
+        queued.push(cb);
+        return queued.length;
+      };
+      (window as any).cancelIdleCallback = () => {};
+      (window as any).__deftFlushIdle = () => {
+        while (queued.length > 0) queued.shift()!();
+      };
+    });
+  }
   const tab = await context.newPage();
   tab.setDefaultTimeout(8_000);
   const errors: string[] = [];
@@ -363,19 +377,23 @@ test('a key change while waiting does not drop the trailing read, and a burst en
   const h = await openHarness({
     docReply: () => reply,
     waitForMentionedIn: false,
+    holdIdleCallbacks: true,
   });
   try {
-    // Trigger a burst while mentionedInKey transitions null -> active (opening the Mentions panel).
+    // Trigger a burst before mentionedInKey is active, then activate it mid-wait.
+    assert.equal(h.counts.mentionedIn, 0, 'mentioned-in key is not active when the burst begins');
     const before = { ...h.counts };
     reply = { status: 200, body: { document: makeDoc('doc1', 'During key change') } };
     await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 1);
     await h.tab.getByText('Body of During key change').waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.mentionedIn, 0, 'mentioned-in key is still inactive after leading read');
 
     reply = { status: 200, body: { document: makeDoc('doc1', 'After key change') } };
     await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 3);
 
-    // Flip mentionedInKey by opening the Mentions panel (or letting idle timer fire) mid-wait.
+    // Activate mentionedInKey before the 1 s wait ends.
     await h.tab.clock.runFor(250);
+    await h.tab.evaluate(() => { (window as any).__deftFlushIdle(); });
     await eventually(() => h.counts.mentionedIn >= 1, 'mentionedInKey became active during wait');
     assert.equal(h.counts.doc - before.doc, 1, 'trailing doc read still waiting after key change');
 
@@ -397,26 +415,37 @@ test('a key change while waiting does not drop the trailing read, and a burst en
   }
 });
 
-test('switching document or signing out cancels a waiting trailing read', { timeout: 30_000 }, async () => {
+test('leaving with a waiting update cancels the timer, reads the final revision on quick return, and stays quiet after sign-out', { timeout: 30_000 }, async () => {
+  let doc1Title = 'Launch spec';
   const h = await openHarness({
-    docReply: () => ({ status: 200, body: { document: makeDoc('doc1', 'Launch spec') } }),
+    docReply: () => ({ status: 200, body: { document: makeDoc('doc1', doc1Title) } }),
   });
   try {
-    // Queue a trailing read on doc1, then switch to doc2 before the 1 s wait ends.
+    // Queue a trailing read on doc1 (revision 2), then switch to doc2 before the 1 s wait ends.
     const before = h.counts.doc;
-    await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 4);
-    await eventually(() => h.counts.doc === before + 1, 'leading read ran on doc1');
+    doc1Title = 'Revision 1';
+    await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 1);
+    await h.tab.getByText('Body of Revision 1').waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.doc, before + 1, 'leading read ran on doc1');
+
+    doc1Title = 'Revision 2';
+    await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 3);
 
     await h.tab.evaluate(() => { (window as any).__deftSetDocId('doc2'); });
     await h.tab.getByText('Body of Second page').waitFor({ timeout: 3_000 });
     const doc1ReadsAfterSwitch = h.counts.doc;
 
-    await h.tab.clock.runFor(1_500);
-    assert.equal(h.counts.doc, doc1ReadsAfterSwitch, 'no trailing read runs for doc1 after switching to doc2');
+    // While away on doc2, the old timer must not fire for doc1.
+    await h.tab.clock.runFor(400);
+    assert.equal(h.counts.doc, doc1ReadsAfterSwitch, 'no trailing read runs for doc1 while away');
 
-    // Switch back to doc1, queue a trailing read, then sign out (clear localStorage) before 1 s.
+    // Return to doc1 within 2 s (inside SWR dedupe): the waiting revision 2 is read and shown.
     await h.tab.evaluate(() => { (window as any).__deftSetDocId('doc1'); });
-    await h.tab.getByText('Body of Launch spec').waitFor({ timeout: 3_000 });
+    await h.tab.getByText('Body of Revision 2').waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.doc, doc1ReadsAfterSwitch + 1, 'returning within 2 s reads the waiting revision once');
+
+    // Wait out cooldown, queue another trailing read, then sign out before 1 s: nothing runs after sign-out.
+    await h.tab.clock.runFor(1_100);
     const beforeSignOut = h.counts.doc;
     await h.emitUpdated({ id: 'doc1', drive_id: 'd1' }, 4);
     await eventually(() => h.counts.doc === beforeSignOut + 1, 'leading read ran before sign-out');
@@ -425,7 +454,7 @@ test('switching document or signing out cancels a waiting trailing read', { time
       const other = document.body.appendChild(document.createElement('iframe'));
       other.contentWindow!.localStorage.clear();
     });
-    await h.tab.getByText('Body of Launch spec').waitFor({ state: 'detached', timeout: 3_000 });
+    await h.tab.getByText('Body of Revision 2').waitFor({ state: 'detached', timeout: 3_000 });
     await h.tab.clock.runFor(1_500);
     assert.equal(h.counts.doc, beforeSignOut + 1, 'no trailing read runs after sign-out');
     assert.deepEqual(h.errors, []);
@@ -475,6 +504,82 @@ test('reopening Subpages within 2 s refreshes changes made while closed without 
     await section.getByRole('link', { name: 'Budget v2' }).waitFor({ timeout: 3_000 });
     await h.tab.clock.runFor(200);
     assert.equal(h.counts.tree, 3, 'reopening after 3 s makes only one fresh tree request');
+
+    // Open list coalesces a burst of 10 drive events into 2 reads (first at once, last after 1 s),
+    // and a change still waiting when the list closes is read on reopen.
+    subpages = [
+      treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Budget v3', position: 0 }),
+    ];
+    await h.emitUpdated({ id: 'sub-1', drive_id: 'd1' }, 1);
+    await section.getByRole('link', { name: 'Budget v3' }).waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.tree, 4, 'first drive event reads at once');
+
+    subpages = [
+      treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Budget v4', position: 0 }),
+    ];
+    await h.emitUpdated({ id: 'sub-1', drive_id: 'd1' }, 9);
+    await h.tab.clock.runFor(500);
+    assert.equal(h.counts.tree, 4, 'remaining burst events wait for the 1 s window');
+    await h.tab.clock.runFor(600);
+    await section.getByRole('link', { name: 'Budget v4' }).waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.tree, 5, 'trailing drive read shows final subpage state');
+
+    // A change queued during cooldown, then list closed and reopened: read once on reopen.
+    subpages = [
+      treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Budget v5', position: 0 }),
+    ];
+    await h.emitUpdated({ id: 'sub-1', drive_id: 'd1' }, 1);
+    await toggle.click();
+    await toggle.click();
+    await section.getByRole('link', { name: 'Budget v5' }).waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.tree, 6, 'waiting change before close is read once on reopen');
+
+    // Closing removes listener and stops further reads.
+    await toggle.click();
+    await h.emitUpdated({ id: 'sub-1', drive_id: 'd1' }, 3);
+    await h.tab.clock.runFor(1_500);
+    assert.equal(h.counts.tree, 6, 'closed list ignores drive events');
+    assert.deepEqual(h.errors, []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('reopening Subpages after a failed first load makes one request', { timeout: 30_000 }, async () => {
+  let failFirst = true;
+  const h = await openHarness({
+    docReply: () => ({ status: 200, body: { document: makeDoc('doc1', 'Launch spec') } }),
+    treeReply: () => {
+      if (failFirst) {
+        failFirst = false;
+        return { status: 500, body: { error: 'Temporary failure', code: 'INTERNAL_ERROR' } };
+      }
+      return {
+        status: 200,
+        body: {
+          folders: [],
+          documents: [
+            treeDocRow({}),
+            treeDocRow({ id: 'sub-1', parent_document_id: 'doc1', title: 'Costs', position: 0 }),
+          ],
+        },
+      };
+    },
+  });
+  try {
+    const section = h.tab.getByRole('region', { name: 'Subpages' });
+    const toggle = section.getByRole('button', { name: 'Subpages' });
+
+    await toggle.click();
+    await section.getByText("Couldn't load subpages.").waitFor({ timeout: 3_000 });
+    assert.equal(h.counts.tree, 1, 'failed first load makes one request');
+
+    await toggle.click();
+    await h.tab.clock.runFor(200);
+    await toggle.click();
+    await section.getByRole('link', { name: 'Costs' }).waitFor({ timeout: 3_000 });
+    await h.tab.clock.runFor(200);
+    assert.equal(h.counts.tree, 2, 'reopening after a failed load makes only one request');
     assert.deepEqual(h.errors, []);
   } finally {
     await h.close();
