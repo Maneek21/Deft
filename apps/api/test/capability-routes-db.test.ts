@@ -451,11 +451,17 @@ test('refresh keeps switched-off tools in tools_cache while hiding and blocking 
     is_disabled: true,
   });
   assert.equal(disableRes.status, 201);
+  const tierRes = await jsonRequest(`/api/mcp-connections/${CONNECTION_ID}/tools/read_status`, 'PUT', {
+    trust_tier_override: 'quick',
+  });
+  assert.equal(tierRes.status, 201);
 
   const refreshRes = await app.request(`/api/mcp-connections/${CONNECTION_ID}/refresh-tools`, { method: 'POST' });
   assert.equal(refreshRes.status, 200);
-  const refreshBody = await refreshRes.json() as { tools_count: number; tools: Array<{ originalName: string }> };
+  const refreshBody = await refreshRes.json() as { tools_count: number; tools: Array<{ originalName: string; approvalTier: string }> };
   assert.equal(refreshBody.tools_count, 2);
+  // The approval chosen for a tool goes into the list agents' tools are read from.
+  assert.equal(refreshBody.tools.find((tool) => tool.originalName === 'read_status')?.approvalTier, 'quick-approve');
   assert.deepEqual(
     refreshBody.tools.map((tool) => tool.originalName).sort(),
     ['purge_items', 'read_status'],

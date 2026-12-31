@@ -452,16 +452,30 @@ mcpConnectionRoutes.post('/:id/refresh-tools', async (c) => {
     return c.json({ error: 'Connection not found', code: 'NOT_FOUND' }, 404);
   }
 
+  const overrideRows = await db
+    .select()
+    .from(mcpToolOverrides)
+    .where(and(
+      eq(mcpToolOverrides.mcp_connection_id, id),
+      eq(mcpToolOverrides.org_id, user.org_id),
+    ));
+  // The list is kept with every tool of the server, so that a switched-off one
+  // stays on the page and can be switched on again. Agents are offered, and can
+  // run, only what mcp_tool_overrides allows at that moment. The approval
+  // settings go along: the list is also the one agents' tools are read from.
+  const overrides = collapseOverrideRows(overrideRows).map((row) => ({
+    toolName: row.tool_name,
+    approvalTier: dbTierToMcpTier(row.trust_tier_override),
+    disabled: false,
+  }));
+
   try {
-    // Store the full server inventory so switched-off tools stay visible in
-    // Settings and can be re-enabled. Agent discovery and execution enforce
-    // mcp_tool_overrides independently on both warm and cold caches.
     const { tools } = await capabilityService.discover({
       provider_kind: 'mcp',
       mode: 'refresh',
       org_id: user.org_id,
       provider_instance_id: connection.id,
-      overrides: [],
+      overrides,
     });
 
     await db

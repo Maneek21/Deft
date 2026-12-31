@@ -614,6 +614,11 @@ test('a connected tool is read by what its connection says of it', skip, async (
   assert.equal((await level('mcp__books__gone', connection.described)).review_level, 'confirm');
   assert.equal((await level('mcp__books__send_invoice', connection.bare)).review_level, 'confirm');
   assert.equal((await level('mcp__books__send_invoice', null)).review_level, 'confirm');
+  // Switched off since: still on the kept list, but no agent has it any more.
+  await q('INSERT INTO mcp_tool_overrides(id,org_id,mcp_connection_id,tool_name,is_disabled) VALUES($1,$2,$3,$4,true)',
+    [randomUUID(), orgId, connection.described, 'send_invoice']);
+  assert.equal((await level('mcp__books__send_invoice', connection.described)).review_level, 'confirm');
+  await q('DELETE FROM mcp_tool_overrides WHERE org_id=$1 AND mcp_connection_id=$2', [orgId, connection.described]);
   // The live list said it deletes when it was held; the kept list is older.
   const held = await action('mcp__books__send_invoice', {}, { connection: connection.described });
   await q('UPDATE agent_actions SET before_state=$2::jsonb WHERE id=$1', [held, JSON.stringify(HELD_AS_DESTRUCTIVE)]);
