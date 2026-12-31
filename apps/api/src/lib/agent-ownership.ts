@@ -20,7 +20,6 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockSchedulesInTx, stopSchedulesInTx, type StoppedSchedule } from './agent-schedules.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
-import { clearAdditionalAssigneeForPrimary } from './task-additional-assignees.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
 import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
@@ -314,13 +313,23 @@ async function transferTasks(
   // Preserve named viewers, including object keys. Authorship and project
   // leadership stay with the historical account, never with the new one.
   const viewers = sql`${tasks.metadata}->'visible_user_ids'`;
-  await tx.update(tasks).set({
-    metadata: sql`jsonb_set(${tasks.metadata}, '{visible_user_ids}', (case jsonb_typeof(${viewers})
-      when 'object' then to_jsonb(array(select jsonb_object_keys(${viewers})))
-      when 'array' then jsonb_path_query_array(${viewers}, '$[*] ? (@.type() == "string")')
-      else '[]'::jsonb end) || to_jsonb(${userId}::text))`,
-  }).where(and(visible, sql`${tasks.metadata}->>'visibility' = 'restricted'`,
-    or(sql`(${viewers}) ? ${oldId}`, and(open, eq(tasks.assignee_id, oldId)))));
+  const restrictedTarget = and(visible, sql`${tasks.metadata}->>'visibility' = 'restricted'`,
+    or(sql`(${viewers}) ? ${oldId}`, and(open, eq(tasks.assignee_id, oldId))));
+  const primaryTarget = and(open, eq(tasks.assignee_id, oldId));
+  // Lock all affected task rows in ascending ID order before updating so concurrent handovers serialize cleanly.
+  const lockedTasks = await tx.select({ id: tasks.id }).from(tasks)
+    .where(or(restrictedTarget, primaryTarget))
+    .orderBy(tasks.id)
+    .for('update');
+  const lockedTaskIds = lockedTasks.map((row) => row.id);
+  if (lockedTaskIds.length > 0) {
+    await tx.update(tasks).set({
+      metadata: sql`jsonb_set(${tasks.metadata}, '{visible_user_ids}', (case jsonb_typeof(${viewers})
+        when 'object' then to_jsonb(array(select jsonb_object_keys(${viewers})))
+        when 'array' then jsonb_path_query_array(${viewers}, '$[*] ? (@.type() == "string")')
+        else '[]'::jsonb end) || to_jsonb(${userId}::text))`,
+    }).where(and(inArray(tasks.id, lockedTaskIds), restrictedTarget));
+  }
   const allowed = tx.select({ id: tasks.id }).from(tasks).where(open);
   const secondary = and(eq(taskAssignees.user_id, oldId), inArray(taskAssignees.task_id, allowed));
   const watching = and(eq(taskWatchers.user_id, oldId), inArray(taskWatchers.task_id, allowed));
@@ -334,11 +343,18 @@ async function transferTasks(
     if (assigned.length) await tx.insert(taskAssignees).values(assigned.map(row => ({ ...row, user_id: userId }))).onConflictDoNothing();
     if (watched.length) await tx.insert(taskWatchers).values(watched.map(row => ({ ...row, user_id: userId })));
   } else {
-    const primaryTasks = await tx.update(tasks).set({ assignee_id: userId, updated_at: new Date() })
-      .where(and(open, eq(tasks.assignee_id, oldId)))
-      .returning({ id: tasks.id });
+    const primaryTasks = lockedTaskIds.length > 0
+      ? await tx.update(tasks).set({ assignee_id: userId, updated_at: new Date() })
+        .where(and(inArray(tasks.id, lockedTaskIds), primaryTarget))
+        .returning({ id: tasks.id })
+      : [];
     if (primaryTasks.length) {
-      await clearAdditionalAssigneeForPrimary(tx, orgId, primaryTasks.map((row) => row.id), oldId);
+      // Remove the retired account's additional-assignee rows on tasks where the taken-over
+      // agent becomes primary (even for personal-runtime agents) before moving remaining rows.
+      await tx.delete(taskAssignees).where(and(
+        eq(taskAssignees.user_id, oldId),
+        inArray(taskAssignees.task_id, primaryTasks.map((row) => row.id)),
+      ));
     }
     await tx.update(taskAssignees).set({ user_id: userId }).where(secondary);
     await tx.update(taskWatchers).set({ user_id: userId }).where(watching);
