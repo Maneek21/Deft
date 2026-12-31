@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { Inbox } from 'lucide-react';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import { useInboxCount } from '@/hooks/use-inbox-count';
+import { PAUSED_READ_MESSAGE } from '@/lib/paused-notice';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { DashboardAttention } from '../lib/facade';
@@ -37,7 +38,7 @@ function useNeedsYou() {
     core: data, coreFailed: Boolean(coreError) || !core, items, decisions, tasks: data?.overdue ?? [], unlisted, more,
     waiting, plus, failed, denied, loading: isLoading || (lane.open === null && !lane.openFailed), retry,
     // Not read, or read without its open count: said, with a way on, never taken for none.
-    laneOpen, ownRows, laneFailed: lane.openFailed, laneRetry: lane.retry,
+    laneOpen, ownRows, laneFailed: lane.openFailed, lanePaused: Boolean(lane.paused), laneRetry: lane.retry,
     any: ownRows || failed || laneOpen > 0,
   };
 }
@@ -178,10 +179,14 @@ function Trouble({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
       {needs.coreFailed && <p role="alert" className={HOME_NOTE}>Couldn’t load what needs you.</p>}
       {needs.denied && <p className={HOME_NOTE}>You don’t have access to approvals.</p>}
       {needs.laneFailed && (
-        <div role="alert" className={HOME_ROW}>
-          <span className="min-w-0 flex-1">Couldn’t check what waits in Notifications.</span>
-          <button type="button" onClick={needs.laneRetry} className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Retry</button>
-          <Link href="/inbox?tab=needs_you" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</Link>
+        <div role={needs.lanePaused ? 'status' : 'alert'} className={HOME_ROW}>
+          <span className="min-w-0 flex-1">{needs.lanePaused ? PAUSED_READ_MESSAGE : 'Couldn’t check what waits in Notifications.'}</span>
+          {!needs.lanePaused && (
+            <>
+              <button type="button" onClick={needs.laneRetry} className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Retry</button>
+              <Link href="/inbox?tab=needs_you" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</Link>
+            </>
+          )}
         </div>
       )}
     </>

@@ -117,9 +117,11 @@ export function ModuleRecordExplorer({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="sr-only">Records</h2>
-              <span className="deft-chip tabular-nums">
-                {formatModuleRecordCount(records.length, Boolean(hasMore), Boolean(isQuerying))}
-              </span>
+              {(!error || records.length > 0) && (
+                <span className="deft-chip tabular-nums">
+                  {formatModuleRecordCount(records.length, Boolean(hasMore), Boolean(isQuerying))}
+                </span>
+              )}
             </div>
             {collection.description && (
               <p className="mt-1 max-w-2xl text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>

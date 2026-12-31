@@ -137,7 +137,7 @@ export function pinnedParts(content: string): PinnedPart[] {
   const text = content.replace(/\[\[file:[^\]]+\]\]/g, '').trim();
   if (!text) return [];
   // The same test as chat's renderContent: what the composer sends is HTML, the rest is Markdown.
-  const parts = tidy(text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text) ? fromHtml(text) : fromMarkdown(text));
+  const parts = tidy(text.startsWith('<') && /<\/?(?:[a-z]|pre)[\s>]/i.test(text) ? fromHtml(text) : fromMarkdown(text));
   // A link around a picture has no words: it is named by its address.
   return parts.map((part) => (part.kind === 'link' && !part.label ? { ...part, label: part.href.startsWith('/') ? part.href : shortAddress(part.href), bare: true } : part));
 }

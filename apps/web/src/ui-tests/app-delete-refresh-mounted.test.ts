@@ -14,8 +14,10 @@ const HEAR = `import { getSocket } from '@/lib/socket';
 import { useModuleRealtime, useInstalledModules } from '@/hooks/use-modules';
 window.hear = (event, payload) => {
   const socket = getSocket(localStorage.getItem('deft-access-token'));
-  // There is no server here: the test alone says when the connection is lost and back.
+  // There is no server here: the test alone says when the connection is lost and back. An attempt that is still
+  // under way ends with it: its failure, said after the test's words, would be a new loss.
   socket.io.reconnection(false);
+  socket.io.cleanup();
   socket.listeners(event).forEach((listener) => listener(payload));
 };
 // The sidebar, which is beside every page: the apps by name, and one listener for all of them.

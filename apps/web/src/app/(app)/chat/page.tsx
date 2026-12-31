@@ -256,6 +256,7 @@ export default function ChatPage() {
             noteRoom={noteRoom?.spaceId === effectiveSpaceId ? noteRoom : null}
             onNoteIds={setThreadNoteIds}
             broadcasts={supportsChatBroadcasts(activeSpace.type)}
+            highlightMessageId={isReply && urlThreadId === threadMessage.id && urlMessageId ? urlMessageId : undefined}
             onClose={() => setThreadMessage(null)}
           />
         </SidePanelPlace>

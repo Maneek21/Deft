@@ -45,10 +45,9 @@ function taskPerRow(user: string, t: string): SQL {
   const named = sql`(COALESCE(${col('assignee_id')} = ${user}, false) OR COALESCE(${col('created_by')} = ${user}, false)
     OR coalesce(${col('metadata')}->'visible_user_ids', '[]'::jsonb) ? ${user}
     OR COALESCE((SELECT true FROM task_assignees a WHERE a.task_id = ${col('id')} AND a.user_id = ${user} LIMIT 1), false))`;
-  const watched = sql`COALESCE((SELECT true FROM task_watchers w WHERE w.task_id = ${col('id')} AND w.user_id = ${user} LIMIT 1), false)`;
   const led = sql`COALESCE((SELECT true FROM projects lp WHERE lp.id = ${col('project_id')} AND lp.lead_id = ${user}), false)`;
   const open = sql`coalesce(${col('metadata')}->>'visibility', 'org') != 'restricted'`;
-  return sql`COALESCE(((${open} OR ${named} OR ${watched} OR ${led})
+  return sql`COALESCE(((${open} OR ${named} OR ${led})
     AND (${fullViewPerRow(user, `${t}.org_id`)} OR ${named} OR ${led}
       OR (COALESCE((SELECT true FROM project_spaces ps
           JOIN space_members sm ON sm.space_id = ps.space_id AND sm.user_id = ${user}

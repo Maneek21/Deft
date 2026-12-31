@@ -230,6 +230,14 @@ const nextConfig: NextConfig = {
           { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
         ],
       },
+      {
+        // Versioned public English emoji search index (static CLDR metadata,
+        // zero workspace names or bytes). Immutable caching applies strictly
+        // to this versioned URL and never to authenticated workspace endpoints
+        // such as /api/files/emoji/*.
+        source: '/emoji/cldr-en-v1.json',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
+      },
     ];
   },
 };

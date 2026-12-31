@@ -82,6 +82,16 @@ async function open(pinned: Record<string, string>, { width = 1440, phone = fals
   return { page, bar, list, errors, deliver, all: bar.getByRole('button', { name: /^All pinned messages/ }), close: () => context.close() };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms: ${label}`)), ms);
+    Promise.resolve(promise).then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 /** The links to a place written in the message: not the row's own link to the message. */
 const linksOf = (scope: any) => scope.locator('a:not([href^="/chat?"])').evaluateAll((all: HTMLAnchorElement[]) => all.map((a) => [a.textContent, a.getAttribute('href'), a.target, a.rel, a.title]));
 const inView = (page: any, id: string) => page.waitForFunction((id: string) => {
@@ -403,4 +413,26 @@ test('on a phone a doc takes a finger as the links beside it do', async () => {
     const line = await list.locator('p').boundingBox(); assert.ok(line.height <= 30, `its line is not taller: ${line.height}`);
     assert.deepEqual(errors, []);
   } finally { await close(); }
+});
+
+test('a pinned code-only message shows its code text without raw HTML tags', { timeout: 30_000 }, async () => {
+  const { bar, list, all, errors, close } = await withTimeout(
+    open({ m50: '<pre><code>const deploy = 42;</code></pre>' }),
+    15_000,
+    'open pinned code page',
+  );
+  try {
+    await withTimeout(bar.getByText('const deploy = 42;').waitFor(), 10_000, 'wait for code text in pinned bar');
+    const barText: string = await withTimeout(bar.innerText(), 5_000, 'read pinned bar text');
+    assert.ok(barText.includes('const deploy = 42;'), barText);
+    assert.doesNotMatch(barText, /<\/?(?:pre|code)\b/i);
+    await withTimeout(all.click(), 10_000, 'open pinned list');
+    await withTimeout(list.getByText('const deploy = 42;').waitFor(), 10_000, 'wait for code text in pinned list');
+    const listText: string = await withTimeout(list.innerText(), 5_000, 'read pinned list text');
+    assert.ok(listText.includes('const deploy = 42;'), listText);
+    assert.doesNotMatch(listText, /<\/?(?:pre|code)\b/i);
+    assert.deepEqual(errors, []);
+  } finally {
+    await withTimeout(close(), 5_000, 'close pinned context');
+  }
 });

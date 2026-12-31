@@ -5,7 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
-import { holdSeat } from '../lib/space-membership.js';
+import { holdRoomForMember } from '../lib/space-membership.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -163,13 +163,22 @@ clipRoutes.post(
     if (!targetSpaceId) {
       return c.json({ error: 'space_id is required for this clip context', code: 'VALIDATION_ERROR' }, 400);
     }
-    const isMember = await canAccessSpace(targetSpaceId, user.org_id, user.id);
-    if (!isMember) {
-      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
-    }
+    const spaceRefusal = async () => {
+      const [targetSpace] = await db.select({ is_archived: spaces.is_archived })
+        .from(spaces)
+        .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
+        .where(and(eq(spaces.id, targetSpaceId), eq(spaces.org_id, user.org_id)))
+        .limit(1);
+      if (!targetSpace) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+      if (targetSpace.is_archived) return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
+      return null;
+    };
+    const refusal = await spaceRefusal();
+    if (refusal) return refusal;
+    // A message is not found either when the space was archived, or the seat lost, since the check above: that answer goes first.
     if (contextType === 'thread') {
       const parent = await canAccessMessage(contextId, user.org_id, user.id);
-      if (!parent) return c.json({ error: 'Thread not found', code: 'NOT_FOUND' }, 404);
+      if (!parent) return (await spaceRefusal()) ?? c.json({ error: 'Thread not found', code: 'NOT_FOUND' }, 404);
       if (targetSpaceId && parent.space_id !== targetSpaceId) {
         return c.json({ error: 'Thread is not in this space', code: 'VALIDATION_ERROR' }, 400);
       }
@@ -182,7 +191,7 @@ clipRoutes.post(
     }
     if (parentId) {
       const parent = await canAccessMessage(parentId, user.org_id, user.id);
-      if (!parent) return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
+      if (!parent) return (await spaceRefusal()) ?? c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       if (targetSpaceId && parent.space_id !== targetSpaceId) {
         return c.json({ error: 'Parent message is not in this space', code: 'VALIDATION_ERROR' }, 400);
       }
@@ -206,7 +215,9 @@ clipRoutes.post(
     // be there although its answer was lost: then the file stays.
     let written = false;
     const saved = await againAfterDeadlock(() => db.transaction(async (tx) => {
-      if (!(await holdSeat(tx, targetSpaceId, user.id))) return null;
+      const room = await holdRoomForMember(tx, targetSpaceId, user.id);
+      if (!room) return null;
+      if (room.is_archived) return 'archived' as const;
       const [clip] = await tx.insert(clips).values({
         org_id: user.org_id,
         space_id: targetSpaceId || null,
@@ -238,9 +249,10 @@ clipRoutes.post(
       if (!written) await clipFiles.delete(fileKey);
       throw error;
     });
-    if (!saved) {
+    if (!saved || saved === 'archived') {
       await clipFiles.delete(fileKey);
-      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+      return saved ? c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409)
+        : c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
     const { clip, msg } = saved;
 

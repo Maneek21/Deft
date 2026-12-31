@@ -29,8 +29,12 @@ export type DocumentSession = {
   readonly everLive: boolean;
   /** The server takes no changes on this connection. */
   readonly readOnlyScope: boolean;
+  /** Changes wait that the server has not confirmed. */
+  readonly unsaved: boolean;
   /** The document's title, once the page knows it, for what is said when the page is gone. */
   title: string | null;
+  /** Reconnects after a workspace pause (`read_only`). Returns false when local unsaved edits require a fresh session. */
+  reopen(): boolean;
   /** The page closes: the connection goes with it, or stays until the server has every change. */
   release(): void;
 };
@@ -124,7 +128,10 @@ export function openDocumentSession(i: {
   // gone), and neither can the provider's count alone: every new connection starts it at one, changes or not.
   const onUpdate = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
     if (origin === provider || !everLive || readOnlyScope) return;
+    const first = !changed;
     changed = true;
+    // The page shows what waits (`unsaved`), also a cell that was written as the sheet closed for lack of room.
+    if (first && (status === 'busy' || status === 'crowded')) listener?.(status);
     for (const cell of transaction.changed.get(ydoc.share.get(SHEET_CELLS_KEY)!) ?? []) if (cell !== null) cells.add(cell);
     settle();
   };
@@ -214,6 +221,15 @@ export function openDocumentSession(i: {
       get status() { return status; },
       get everLive() { return everLive; },
       get readOnlyScope() { return readOnlyScope; },
+      get unsaved() { return unconfirmed(); },
+      reopen() {
+        if (closed || status !== 'read_only') return true;
+        if (changed) return false;
+        status = 'connecting';
+        listener?.(status);
+        connection.retry();
+        return true;
+      },
       release() {
         listener = null;
         if (unanswered()) settle();

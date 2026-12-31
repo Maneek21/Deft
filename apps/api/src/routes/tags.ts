@@ -9,7 +9,7 @@ import type { AuthUser } from '../middleware/auth.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
-import { visibleDocumentCondition } from '../lib/document-access.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { accessibleClipSql } from '../lib/clip-visibility.js';
 
@@ -56,6 +56,7 @@ async function normalizeTagEntity(user: AuthUser, entityType: TagEntityType, ent
 }
 
 const ENTITY_NOT_FOUND = { error: 'Entity not found', code: 'NOT_FOUND' } as const;
+const DOCUMENT_EDIT_NEEDED = { error: 'You need edit access to this document', code: 'FORBIDDEN_ROLE' } as const;
 
 /**
  * Resolves tagged entities the caller may see: each must belong to the
@@ -226,6 +227,11 @@ async function canSeeTagEntity(entityType: TagEntityType, entityId: string, user
   return resolved.isVisible(entityType, entityId);
 }
 
+/** A document's tags are part of it: whoever may edit it puts them on and takes them off. */
+async function mayTagDocument(documentId: string, user: AuthUser): Promise<boolean> {
+  return roleAtLeast(await documentRoleFor(user.id, user.org_id, documentId), 'edit');
+}
+
 /** Deleting a tag removes it from every item, so it is for owners and admins. The role is read from the database. */
 async function isOwnerOrAdmin(user: AuthUser) {
   const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers)
@@ -347,6 +353,9 @@ tagRoutes.post('/:id/apply', async (c) => {
   if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
   }
+  if (entity.type === 'document' && !await mayTagDocument(entity.id, user)) {
+    return c.json(DOCUMENT_EDIT_NEEDED, 403);
+  }
   if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
     return c.json(PROJECT_DELETED, 409);
   }
@@ -380,6 +389,9 @@ tagRoutes.delete('/:id/apply', async (c) => {
   const entity = await normalizeTagEntity(user, parsed.data.entity_type, parsed.data.entity_id);
   if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
+  }
+  if (entity.type === 'document' && !await mayTagDocument(entity.id, user)) {
+    return c.json(DOCUMENT_EDIT_NEEDED, 403);
   }
   if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
     return c.json(PROJECT_DELETED, 409);

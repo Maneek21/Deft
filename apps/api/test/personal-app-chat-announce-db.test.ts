@@ -348,7 +348,8 @@ test('nobody hears of a message in an archived room', { skip: unavailable }, asy
   await settle();
   assert.deepEqual(pages.map((page) => page.events.length), before);
   assert.equal((await q("SELECT 1 FROM job_queue WHERE org_id=$1 AND name='message-alerts' AND data->>'spaceId'=$2", [org, shed])).rowCount, 0);
-  if (!result.isError) assert.deepEqual(await notices(answer(result).id), []);
+  assert.match(JSON.stringify(result), /message_post: this space is archived/);
+  assert.equal((await q('SELECT 1 FROM messages WHERE space_id=$1', [shed])).rowCount, 0);
 });
 
 test('the notices of a message from an app are queued with it, and sent after the message shows', { skip: unavailable }, async (t) => {

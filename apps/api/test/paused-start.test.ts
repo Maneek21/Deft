@@ -78,13 +78,27 @@ test('paused two-step sign-in is admitted exactly; two-step security changes sta
   assert.equal(isRefusedWhilePaused('GET', '/api/auth/two-step'), false, 'the status read stays open');
 });
 
-test('read side effects shared with other people are refused; private onboarding remains available', () => {
+test('paused app reads accept only the list and summary POST paths', () => {
   _setPausedStartForTest(true);
-  for (const path of ['/api/attention', '/api/agent/conversations', '/api/members', '/api/spaces/example/canvas',
+  for (const read of ['query', 'summary']) {
+    const path = `/api/modules/team-2/records/${read}`;
+    assert.equal(isRefusedWhilePaused('POST', path), false, path);
+    for (const method of ['PATCH', 'PUT', 'DELETE']) assert.equal(isRefusedWhilePaused(method, path), true);
+    for (const odd of [path + '/', path + '/x', path.replace('team-2', 'team/2'), path.replace('team-2', 'team%2F2'),
+      path.replace('team-2', '%74eam-2'), path.replace('team-2', ''), '/x' + path]) {
+      assert.equal(isRefusedWhilePaused('POST', odd), true, odd);
+    }
+  }
+});
+
+test('read side effects shared with other people are refused; private onboarding and member list remain available', () => {
+  _setPausedStartForTest(true);
+  for (const path of ['/api/attention', '/api/agent/conversations', '/api/spaces/example/canvas',
     '/api/ics/my-feed-url', '/api/agent-channel/v1/events', '/api/agent-channel/v1/connect', '/api/ics/feed/token']) {
     for (const verb of ['GET', 'HEAD']) assert.equal(isRefusedWhilePaused(verb, path), true, `${verb} ${path}`);
     assert.equal(isRefusedWhilePaused('OPTIONS', path), false);
   }
+  for (const verb of ['GET', 'HEAD']) assert.equal(isRefusedWhilePaused(verb, '/api/members'), false, `${verb} /api/members`);
   assert.equal(isRefusedWhilePaused('GET', '/api/auth/onboarding'), false);
   assert.equal(isRefusedWhilePaused('POST', '/api/auth/reset-password'), true);
   assert.equal(isRefusedWhilePaused('POST', '/health/future-write'), true);
@@ -139,4 +153,47 @@ test('paused seat refresher performs no fetch, timer registration or statement i
     seats.seatFetchDeps.fetch = fetcher;
     names.forEach((name, index) => { if (previous[index] === undefined) delete process.env[name]; else process.env[name] = previous[index]; });
   }
+});
+
+test('paused: ensureWorkspaceDriveOnRead performs no database write while paused and creates Workspace when open', async () => {
+  const { ensureWorkspaceDriveOnRead } = await import('../src/lib/drives.js');
+  let reads = 0;
+  let inserts = 0;
+  let stored: Record<string, unknown> | undefined;
+  const executor = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => { reads += 1; return stored ? [stored] : []; },
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: (row: Record<string, unknown>) => ({
+        onConflictDoNothing: async () => { inserts += 1; stored = { id: 'drive-1', ...row }; },
+      }),
+    }),
+    execute: async () => { throw new Error('unexpected execute'); },
+  };
+  _setPausedStartForTest(true);
+  assert.equal(await ensureWorkspaceDriveOnRead('org-1', executor as any), null);
+  assert.equal(reads, 0);
+  assert.equal(inserts, 0);
+
+  _setPausedStartForTest(false);
+  const created = await ensureWorkspaceDriveOnRead('org-1', executor as any);
+  assert.equal(created?.system_key, 'workspace');
+  assert.equal(inserts, 1);
+});
+
+test('PAUSED_ERROR uses plain wording for people while the startup log keeps the operator wording', async () => {
+  const { PAUSED_ERROR, logPausedStart } = await import('../src/lib/paused-start.js');
+  assert.equal(PAUSED_ERROR.code, 'PAUSED');
+  assert.doesNotMatch(PAUSED_ERROR.error, /DEFT_PAUSED_START/);
+  assert.match(PAUSED_ERROR.error, /read-only/i);
+  _setPausedStartForTest(true);
+  const lines: string[] = [];
+  logPausedStart((line) => lines.push(line));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /DEFT_PAUSED_START/);
 });

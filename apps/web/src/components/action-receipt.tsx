@@ -88,7 +88,7 @@ function linkOf(action: AgentAction): { href: string; label: string } | null {
   const task = text(result.task_id) ?? (action.action.includes('task') ? text(result.id) : null);
   if (task) return { href: `/tasks?task=${encodeURIComponent(task)}`, label: 'Open task' };
   if (text(result.slug)) return { href: `/knowledge?slug=${encodeURIComponent(text(result.slug)!)}`, label: 'Open knowledge' };
-  const page = text(result.wiki_id) ?? text(result.knowledge_id);
+  const page = text(result.wiki_id) ?? text(result.knowledge_id) ?? (action.action.startsWith('wiki_') ? text(result.page_id) : null);
   if (page) return { href: `/knowledge?id=${encodeURIComponent(page)}`, label: 'Open knowledge' };
   const [post, room] = [text(result.message_id), text(result.space_id) ?? (action.target?.kind === 'space' ? action.target.id : null)];
   return post && room ? { href: `/chat?space=${encodeURIComponent(room)}&message=${encodeURIComponent(post)}`, label: 'Open post' } : null;

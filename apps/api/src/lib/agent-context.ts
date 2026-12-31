@@ -56,7 +56,7 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, asc, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, asc, desc, sql, lt, gte, inArray, or, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
@@ -69,8 +69,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { toldTaskActivitySql, visibleTaskCondition } from './task-visibility.js';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
+import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition } from './task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
@@ -113,6 +113,7 @@ import {
   answersAsDefty, deftyConversationAudience, fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
+import { compactAdditionalAssigneesByTask, type CompactAdditionalAssigneesActor } from './task-additional-assignees.js';
 
 // Workspace-wide views of people and of the agent roster: a guest sees only
 // the people who share a space with them, so Defty does not run these for one.
@@ -159,6 +160,8 @@ export async function buildModuleReadActor(
 /** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
 const OF_AN_APP = /^(module|capability|app)_/;
 
+type PlanOrigin = { sourceMessageId?: string; originTaskId?: string; createdVia?: 'api' };
+
 /**
  * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
  * other people can read, the read is held to every reader (defty-audience.ts):
@@ -177,7 +180,7 @@ export async function executeToolCall(
   conversationId?: string,
   agentEmployeeId?: string,
   /** Set only by the plan executor for a plan's own create_plan step (DFX3). */
-  planOrigin?: { sourceMessageId?: string; createdVia?: 'api' },
+  planOrigin?: PlanOrigin,
   audience?: DeftyAudience | null,
   // `withheld`: a check held to the readers left something out, so the reply
   // ends with LEFT_OUT_LINE (#629). `withheldDocuments`: what a document tool
@@ -253,7 +256,7 @@ async function executeToolCallFor(
   _userId: string,
   conversationId: string | undefined,
   agentEmployeeId: string | undefined,
-  planOrigin: { sourceMessageId?: string; createdVia?: 'api' } | undefined,
+  planOrigin: PlanOrigin | undefined,
   /** The readers of a shared conversation, or null: every read below is held to them. */
   audience: DeftyAudience | null,
   /**
@@ -401,8 +404,28 @@ async function executeToolCallFor(
     return conditions;
   };
 
+  const additionalAssigneesActor = async (): Promise<CompactAdditionalAssigneesActor> => {
+    const access = await employeeProjectAccess();
+    return {
+      orgId,
+      userId: _userId,
+      audience,
+      projectIds: !access ? null : !access.resolved ? [] : access.unrestricted ? null : access.projectIds,
+    };
+  };
+
   // What the history of a task tells the asker and everyone who reads the answer.
-  const toldTaskActivity = toldTaskActivitySql([fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)]);
+  const activityFullViews = [fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)];
+  const toldTaskActivity = toldTaskActivitySql(activityFullViews);
+  const heldAudience = sharedAudience(audience);
+  const toldTaskActivityValue = (value: SQLWrapper) => toldTaskActivityValueSql(value, {}, {
+    orgId,
+    fullViews: activityFullViews,
+    readerIds: [_userId, ...(heldAudience ? heldAudience.readerIds : [])],
+    seen: (personId) => sql`((${fullWorkspaceViewSql(_userId, sql`${orgId}`)} OR ${personId} = ${_userId}
+      OR ${personId} IN (${sharedSpacePeopleSql({ orgId, userId: _userId })}))
+      AND ${personVisibleToAudienceSql(audience, personId)})`,
+  });
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
@@ -774,7 +797,22 @@ async function executeToolCallFor(
         });
       });
 
-      return { result: results.map((t) => ({ ...t, identifier: `${t.project_prefix}-${t.number}`, display_name: `${t.project_prefix}-${t.number} "${t.title}"` })), citations };
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        results.map((t) => t.id),
+        await additionalAssigneesActor(),
+      );
+      return {
+        result: results.map((t) => {
+          const extra = additionalMap.get(t.id) ?? [];
+          return {
+            ...t,
+            identifier: `${t.project_prefix}-${t.number}`,
+            display_name: `${t.project_prefix}-${t.number} "${t.title}"`,
+            ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+          };
+        }),
+        citations,
+      };
     }
 
     case 'list_my_tasks': {
@@ -827,7 +865,22 @@ async function executeToolCallFor(
         });
       });
 
-      return { result: myResults.map((t) => ({ ...t, identifier: `${t.project_prefix}-${t.number}`, display_name: `${t.project_prefix}-${t.number} "${t.title}"` })), citations };
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        myResults.map((t) => t.id),
+        await additionalAssigneesActor(),
+      );
+      return {
+        result: myResults.map((t) => {
+          const extra = additionalMap.get(t.id) ?? [];
+          return {
+            ...t,
+            identifier: `${t.project_prefix}-${t.number}`,
+            display_name: `${t.project_prefix}-${t.number} "${t.title}"`,
+            ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+          };
+        }),
+        citations,
+      };
     }
 
     case 'get_task_detail': {
@@ -899,8 +952,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           created_at: taskActivity.created_at,
         })
         .from(taskActivity)
@@ -939,17 +992,26 @@ async function executeToolCallFor(
         url: taskUrl,
       });
 
+      const additionalMap = await compactAdditionalAssigneesByTask(
+        [task.id, ...subtasks.map((child) => child.id)],
+        await additionalAssigneesActor(),
+      );
       const resolvedConfig = await getProjectResolvedConfig(task.project_id);
       return {
         result: {
           ...task,
           description: task.description == null ? null : taskDescriptionText(task.description),
           url: taskUrl,
-          subtasks: subtasks.map((child) => ({
-            ...child,
-            identifier: `${child.project_prefix}-${child.number}`,
-            url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
-          })),
+          additional_assignees: additionalMap.get(task.id) ?? [],
+          subtasks: subtasks.map((child) => {
+            const extra = additionalMap.get(child.id) ?? [];
+            return {
+              ...child,
+              identifier: `${child.project_prefix}-${child.number}`,
+              url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
+              ...(extra.length > 0 ? { additional_assignees: extra } : {}),
+            };
+          }),
           allowed_next_statuses: allowedNextStatuses(task.status, resolvedConfig),
           sign_off: await signOffForAgent(orgId, task.id),
           comments,
@@ -1243,8 +1305,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           task_title: tasks.title,
           task_number: tasks.number,
           created_at: taskActivity.created_at,
@@ -1528,8 +1590,8 @@ async function executeToolCallFor(
         .select({
           action: taskActivity.action,
           field: taskActivity.field,
-          old_value: taskActivity.old_value,
-          new_value: taskActivity.new_value,
+          old_value: toldTaskActivityValue(taskActivity.old_value),
+          new_value: toldTaskActivityValue(taskActivity.new_value),
           task_title: tasks.title,
           task_number: tasks.number,
           project_prefix: projects.prefix,
@@ -1991,66 +2053,64 @@ async function executeToolCallFor(
             : members)
         : members.filter((m) => m.userId === _userId);
 
+      const healthCards: any[] = [];
+      const result = userIsManager
+        ? { cards: healthCards }
+        : { note: 'Showing your own health data only (manager access required for team view)', cards: healthCards };
+      if (!targetMembers.length) return { result, citations: [] };
+
+      const memberIds = sql`${sql.param(targetMembers.map((member) => member.userId))}::text[]`;
       const now = new Date();
       const today = await askersToday();
       const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      const healthCards: any[] = [];
+      const taskRows = await db
+        .select({
+          userId: tasks.assignee_id,
+          active: sql<number>`count(*)::int`,
+          overdue: sql<number>`count(*) filter (where ${overdueSql(today)})::int`,
+        })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(
+          eq(tasks.org_id, orgId),
+          sql`${tasks.assignee_id} = any(${memberIds})`,
+          eq(tasks.is_deleted, false),
+          ...(await taskReadConditions()),
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        ))
+        .groupBy(tasks.assignee_id);
+      const tasksByMember = new Map(taskRows.map((row) => [row.userId, row]));
+
+      // Count recent messages only in rooms the asker can read.
+      const messageRows = await db
+        .select({ userId: messages.user_id, count: sql<number>`count(*)::int` })
+        .from(messages)
+        .where(and(
+          eq(messages.org_id, orgId),
+          sql`${messages.user_id} = any(${memberIds})`,
+          readableSpaceSql(_userId, messages.space_id, messages.org_id),
+          eq(messages.is_deleted, false),
+          gte(messages.created_at, oneWeekAgo),
+        ))
+        .groupBy(messages.user_id);
+      const messagesByMember = new Map(messageRows.map((row) => [row.userId, row.count]));
+
+      // The graph has at most one activity trend per person in this workspace.
+      const trends = !graphAllowed ? [] : await db
+        .select({ userId: peoplePatterns.user_id, pattern_data: peoplePatterns.pattern_data })
+        .from(peoplePatterns)
+        .where(and(
+          eq(peoplePatterns.org_id, orgId),
+          sql`${peoplePatterns.user_id} = any(${memberIds})`,
+          eq(peoplePatterns.pattern_type, 'activity_trend'),
+        ));
+      const trendsByMember = new Map(trends.map((row) => [row.userId, row.pattern_data]));
 
       for (const member of targetMembers) {
-        // Active tasks
-        const [activeRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          ));
-        const activeTasks = Number(activeRow?.count ?? 0);
-
-        // Overdue tasks
-        const [overdueRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(tasks)
-          .innerJoin(projects, eq(tasks.project_id, projects.id))
-          .where(and(
-            eq(tasks.org_id, orgId),
-            eq(tasks.assignee_id, member.userId),
-            eq(tasks.is_deleted, false),
-            ...(await taskReadConditions()),
-            sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-            overdueSql(today),
-          ));
-        const overdueTasks = Number(overdueRow?.count ?? 0);
-
-        // Recent messages, in rooms the asker can read: a private room, DM or
-        // group DM they are not in counts for nothing.
-        const [msgRow] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(messages)
-          .where(and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, member.userId),
-            readableSpaceSql(_userId, messages.space_id, messages.org_id),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, oneWeekAgo),
-          ));
-        const messageCount = Number(msgRow?.count ?? 0);
-
-        // Activity trend from peoplePatterns, built only from rooms every
-        // member can read (services/people-graph.ts).
-        const [activityTrend] = !graphAllowed ? [] : await db
-          .select({ pattern_data: peoplePatterns.pattern_data })
-          .from(peoplePatterns)
-          .where(and(
-            eq(peoplePatterns.org_id, orgId),
-            eq(peoplePatterns.user_id, member.userId),
-            eq(peoplePatterns.pattern_type, 'activity_trend'),
-          ))
-          .limit(1);
+        const counts = tasksByMember.get(member.userId);
+        const activeTasks = Number(counts?.active ?? 0);
+        const overdueTasks = Number(counts?.overdue ?? 0);
+        const messageCount = Number(messagesByMember.get(member.userId) ?? 0);
 
         // Determine health status
         let status: 'green' | 'yellow' | 'red' = 'green';
@@ -2076,18 +2136,11 @@ async function executeToolCallFor(
           active_tasks: activeTasks,
           overdue_tasks: overdueTasks,
           messages_7d: messageCount,
-          activity_trend: activityTrend?.pattern_data ?? null,
+          activity_trend: trendsByMember.get(member.userId) ?? null,
         });
       }
 
-      if (!userIsManager) {
-        return {
-          result: { note: 'Showing your own health data only (manager access required for team view)', cards: healthCards },
-          citations: [],
-        };
-      }
-
-      return { result: { cards: healthCards }, citations: [] };
+      return { result, citations: [] };
     }
 
     case 'get_team_performance': {
@@ -2732,10 +2785,7 @@ async function executeToolCallFor(
         };
       }
 
-      // A plan made by a plan step keeps its parent's rooms and provenance,
-      // passed by the executor only (never read from the step's params):
-      // the parent's source message, and 'api' when a person made the parent
-      // through the plan route (check 13, DFX3).
+      // Only the executor supplies the parent plan's message, task and API origin.
       const sourceMessageId = planOrigin?.sourceMessageId;
       const planResult = await createPlanRow({
         org_id: orgId,
@@ -2746,6 +2796,7 @@ async function executeToolCallFor(
         description: description ?? null,
         steps,
         ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+        ...(planOrigin?.originTaskId ? { origin_task_id: planOrigin.originTaskId } : {}),
         ...(planOrigin?.createdVia === 'api' ? { created_via: 'api' as const } : {}),
       });
 
