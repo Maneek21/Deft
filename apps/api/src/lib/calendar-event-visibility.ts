@@ -1,6 +1,7 @@
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
-import { agentEmployees, connectedAccounts, events, orgMembers, users } from '@deft/db/schema';
+import { agentEmployees, attentionItems, connectedAccounts, events, orgMembers, users } from '@deft/db/schema';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
+import { eventInviteKeySql, knownToOrganizerSql } from './event-people.js';
 
 /** Who sees a calendar event. This is the one rule for every calendar read;
  * changing or cancelling an event stays with its own user (events.user_id).
@@ -14,7 +15,11 @@ import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
  * another calendar, and an accepted invitation, which is stored as a native
  * event too but carries its own source fields (native-calendar-invitation-create.ts).
  * So only an event whose metadata holds nothing but the fields Deft writes
- * (DEFT_EVENT_FIELDS) is shared; anything else fails closed. */
+ * (DEFT_EVENT_FIELDS) is shared; anything else fails closed.
+ *
+ * An event that a guest organizes is on the calendar of the people who share a
+ * room with them. It stays there afterwards for whoever was invited or said yes
+ * or maybe, and did not decline. */
 export const DEFT_EVENT_FIELD_NAMES = ['start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay', 'repeat'] as const;
 const DEFT_EVENT_FIELDS = sql.raw(DEFT_EVENT_FIELD_NAMES.map((name) => `'${name}'`).join(', '));
 
@@ -22,6 +27,17 @@ const DEFT_EVENT_FIELDS = sql.raw(DEFT_EVENT_FIELD_NAMES.map((name) => `'${name}
 export function isDeftMadeEvent(event: { source: string; metadata: unknown }): boolean {
   return event.source === 'native' && event.metadata !== null && typeof event.metadata === 'object'
     && Object.keys(event.metadata).every((name) => (DEFT_EVENT_FIELD_NAMES as readonly string[]).includes(name));
+}
+
+/** Whether the attendee of ownerCondition keeps an event whose organizer they share no room with. */
+function keepsEventSql(viewerUserId: string | typeof agentEmployees.user_id): SQL {
+  return sql`(CASE (SELECT own_entry ->> 'responseStatus' FROM jsonb_array_elements(CASE
+      WHEN jsonb_typeof(${events.metadata} -> 'attendees') = 'array' THEN ${events.metadata} -> 'attendees'
+      ELSE '[]'::jsonb END) AS own_entry
+    WHERE lower(own_entry ->> 'email') = lower(attendee_user.email) LIMIT 1)
+    WHEN 'accepted' THEN true WHEN 'tentative' THEN true WHEN 'declined' THEN false
+    ELSE EXISTS (SELECT 1 FROM ${attentionItems} WHERE ${attentionItems.org_id} = ${events.org_id}
+      AND ${attentionItems.user_id} = ${viewerUserId} AND ${attentionItems.dedupe_key} = ${eventInviteKeySql(events.id)}) END)`;
 }
 
 function ownerCondition(viewerUserId: string | typeof agentEmployees.user_id): SQL {
@@ -45,6 +61,7 @@ function ownerCondition(viewerUserId: string | typeof agentEmployees.user_id): S
         SELECT lower(attendee ->> 'email') FROM jsonb_array_elements(CASE
           WHEN jsonb_typeof(${events.metadata} -> 'attendees') = 'array' THEN ${events.metadata} -> 'attendees'
           ELSE '[]'::jsonb END) AS attendee)
+      AND (${knownToOrganizerSql(events.user_id, events.org_id, viewerUserId)} OR ${keepsEventSql(viewerUserId)})
   )))`;
 }
 

@@ -432,11 +432,13 @@ dashboardRoutes.get('/', async (c) => {
             ))
             .orderBy(events.timestamp)
             .limit(DAYS_ROW_LIMIT);
-          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
-          const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...await withMeetingChannels({orgId:user.org_id,userId:user.id},calendarEvents),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          calendarEvents = await withMeetingChannels(
+            { orgId: user.org_id, userId: user.id },
+            await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating))),
+          );
+          calendarEvents = [...calendarEvents, ...await readEmailCalendarOccurrences(db, { org_id: user.org_id, owner_user_id: user.id, from: todayStart, to: todayEnd })];
         } catch {}
-        return calendarEvents;
+        return calendarEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).slice(0, 10);
       },
     }));
     const myWork = [];

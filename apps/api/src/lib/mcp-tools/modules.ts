@@ -658,6 +658,7 @@ async function executeDirectModuleMutation(
   input: Record<string, unknown>,
   ctx: ToolContext,
   messageId: string | null,
+  deliveredMessageId: string | null = null,
 ): Promise<ToolResult> {
   const lockActor = employeeModuleActor({
     orgId: ctx.org_id,
@@ -669,7 +670,7 @@ async function executeDirectModuleMutation(
   const scopedDigest = moduleIdempotencyDigest(lockActor, rawKey);
   return withDbAdvisoryLock(
     agentModuleExecutionLockKey(ctx.org_id, operation, scopedDigest),
-    () => executeDirectModuleMutationLocked(operation, input, ctx, messageId),
+    () => executeDirectModuleMutationLocked(operation, input, ctx, messageId, deliveredMessageId),
   );
 }
 
@@ -678,6 +679,7 @@ async function executeDirectModuleMutationLocked(
   input: Record<string, unknown>,
   ctx: ToolContext,
   messageId: string | null,
+  deliveredMessageId: string | null = null,
 ): Promise<ToolResult> {
   const actor = employeeModuleActor({
     orgId: ctx.org_id,
@@ -724,6 +726,8 @@ async function executeDirectModuleMutationLocked(
       livePolicy?.trustLevel ?? ctx.trust_level,
       input,
     );
+    // An action that runs by itself keeps the message only when handling its delivery (cited-message.ts).
+    const storedMessageId = autoExecute ? deliveredMessageId : messageId;
     const [action] = await tx
       .insert(agentActions)
       .values({
@@ -732,7 +736,7 @@ async function executeDirectModuleMutationLocked(
         agent_employee_id: ctx.employee_id,
         channel_event_id: ctx.channel_event_id,
         runtime_request_key: ctx.runtime_request_key,
-        ...(!autoExecute && messageId ? { message_id: messageId } : {}),
+        ...(storedMessageId ? { message_id: storedMessageId } : {}),
         source: 'mcp',
         action: operation,
         params: autoExecute ? terminalParams : input,
@@ -958,7 +962,7 @@ async function employeeModuleOperation(
     ) {
       return errorResult(`${operation} requires idempotency_key for retry-safe MCP writes`);
     }
-    const cited = isWrite ? await verifiedCitedMessage(ctx, citation) : { messageId: null };
+    const cited = isWrite ? await verifiedCitedMessage(ctx, citation) : { messageId: null, deliveredId: null };
     if ('refusal' in cited) return citedMessageError(cited.refusal, operation);
     const messageOption = cited.messageId ? { messageId: cited.messageId } : {};
     const actor = employeeModuleActor({
@@ -998,7 +1002,7 @@ async function employeeModuleOperation(
     if (!shouldAutoExecute(operation, ctx.trust_level, input)) {
       return await queueModuleMutation(operation, input, ctx, cited.messageId);
     }
-    return await executeDirectModuleMutation(operation, input, ctx, cited.messageId);
+    return await executeDirectModuleMutation(operation, input, ctx, cited.messageId, cited.deliveredId);
   } catch (error) {
     return moduleOperationErrorResult(operation, error);
   }

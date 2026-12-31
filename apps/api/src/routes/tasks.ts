@@ -36,6 +36,7 @@ import { assertValidTaskParent, holdAccountsForTaskParent, holdAndValidateTaskPa
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { canWriteMemoryScope, GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../lib/guest-org-memory.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
 import { addTaskLink, detectBlocksCycle } from '../lib/task-dependency.js';
@@ -3511,7 +3512,7 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
     if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
     // Find a wiki page visible to this caller.
-    const [page] = await db.select({ id: wikiPages.id }).from(wikiPages)
+    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
       .where(and(
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.slug, slug),
@@ -3520,6 +3521,9 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
       ))
       .limit(1);
     if (!page) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
+    if (!canWriteMemoryScope(user.role, page.scope)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
 
     // Create citation (task → wiki page)
     await db.insert(wikiCitations).values({
@@ -3547,9 +3551,24 @@ taskRoutes.delete('/:id/wiki-links/:citationId', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    await db.delete(wikiCitations).where(
-      and(eq(wikiCitations.id, citationId), eq(wikiCitations.source_id, taskId))
-    );
+    const [link] = await db.select({ id: wikiCitations.id, scope: wikiPages.scope })
+      .from(wikiCitations)
+      .innerJoin(wikiPages, eq(wikiCitations.page_id, wikiPages.id))
+      .where(and(
+        eq(wikiCitations.id, citationId),
+        eq(wikiCitations.source_type, 'task'),
+        eq(wikiCitations.source_id, taskId),
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(user.id),
+      ))
+      .limit(1);
+    if (!link) return c.json({ error: 'Link not found', code: 'NOT_FOUND' }, 404);
+    if (!canWriteMemoryScope(user.role, link.scope)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
+    await db.delete(wikiCitations).where(eq(wikiCitations.id, link.id));
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to unlink task from wiki:');
