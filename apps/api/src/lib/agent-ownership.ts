@@ -333,7 +333,15 @@ async function transferTasks(
     if (assigned.length) await tx.insert(taskAssignees).values(assigned.map(row => ({ ...row, user_id: userId }))).onConflictDoNothing();
     if (watched.length) await tx.insert(taskWatchers).values(watched.map(row => ({ ...row, user_id: userId })));
   } else {
-    await tx.update(tasks).set({ assignee_id: userId, updated_at: new Date() }).where(and(open, eq(tasks.assignee_id, oldId)));
+    const primaryTasks = await tx.update(tasks).set({ assignee_id: userId, updated_at: new Date() })
+      .where(and(open, eq(tasks.assignee_id, oldId)))
+      .returning({ id: tasks.id });
+    if (primaryTasks.length) {
+      await tx.delete(taskAssignees).where(and(
+        eq(taskAssignees.user_id, oldId),
+        inArray(taskAssignees.task_id, primaryTasks.map((row) => row.id)),
+      ));
+    }
     await tx.update(taskAssignees).set({ user_id: userId }).where(secondary);
     await tx.update(taskWatchers).set({ user_id: userId }).where(watching);
   }
