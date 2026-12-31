@@ -1,6 +1,6 @@
 import { notSomebodyElsesAgentSql } from './agent-owner-rule.js';
 import { agentUsageShownSql } from './agent-diagnostics.js';
-import { AGENT_TOOL_REFUSED } from './lookup-refusal.js';
+import { AGENT_TOOL_REFUSED, INVALID_FILTER } from './lookup-refusal.js';
 import { cutText } from './plain-text.js';
 import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
@@ -701,11 +701,11 @@ async function executeToolCallFor(
       // A status or priority that does not exist is said, with the ones that do,
       // before anything is searched. An empty one is no filter, as before.
       if (params.status && !isTaskStatus(params.status)) {
-        return { result: { error: TASK_STATUS_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] };
+        return { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] };
       }
       const priorityError = taskPriorityError(params.priority || null);
       if (priorityError) {
-        return { result: { error: priorityError, code: 'VALIDATION_ERROR' }, citations: [] };
+        return { result: { error: priorityError, code: INVALID_FILTER }, citations: [] };
       }
       // Task 3.8 — consult retrieveContext for fuzzy/semantic hits first, then
       // merge with SQL-filtered (status/priority/assignee/etc.) results by id.
@@ -831,7 +831,7 @@ async function executeToolCallFor(
       // via task_assignees so tasks that are only shared (not primary)
       // still surface.
       if (params.status && !isTaskStatus(params.status)) {
-        return { result: { error: TASK_STATUS_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] };
+        return { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] };
       }
       const statusFilter = params.status || null;
       const conditions: any[] = [

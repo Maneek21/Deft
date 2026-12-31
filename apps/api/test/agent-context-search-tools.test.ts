@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import pg from 'pg';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { INVALID_FILTER, refusedLookup } from '../src/lib/lookup-refusal.js';
 import { TASK_PRIORITY_MESSAGE, TASK_STATUS_MESSAGE } from '../src/lib/task-priority.js';
 
 const DATABASE_URL =
@@ -403,11 +404,13 @@ describe('search_decisions + search_knowledge migrate to retrieveContext', () =>
     try {
       for (const badStatus of ['open', 123]) {
         const res = await executeToolCall('search_tasks', { query: tag, status: badStatus }, ORG_ID, USER_ID);
-        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] });
+        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
       }
       for (const badPriority of ['urgent', 'P0', 42]) {
         const res = await executeToolCall('search_tasks', { query: tag, priority: badPriority }, ORG_ID, USER_ID);
-        assert.deepEqual(res, { result: { error: TASK_PRIORITY_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] });
+        assert.deepEqual(res, { result: { error: TASK_PRIORITY_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
       }
 
       const exact = await executeToolCall('search_tasks', { query: tag, status: 'cancelled', priority: 'p0' }, ORG_ID, USER_ID);
@@ -428,7 +431,8 @@ describe('search_decisions + search_knowledge migrate to retrieveContext', () =>
 
       for (const badStatus of ['open', 123]) {
         const res = await executeToolCall('list_my_tasks', { status: badStatus }, ORG_ID, USER_ID);
-        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: 'VALIDATION_ERROR' }, citations: [] });
+        assert.deepEqual(res, { result: { error: TASK_STATUS_MESSAGE, code: INVALID_FILTER }, citations: [] });
+        assert.ok(refusedLookup(res.result), 'a plan stops at such a step instead of going on without an answer');
       }
 
       const myCancelled = await executeToolCall('list_my_tasks', { status: 'cancelled' }, ORG_ID, USER_ID);
