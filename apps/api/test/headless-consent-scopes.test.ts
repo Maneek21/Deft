@@ -44,6 +44,7 @@ test('rotation copies only the stored permissions, including older narrow grants
         id: 'grant', client_id: 'client', user_id: 'user', org_id: 'org', scopes,
       })] };
     }
+    if (text.includes('update "oauth_refresh_tokens"')) return { rows: [['old']] };
     if (text.includes('insert into "oauth_access_tokens"')) {
       issued++;
       assert.ok(params.includes('{' + scopes.map(scope => '"' + scope + '"').join(',') + '}'));
