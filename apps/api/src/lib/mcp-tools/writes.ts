@@ -28,6 +28,7 @@ import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.j
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../task-additional-assignees.js';
 import { recordManualAnswer } from '../agent-delivery-line.js';
 import {
   tasks,
@@ -941,6 +942,9 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        if (typeof update.assignee_id === 'string' && update.assignee_id) {
+          await clearAdditionalAssigneeForPrimary(tx, ctx.org_id, saved[0].id, update.assignee_id);
+        }
         // Finishing a repeating task and making the next one: both, or neither.
         if (statusActuallyChanged) {
           nextTask = await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);

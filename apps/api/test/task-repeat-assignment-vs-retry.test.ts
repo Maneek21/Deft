@@ -1,6 +1,7 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { holdAccount, tasksStillOpen } from '../src/lib/task-held.js';
+import { holdAccount, holdAccounts, tasksStillOpen } from '../src/lib/task-held.js';
+import { holdAccountsForTaskParent } from '../src/lib/task-parent.js';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -20,7 +21,7 @@ const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<strin
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
   WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
   // What the writers ask again once they hold the task, as it is.
-  holdAccount, tasksStillOpen };
+  holdAccount, holdAccounts, holdAccountsForTaskParent, tasksStillOpen };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 
@@ -978,6 +979,7 @@ describe('repeat task assignment vs job retry', () => {
         ...proposalBasis,
         personalWorkAllowedSql,
         writableTaskCondition,
+        clearAdditionalAssigneeForPrimary: async () => [],
         taskVisibleToAudienceSql,
       };
 
@@ -1135,6 +1137,7 @@ describe('repeat task assignment vs job retry', () => {
         let liveRow = { assignee_id: HUMAN_USER_ID as string | null, metadata: structuredClone(liveMeta) as Record<string, unknown> | null };
         const prev = mode === 'same' ? HUMAN_USER_ID : mode === 'clear' ? null : AGENT_USER_ID;
         const tx = {
+          select: () => ({ from: () => ({ where: () => ({ limit: async () => (prev ? [{ id: prev }] : []) }) }) }),
           update: () => ({
             set: (patch: Record<string, any>) => ({
               where: () => {
@@ -1150,6 +1153,10 @@ describe('repeat task assignment vs job retry', () => {
         };
         await bind(`async function run(){ switch('assign_task') { ${undoCode} } }`, {
           ...schema, ...revTools, ...orm, tx,
+          clearAdditionalAssigneeForPrimary: async () => [],
+          activeInOrgSql: () => orm.sql.raw('true'),
+          mayAssign: async () => true,
+          UndoRefusal: Error,
           logUndo: noop, emitOrgTaskEvent: noop,
           user: { org_id: ORG_ID, id: 'user-reviewer' }, targetId: TASK_ID,
           beforeState: { assignee_id: prev }, afterState: { assignee_id: HUMAN_USER_ID },
@@ -1287,6 +1294,7 @@ describe('repeat task assignment vs job retry', () => {
         textResult: (r: unknown) => r,
         errorResult: (m: string) => { throw new Error(m); },
         spawnNextRecurringTaskIfNeeded: noop,
+        clearAdditionalAssigneeForPrimary: async () => [],
         publishTaskChannelEventForAssignee: noop,
         isRecurrenceTerminalStatus: () => false,
         emitOrgTaskEvent: noop,
@@ -1511,6 +1519,7 @@ describe('repeat task assignment vs job retry', () => {
           return { created: true, nextTaskId: `next-${p.task.id}` };
         },
         createNotificationIfAllowed: async () => null,
+        clearAdditionalAssigneeForPrimary: async () => [],
         emitToUser: () => {},
         emitOrgTaskEvent: (_orgId: string, event: string, payload: any) => {
           emittedEvents.push({ event, payload });
@@ -1715,6 +1724,7 @@ describe('repeat task assignment vs job retry', () => {
           return { created: true, nextTaskId: 'next-1' };
         },
         createNotificationIfAllowed: async () => null,
+        clearAdditionalAssigneeForPrimary: async () => [],
         emitToUser: () => {},
         emitOrgTaskEvent: () => {},
       };
@@ -2148,6 +2158,7 @@ describe('repeat task assignment vs job retry', () => {
         parseDueDate: () => null,
         ...proposalBasis,
         writableTaskCondition,
+        clearAdditionalAssigneeForPrimary: async () => [],
         taskVisibleToAudienceSql,
       };
 

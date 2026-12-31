@@ -15,6 +15,17 @@ export async function holdAccount(tx: Tx, userId: string): Promise<void> {
   await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
 }
 
+/** Holds all given accounts in ascending ID order until the write ends. */
+export async function holdAccounts(tx: Tx, userIds: ReadonlyArray<string | null | undefined>): Promise<void> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort();
+  if (ids.length === 0) return;
+  if (ids.length === 1) {
+    await holdAccount(tx, ids[0]!);
+    return;
+  }
+  await tx.select({ id: users.id }).from(users).where(inArray(users.id, ids)).orderBy(users.id).for('key share');
+}
+
 /**
  * Which of these tasks are there and open to this person now. For a write that holds the account and then the tasks: it
  * asked before it began, and a task may have been deleted or closed to them, or they may have been removed, while it
