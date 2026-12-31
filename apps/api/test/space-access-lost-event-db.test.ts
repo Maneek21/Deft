@@ -390,3 +390,105 @@ test('a retry after deadlock refuses an agent paused or restricted to its owner 
     await client!.query('DELETE FROM users WHERE id = $1', [agentUserId]).catch(() => undefined);
   }
 });
+
+test('direct conversations refuse adding people for members, owners, guests, and agents, while outsiders hear 403 and the check runs inside the transaction', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const dmId = randomUUID();
+  const groupDmId = randomUUID();
+  const mutableRoomId = randomUUID();
+  const agentUserId = randomUUID();
+  const agentEmployeeId = randomUUID();
+  const unknownUserId = randomUUID();
+  const expectedError = {
+    error: "People can't be added to a direct conversation. Start a new group conversation with them instead.",
+    code: 'CONVERSATION_PEOPLE_FIXED',
+  };
+
+  await client!.query(
+    'INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,$3,$4,true,$5)',
+    [agentUserId, `${agentUserId}@example.test`, 'DM Agent', 'agent', agentEmployeeId],
+  );
+  await client!.query(
+    'INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)',
+    [randomUUID(), ORG, agentUserId, 'member'],
+  );
+  await client!.query(
+    `INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+     VALUES($1,$2,$3,'DM Agent',$4,'custom','Test.','conservative',true,true,'custom_mcp',$5)`,
+    [agentEmployeeId, ORG, agentUserId, `dm-agent-${agentEmployeeId.slice(0, 8)}`, U.owner],
+  );
+  await client!.query(
+    `INSERT INTO spaces(id,org_id,name,type,created_by) VALUES
+     ($1,$4,'direct','dm',$5),
+     ($2,$4,'group direct','group_dm',$5),
+     ($3,$4,'normal room','private',$5)`,
+    [dmId, groupDmId, mutableRoomId, ORG, U.owner],
+  );
+  for (const [spaceId, userId] of [
+    [dmId, U.owner], [dmId, U.guest],
+    [groupDmId, U.owner], [groupDmId, U.member], [groupDmId, U.guest],
+    [mutableRoomId, U.creator],
+  ]) {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, userId]);
+  }
+
+  try {
+    // Member, owner, and guest in dm / group_dm all get 409 CONVERSATION_PEOPLE_FIXED — including for an agent or unknown user_id.
+    for (const [spaceId, actor, target] of [
+      [dmId, U.owner, U.member],
+      [dmId, U.guest, U.member],
+      [dmId, U.owner, agentUserId],
+      [dmId, U.owner, unknownUserId],
+      [groupDmId, U.owner, U.leaver],
+      [groupDmId, U.member, U.leaver],
+      [groupDmId, U.guest, U.leaver],
+      [groupDmId, U.member, agentUserId],
+      [groupDmId, U.guest, unknownUserId],
+    ] as const) {
+      const res = await call(actor, 'POST', `/api/spaces/${spaceId}/members`, { user_id: target });
+      assert.equal(res.status, 409, `${spaceId}/${actor}/${target}: ${res.text}`);
+      assert.deepEqual(res.json, expectedError);
+    }
+
+    // Outsiders hear the same 403 FORBIDDEN as for any space they are not in.
+    for (const spaceId of [dmId, groupDmId]) {
+      const outside = await call(U.leaver, 'POST', `/api/spaces/${spaceId}/members`, { user_id: U.demoted });
+      assert.equal(outside.status, 403, outside.text);
+      assert.deepEqual(outside.json, { error: 'Not a member of this space', code: 'FORBIDDEN' });
+    }
+
+    // Normal room still allows adding a member.
+    const addedNormal = await call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.member });
+    assert.equal(addedNormal.status, 201, addedNormal.text);
+
+    // Room type is re-checked inside the transaction: hold the room-access lock for U.owner so the request passes
+    // the pre-transaction check while the room is 'private', then change its type to 'group_dm' before releasing.
+    const lockKey = `deft-room-access:${ORG}:${U.owner}`;
+    await client!.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
+    const inFlight = call(U.creator, 'POST', `/api/spaces/${mutableRoomId}/members`, { user_id: U.owner });
+    const deadline = Date.now() + 5_000;
+    let waitingOnLock = false;
+    while (Date.now() < deadline) {
+      const { rows } = await client!.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+      if (rows.length > 0) {
+        waitingOnLock = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(waitingOnLock, true, 'add-member transaction reached the room-access lock');
+    await client!.query("UPDATE spaces SET type = 'group_dm' WHERE id = $1", [mutableRoomId]);
+    await client!.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
+    const raced = await inFlight;
+    assert.equal(raced.status, 409, raced.text);
+    assert.deepEqual(raced.json, expectedError);
+    assert.equal((await client!.query('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [mutableRoomId, U.owner])).rows.length, 0);
+  } finally {
+    await client!.query('SELECT pg_advisory_unlock_all()').catch(() => undefined);
+    await client!.query('DELETE FROM space_members WHERE space_id = ANY($1)', [[dmId, groupDmId, mutableRoomId]]).catch(() => undefined);
+    await client!.query('DELETE FROM spaces WHERE id = ANY($1)', [[dmId, groupDmId, mutableRoomId]]).catch(() => undefined);
+    await client!.query('DELETE FROM agent_employees WHERE id = $1', [agentEmployeeId]).catch(() => undefined);
+    await client!.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [ORG, agentUserId]).catch(() => undefined);
+    await client!.query('DELETE FROM users WHERE id = $1', [agentUserId]).catch(() => undefined);
+  }
+});

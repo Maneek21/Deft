@@ -36,6 +36,11 @@ import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 export const spaceRoutes = new Hono();
 
 const NOT_A_MEMBER = { error: 'Not a member of this space', code: 'FORBIDDEN' } as const;
+const CONVERSATION_PEOPLE_FIXED = {
+  error: "People can't be added to a direct conversation. Start a new group conversation with them instead.",
+  code: 'CONVERSATION_PEOPLE_FIXED',
+} as const;
+const isDirectConversationType = (type: string | null | undefined) => type === 'dm' || type === 'group_dm';
 
 /**
  * Whether this person manages the space as its creator: renames it, takes
@@ -761,6 +766,12 @@ spaceRoutes.post('/:id/members', async (c) => {
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
+    const [spaceRow] = await db.select({ type: spaces.type }).from(spaces)
+      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+      .limit(1);
+    if (!spaceRow) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    if (isDirectConversationType(spaceRow.type)) return c.json(CONVERSATION_PEOPLE_FIXED, 409);
+
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
@@ -808,6 +819,11 @@ spaceRoutes.post('/:id/members', async (c) => {
       // separate, known moment).
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      const [currentSpace] = await tx.select({ type: spaces.type }).from(spaces)
+        .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+        .limit(1);
+      if (!currentSpace) return null;
+      if (isDirectConversationType(currentSpace.type)) return 'fixed' as const;
       const [target] = await tx.select({
         role: orgMembers.role,
         mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
@@ -829,6 +845,7 @@ spaceRoutes.post('/:id/members', async (c) => {
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added;
     }));
+    if (member === 'fixed') return c.json(CONVERSATION_PEOPLE_FIXED, 409);
     if (member === 'personal') return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
     if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
