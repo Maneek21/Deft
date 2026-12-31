@@ -478,7 +478,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 }) {
   const router = useRouter();
   const { user, org, paused, sessionCacheScope: scope } = useAuth();
-  const { mutate: mutateCache } = useSWRConfig();
+  const { mutate: mutateCache, cache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
   const sheetKey = documentSheetKey(scope, documentId);
@@ -501,9 +501,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     dropDocumentSession(scope, documentId);
     loseAccess();
   }, [loseAccess, scope, documentId]);
+  const cachedDocument = !lost && docKey
+    ? (cache.get(docKey)?.data as { document?: DocumentView } | undefined)?.document
+    : undefined;
+  const docRefreshInterval = cachedDocument?.live === false ? READ_ONLY_RETRY_MS : 0;
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
-    refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),
+    refreshInterval: docRefreshInterval,
     onError: onReadError,
   });
   const document = doc.data?.document ?? null;

@@ -317,7 +317,7 @@ type Options = {
   /** Milliseconds a share PATCH or DELETE takes to answer. */
   writeDelay?: number;
   /** GET /api/documents/doc1/comments's threads (6b final review I4); not answered when not given. */
-  comments?: unknown[];
+  comments?: unknown[] | (() => unknown[]);
   /** The page's path and query (`/d/doc1` when not given), for links such as `?comment=` (I4). */
   path?: string;
   /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
@@ -403,7 +403,9 @@ async function open(browser: any, width: number, options: Options = {}) {
     }
     if (url.pathname === '/api/documents/capabilities' && method === 'GET' && options.capabilities) return send(200, options.capabilities);
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
-    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
+    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) {
+      return send(200, typeof options.comments === 'function' ? options.comments() : options.comments);
+    }
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/task-views/rows' && method === 'POST' && options.taskRows) return send(200, { rows: options.taskRows });
     if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
@@ -3739,6 +3741,15 @@ const PRESENT_THREE_SLIDES = {
   ],
 };
 
+const ABORTED_MOUNT_GETS = new Set([
+  '/api/documents/doc1/mentioned-in',
+  '/api/documents/doc1/knowledge',
+  '/api/documents/doc1/suggestions',
+  '/api/documents/doc1/comments',
+  '/api/documents/doc1/authors',
+  '/api/native-mentions/capabilities',
+]);
+
 async function ensureNameGuard(tab: any) {
   await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
 }
@@ -3914,6 +3925,20 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     await tab.keyboard.press('Home');
     await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
 
+    // Clicking Next to the last slide or Previous to the first disables that button without losing dialog keyboard focus.
+    await next.click();
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await next.click();
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    assert.equal(await next.isDisabled(), true, 'Next disabled on last slide');
+    await tab.keyboard.press('ArrowLeft');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await prev.click();
+    await dialog.getByText('1 / 3').waitFor({ timeout: 2_000 });
+    assert.equal(await prev.isDisabled(), true, 'Previous disabled on first slide');
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+
     // Escape closes and returns focus to More actions; underlying editor still holds the edit.
     await tab.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached', timeout: 5_000 });
@@ -3921,7 +3946,7 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More actions', undefined, { timeout: 3_000 });
     await tab.locator('.ProseMirror').getByText('Friday, 10 am sharp').waitFor({ timeout: 3_000 });
     assert.deepEqual(
-      requests.slice(reqCountBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      requests.slice(reqCountBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
       [],
       'zero extra fetches or writes while presenting',
     );
@@ -4171,7 +4196,7 @@ test('mounted: guest reader and paused workspace can Present only their current 
     await guest.tab.keyboard.press('Escape');
     await guestDialog.waitFor({ state: 'detached', timeout: 5_000 });
     assert.deepEqual(
-      guest.requests.slice(guestBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      guest.requests.slice(guestBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
       [],
       'guest Present triggers zero extra fetches',
     );
@@ -4196,7 +4221,7 @@ test('mounted: guest reader and paused workspace can Present only their current 
     await pausedDialog.getByRole('button', { name: 'Exit' }).click();
     await pausedDialog.waitFor({ state: 'detached', timeout: 5_000 });
     assert.deepEqual(
-      paused.requests.slice(pausedBefore).filter((r) => r.path !== '/api/documents/doc1/mentioned-in'),
+      paused.requests.slice(pausedBefore).filter((r) => r.method !== 'GET' || !ABORTED_MOUNT_GETS.has(r.path)),
       [],
       'paused Present triggers zero extra fetches',
     );
@@ -4323,21 +4348,73 @@ test('mounted: role change and leaving the document discard the presentation sna
 
     const beforeView = docReads;
     role = 'view';
+    await gated.tab.clock.runFor(5_500);
     await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await gated.tab.clock.runFor(16_000);
+    await gated.tab.clock.runFor(100);
     await eventually(() => docReads > beforeView, 'metadata role downgrade revalidation requested', 5_000);
     assert.ok(docReads > beforeView);
     await gated.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await activePresentTimers(gated.tab), 0, 'role change: timer cleared');
     const beforeEdit = docReads;
     role = 'edit';
+    await gated.tab.clock.runFor(5_500);
     await gated.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await gated.tab.clock.runFor(16_000);
+    await gated.tab.clock.runFor(100);
     await eventually(() => docReads > beforeEdit, 'metadata role restore revalidation requested', 5_000);
     await gated.tab.getByRole('button', { name: 'Share' }).waitFor({ timeout: 3_000 });
     assert.equal(await gated.tab.locator('dialog').count(), 0, 'discarded snapshot stays closed');
     assert.deepEqual(gated.errors, []);
     await context.close();
+
+    // Background 15 s polling without focus closes presentation on role downgrade even while comments re-render every 10 s.
+    let pollRole: 'edit' | 'view' = 'edit';
+    let pollDocReads = 0;
+    let pollCommentReads = 0;
+    const pollContext = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
+    await pollContext.clock.install({ time: CLOCK_START });
+    const polled = await open({ newPage: () => pollContext.newPage() }, 1280, {
+      documentReply: () => {
+        pollDocReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, live: false, role: pollRole, content_json: roleBody } } };
+      },
+      comments: () => {
+        pollCommentReads += 1;
+        const ts = new Date(CLOCK_START.getTime() + pollCommentReads * 1_000).toISOString();
+        return [{
+          id: `c-${pollCommentReads}`,
+          document_id: 'doc1',
+          block_id: 'b1',
+          anchor: null,
+          status: 'open',
+          author_id: 'u-ana',
+          author: { id: 'u-ana', name: 'Ana Rao', kind: 'human' },
+          agent: { id: null, name: null, kind: null },
+          body_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Comment ${pollCommentReads}` }] }] },
+          created_at: ts,
+          updated_at: ts,
+          replies: [],
+        }];
+      },
+      ready: 'Role gated slide',
+    });
+    await installIntervalTracker(polled.tab);
+    await pauseFakeClock(polled.tab);
+    await polled.tab.getByRole('button', { name: 'More actions' }).click();
+    await polled.tab.getByRole('menuitem', { name: 'Present' }).click();
+    await polled.tab.getByRole('dialog', { name: 'Presentation' }).getByText('Role gated slide').waitFor({ timeout: 3_000 });
+
+    const beforePollDoc = pollDocReads;
+    const beforePollComments = pollCommentReads;
+    pollRole = 'view';
+    await polled.tab.clock.runFor(10_500);
+    await eventually(() => pollCommentReads > beforePollComments, 'comments poll re-rendered DocumentPage', 5_000);
+    await polled.tab.clock.runFor(6_000);
+    await eventually(() => pollDocReads > beforePollDoc, 'background 15 s role downgrade poll requested without focus', 5_000);
+    assert.ok(pollDocReads > beforePollDoc);
+    await polled.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await activePresentTimers(polled.tab), 0, 'polling role change: timer cleared');
+    assert.deepEqual(polled.errors, []);
+    await pollContext.close();
 
     // Fallback 200 refresh role change (content?1 role edit -> view while metadata stays edit) closes presentation.
     let fallbackRole: 'edit' | 'view' = 'edit';
@@ -4361,8 +4438,9 @@ test('mounted: role change and leaving the document discard the presentation sna
 
     const beforeFallback = fallbackReads;
     fallbackRole = 'view';
+    await fb.tab.clock.runFor(5_500);
     await fb.tab.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await fb.tab.clock.runFor(16_000);
+    await fb.tab.clock.runFor(100);
     await eventually(() => fallbackReads > beforeFallback, 'fallback role change revalidation requested', 5_000);
     assert.ok(fallbackReads > beforeFallback);
     await fb.tab.locator('dialog').waitFor({ state: 'detached', timeout: 5_000 });

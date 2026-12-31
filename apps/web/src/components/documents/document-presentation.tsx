@@ -132,9 +132,14 @@ export function DocumentPresentation({ slides, startedAt, returnFocusRef, onClos
   }, [close, returnFocusRef]);
 
   useEffect(() => {
-    if (stageRef.current) stageRef.current.scrollTop = 0;
+    if (stageRef.current) {
+      stageRef.current.scrollTop = 0;
+    }
     const dialog = dialogRef.current;
-    if (dialog?.open && !dialog.contains(document.activeElement)) dialog.focus();
+    const active = document.activeElement;
+    if (dialog?.open && (!dialog.contains(active) || (active instanceof HTMLButtonElement && active.disabled))) {
+      dialog.focus();
+    }
   }, [safeIndex]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
