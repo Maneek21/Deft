@@ -1,5 +1,13 @@
 'use client';
-import { Component, useMemo, type ReactNode } from 'react';
+import {
+  Component,
+  createContext,
+  createElement,
+  useContext,
+  useMemo,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -10,6 +18,15 @@ import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { isOwnPicture, pictureLink, pictureWords } from '@/lib/own-pictures';
 import { NativeReferenceChip } from './native-reference-chip';
+import type { CustomEmojiItem } from '@/hooks/use-custom-emoji';
+import {
+  hasCustomShortcodeCandidate,
+  isUsableCustomEmojiContext,
+  MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE,
+  renderCustomEmojiChildren,
+  splitCustomEmojiText,
+  type ChatCustomEmojiContext,
+} from './chat-emoji-text';
 // Built from the shared kind list, so a kind added there (as `document` was) is read here too.
 // Each kind is matched literally, whatever characters it has.
 const NATIVE_KINDS = NativeMentionKindSchema.options.map((kind) => kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
@@ -140,31 +157,232 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref, resolvePicture = resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null; /** The same, for a link that stands for a picture only. */ resolvePicture?: (href: string) => string | null;
+type ProseProps = HTMLAttributes<HTMLElement> & {
+  children?: ReactNode;
+  node?: unknown;
+};
+
+type MarkdownEmojiState = {
+  context: ChatCustomEmojiContext;
+  allowances: WeakMap<object, number>;
+};
+
+const MarkdownCustomEmoji = createContext<MarkdownEmojiState | null>(null);
+const PROSE_TAGS = [
+  'p',
+  'li',
+  'td',
+  'th',
+  'strong',
+  'em',
+  'del',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+] as const;
+const PROSE_TAG_SET = new Set<string>(PROSE_TAGS);
+const SKIP_HAST_TAGS = new Set(['a', 'code', 'pre', 'blockquote']);
+
+function collectMarkdownEmojiAllowances({
+  byName,
+  allowances,
+}: {
+  byName: ReadonlyMap<string, CustomEmojiItem>;
+  allowances: WeakMap<object, number>;
 }) {
+  return (tree: HtmlNode) => {
+    let remaining = MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE;
+    const walk = (node: HtmlNode, owner: object | null) => {
+      if (remaining <= 0) {
+        return;
+      }
+      if (node.type === 'text') {
+        if (!owner || !node.value || !hasCustomShortcodeCandidate(node.value)) {
+          return;
+        }
+        let used = 0;
+        for (const part of splitCustomEmojiText(node.value, byName, remaining)) {
+          if (part.type === 'emoji') {
+            used += 1;
+          }
+        }
+        if (used > 0) {
+          allowances.set(owner, (allowances.get(owner) ?? 0) + used);
+          remaining -= used;
+        }
+        return;
+      }
+      if (node.type === 'element') {
+        const tag = node.tagName ?? '';
+        const href = typeof node.properties?.href === 'string' ? node.properties.href : '';
+        if (
+          SKIP_HAST_TAGS.has(tag) ||
+          href.startsWith('/deft-display/') ||
+          href.startsWith('/deft-reference/') ||
+          node.properties?.dataDeftRefKind != null ||
+          node.properties?.dataDeftDisplay != null
+        ) {
+          return;
+        }
+        const nextOwner = PROSE_TAG_SET.has(tag) ? node : owner;
+        node.children?.forEach((child) => walk(child, nextOwner));
+        return;
+      }
+      node.children?.forEach((child) => walk(child, owner));
+    };
+    walk(tree, null);
+  };
+}
+
+const PROSE_COMPONENTS = Object.fromEntries(
+  PROSE_TAGS.map((tag) => [
+    tag,
+    function MarkdownProse({ children, node, ...rest }: ProseProps) {
+      const state = useContext(MarkdownCustomEmoji);
+      const allowance =
+        state && node && typeof node === 'object' ? (state.allowances.get(node) ?? 0) : 0;
+      const rendered =
+        state && allowance > 0
+          ? renderCustomEmojiChildren(children, state.context, allowance)
+          : children;
+      return createElement(tag, rest, ...(Array.isArray(rendered) ? rendered : [rendered]));
+    },
+  ]),
+) as Partial<Components>;
+
+function MarkdownBlockquote({ children, node: _node, ...rest }: ProseProps) {
+  return (
+    <MarkdownCustomEmoji.Provider value={null}>
+      {createElement('blockquote', rest, children)}
+    </MarkdownCustomEmoji.Provider>
+  );
+}
+
+export function NativeMentionMarkdown({
+  content,
+  chat = false,
+  linkifyTasks = false,
+  broadcasts = true,
+  asTyped = false,
+  ownPicturesOnly = false,
+  resolveHref,
+  resolvePicture = resolveHref,
+  customEmoji,
+}: {
+  content: string;
+  chat?: boolean;
+  linkifyTasks?: boolean;
+  broadcasts?: boolean;
+  /** A person's own text, not an agent's answer. */
+  asTyped?: boolean;
+  /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */
+  ownPicturesOnly?: boolean;
+  resolveHref?: (href: string) => string | null;
+  /** The same, for a link that stands for a picture only. */
+  resolvePicture?: (href: string) => string | null;
+  customEmoji?: ChatCustomEmojiContext | null;
+}) {
+  const emojiContext = isUsableCustomEmojiContext(customEmoji) ? customEmoji : null;
+  const emojiState: MarkdownEmojiState | null = emojiContext
+    ? { context: emojiContext, allowances: new WeakMap<object, number>() }
+    : null;
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
   const components = useMemo<Components>(() => ({
+      ...PROSE_COMPONENTS,
+      blockquote: MarkdownBlockquote,
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
       // A link has a `target` of its own only when it stands for a picture: the sanitizer leaves none in the text.
       a: ({ href, target: ownTarget, children }) => {
-      if (chat && href?.startsWith('/deft-display/')) return <span
-        className="rounded px-1 font-medium" style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}>{children}</span>;
+      if (chat && href?.startsWith('/deft-display/')) {
+        return (
+          <MarkdownCustomEmoji.Provider value={null}>
+            <span
+              className="rounded px-1 font-medium"
+              style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
+            >
+              {children}
+            </span>
+          </MarkdownCustomEmoji.Provider>
+        );
+      }
       const match = href?.match(NATIVE_REFERENCE_HREF);
       const kind = NativeMentionKindSchema.safeParse(match?.[1]);
       const id = ResourceOpaqueIdSchema.safeParse(match?.[2]);
-      if (kind.success && id.success) return <span data-deft-ref-kind={kind.data} data-deft-ref-id={id.data}>
-        <NativeReferenceChip kind={kind.data} id={id.data} /></span>;
+      if (kind.success && id.success) {
+        return (
+          <MarkdownCustomEmoji.Provider value={null}>
+            <span data-deft-ref-kind={kind.data} data-deft-ref-id={id.data}>
+              <NativeReferenceChip kind={kind.data} id={id.data} />
+            </span>
+          </MarkdownCustomEmoji.Provider>
+        );
+      }
       const target = href && (resolveHref ? resolveHref(href) : href);
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
       const newTab = (chat || ownTarget === '_blank') && !target?.startsWith('/');
-      return safe ? <a href={target} target={newTab ? '_blank' : undefined}
-        rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
+      return (
+        <MarkdownCustomEmoji.Provider value={null}>
+          {safe ? (
+            <a
+              href={target}
+              target={newTab ? '_blank' : undefined}
+              rel={newTab ? 'noopener noreferrer' : undefined}
+            >
+              {children}
+            </a>
+          ) : (
+            <>{children}</>
+          )}
+        </MarkdownCustomEmoji.Provider>
+      );
     } }), [chat, resolveHref]);
-  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref: resolvePicture }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
-    components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+  return (
+    <PlainTextIfFormattingFails key={content} content={content}>
+      <MarkdownCustomEmoji.Provider value={emojiState}>
+        <ReactMarkdown
+          remarkPlugins={[
+            remarkGfm,
+            nativeReferences,
+            [messageFormatting, { chat, linkifyTasks, broadcasts }],
+            ...(asTyped ? [typedEmptyLines] : []),
+          ]}
+          rehypePlugins={[
+            ...(chat ? [oneLinePerBreak] : []),
+            [rehypeSanitize, defaultSchema],
+            ...(ownPicturesOnly
+              ? [
+                  [ownPictures, { resolveHref: resolvePicture }] as [
+                    typeof ownPictures,
+                    Parameters<typeof ownPictures>[0],
+                  ],
+                ]
+              : []),
+            ...(emojiState
+              ? [
+                  [
+                    collectMarkdownEmojiAllowances,
+                    {
+                      byName: emojiState.context.byName,
+                      allowances: emojiState.allowances,
+                    },
+                  ] as [
+                    typeof collectMarkdownEmojiAllowances,
+                    Parameters<typeof collectMarkdownEmojiAllowances>[0],
+                  ],
+                ]
+              : []),
+          ]}
+          components={components}
+        >
+          {content}
+        </ReactMarkdown>
+      </MarkdownCustomEmoji.Provider>
+    </PlainTextIfFormattingFails>
+  );
 }
 /** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */
 export function chatMarkdownTree(content: string): HtmlNode {
