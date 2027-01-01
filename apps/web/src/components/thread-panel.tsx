@@ -434,7 +434,7 @@ export function ThreadMessageContent({
       metadata,
       fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata),
       resolveHref,
-      fromDefty ? null : customEmoji,
+      customEmoji,
     )}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}

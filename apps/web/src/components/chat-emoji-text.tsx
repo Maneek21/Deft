@@ -224,7 +224,6 @@ export function isNonForwardedMessageMetadata(metadata: unknown): boolean {
   }
   const meta = metadata as Record<string, unknown>;
   return (
-    meta.is_agent_reply !== true &&
     !meta.forwarded &&
     !meta.forwarded_from &&
     meta.forwarded_answer !== true &&
@@ -237,10 +236,7 @@ export const isEligibleCustomEmojiMessage = (
   sender: { kind: string; isAgent: boolean; isDefty: boolean },
 ): boolean =>
   !msg.is_deleted &&
-  !msg.is_agent &&
-  sender.kind === 'human' &&
-  !sender.isAgent &&
-  !sender.isDefty &&
+  (sender.kind === 'human' || sender.kind === 'agent') &&
   isNonForwardedMessageMetadata(msg.metadata) &&
   !forwardedMarkdown(msg.content);
 
