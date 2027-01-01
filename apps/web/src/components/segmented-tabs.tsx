@@ -60,15 +60,34 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   const visitedAt = items.findIndex((item) => item.id === visited);
   const stop = visitedAt >= 0 ? visitedAt : Math.max(chosen, 0);
 
-  // Keeps the open tab in view, or the one the arrows are on. A count that arrives makes its tab wider, so each tab is watched as well as the track.
+  // Keeps the open tab in view, or the one the arrows are on. A count that arrives makes its tab wider, so each tab is
+  // watched as well as the track — excluding the sliding indicator and seeding initial widths right after the first
+  // scroll so unchanged initial ResizeObserver delivery never undoes an immediate user scroll while early width changes
+  // are still caught.
   useEffect(() => {
     const list = track.current;
     if (!list) return;
     const show = () => bringIntoView(list, list.querySelector<HTMLElement>('[role="tab"][tabindex="0"]'));
     show();
     if (typeof ResizeObserver === 'undefined') return;
-    const resized = new ResizeObserver(show);
-    for (const box of [list, ...list.children]) resized.observe(box);
+    const boxes: HTMLElement[] = [list, ...list.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const widths = new WeakMap<Element, number>();
+    for (const box of boxes) widths.set(box, box.getBoundingClientRect().width);
+    const resized = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const width = entry.target.getBoundingClientRect().width;
+        const prev = widths.get(entry.target);
+        if (prev === undefined) {
+          widths.set(entry.target, width);
+        } else if (Math.abs(width - prev) > 0.5) {
+          widths.set(entry.target, width);
+          changed = true;
+        }
+      }
+      if (changed) show();
+    });
+    for (const box of boxes) resized.observe(box);
     return () => resized.disconnect();
   }, [value, order, stop]);
 
