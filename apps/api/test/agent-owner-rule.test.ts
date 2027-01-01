@@ -84,6 +84,7 @@ const inventory: Record<string, Read[]> = {
   'lib/task-recurrence-service.ts': [['recurringTask.created_by', 'Task creator.']],
   'lib/task-visibility.ts': [["createdBy: column('created_by'),", 'Task creator.']],
   'lib/mcp-tools/human/domains/tasks.ts': [['t.created_by', 'Task creator.']],
+  'workers/github-sync.ts': [['live.created_by', 'Task creator.']],
   'workers/handlers/duplicate-detect.ts': [['existing.created_by', 'Task creator.']],
 };
 

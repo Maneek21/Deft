@@ -44,7 +44,7 @@ import {
 } from './mcp-tools.js';
 import { capabilityService } from './capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
-import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { addTaskLink, detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
@@ -56,7 +56,8 @@ import { resolveSpaceTarget } from './resolve-space-target.js';
 import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
-import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
+import { holdAccounts, runWithHeldAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
@@ -2331,16 +2332,28 @@ export async function executeAction(
         const invalidTransitionError: { value: string | null } = { value: null };
         let updatedTaskRow: typeof tasks.$inferSelect = existing;
         let nextTask: SpawnNextRecurringTaskResult | undefined;
-        await db.transaction(async (tx) => {
-          const lockQuery = tx
-            .select()
-            .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
-          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-            : await lockQuery;
-          if (!locked || locked.is_deleted) return;
+        const recurrenceAssigneeId = isRecurrenceTerminalStatus(params.new_status) && existing.recurrence
+          ? existing.assignee_id
+          : null;
+        await runWithHeldAccounts(
+          (fn) => db.transaction(fn),
+          [userId, recurrenceAssigneeId],
+          async (tx, held, needAccounts) => {
+            const lockQuery = tx
+              .select()
+              .from(tasks)
+              .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+            const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+              // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+              ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+              : await lockQuery;
+            if (!locked || locked.is_deleted) return;
+            if (isRecurrenceTerminalStatus(params.new_status) && locked.recurrence
+              && locked.assignee_id && !held.has(locked.assignee_id)) {
+              needAccounts([locked.assignee_id]);
+            }
+            const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
+            if (!open || open.project_deleted) return;
           lockedTaskFound = true;
           oldStatus = locked.status;
           updatedTaskRow = locked;
@@ -2380,7 +2393,8 @@ export async function executeAction(
           await startTaskRules(tx, {
             orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
           });
-        });
+          },
+        );
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
         if (nextTask?.nextTaskId) emitOrgTaskEvent(orgId, 'task:created', { id: nextTask.nextTaskId, project_id: updatedTaskRow.project_id });
@@ -2585,9 +2599,11 @@ export async function executeAction(
         let oldAssigneeId: string | null = existing.assignee_id;
         let assigneeChanged = false;
         let lockedTaskFound = false;
+        let assigneeRefused = false;
         let nextAssignmentRevisionId: string | null = null;
         let removedAdditionalAssignee = false;
         await db.transaction(async (tx) => {
+          await holdAccounts(tx, [userId, newAssigneeId]);
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
             .from(tasks)
@@ -2596,11 +2612,17 @@ export async function executeAction(
             ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
             : await lockQuery;
           if (!locked) return;
+          const open = (await tasksStillOpen(tx, orgId, userId, [taskId])).get(taskId);
+          if (!open || open.project_deleted) return;
           lockedTaskFound = true;
           oldAssigneeId = locked.assignee_id;
           if (newAssigneeId === locked.assignee_id) {
             // Concurrent writer already assigned this exact owner: leave the
             // live revision and any queued work untouched.
+            return;
+          }
+          if (!(await resolveAssignableAssigneeId(newAssigneeId, orgId, { visibleTo: userId, approvedIn: actionId }, tx))) {
+            assigneeRefused = true;
             return;
           }
           assigneeChanged = true;
@@ -2621,6 +2643,10 @@ export async function executeAction(
           }
           await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
+        if (assigneeRefused) {
+          const { body } = await assigneeRefusal(newAssigneeId, orgId, { visibleTo: userId, approvedIn: actionId }, `User "${params.assignee_name}" not found in this org`);
+          return { success: false, result: null, error: body.error };
+        }
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
         // Resolve names for activity log

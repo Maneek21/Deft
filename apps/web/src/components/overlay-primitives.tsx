@@ -709,6 +709,7 @@ export function AnchoredOverlay({
       ref={panelRef}
       data-overlay=""
       role={role}
+      tabIndex={role === 'menu' ? -1 : undefined}
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
       className="deft-menu-surface z-[95] overflow-y-auto py-1.5 outline-none"
@@ -752,6 +753,28 @@ function menuSegments(items: AppMenuItem[]): Array<{ label?: string; indexes: nu
   return segments;
 }
 
+/**
+ * Nearest enabled menu index to `fromIndex` (prefers the entry at or after
+ * `fromIndex` on a tie, matching how removing an entry shifts the next one
+ * into its slot), or null when no entry can be chosen.
+ */
+export function nearestEnabledMenuIndex(
+  items: readonly { disabled?: boolean }[],
+  fromIndex: number,
+): number | null {
+  if (items.length === 0) return null;
+  const clamped = Math.max(0, Math.min(fromIndex, items.length - 1));
+  for (let offset = 0; offset < items.length; offset += 1) {
+    const forward = clamped + offset;
+    if (forward < items.length && !items[forward]?.disabled) return forward;
+    if (offset > 0) {
+      const backward = clamped - offset;
+      if (backward >= 0 && !items[backward]?.disabled) return backward;
+    }
+  }
+  return null;
+}
+
 export function AppMenu({
   open,
   onClose,
@@ -771,7 +794,9 @@ export function AppMenu({
 }) {
   useReturnFocus(open, anchorRef);
   const menuId = useId();
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusedItemRef = useRef<{ element: HTMLButtonElement; index: number } | null>(null);
   const typeaheadRef = useRef<MenuTypeaheadState>(EMPTY_TYPEAHEAD_STATE);
   const [isMobile, setIsMobile] = useState(false);
   const [raised, setRaised] = useState(false);
@@ -788,6 +813,30 @@ export function AppMenu({
     const itemEl = target.closest<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]');
     const currentIndex = itemEl ? itemRefs.current.indexOf(itemEl) : -1;
     if (currentIndex === -1 && target !== event.currentTarget) return;
+    if (event.key === 'Tab') {
+      // Tab leaves the menu: it closes, and the browser moves on from its button. The trap of a dialog around the
+      // menu sees this event after us, with the focus on that button.
+      typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+      anchorRef.current?.focus();
+      onClose();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+      typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+      event.preventDefault();
+      const enabled = itemRefs.current.filter((item): item is HTMLButtonElement => !!item && !item.disabled);
+      if (!enabled.length) return;
+      const current = itemEl ? enabled.indexOf(itemEl) : -1;
+      const next = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? enabled.length - 1
+          : current === -1
+            ? (event.key === 'ArrowUp' ? enabled.length - 1 : 0)
+            : (current + (event.key === 'ArrowUp' ? -1 : 1) + enabled.length) % enabled.length;
+      enabled[next]?.focus();
+      return;
+    }
     if (event.key.length !== 1) {
       if (event.key !== 'Shift' && event.key !== 'Dead') typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
       return;
@@ -803,7 +852,7 @@ export function AppMenu({
         nextItem.scrollIntoView?.({ block: 'nearest' });
       }
     }
-  }, [items]);
+  }, [anchorRef, items, onClose]);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -812,11 +861,57 @@ export function AppMenu({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  const focusMenu=useCallback((element:HTMLDivElement|null)=>{
-    if(!element)return;
-    openedBy.set(element,()=>anchorRef.current);
-    requestAnimationFrame(()=>{if(element.isConnected)itemRefs.current.find(item=>item&&!item.disabled)?.focus();});
-  },[anchorRef]);
+  const focusMenu = useCallback((element: HTMLDivElement | null) => {
+    contentRef.current = element;
+    if (!element) return;
+    openedBy.set(element, () => anchorRef.current);
+    requestAnimationFrame(() => {
+      if (!element.isConnected) return;
+      const menuEl = element.closest<HTMLElement>('[role="menu"]');
+      if (menuEl?.contains(document.activeElement)) return;
+      const first = itemRefs.current.find((item) => item && !item.disabled);
+      (first ?? menuEl)?.focus();
+    });
+  }, [anchorRef]);
+
+  // Recover focus when a live update disables or removes the focused entry;
+  // leave focus alone when it is in an editable field or outside the menu.
+  useLayoutEffect(() => {
+    itemRefs.current.length = items.length;
+    if (!open) {
+      focusedItemRef.current = null;
+      return;
+    }
+    const tracked = focusedItemRef.current;
+    if (!tracked) return;
+    const active = document.activeElement;
+    if (active && isEditableElement(active)) {
+      focusedItemRef.current = null;
+      return;
+    }
+    if (active === tracked.element && tracked.element.isConnected && !tracked.element.disabled) {
+      const currentIndex = itemRefs.current.indexOf(tracked.element);
+      if (currentIndex >= 0) tracked.index = currentIndex;
+      return;
+    }
+    if (active && active !== document.body && active !== document.documentElement && active !== tracked.element) {
+      const activeIndex = itemRefs.current.indexOf(active as HTMLButtonElement);
+      focusedItemRef.current = activeIndex >= 0 ? { element: active as HTMLButtonElement, index: activeIndex } : null;
+      return;
+    }
+    if (tracked.element.isConnected && !tracked.element.disabled) return;
+    typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+    const nextIndex = nearestEnabledMenuIndex(items, tracked.index);
+    const nextTarget = nextIndex !== null ? itemRefs.current[nextIndex] : null;
+    if (nextTarget && !nextTarget.disabled) {
+      focusedItemRef.current = { element: nextTarget, index: nextIndex! };
+      nextTarget.focus();
+      nextTarget.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    focusedItemRef.current = null;
+    contentRef.current?.closest<HTMLElement>('[role="menu"]')?.focus();
+  }, [items, open]);
 
   const content = useMemo(() => {
     const renderItem = (item: AppMenuItem, index: number, startsGroup: boolean) => {
@@ -843,18 +938,14 @@ export function AppMenu({
             await item.onSelect();
             onClose();
           }}
-          onKeyDown={(event) => {
-            // Tab leaves the menu: it closes, and the browser moves on from its button. The trap of a dialog around the
-            // menu sees this event after us, with the focus on that button.
-            if(event.key==='Tab'){typeaheadRef.current=EMPTY_TYPEAHEAD_STATE;anchorRef.current?.focus();onClose();return;}
-            if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
-            typeaheadRef.current=EMPTY_TYPEAHEAD_STATE;
-            event.preventDefault();
-            const enabled=itemRefs.current.filter((item):item is HTMLButtonElement=>!!item&&!item.disabled);
-            if(!enabled.length)return;
-            const current=enabled.indexOf(event.currentTarget),step=event.key==='ArrowUp'?-1:1;
-            const next=event.key==='Home'?0:event.key==='End'?enabled.length-1:(current+step+enabled.length)%enabled.length;
-            enabled[next]?.focus();
+          onFocus={(event) => {
+            focusedItemRef.current = { element: event.currentTarget, index };
+          }}
+          onBlur={(event) => {
+            if (focusedItemRef.current?.element !== event.currentTarget) return;
+            if (document.activeElement === event.currentTarget) return;
+            if (event.relatedTarget === null && (!event.currentTarget.isConnected || event.currentTarget.disabled)) return;
+            focusedItemRef.current = null;
           }}
           className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem]"
           aria-busy={item.busy || undefined}
@@ -871,7 +962,7 @@ export function AppMenu({
         );
     };
     return (
-    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined} onKeyDown={isMobile ? handleMenuKeyDown : undefined}>
+    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} tabIndex={isMobile ? -1 : undefined} aria-label={isMobile ? ariaLabel : undefined} className={isMobile ? 'outline-none' : undefined} onKeyDown={isMobile ? handleMenuKeyDown : undefined}>
       {header && (
         <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {header}

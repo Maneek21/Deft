@@ -33,7 +33,8 @@ import {
 } from '../../../dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql, withoutTaskAssignmentMetadata } from '../../../task-assignment-revision.js';
 import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
-import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../../../task-recurrence-service.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../../../task-recurrence-service.js';
+import { runWithHeldAccounts, tasksStillOpen } from '../../../task-held.js';
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
 import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { emitVisibleNotification } from '../../../notification-delivery.js';
@@ -569,19 +570,34 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     let nextAssignmentRevisionId: string | null = null;
     let nextTask: SpawnNextRecurringTaskResult | undefined;
     let wroteTaskUpdate = false;
+    let assigneeRefused = false;
+    let projectDeleted = false;
     const invalidTransitionPayload: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let task: typeof tasks.$inferSelect | undefined;
     if (assigneeRequested || statusRequested) {
-      const txResult = await db.transaction(async (tx) => {
-        const lockQuery = tx
-          .select()
-          .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
-        const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-          : await lockQuery;
-        if (!locked || locked.is_deleted) return { task: undefined, wrote: false };
+      const recurrenceAssigneeId = statusRequested && isRecurrenceTerminalStatus(updates.status) && existingTask.recurrence
+        ? existingTask.assignee_id
+        : null;
+      const txResult = await runWithHeldAccounts(
+        (fn) => db.transaction(fn),
+        [ctx.user_id, typeof updates.assignee_id === 'string' ? updates.assignee_id : null, recurrenceAssigneeId],
+        async (tx, held, needAccounts) => {
+          const lockQuery = tx
+            .select()
+            .from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+            : await lockQuery;
+          if (!locked || locked.is_deleted) return { task: undefined, wrote: false };
+          if (statusRequested && isRecurrenceTerminalStatus(updates.status) && locked.recurrence
+            && !assigneeRequested && locked.assignee_id && !held.has(locked.assignee_id)) {
+            needAccounts([locked.assignee_id]);
+          }
+          const open = (await tasksStillOpen(tx, ctx.org_id, ctx.user_id, [taskId])).get(taskId);
+          if (!open) return { task: undefined, wrote: false };
+          if (open.project_deleted) { projectDeleted = true; return { task: undefined, wrote: false }; }
         previousStatus = locked.status;
         previousAssigneeId = locked.assignee_id ?? null;
         previousPriority = locked.priority;
@@ -610,6 +626,20 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
             // so we preserve the live assignment revision and queued work.
             delete updates.assignee_id;
           } else {
+            if (typeof updates.assignee_id === 'string') {
+              const viewer = await peopleViewer(ctx.org_id, ctx.user_id, tx);
+              const [member] = await tx
+                .select({ id: orgMembers.id })
+                .from(orgMembers)
+                .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, updates.assignee_id), eq(orgMembers.is_active, true),
+                  personalWorkAllowedSql({ kind: 'seat', orgId: ctx.org_id, actor: ctx.user_id, userId: orgMembers.user_id }),
+                  personVisibleSql(viewer, orgMembers.user_id)))
+                .limit(1);
+              if (!member) {
+                assigneeRefused = true;
+                return { task: undefined, wrote: false };
+              }
+            }
             assigneeChanged = true;
             nextAssignmentRevisionId = globalThis.crypto.randomUUID();
             // Update ONLY the internal assignment revision keys on the live row's
@@ -640,7 +670,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           ],
         });
         return { task: updated, wrote: true };
-      });
+        },
+      );
       task = txResult.task;
       wroteTaskUpdate = txResult.wrote;
     } else {
@@ -651,6 +682,11 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         .returning();
       task = updated;
       wroteTaskUpdate = Boolean(updated);
+    }
+    if (projectDeleted) return errorResult(`task_update: ${PROJECT_DELETED.error}`);
+    if (assigneeRefused) {
+      const { status, body } = await assigneeRefusal(updates.assignee_id, ctx.org_id, { visibleTo: ctx.user_id });
+      return status === 403 ? textResult(body, true) : errorResult('task_update: assignee is not an active org member');
     }
     if (invalidTransitionPayload.value) {
       return errorResult(JSON.stringify({
@@ -765,20 +801,34 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
     }
     type TransitionTxOutcome =
       | { kind: 'not_found' }
+      | { kind: 'project_deleted' }
       | { kind: 'unchanged'; task: typeof tasks.$inferSelect }
       | { kind: 'invalid_transition'; current_status: string; allowed_next_statuses: string[] }
       | { kind: 'updated'; task: typeof tasks.$inferSelect; previousStatus: string };
     let nextTask: SpawnNextRecurringTaskResult | undefined;
-    const txOutcome: TransitionTxOutcome = await db.transaction(async (tx): Promise<TransitionTxOutcome> => {
-      const lockQuery = tx
-        .select()
-        .from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
-      const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-        // As in task_update above.
-        ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
-        : await lockQuery;
-      if (!locked || locked.is_deleted) return { kind: 'not_found' };
+    const recurrenceAssigneeId = isRecurrenceTerminalStatus(status) && existingTask.recurrence
+      ? existingTask.assignee_id
+      : null;
+    const txOutcome: TransitionTxOutcome = await runWithHeldAccounts(
+      (fn) => db.transaction(fn),
+      [ctx.user_id, recurrenceAssigneeId],
+      async (tx, held, needAccounts): Promise<TransitionTxOutcome> => {
+        const lockQuery = tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+        const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+          // As in task_update above.
+          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
+          : await lockQuery;
+        if (!locked || locked.is_deleted) return { kind: 'not_found' };
+        if (isRecurrenceTerminalStatus(status) && locked.recurrence
+          && locked.assignee_id && !held.has(locked.assignee_id)) {
+          needAccounts([locked.assignee_id]);
+        }
+        const open = (await tasksStillOpen(tx, ctx.org_id, ctx.user_id, [taskId])).get(taskId);
+        if (!open) return { kind: 'not_found' };
+        if (open.project_deleted) return { kind: 'project_deleted' };
       if (locked.status === status) return { kind: 'unchanged', task: locked };
       if (!isValidTransition(locked.status, status, resolvedConfig)) {
         return {
@@ -799,7 +849,9 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
       });
       return { kind: 'updated', task: updated, previousStatus: locked.status };
-    });
+      },
+    );
+    if (txOutcome.kind === 'project_deleted') return errorResult(`task_transition: ${PROJECT_DELETED.error}`);
     if (txOutcome.kind === 'not_found') return errorResult('task_transition: task not found');
     if (txOutcome.kind === 'invalid_transition') {
       return errorResult(JSON.stringify({

@@ -454,7 +454,7 @@ export default function AgentSettingsPage() {
           <h3 className="deft-section-title">
             Employees
           </h3>
-          {user?.role !== 'guest' && (
+          {user && user.role !== 'guest' && (
             <a
               href="/settings/agent-employees/create"
               data-testid="connect-agent"

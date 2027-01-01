@@ -8,6 +8,7 @@
 export type DocumentAccess = { read: boolean; write: boolean };
 
 export const NO_DOCUMENT_ACCESS: DocumentAccess = { read: false, write: false };
+export const DOCUMENT_COMMENT_NOTE = 'When read access is off, comments that mention the agent arrive without the document title or quoted passage.';
 
 export const DOCUMENT_ACCESS_LABELS = {
   read: 'Can read workspace documents',
