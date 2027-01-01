@@ -2517,23 +2517,59 @@ function createRoomThreadRouteHandler(options: {
 }
 
 async function selectNodeContents(page: any, selector: string): Promise<void> {
-  await evalBounded(page, (sel: string) => {
-    const el = document.querySelector(sel);
-    if (!el) throw new Error(`Missing element for selection: ${sel}`);
-    const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      active.closest('.deft-composer-editor') &&
-      !el.closest('.deft-composer-editor')
-    ) {
-      active.blur();
-    }
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }, selector);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const initial = await evalBounded(page, (sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) throw new Error(`Missing element for selection: ${sel}`);
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active.closest('.deft-composer-editor') &&
+        !el.closest('.deft-composer-editor')
+      ) {
+        active.blur();
+      }
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return {
+        rangeCount: selection.rangeCount,
+        collapsed: selection.rangeCount > 0 ? selection.getRangeAt(0).collapsed : true,
+      };
+    }, selector);
+    await waitForFrames(page);
+    const settled = await evalBounded(
+      page,
+      ({ sel, initialRangeCount, initialCollapsed }: { sel: string; initialRangeCount: number; initialCollapsed: boolean }) => {
+        const el = document.querySelector(sel);
+        const selection = window.getSelection();
+        if (!el || !selection) return false;
+        if (initialRangeCount === 0) return true;
+        if (selection.rangeCount === 0) return false;
+        const range = selection.getRangeAt(0);
+        if (!initialCollapsed && range.collapsed) return false;
+        const anchorEl =
+          selection.anchorNode instanceof Element
+            ? selection.anchorNode
+            : selection.anchorNode?.parentElement ?? null;
+        const composerEl = anchorEl?.closest('.deft-composer-editor') ?? null;
+        if (composerEl && !el.closest('.deft-composer-editor')) {
+          if (!el.contains(composerEl) || (range.collapsed && composerEl.contains(range.commonAncestorContainer))) {
+            return false;
+          }
+        }
+        if (!initialCollapsed) {
+          return el.contains(range.commonAncestorContainer) || range.intersectsNode(el);
+        }
+        return true;
+      },
+      { sel: selector, initialRangeCount: initial.rangeCount, initialCollapsed: initial.collapsed },
+    );
+    if (settled) return;
+  }
+  throw new Error(`Selection did not settle on ${selector}`);
 }
 
 async function copyAndPasteIntoComposer(
@@ -2556,6 +2592,27 @@ async function copyAndPasteIntoComposer(
     (expected: number) => (window as any).__spies.pasteEvents.length > expected,
     beforeCounts.pastes,
   );
+  const waitSelectionInComposer = () =>
+    page.waitForFunction(
+      (sel: string) => {
+        const composer = document.querySelector(sel);
+        const selection = window.getSelection();
+        return Boolean(
+          composer &&
+          selection &&
+          selection.rangeCount > 0 &&
+          selection.anchorNode &&
+          selection.focusNode &&
+          composer.contains(selection.anchorNode) &&
+          composer.contains(selection.focusNode),
+        );
+      },
+      composerSelector,
+      { timeout: 15_000 },
+    );
+  await waitSelectionInComposer();
+  await waitForFrames(page);
+  await waitSelectionInComposer();
   return evalBounded(page, () => {
     const spies = (window as any).__spies;
     const copy = spies.copyEvents[spies.copyEvents.length - 1];

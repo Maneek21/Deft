@@ -52,7 +52,8 @@ const files = [
 
 type Server = { requests: SignOff[]; can_ask?: boolean; status?: number; people?: Array<{ id: string; name: string }>; refuse?: { status: number; body: unknown }; calls: Array<[string, unknown]> };
 async function mount(server: Server, textVersion = 'v1') {
-  const tab = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'UTC' });
+  await tab.clock.setFixedTime(new Date('2026-02-01T10:00:00.000Z'));
   tab.setDefaultTimeout(8000);
   await tab.route('**/*', async (route: any) => {
     const { pathname } = new URL(route.request().url()), method = route.request().method();
@@ -161,7 +162,7 @@ test('asking names a person, the newest version of a file and a note', async () 
   await button(tab, 'Ask for sign-off').click();
   assert.equal(await button(tab, 'Ask').isDisabled(), true);
   await tab.getByLabel('Who signs off').selectOption('mei');
-  assert.deepEqual(await tab.getByLabel('What to sign off').locator('option').allTextContents(), ['Title and description, as they are now', 'poster.pdf (added Jan 2, 2026)'].map((text) => (new Date().getFullYear() === 2026 ? text.replace(', 2026', '') : text)));
+  assert.deepEqual(await tab.getByLabel('What to sign off').locator('option').allTextContents(), ['Title and description, as they are now', 'poster.pdf (added Jan 2)']);
   await tab.getByLabel('What to sign off').selectOption('f2');
   await tab.getByLabel('Note (optional)').fill('Tonight');
   server.requests = [request({ can_take_back: true })];
