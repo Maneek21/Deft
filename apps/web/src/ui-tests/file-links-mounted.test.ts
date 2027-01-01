@@ -30,6 +30,9 @@ const session = `h.${Buffer.from(JSON.stringify({ id: 'me', org_id: 'org', sid: 
 let bundled: Promise<{ js: string; css: string }> | null = null;
 const bundle = () => bundled ??= (async () => {
   const at = (file: string) => JSON.stringify(path.join(web, 'src', file));
+  const extraNodePaths = process.env.NODE_PATH
+    ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean)
+    : undefined;
   const result = await build({
     stdin: {
       contents: `import { createElement } from 'react';
@@ -47,6 +50,7 @@ window.__root.render(createElement(AuthProvider, null, createElement(Page)));`,
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
     banner: { js: 'var process = { env: {} };' },
+    ...(extraNodePaths && extraNodePaths.length > 0 ? { nodePaths: extraNodePaths } : {}),
     alias: { '@': path.join(web, 'src') }, loader: { '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     plugins: [{
@@ -95,7 +99,12 @@ async function openPage(browser: any, address: string, answer: (seen: Seen) => A
 }
 
 let browser: any;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => {
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}),
+  });
+});
 test.after(async () => { await browser?.close(); });
 
 const SHARED = { workspace_name: 'Larkspur Freight', file_name: 'Depot plan.pdf', size_bytes: 2048, expires_at: inDays(7) };
@@ -170,8 +179,14 @@ test('a busy or unreachable server offers another try, and a new link in the sam
   status = 200;
   await tab.getByRole('button', { name: 'Try again' }).click();
   await tab.getByRole('heading', { name: 'Depot plan.pdf' }).waitFor();
+  const otherOpen = tab.waitForResponse(
+    (res: any) =>
+      res.request().method() === 'POST' &&
+      new URL(res.url()).pathname === '/api/file-links/open' &&
+      res.request().postDataJSON?.()?.token === OTHER,
+  );
   await tab.evaluate((next: string) => { location.hash = next; }, OTHER);
-  await tab.waitForTimeout(300);
+  await otherOpen;
   assert.equal(seen.at(-1)!.body.token, OTHER);
   await tab.context().close();
 });
@@ -350,8 +365,9 @@ test('Copy pressed twice asks once', async () => {
   await tab.getByRole('button', { name: /^Copy the link that ends/ }).dblclick();
   await tab.getByText('Link copied.').waitFor();
   assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 1);
+  const secondCopy = tab.waitForResponse((res: any) => new URL(res.url()).pathname.endsWith('/copy'));
   await tab.getByRole('button', { name: /^Copy the link that ends/ }).press('Enter');
-  await tab.waitForTimeout(200);
+  await secondCopy;
   assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 2, 'later it can be copied again');
   await tab.context().close();
 });
@@ -393,7 +409,7 @@ test('restoring a file whose links work again says so', async () => {
   const { tab } = await openPage(browser, '/drive/d1?tab=trash', driveApi({ enabled: true }), { role: 'member', phone: true });
   await tab.getByRole('button', { name: 'Restore old-plan.txt' }).click();
   await tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
-  assert.equal(await tab.getByRole('button', { name: 'Restore old-plan.txt' }).count(), 0);
+  await tab.getByRole('button', { name: 'Restore old-plan.txt' }).waitFor({ state: 'detached' });
   await tab.context().close();
 });
 

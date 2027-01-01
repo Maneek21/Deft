@@ -557,6 +557,20 @@ const SPY_INIT_SCRIPT = `
     revokedUrls.push(url);
     return origRevoke(url);
   };
+
+  window.__blurFocusedComposerOutside = (...nodes) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return;
+    if (!active.closest('.deft-composer-editor')) return;
+    const targetsComposer = nodes.some((node) => {
+      if (!node) return false;
+      const el = node instanceof Element ? node : node.parentElement;
+      return Boolean(el && el.closest('.deft-composer-editor'));
+    });
+    if (!targetsComposer) {
+      active.blur();
+    }
+  };
 })();
 `;
 
@@ -2517,62 +2531,66 @@ function createRoomThreadRouteHandler(options: {
 }
 
 async function selectNodeContents(page: any, selector: string): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const initial = await evalBounded(page, (sel: string) => {
+  const initial = await evalBounded(page, (sel: string) => {
+    const el = document.querySelector(sel);
+    if (!el) throw new Error(`Missing element for selection: ${sel}`);
+    (window as any).__blurFocusedComposerOutside(el);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return {
+      rangeCount: selection.rangeCount,
+      collapsed: selection.rangeCount > 0 ? selection.getRangeAt(0).collapsed : true,
+    };
+  }, selector);
+  await waitForFrames(page);
+  const settlement = await evalBounded(
+    page,
+    ({ sel, initialRangeCount, initialCollapsed }: { sel: string; initialRangeCount: number; initialCollapsed: boolean }) => {
       const el = document.querySelector(sel);
-      if (!el) throw new Error(`Missing element for selection: ${sel}`);
-      const active = document.activeElement;
-      if (
-        active instanceof HTMLElement &&
-        active.closest('.deft-composer-editor') &&
-        !el.closest('.deft-composer-editor')
-      ) {
-        active.blur();
+      const selection = window.getSelection();
+      if (!el || !selection) {
+        return { ok: false, reason: !el ? 'missing target element' : 'missing selection' };
       }
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return {
-        rangeCount: selection.rangeCount,
-        collapsed: selection.rangeCount > 0 ? selection.getRangeAt(0).collapsed : true,
+      if (initialRangeCount === 0) {
+        return selection.rangeCount === 0
+          ? { ok: true, reason: '' }
+          : { ok: false, reason: `expected empty selection, got rangeCount=${selection.rangeCount}` };
+      }
+      if (selection.rangeCount === 0) {
+        return { ok: false, reason: 'selection rangeCount dropped to 0' };
+      }
+      const range = selection.getRangeAt(0);
+      if (!initialCollapsed && range.collapsed) {
+        return { ok: false, reason: 'non-collapsed selection collapsed' };
+      }
+      const nodeComposer = (node: Node | null): Element | null => {
+        if (!node) return null;
+        const elem = node instanceof Element ? node : node.parentElement;
+        return elem?.closest('.deft-composer-editor') ?? null;
       };
-    }, selector);
-    await waitForFrames(page);
-    const settled = await evalBounded(
-      page,
-      ({ sel, initialRangeCount, initialCollapsed }: { sel: string; initialRangeCount: number; initialCollapsed: boolean }) => {
-        const el = document.querySelector(sel);
-        const selection = window.getSelection();
-        if (!el || !selection) return false;
-        if (initialRangeCount === 0) return selection.rangeCount === 0;
-        if (selection.rangeCount === 0) return false;
-        const range = selection.getRangeAt(0);
-        if (!initialCollapsed && range.collapsed) return false;
-        const nodeComposer = (node: Node | null): Element | null => {
-          if (!node) return null;
-          const elem = node instanceof Element ? node : node.parentElement;
-          return elem?.closest('.deft-composer-editor') ?? null;
-        };
-        if (!el.closest('.deft-composer-editor')) {
-          if (nodeComposer(range.commonAncestorContainer)) return false;
-          const anchorComposer = nodeComposer(selection.anchorNode);
-          const focusComposer = nodeComposer(selection.focusNode);
-          if ((anchorComposer && !el.contains(anchorComposer)) || (focusComposer && !el.contains(focusComposer))) {
-            return false;
-          }
+      if (!el.closest('.deft-composer-editor')) {
+        if (nodeComposer(range.commonAncestorContainer)) {
+          return { ok: false, reason: 'selection commonAncestorContainer moved into .deft-composer-editor' };
         }
-        if (!initialCollapsed) {
-          return el.contains(range.commonAncestorContainer) || range.intersectsNode(el);
+        const anchorComposer = nodeComposer(selection.anchorNode);
+        const focusComposer = nodeComposer(selection.focusNode);
+        if ((anchorComposer && !el.contains(anchorComposer)) || (focusComposer && !el.contains(focusComposer))) {
+          return { ok: false, reason: 'selection endpoint moved into .deft-composer-editor' };
         }
-        return true;
-      },
-      { sel: selector, initialRangeCount: initial.rangeCount, initialCollapsed: initial.collapsed },
-    );
-    if (settled) return;
+      }
+      if (!initialCollapsed && !(el.contains(range.commonAncestorContainer) || range.intersectsNode(el))) {
+        return { ok: false, reason: 'selection no longer intersects target element' };
+      }
+      return { ok: true, reason: '' };
+    },
+    { sel: selector, initialRangeCount: initial.rangeCount, initialCollapsed: initial.collapsed },
+  );
+  if (!settlement.ok) {
+    throw new Error(`Selection did not settle on ${selector}: ${settlement.reason}`);
   }
-  throw new Error(`Selection did not settle on ${selector}`);
 }
 
 async function copyAndPasteIntoComposer(
@@ -2608,6 +2626,10 @@ async function copyAndPasteIntoComposer(
         } | null = null;
         let stableFrames = 0;
         const step = () => {
+          if (performance.now() >= deadline) {
+            reject(new Error(`Composer selection did not settle in ${sel}`));
+            return;
+          }
           const composer = document.querySelector(sel);
           const selection = window.getSelection();
           const inside = Boolean(
@@ -2644,10 +2666,6 @@ async function copyAndPasteIntoComposer(
           } else {
             last = null;
             stableFrames = 0;
-          }
-          if (performance.now() >= deadline) {
-            reject(new Error(`Composer selection did not settle in ${sel}`));
-            return;
           }
           requestAnimationFrame(step);
         };
@@ -2944,6 +2962,7 @@ test('copy handler covers cross-message selection in room and thread, leaves non
   await evalBounded(roomPage, () => {
     const startP = document.querySelector('[data-message-id="m-plain-start"] .message-content p')!;
     const endP = document.querySelector('[data-message-id="m-emoji-end"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(startP, endP);
     const range = document.createRange();
     range.setStart(startP.firstChild!, 0);
     range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
@@ -3017,6 +3036,7 @@ test('copy handler covers cross-message selection in room and thread, leaves non
   await evalBounded(threadPage, () => {
     const startP = document.querySelector('[data-thread-reply="r-plain-start"] .message-content p')!;
     const endP = document.querySelector('[data-thread-reply="r-emoji-end"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(startP, endP);
     const range = document.createRange();
     range.setStart(startP.firstChild!, 0);
     range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
@@ -3398,6 +3418,7 @@ test('copy preserves empty table cells, prunes empty partial-cell list items, pr
     const oldLi = document.querySelector('[data-msg-id="m-table-partial"] li')!;
     const cells = document.querySelectorAll('[data-msg-id="m-table-partial"] td');
     const nextCell = cells[1]!;
+    (window as any).__blurFocusedComposerOutside(oldLi, nextCell);
     const range = document.createRange();
     range.setStart(oldLi.firstChild!, oldLi.firstChild!.textContent!.length);
     range.setEnd(nextCell.firstChild!, nextCell.firstChild!.textContent!.length);
@@ -3568,13 +3589,13 @@ test('copy preserves empty table cells, prunes empty partial-cell list items, pr
   await evalBounded(page, () => {
     const startEl = document.querySelector('[data-msg-id="m-em-span"] em > span')!;
     const outsideEl = document.querySelector('[data-testid="outside-host"]')!;
+    (window as any).__blurFocusedComposerOutside(startEl, outsideEl);
     const range = document.createRange();
     range.setStart(startEl.firstChild!, 0);
     range.setEnd(outsideEl.lastChild!, outsideEl.lastChild!.textContent!.length);
     const sel = window.getSelection()!;
     sel.removeAllRanges();
     sel.addRange(range);
-    document.querySelector<HTMLElement>('.deft-composer-editor')?.blur();
   });
   const outsideCrossClip = await copyAndPasteIntoComposer(page);
   assert.equal(outsideCrossClip.defaultPrevented, true, 'document copy handler rewrites selections extending outside message list');
@@ -3587,6 +3608,7 @@ test('copy preserves empty table cells, prunes empty partial-cell list items, pr
   // 4. Malformed / empty data-custom-emoji attributes alone leave native copy untouched.
   await copyExpectNative(() => {
     const el = document.querySelector('[data-testid="malformed-empty"]')!;
+    (window as any).__blurFocusedComposerOutside(el);
     const range = document.createRange();
     range.selectNodeContents(el);
     const sel = window.getSelection()!;
@@ -3596,6 +3618,7 @@ test('copy preserves empty table cells, prunes empty partial-cell list items, pr
 
   await copyExpectNative(() => {
     const el = document.querySelector('[data-testid="malformed-bad"]')!;
+    (window as any).__blurFocusedComposerOutside(el);
     const range = document.createRange();
     range.selectNodeContents(el);
     const sel = window.getSelection()!;
@@ -3695,6 +3718,7 @@ test('cross-message copy removes clickable ProtectedImage blob attachments even 
   await evalBounded(page, () => {
     const startP = document.querySelector('[data-message-id="m-att-start"] .message-content p')!;
     const endP = document.querySelector('[data-message-id="m-att-end"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(startP, endP);
     const range = document.createRange();
     range.setStart(startP.firstChild!, 0);
     range.setEnd(endP.lastChild!, endP.lastChild!.textContent!.length);
@@ -3894,6 +3918,7 @@ test('document copy handles message-to-composer and composer-to-message selectio
   await evalBounded(page, () => {
     const title = document.querySelector('[data-testid="page-title"]')!;
     const msgP = document.querySelector('[data-message-id="m-closing"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(title, msgP);
     const range = document.createRange();
     range.setStart(title.firstChild!, 0);
     range.setEnd(msgP.lastChild!, msgP.lastChild!.textContent!.length);
@@ -3977,6 +4002,7 @@ test('document copy listener is ref-counted across room + thread, 10 room switch
   await evalBounded(page, () => {
     const roomP = document.querySelector('[data-testid="real-room"] [data-message-id="m-rt-room"] .message-content p')!;
     const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-rt-reply"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(roomP, replyP);
     const range = document.createRange();
     range.setStart(roomP.firstChild!, 0);
     range.setEnd(replyP.lastChild!, replyP.lastChild!.textContent!.length);
@@ -4513,6 +4539,7 @@ test('copy excludes CSS-hidden room messages, hidden custom emoji, and hidden un
     if (!docText || !threadP.lastChild) {
       throw new Error('Missing Visible Launch Doc or visible thread reply text node');
     }
+    (window as any).__blurFocusedComposerOutside(docText, threadP);
     const range = document.createRange();
     range.setStart(docText, 0);
     range.setEnd(threadP.lastChild, threadP.lastChild.textContent!.length);
@@ -4619,6 +4646,7 @@ test('copy excludes CSS-hidden room messages, hidden custom emoji, and hidden un
     if (!docText || !replyP.lastChild) {
       throw new Error('Missing Visible Plain Doc or plain thread reply');
     }
+    (window as any).__blurFocusedComposerOutside(docText, replyP);
     const range = document.createRange();
     range.setStart(docText, 0);
     range.setEnd(replyP.lastChild, replyP.lastChild.textContent!.length);
@@ -4809,6 +4837,7 @@ test('copy handles visibility: hidden with nested visibility: visible descendant
     await evalBounded(page, (selStr: string) => {
       const startEl = document.querySelector(selStr)!;
       const endEl = document.querySelector('[data-testid="boundary-visible-end"]')!;
+      (window as any).__blurFocusedComposerOutside(startEl, endEl);
       const range = document.createRange();
       range.setStart(startEl.firstChild!, 0);
       range.setEnd(endEl.lastChild!, endEl.lastChild!.textContent!.length);
@@ -4879,6 +4908,7 @@ test('copy handles visibility: hidden with nested visibility: visible descendant
 
     const headerTitle = header.querySelector('h2')!;
     const msgP = document.querySelector('[data-message-id="m-form-room"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(headerTitle, msgP);
     const range = document.createRange();
     range.setStart(headerTitle.firstChild!, 0);
     range.setEnd(msgP.lastChild!, msgP.lastChild!.textContent!.length);
@@ -5064,6 +5094,7 @@ test('copy excludes covered [inert] room messages, covered emoji, and unsent dra
   await evalBounded(plainPage, () => {
     const title = document.querySelector('[data-testid="page-title"]')!;
     const replyP = document.querySelector('[data-testid="real-thread"] [data-thread-reply="r-inert-plain-reply"] .message-content p')!;
+    (window as any).__blurFocusedComposerOutside(title, replyP);
     const range = document.createRange();
     range.setStart(title.firstChild!, 0);
     range.setEnd(replyP.lastChild!, replyP.lastChild!.textContent!.length);
@@ -5564,6 +5595,7 @@ test('copy excludes content-visibility: hidden, selections ending inside exclude
     const directResult = await evalBounded(page, (selStr: string) => {
       const startEl = document.querySelector('[data-testid="end-boundary-start"]')!;
       const endEl = document.querySelector(selStr)!;
+      (window as any).__blurFocusedComposerOutside(startEl, endEl);
       const range = document.createRange();
       range.setStart(startEl.firstChild!, 0);
       range.setEnd(endEl.lastChild!, (endEl.lastChild!.textContent ?? '').length);
@@ -5633,6 +5665,7 @@ test('copy excludes content-visibility: hidden, selections ending inside exclude
   const multiResult = await evalBounded(page, () => {
     const seg1 = document.querySelector('[data-testid="multi-seg-1"]')!;
     const seg2 = document.querySelector('[data-testid="multi-seg-2"]')!;
+    (window as any).__blurFocusedComposerOutside(seg1, seg2);
     const r1 = document.createRange();
     r1.selectNodeContents(seg1);
     const r2 = document.createRange();

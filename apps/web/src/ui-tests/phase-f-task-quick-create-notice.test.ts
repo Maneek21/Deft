@@ -86,6 +86,16 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
   win.document.body.appendChild(container);
   const root = createRoot(container);
 
+  let resolveCreated!: () => void;
+  let rejectCreated!: (err: Error) => void;
+  const createdDone = new Promise<void>((resolve, reject) => {
+    resolveCreated = resolve;
+    rejectCreated = reject;
+  });
+  let createdTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    rejectCreated(new Error('TaskQuickCreate did not call onCreated within 5000ms'));
+  }, 5_000);
+
   try {
     await act(async () => {
       root.render(createElement(TaskQuickCreate, {
@@ -96,6 +106,11 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
         onClose() {},
         onCreated(result?: TaskQuickCreateResult) {
           createdResults.push(result);
+          if (createdTimer !== undefined) {
+            clearTimeout(createdTimer);
+            createdTimer = undefined;
+          }
+          resolveCreated();
         },
       }));
     });
@@ -105,6 +120,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
 
     await act(async () => {
       form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+      await createdDone;
     });
 
     assert.equal(postCalls, 1);
@@ -126,9 +142,14 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
     // Submitting again after the task is already saved must NOT create a duplicate
     await act(async () => {
       form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
     });
     assert.equal(postCalls, 1, 'already-saved task must not submit a duplicate POST');
   } finally {
+    if (createdTimer !== undefined) {
+      clearTimeout(createdTimer);
+      createdTimer = undefined;
+    }
     await act(async () => {
       root.unmount();
     });

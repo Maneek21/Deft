@@ -1361,10 +1361,17 @@ test('session change, session end, role demotion, deletion, and list removal rev
   await picker.getByRole('button', { name: 'Workspace', exact: true }).click();
   await picker.getByRole('button', { name: 'Manage', exact: true }).click();
   await picker.getByRole('button', { name: 'Delete :party_fox:', exact: true }).click();
+  const afterDeleteList = page.waitForResponse(
+    (res: any) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/emoji',
+    { timeout: 5_000 },
+  );
   await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+  await afterDeleteList;
   await page.waitForFunction((url: string) => {
     return (window as any).__spies.revokedUrls.includes(url);
   }, srcForDelete);
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
+  await page.waitForFunction(() => (window as any).__spies.fetches.every((f: any) => f.settled));
   await page.keyboard.press('Escape');
   await picker.waitFor({ state: 'detached' });
 
@@ -1388,6 +1395,7 @@ test('session change, session end, role demotion, deletion, and list removal rev
       user: { id: 'u-admin', name: 'Admin User', email: 'admin@deft.test', role: 'guest' },
     });
   });
+  await page.locator('[data-reaction-token="custom:ce-fox"] [aria-label="Unavailable emoji"]').waitFor();
   await page.waitForFunction((url: string) => {
     return (window as any).__spies.revokedUrls.includes(url);
   }, srcForDemotion);
