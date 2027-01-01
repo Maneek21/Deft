@@ -7,6 +7,19 @@ When you connect one, agents work through scoped tools and review policies.
 The project is in alpha. Use a named preview for evaluation, read its release
 notes before upgrading, and keep a tested backup of your workspace.
 
+## What changed in preview.183
+
+This release has no database upgrade of its own.
+
+- Point at a message with a mouse and react with one press.
+- A long task table no longer skips tasks saved within the same fraction of a second, and sizes sort from XS to XL.
+- The title of a document or spreadsheet is saved when you go to another page.
+- The Team card leaves out invited people who never signed in and have no open task you can see, and Home counts shared tasks too.
+- The speaking ring in a call goes out when somebody stops talking.
+- A paused plan goes on at the earliest step that isn't done.
+- New Knowledge pages with a title in any script get an address that works.
+- Task details are much smaller to load in a workspace with profile photos.
+
 ## What changed in preview.182
 
 This release has one database upgrade, which adds indexes. Make a backup, stop the old app and run `pnpm db:upgrade`.
@@ -148,7 +161,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.182** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.183** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -161,7 +174,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |
-| Certified Hermes bundle | Preview.182 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
+| Certified Hermes bundle | Preview.183 makes no Hermes compatibility claim | Read the chosen release's compatibility and certification notes |
 | External Runtime, governed source sync and trusted App UI | Available in the scoped Apps developer preview; requires reviewed setup and compatible artifacts | [Connected App author guide](connected-app-author-guide.md) |
 | Arbitrary custom App UI and public portals | Planned; outside the trusted renderer contract | [Roadmap](../ROADMAP.md) |
 | Hosted Deft service | Not currently offered | Self-host using the supported Docker Compose path |
