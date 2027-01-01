@@ -696,7 +696,7 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   }
   await field.fill(` ${EMAIL()}/ `);
   assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), [
-    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
+    'git clone -c advice.detachedHead=false --branch mail-v0.3.0 https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
     `echo DEFT_EMAIL_URL=${EMAIL()} >> .env`, 'echo DEFT_EMAIL_WORKSPACE=org >> .env', 'docker compose up -d --wait',
   ].join('\n'));
   await dialog(page).getByRole('button', { name: 'Copy' }).click();
@@ -734,7 +734,7 @@ test('what to type on the server wraps inside its box on a phone and a desktop, 
   await dialog(page).getByRole('button', { name: 'Copy' }).click();
   await dialog(page).getByRole('button', { name: 'Copied' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), [
-    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`,
+    'git clone -c advice.detachedHead=false --branch mail-v0.3.0 https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`,
     'echo DEFT_EMAIL_URL=https://email.team.example >> .env', 'echo DEFT_EMAIL_WORKSPACE=org >> .env', 'docker compose up -d --wait',
   ].join('\n'));
 });

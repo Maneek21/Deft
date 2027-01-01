@@ -461,3 +461,82 @@ test('another agent than Defty reads its own calendar with the calendar tool, no
   assert.ok(!Array.isArray((await executeToolCall('check_calendar', { date: '2026-03-16' }, fx.orgId, member, undefined, employee)).result), 'one that is switched off reads nothing');
   await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employee]);
 });
+
+test('shortening a shifted series keeps a left-out date after its end left out and leaves unmappable meeting notes on their original date', opts, async () => {
+  const { member } = fx.people;
+  const event = await create({
+    title: 'Planning', start: '2026-12-07T09:00:00.000Z', end: '2026-12-07T10:00:00.000Z',
+    repeat: { frequency: 'weekly', timezone: 'UTC' },
+  });
+  const note14 = await call(member, 'POST', `/api/calendar/events/${event.id}/document`, { date: '2026-12-14' });
+  const note21 = await call(member, 'POST', `/api/calendar/events/${event.id}/document`, { date: '2026-12-21' });
+  assert.equal(note14.status, 201);
+  assert.equal(note21.status, 201);
+  assert.equal((await call(member, 'DELETE', `/api/events/${event.id}?date=2026-12-07`)).status, 200);
+  assert.equal((await call(member, 'DELETE', `/api/events/${event.id}?date=2026-12-28`)).status, 200);
+
+  const edited = await call(member, 'PATCH', `/api/events/${event.id}`, {
+    start: '2026-12-08T09:00:00.000Z', end: '2026-12-08T10:00:00.000Z', all_dates: true,
+    repeat: { frequency: 'weekly', count: 2 },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+
+  const stored = (await q('SELECT metadata FROM events WHERE id = $1', [event.id])).rows[0].metadata.repeat;
+  assert.deepEqual(stored.skipped, ['2026-12-08', '2026-12-29']);
+  const links = (await q(
+    'SELECT document_id, event_date FROM document_event_links WHERE org_id = $1 AND event_id = $2',
+    [fx.orgId, event.id],
+  )).rows;
+  const byDoc = new Map(links.map((row: any) => [row.document_id, row.event_date]));
+  assert.equal(byDoc.get(note14.body.document.id), '2026-12-15');
+  assert.equal(byDoc.get(note21.body.document.id), '2026-12-21');
+
+  // Made longer again, the date somebody deleted does not come back.
+  const longer = await call(member, 'PATCH', `/api/events/${event.id}`, {
+    start: '2026-12-08T09:00:00.000Z', end: '2026-12-08T10:00:00.000Z', all_dates: true,
+    repeat: { frequency: 'weekly', count: 6 },
+  });
+  assert.equal(longer.status, 200, JSON.stringify(longer.body));
+  const again = (await q('SELECT metadata FROM events WHERE id = $1', [event.id])).rows[0].metadata.repeat;
+  assert.deepEqual(again.skipped, ['2026-12-08', '2026-12-29']);
+});
+
+test('a refused series edit changes neither the event nor its meeting-note links', opts, async () => {
+  const { member } = fx.people;
+  const snapshot = async (eventId: string) => {
+    const ev = (await q('SELECT id, title, body, timestamp, metadata FROM events WHERE id = $1', [eventId])).rows[0];
+    const links = (await q(
+      'SELECT id, event_id, document_id, event_date FROM document_event_links WHERE org_id = $1 AND event_id = $2 ORDER BY id',
+      [fx.orgId, eventId],
+    )).rows;
+    return { ev, links };
+  };
+
+  // Remapping the skipped date onto the sole remaining occurrence leaves no date.
+  const onlySkipped = await create({
+    title: 'Short sync', start: '2026-03-02T09:00:00.000Z', end: '2026-03-02T10:00:00.000Z',
+    repeat: { frequency: 'weekly', timezone: 'UTC', until: '2026-03-10' },
+  });
+  assert.equal((await call(member, 'POST', `/api/calendar/events/${onlySkipped.id}/document`, { date: '2026-03-02' })).status, 201);
+  assert.equal((await call(member, 'DELETE', `/api/events/${onlySkipped.id}?date=2026-03-02`)).status, 200);
+  const beforeSkipped = await snapshot(onlySkipped.id);
+  const refusedSkipped = await call(member, 'PATCH', `/api/events/${onlySkipped.id}`, {
+    start: '2026-03-04T09:00:00.000Z', end: '2026-03-04T10:00:00.000Z', all_dates: true,
+  });
+  assert.deepEqual([refusedSkipped.status, refusedSkipped.body.code], [400, 'INVALID_REPEAT']);
+  assert.deepEqual(await snapshot(onlySkipped.id), beforeSkipped);
+
+  // Shifting with an end before the new first date is also refused without moving links.
+  const endBeforeStart = await create({
+    title: 'Weekly sync', start: '2026-03-02T09:00:00.000Z', end: '2026-03-02T10:00:00.000Z',
+    repeat: { frequency: 'weekly', timezone: 'UTC' },
+  });
+  assert.equal((await call(member, 'POST', `/api/calendar/events/${endBeforeStart.id}/document`, { date: '2026-03-09' })).status, 201);
+  const beforeEnd = await snapshot(endBeforeStart.id);
+  const refusedEnd = await call(member, 'PATCH', `/api/events/${endBeforeStart.id}`, {
+    start: '2026-03-03T09:00:00.000Z', end: '2026-03-03T10:00:00.000Z', all_dates: true,
+    repeat: { frequency: 'weekly', until: '2026-03-01' },
+  });
+  assert.deepEqual([refusedEnd.status, refusedEnd.body.code], [400, 'INVALID_REPEAT']);
+  assert.deepEqual(await snapshot(endBeforeStart.id), beforeEnd);
+});

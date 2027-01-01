@@ -25,6 +25,8 @@ import { eq, and, gte, sql, inArray, ne, desc } from 'drizzle-orm';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
 import { workspaceReadableSpaceSql } from '../lib/space-visibility.js';
 import { workspaceWikiPageCondition } from '../lib/wiki-visibility.js';
+import { messagePreviewTexts } from '../lib/message-preview-text.js';
+import { isNotHiddenMessageSql } from '../lib/thread-turns.js';
 
 // The People Graph is shared by the whole workspace: Defty's find_expert,
 // get_team_dynamics, analyze_skills_gap and get_team_health, and the 1:1
@@ -238,6 +240,7 @@ export async function extractExpertise(orgId: string): Promise<void> {
       and(
         workspaceReadableMessage(orgId),
         eq(messages.is_deleted, false),
+        isNotHiddenMessageSql(messages.metadata),
         gte(messages.created_at, cutoff),
       ),
     );
@@ -249,10 +252,12 @@ export async function extractExpertise(orgId: string): Promise<void> {
   for (let i = 0; i < recentMessages.length; i += 50) {
     const batch = recentMessages.slice(i, i + 50);
 
+    // The start of each message in plain words, for the prompt only. A mention stays its kind ("@Person"): no reader is asking.
+    const excerpts = await messagePreviewTexts({ orgId, userId: '' }, batch.map((m) => m.content), 300, async () => []);
     const messagesForPrompt = batch.map((m, idx) => ({
       idx,
       user_id: m.user_id,
-      content: m.content.slice(0, 300), // Truncate for the prompt only
+      content: excerpts[idx] ?? '',
     }));
 
     const prompt = `Extract expertise topics from these messages. For each message, output 1-3 short topic labels (e.g. "react", "database", "ci/cd", "design", "security", "onboarding", "payments").

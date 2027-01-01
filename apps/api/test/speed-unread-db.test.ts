@@ -1,6 +1,6 @@
 /**
  * The unread chats of GET /api/dashboard and the badges of GET /api/spaces/unread read each joined room through
- * message_top_level_org_space_created_idx, after its read marker only. The answers are compared with the statements
+ * message_counted_org_space_created_idx, after its read marker only. The answers are compared with the statements
  * the two routes ran before, on random rooms: ties in time, markers on the microsecond, no marker, replies, deleted
  * messages, notes and the reader's own messages.
  *
@@ -19,7 +19,7 @@ const run = randomUUID().slice(0, 8);
 const org = `unread-${run}`, otherOrg = `unread-other-${run}`;
 const people = ['ann', 'bo', 'cy', 'di'].map((name) => `${name}-${run}`);
 const ROOMS = 30;
-const INDEX = 'message_top_level_org_space_created_idx';
+const INDEX = 'message_counted_org_space_created_idx';
 let client: pg.Client;
 
 const seen: Array<{ text: string; values: unknown[] }> = [];
@@ -60,11 +60,13 @@ const HOME_BEFORE = `with counted as (
     select m.space_id, (count(*) filter (where m.created_at > coalesce((select sm.last_read_at from space_members sm
         where sm.space_id = m.space_id and sm.user_id = $1), 'epoch'::timestamp) and m.user_id != $1))::int as unread_count,
       max(m.created_at) as last_at
-    from messages m where m.space_id = any($2::text[]) and m.is_deleted = false and m.parent_id is null group by m.space_id)
+    from messages m where m.space_id = any($2::text[]) and m.is_deleted = false and m.parent_id is null
+      and m.metadata->>'kind' is distinct from 'system_note' group by m.space_id)
   select counted.space_id, counted.unread_count, latest.content, latest.name,
     to_char(date_trunc('milliseconds', latest.created_at), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as last_at
   from counted inner join lateral (select m.content, u.name, m.created_at from messages m join users u on u.id = m.user_id
     where m.space_id = counted.space_id and m.created_at = counted.last_at and m.is_deleted = false and m.parent_id is null
+      and m.metadata->>'kind' is distinct from 'system_note'
     order by m.created_at desc, m.id desc limit 1) latest on true
   where counted.unread_count > 0`;
 
@@ -193,6 +195,8 @@ test('both reads enter the index at the read marker', { skip }, async () => {
   await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,created_at)
     SELECT gen_random_uuid()::text, s.org_id, s.id, $1, 'earlier', timestamp '2026-01-01' + n * interval '1 minute'
     FROM spaces s CROSS JOIN generate_series(1,1500) n WHERE s.org_id = $2`, [people[3], org]);
+  // Rows of other tests, long gone, leave the index many times its size, and the planner then thinks it dear.
+  await client.query(`REINDEX INDEX ${INDEX}`);
   await client.query('ANALYZE messages');
   await get(people[0]!, '/api/dashboard?tz=UTC');
   const home = await indexConditions(seen.find(({ text }) => /inner join lateral/.test(text))!);

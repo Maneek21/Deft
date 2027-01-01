@@ -25,6 +25,7 @@ import {
   canonicalMcpToolName,
   isMcpToolEnabled,
 } from './mcp-runtime.js';
+import { mcpToolNameForms } from './mcp-tool-identity.js';
 
 export {
   canonicalMcpToolName,
@@ -154,6 +155,7 @@ export async function discoverMcpToolsForConnections(
   discoverCapability: CapabilityDiscover = (request) => capabilityService.discover(request),
 ): Promise<(MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[]> {
   const allTools: (MCPTool & { approvalTierMapped: 'auto' | 'quick' | 'full' })[] = [];
+  const disabledEmployeeForms = new Set([...employeeDisabledTools].flatMap(mcpToolNameForms));
 
   for (const conn of activeConnections) {
     try {
@@ -171,7 +173,10 @@ export async function discoverMcpToolsForConnections(
 
       for (const tool of tools) {
         if (disabledTools.has(tool.originalName)) continue;
-        if (employeeDisabledTools.has(tool.originalName)) continue;
+        if (
+          mcpToolNameForms(tool.name).some((form) => disabledEmployeeForms.has(form))
+          || mcpToolNameForms(tool.originalName).some((form) => disabledEmployeeForms.has(form))
+        ) continue;
         if (!isMcpToolEnabled(conn.enabled_tools, conn.slug, tool.originalName)) continue;
         const tierOverride = overrides.find((override) => (
           override.toolName === tool.originalName && override.approvalTier
@@ -242,7 +247,7 @@ export async function getMCPToolsForAgent(
     activeConnections = activeConnections.filter((c) => allowedIds.has(c.id));
     // A "Post messages only" employee gets no connector tools (lib/agent-posting-only.ts).
     if (isPostMessagesOnly(employee.disabled_tools)) return [];
-    employeeDisabledTools = new Set((employee.disabled_tools ?? []).map(canonicalMcpToolName));
+    employeeDisabledTools = new Set(employee.disabled_tools ?? []);
   }
 
   if (activeConnections.length === 0) return [];

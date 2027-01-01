@@ -11,6 +11,7 @@ import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
+import { canActorInvokeEmployee } from '../lib/agent-access-policy.js';
 import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { notifications, projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
@@ -695,7 +696,7 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
-    case 'estimation': return task.estimation == null ? null : Number(task.estimation);
+    case 'estimation': return task.estimation == null ? null : String(task.estimation);
     case 'updated_at': return new Date(task.updated_at).toISOString();
     case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
@@ -774,6 +775,8 @@ taskRoutes.get('/table', async (c) => {
       // Due-date groups and filters depend on the viewer's day, so a cursor
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
+      // Estimation cursors carry stored text; invalidate only older estimation cursors.
+      ...(keys.some((key) => key.field === 'estimation') ? { estimationText: true } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -1104,9 +1107,10 @@ taskRoutes.post('/:id/assignees', async (c) => {
     if (!parsed.success) return c.json({ error: 'user_id required', code: 'VALIDATION_ERROR' }, 400);
     const { user_id } = parsed.data;
 
+    const unknownAssignee = 'This person or agent can’t be assigned to this task.';
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
-      const refusal = await assigneeRefusal(user_id, user.org_id, { visibleTo: user.id }, 'This person or agent can’t be assigned to this task.');
+      const refusal = await assigneeRefusal(user_id, user.org_id, { visibleTo: user.id }, unknownAssignee);
       return c.json(refusal.body, refusal.status);
     }
 
@@ -1120,33 +1124,65 @@ taskRoutes.post('/:id/assignees', async (c) => {
       }, 409);
     }
 
-    const [agent] = await db.select({
+    const agentNow = async (reader: Pick<typeof db, 'select'>) => (await reader.select({
       id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, personal: personalEmployeeSql(),
     }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
-    )).orderBy(desc(eq(agentEmployees.id, users.agent_employee_id)), agentEmployees.id).limit(1);
-    if (agent) {
-      const hints = await accessHints(await peopleViewer(user.org_id, user.id), [agent]);
-      const hint = hints.get(agent.id);
-      if (hint) return c.json({ error: agentAccessLine(agent.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
-    }
+    )).orderBy(desc(eq(agentEmployees.id, users.agent_employee_id)), agentEmployees.id).limit(1))[0];
+    const agentRefusal = async (asked: Awaited<ReturnType<typeof agentNow>>) => {
+      const hint = asked && (await accessHints(await peopleViewer(user.org_id, user.id), [asked])).get(asked.id);
+      return hint ? c.json({ error: agentAccessLine(asked.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403) : null;
+    };
+    const refused = await agentRefusal(await agentNow(db));
+    if (refused) return refused;
 
-    await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      await holdAccountsForTaskParent(tx, user.id, assigneeId);
+      const [locked] = await tx
+        .select({ id: tasks.id, assignee_id: tasks.assignee_id, is_deleted: tasks.is_deleted })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
+        .for('no key update');
+      const open = locked && !locked.is_deleted ? (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId) : undefined;
+      if (!locked || locked.is_deleted || !open) return 'not_found' as const;
+      if (open.project_deleted) return 'project_deleted' as const;
+      if (locked.assignee_id && locked.assignee_id === assigneeId) return 'already_primary' as const;
+      if (!(await resolveAssignableAssigneeId(assigneeId, user.org_id, { visibleTo: user.id }, tx))) {
+        return 'unassignable' as const;
+      }
+      // Whether this person may ask the agent, and whether it runs at all, can have changed while this waited, too.
+      const agent = await agentNow(tx);
+      if (agent && !(await canActorInvokeEmployee(user.org_id, agent, user.id, tx))) return 'agent_refused' as const;
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
       if (added.length > 0) {
         await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
       }
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
-      if (!added.length && !agent?.personal) return;
+      if (!added.length && !agent?.personal) return 'ok' as const;
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
       const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
         eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
         eq(taskActivity.action, line.action), eq(taskActivity.new_value, assigneeId),
       )).limit(1);
       if (said.length === 0) await tx.insert(taskActivity).values(line);
+      return 'ok' as const;
     });
+    if (outcome === 'not_found') return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    if (outcome === 'project_deleted') return c.json(PROJECT_DELETED, 409);
+    if (outcome === 'already_primary') {
+      return c.json({
+        error: 'User is already the primary assignee for this task',
+        code: 'ALREADY_PRIMARY_ASSIGNEE',
+      }, 409);
+    }
+    if (outcome === 'agent_refused' || outcome === 'unassignable') {
+      const agentSays = outcome === 'agent_refused' ? await agentRefusal(await agentNow(db)) : null;
+      if (agentSays) return agentSays;
+      const refusal = await assigneeRefusal(assigneeId, user.org_id, { visibleTo: user.id }, unknownAssignee);
+      return c.json(refusal.body, refusal.status);
+    }
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to add assignee:');
@@ -1165,7 +1201,16 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
     const taskRow = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
     if (!taskRow) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
-    const deleted = await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      await holdAccount(tx, user.id);
+      const [locked] = await tx
+        .select({ id: tasks.id, is_deleted: tasks.is_deleted })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id)))
+        .for('no key update');
+      const open = locked && !locked.is_deleted ? (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId) : undefined;
+      if (!locked || locked.is_deleted || !open) return 'task_not_found' as const;
+      if (open.project_deleted) return 'project_deleted' as const;
       const removed = await tx.delete(taskAssignees)
         .where(and(eq(taskAssignees.task_id, taskId), eq(taskAssignees.user_id, userId)))
         .returning({ id: taskAssignees.id });
@@ -1174,9 +1219,15 @@ taskRoutes.delete('/:id/assignees/:userId', async (c) => {
           org_id: user.org_id, task_id: taskId, user_id: user.id, action: REMOVED_AN_ASSIGNEE, old_value: userId,
         });
       }
-      return removed;
+      return removed.length > 0 ? ('ok' as const) : ('assignee_not_found' as const);
     });
-    if (deleted.length === 0) {
+    if (outcome === 'task_not_found') {
+      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (outcome === 'project_deleted') {
+      return c.json(PROJECT_DELETED, 409);
+    }
+    if (outcome === 'assignee_not_found') {
       return c.json({ error: 'Assignee not found', code: 'NOT_FOUND' }, 404);
     }
     return c.json({ success: true });
@@ -2673,12 +2724,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      const lockParentAssigneeId = requestedParentId && requestedParentId !== taskId && typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null;
-      if (lockParentAssigneeId) {
-        await holdAccountsForTaskParent(tx, user.id, lockParentAssigneeId);
-      } else {
-        await holdAccount(tx, user.id);
-      }
+      await holdAccountsForTaskParent(tx, user.id, typeof updateData.assignee_id === 'string' ? updateData.assignee_id : null);
       if (parentRequested) {
         await lockTaskParentHierarchy(tx, user.org_id);
       }
@@ -2785,7 +2831,9 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
           assigneeActuallyChanged = false;
           const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
           if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
-        } else if (keptOnly) {
+        } else if (keptOnly || (updateData.assignee_id
+          // Asked again: they may have left, or be closed to this person, while this waited.
+          && !(await resolveAssignableAssigneeId(updateData.assignee_id, user.org_id, { visibleTo: user.id }, tx)))) {
           assigneeRefused = true;
           return null;
         } else {
@@ -2817,6 +2865,13 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       if (!updated) {
         taskDeleted = true;
         return null;
+      }
+      if (assigneeActuallyChanged && updated.assignee_id) {
+        await tx.delete(taskAssignees)
+          .where(and(
+            eq(taskAssignees.task_id, taskId),
+            eq(taskAssignees.user_id, updated.assignee_id),
+          ));
       }
       if (publishDescription && typeof updated.description === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -2872,7 +2927,10 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
-    if (assigneeRefused && keptOnly) return c.json(keptOnly.body, keptOnly.status);
+    if (assigneeRefused) {
+      const refusal = keptOnly ?? await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
+      return c.json(refusal.body, refusal.status);
+    }
     if (noChange) return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     if (invalidStatusTransition.value) {
       return c.json({
@@ -2920,16 +2978,6 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         // A job whose hold ran out may have told the assignee already.
         exceptSourceEventId: `notification:${statusNoticeId}`,
       });
-    }
-
-    // Only mutate the additional-assignee table after the guarded task update
-    // succeeds, so a stale write cannot leave related state half-updated.
-    if (assigneeActuallyChanged && updatedTask.assignee_id) {
-      await db.delete(taskAssignees)
-        .where(and(
-          eq(taskAssignees.task_id, taskId),
-          eq(taskAssignees.user_id, updatedTask.assignee_id),
-        ));
     }
 
     // Task 6.4 — dispatch mention notifications on description edits. With
@@ -3095,8 +3143,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
     // A copy of a restricted task is hidden from the same people.
     const restriction = await restrictionForCopy(original);
-    const originalLabels = await db.select().from(taskLabels).where(eq(taskLabels.task_id, taskId));
-    const dup = await db.transaction(async (tx) => {
+    const { dup, copiedLabels } = await db.transaction(async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
         projectId: original.project_id,
         orgId: user.org_id,
@@ -3134,36 +3181,45 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       }
 
       // Copy labels
-      if (originalLabels.length > 0) {
-        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.label_id }))).onConflictDoNothing();
+      const copiedLabels = await tx.select({ id: labels.id, name: labels.name, color: labels.color })
+        .from(taskLabels)
+        .innerJoin(labels, and(eq(taskLabels.label_id, labels.id), eq(labels.org_id, user.org_id)))
+        .where(eq(taskLabels.task_id, taskId))
+        .orderBy(sql`lower(${nameOrderSql(labels.name)})`, labels.id);
+      if (copiedLabels.length > 0) {
+        await tx.insert(taskLabels).values(copiedLabels.map((label) => ({ task_id: copy!.id, label_id: label.id }))).onConflictDoNothing();
       }
 
       await tx.insert(taskActivity).values({ org_id: user.org_id, task_id: copy!.id, user_id: user.id, action: 'created' });
       await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([copy!]) });
-      return copy;
+      return { dup: copy!, copiedLabels };
     });
+
+    // Members reload task content through the audience-checked reads.
+    emitOrgTaskEvent(user.org_id, 'task:created', { id: dup.id, project_id: dup.project_id });
 
     // An agent hears about its copy as about a new task. Someone else's
     // personal agent is left out of it, and the person is told.
     let notice: TaskDispatchNotice | null = null;
-    if (dup!.assignee_id && assignmentRevisionId) {
+    if (dup.assignee_id && assignmentRevisionId) {
       const dispatch = await dispatchAgentEmployeeTask({
-        taskId: dup!.id, orgId: user.org_id, assigneeUserId: dup!.assignee_id, assignedBy: user.id, assignmentRevisionId, persistedRevision: true,
+        taskId: dup.id, orgId: user.org_id, assigneeUserId: dup.assignee_id, assignedBy: user.id, assignmentRevisionId, persistedRevision: true,
       });
-      notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: dup!.assignee_id });
+      notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: dup.assignee_id });
     } else if (original.assignee_id) {
       const why = await personalAgentLine(user.org_id, user.id, original.assignee_id) ?? PERSONAL_AGENT_REFUSAL;
       notice = { queued: false, reason: 'invoke_not_allowed', message: `${why} The copy has no assignee.` };
     }
 
     return c.json({
-      ...withoutTaskAssignmentMetadata(dup!),
+      ...withoutTaskAssignmentMetadata(dup),
       project_prefix: project?.prefix,
       project_name: project?.name,
-      labels: originalLabels.length > 0 ? [] : [],
+      labels: copiedLabels,
       ...(notice ? { agent_dispatch_notice: notice } : {}),
     }, 201);
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to duplicate task:');
     return c.json({ error: 'Failed to duplicate task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3511,26 +3567,38 @@ taskRoutes.post('/:id/wiki-links', async (c) => {
     if (!task) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     if (slug.includes('\0')) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
 
-    // Find a wiki page visible to this caller.
-    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
-      .where(and(
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.slug, slug),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
-      ))
-      .limit(1);
-    if (!page) return c.json({ error: 'Wiki page not found', code: 'NOT_FOUND' }, 404);
-    if (!canWriteMemoryScope(user.role, page.scope)) {
-      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
-    }
+    // Hold the task, check it and the page again, and insert the link in one transaction.
+    const refused = await db.transaction(async (tx) => {
+      await holdAccount(tx, user.id);
+      await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
+      const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+      if (!open) return { status: 404 as const, body: { error: 'Task not found', code: 'NOT_FOUND' } };
+      if (open.project_deleted) return { status: 409 as const, body: PROJECT_DELETED };
 
-    // Create citation (task → wiki page)
-    await db.insert(wikiCitations).values({
-      page_id: page.id,
-      source_type: 'task',
-      source_id: taskId,
-    }).onConflictDoNothing();
+      // Find a wiki page visible to this caller.
+      const [page] = await tx.select({ id: wikiPages.id, scope: wikiPages.scope }).from(wikiPages)
+        .where(and(
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.slug, slug),
+          eq(wikiPages.is_deleted, false),
+          visibleWikiPageCondition(user.id),
+        ))
+        .limit(1);
+      if (!page) return { status: 404 as const, body: { error: 'Wiki page not found', code: 'NOT_FOUND' } };
+      if (!canWriteMemoryScope(open.role ?? user.role, page.scope)) {
+        return { status: 403 as const, body: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE } };
+      }
+
+      // Create citation (task → wiki page)
+      await tx.insert(wikiCitations).values({
+        org_id: user.org_id,
+        page_id: page.id,
+        source_type: 'task',
+        source_id: taskId,
+      }).onConflictDoNothing();
+      return null;
+    });
+    if (refused) return c.json(refused.body, refused.status);
 
     return c.json({ success: true });
   } catch (err) {

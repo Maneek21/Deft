@@ -1,5 +1,5 @@
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { countedMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -36,6 +36,11 @@ import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 export const spaceRoutes = new Hono();
 
 const NOT_A_MEMBER = { error: 'Not a member of this space', code: 'FORBIDDEN' } as const;
+const CONVERSATION_PEOPLE_FIXED = {
+  error: "People can't be added to a direct conversation. Start a new group conversation with them instead.",
+  code: 'CONVERSATION_PEOPLE_FIXED',
+} as const;
+const isDirectConversationType = (type: string | null | undefined) => type === 'dm' || type === 'group_dm';
 
 /**
  * Whether this person manages the space as its creator: renames it, takes
@@ -375,7 +380,7 @@ spaceRoutes.get('/unread', async (c) => {
 
     // One count per joined room, of the messages after its marker only. A
     // message carries its room's workspace, which leads the index this reads
-    // (message_top_level_org_space_created_idx).
+    // (message_counted_org_space_created_idx).
     const unread = db.select({ count: sql<number>`count(*)::int`.as('unread_count') })
       .from(messages)
       .where(and(
@@ -383,10 +388,8 @@ spaceRoutes.get('/unread', async (c) => {
         eq(messages.space_id, spaceMembers.space_id),
         // Compare the joined marker in PostgreSQL to preserve microseconds.
         sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
-        eq(messages.is_deleted, false),
-        isConversationMessageSql(messages.metadata),
+        countedMessageSql(),
         sql`${messages.user_id} != ${user.id}`,
-        isNull(messages.parent_id),
       ))
       .as('unread');
     const counts = await db.select({
@@ -761,6 +764,12 @@ spaceRoutes.post('/:id/members', async (c) => {
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
+    const [spaceRow] = await db.select({ type: spaces.type }).from(spaces)
+      .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+      .limit(1);
+    if (!spaceRow) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    if (isDirectConversationType(spaceRow.type)) return c.json(CONVERSATION_PEOPLE_FIXED, 409);
+
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
@@ -798,22 +807,44 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
-    const member = await db.transaction(async (tx) => {
+    const member = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // The person who adds may leave at this moment, and the one they add may
-      // become a guest or leave. All of it takes the same lock, so read the
-      // adder's seat (their own Claude or Codex goes with it) and the other's
-      // membership again under it.
+      // become a guest or leave. Those take the same room-access lock, so read
+      // the adder's seat (their own Claude or Codex goes with it) and the
+      // other's membership again under it. Agent active/invite rules are asked
+      // again in every attempt (the room-access lock does not hold back a
+      // change on the agent row itself, so a pause after that read is a
+      // separate, known moment).
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
-      const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true),
-          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), orgMembers.user_id))).limit(1);
+      const [currentSpace] = await tx.select({ type: spaces.type }).from(spaces)
+        .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
+        .limit(1);
+      if (!currentSpace) return null;
+      if (isDirectConversationType(currentSpace.type)) return 'fixed' as const;
+      const [target] = await tx.select({
+        role: orgMembers.role,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
+        .from(orgMembers)
+        .innerJoin(users, eq(orgMembers.user_id, users.id))
+        .where(and(
+          eq(orgMembers.org_id, user.org_id),
+          eq(orgMembers.user_id, user_id),
+          eq(orgMembers.is_active, true),
+          visibleLiveSpaceMemberForOrg(user.org_id),
+          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), users.id),
+        ))
+        .limit(1);
       if (!target) return undefined;
+      if (!target.mayInvite) return 'personal' as const;
       const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).onConflictDoNothing().returning();
       if (!added) return 'there' as const;
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added;
-    });
+    }));
+    if (member === 'fixed') return c.json(CONVERSATION_PEOPLE_FIXED, 409);
+    if (member === 'personal') return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
     if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
@@ -1135,7 +1166,12 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
     // Get the message's created_at, then set read position to 1ms before it
     const [msg] = await db.select({ created_at: messages.created_at })
       .from(messages)
-      .where(and(eq(messages.id, message_id), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id)))
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        isNotHiddenMessageSql(messages.metadata),
+      ))
       .limit(1);
 
     if (!msg) {

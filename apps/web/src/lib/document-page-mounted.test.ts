@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import * as Y from 'yjs';
 import { correctStrayContent, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { createEmptySnapshot, evaluateSheet, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
@@ -79,7 +80,10 @@ import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-
 import { Sidebar } from ${JSON.stringify(path.join(web, 'src/components/sidebar.tsx'))};
 import { useAuth } from ${JSON.stringify(auth)};
 import { getSocket } from ${JSON.stringify(path.join(web, 'src/lib/socket.ts'))};
+import { setActiveSessionCacheScope, setActiveSessionRole } from ${JSON.stringify(path.join(web, 'src/lib/session-cache.ts'))};
 window.__deftGetSocket = getSocket;
+window.__deftSetSessionScope = setActiveSessionCacheScope;
+window.__deftSetSessionRole = setActiveSessionRole;
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Menu = () => { const [mobileOpen, setMobileOpen] = useState(false); window.__deftOpenMenu = () => setMobileOpen(true); return useAuth().user && window.__deftSideMenu ? createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen, setMobileOpen }) : null; };
@@ -271,6 +275,56 @@ const MEMBERS = [{ id: 'u-ana', name: 'Ana Rao', kind: 'human', avatar_url: null
 /** A 1×1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function pngCrc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) c = PNG_CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const kind = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(Buffer.concat([kind, data])), 0);
+  return Buffer.concat([len, kind, data, crc]);
+}
+
+function makePng(width: number, height: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x += 1) {
+    row[1 + x * 3] = 46;
+    row[2 + x * 3] = 118;
+    row[3 + x * 3] = 196;
+  }
+  const raw = Buffer.alloc(row.length * height);
+  for (let y = 0; y < height; y += 1) row.copy(raw, y * row.length);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const PNG_800X600 = makePng(800, 600);
+const PNG_600X900 = makePng(600, 900);
+
 type Reply = { status: number; body?: unknown; bytes?: Buffer; contentType?: string };
 type Options = {
   /** The caret label's fade is motion, so a test of it asks for full motion; the rest measure at rest. */
@@ -282,8 +336,12 @@ type Options = {
   content?: () => Reply;
   /** POST /api/upload (full URL). */
   upload?: (url: URL) => Reply;
-  /** GET /api/files/:id. */
-  file?: (id: string) => Reply;
+  /** GET /api/files/:id (return null to simulate a network failure). */
+  file?: (id: string, headers: Record<string, string>) => Reply | null | Promise<Reply | null>;
+  /** POST /api/native-mentions/resolve. */
+  resolveMentions?: (body: unknown) => Reply | Promise<Reply>;
+  /** Non-origin requests (e.g. external https images). */
+  external?: (url: URL, headers: Record<string, string>) => Reply | null;
   /** Text to wait for before the test starts; null waits for nothing. */
   ready?: string | null;
   /** GET /api/documents/doc1 (without ?content=1): another answer than the document (DOCS-UI U13). */
@@ -387,6 +445,8 @@ async function open(browser: any, width: number, options: Options = {}) {
     try { body = request.postDataJSON(); } catch { body = null; }
     requests.push({ method: request.method(), path: url.pathname, body });
   });
+  /** Every non-origin request (for external image and blocked-scheme checks). */
+  const externalRequests: Array<{ url: string; referer: string | undefined }> = [];
   /** Every GET under /api/documents/doc1/versions, by path (G2: a guest's page asks for none). */
   const versionPaths: string[] = [];
   const document = { ...DOCUMENT, ...options.document };
@@ -402,7 +462,12 @@ async function open(browser: any, width: number, options: Options = {}) {
       : route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body ?? {}) });
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) =>
       route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) });
-    if (url.origin !== ORIGIN) return route.abort();
+    if (url.origin !== ORIGIN) {
+      const headers = request.headers() as Record<string, string>;
+      externalRequests.push({ url: request.url(), referer: headers.referer });
+      const ext = options.external?.(url, headers) ?? null;
+      return ext ? reply(ext) : route.abort();
+    }
     if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: options.theme ?? 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
       return send(200, {
@@ -482,9 +547,17 @@ async function open(browser: any, width: number, options: Options = {}) {
       if (options.restore) return reply(options.restore(restore[1]!));
       return send(503, { error: 'Live editing can’t take this change right now', code: 'BUSY' }, { 'Retry-After': '5' });
     }
+    if (url.pathname === '/api/native-mentions/resolve' && method === 'POST' && options.resolveMentions) {
+      let body: unknown = null;
+      try { body = request.postDataJSON(); } catch { body = null; }
+      return reply(await options.resolveMentions(body));
+    }
     if (url.pathname === '/api/upload' && method === 'POST' && options.upload) return reply(options.upload(url));
     const file = /^\/api\/files\/([^/]+)$/.exec(url.pathname);
-    if (file && method === 'GET' && options.file) return reply(options.file(decodeURIComponent(file[1]!)));
+    if (file && method === 'GET' && options.file) {
+      const result = await options.file(decodeURIComponent(file[1]!), request.headers() as Record<string, string>);
+      return result ? reply(result) : route.abort('failed');
+    }
     return route.abort();
   });
   const sockets = options.collab ? await playCollab(tab, options.collab) : [];
@@ -496,7 +569,7 @@ async function open(browser: any, width: number, options: Options = {}) {
   if (options.sideMenu) await tab.evaluate(() => { (window as any).__deftSideMenu = true; });
   await tab.addScriptTag({ content: js });
   if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
-  return { tab, errors, restores, sockets, requests, versionReads, versionPaths };
+  return { tab, errors, restores, sockets, requests, externalRequests, versionReads, versionPaths };
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -4633,8 +4706,8 @@ const PRESENT_THREE_SLIDES = {
       type: 'table', attrs: { id: 'p-tbl' }, content: [
         {
           type: 'tableRow', content: [
-            { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table header' }] }] },
-            { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret table cell' }] }] },
+            { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Area' }] }] },
+            { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ready' }] }] },
           ],
         },
       ],
@@ -4810,17 +4883,19 @@ test('mounted: Present opens live text on desktop and phone with exports off, ha
     await dialog.getByText('Exit to view in the document.').waitFor({ timeout: 2_000 });
     assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 2 of 3: Rollout');
 
-    // End jumps to slide 3 (Table placeholder, zero leaked table cells), Next disables, Home returns to slide 1.
+    // End jumps to slide 3 (table renders cleanly without leaking task-view secrets), Next disables, Home returns to slide 1.
     await tab.keyboard.press('End');
     await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
     await dialog.getByRole('heading', { level: 1, name: 'Launch review' }).waitFor({ timeout: 2_000 });
-    await dialog.getByText('Table').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('table').waitFor({ timeout: 2_000 });
+    await dialog.getByRole('rowheader', { name: 'Area' }).waitFor({ timeout: 2_000 });
+    await dialog.getByRole('cell', { name: 'Ready' }).waitFor({ timeout: 2_000 });
     assert.equal(await next.isDisabled(), true, 'clamped at end');
     await tab.keyboard.press('ArrowRight');
     await tab.keyboard.press('PageDown');
     await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
     const dialogText = (await dialog.textContent()) ?? '';
-    for (const secret of ['proj-secret-42', 'user-secret-7', 'Secret table header', 'Secret table cell']) {
+    for (const secret of ['proj-secret-42', 'user-secret-7', 'p-tbl', 'p-tv']) {
       assert.equal(dialogText.includes(secret), false, `no leaked ${secret}`);
     }
     await tab.keyboard.press('Home');
@@ -5414,6 +5489,1350 @@ test('mounted: Present is excluded for spreadsheets, History, and suggestion rev
     assert.equal(await review.tab.getByRole('menuitem', { name: 'Present' }).count(), 0, 'no Present while reviewing');
     assert.deepEqual(review.errors, []);
     await review.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+interface PresentBlobTracker {
+  created: string[];
+  revoked: string[];
+  caches?: Array<{ origin: string; pathname: string; cache: string | undefined }>;
+}
+
+interface PresentTestWindow extends Window {
+  __presentBlobs?: PresentBlobTracker;
+  __rapidBlobs?: PresentBlobTracker;
+  __sessionBlobs?: PresentBlobTracker;
+  __deftSetSessionScope?: (scope: string | null) => void;
+  __deftSetSessionRole?: (role: string | null) => void;
+}
+
+test('mounted: Present loads authorized fileId pictures with blob cleanup, keeps alt strictly on img without visible captions, handles errors safely, fits large images across viewports, and blocks unsafe schemes', { timeout: 30_000 }, async () => {
+  const browser = await launch();
+  const uploadedFilenameAlt = 'quarterly-metrics-2026.png';
+  const pictureDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide one pictures' }] },
+      { type: 'image', attrs: { fileId: 'f-ok', alt: uploadedFilenameAlt, caption: 'Ignored caption text' } },
+      { type: 'image', attrs: { fileId: 'f-403', alt: 'Hidden 403 alt' } },
+      { type: 'image', attrs: { fileId: 'f-404', alt: 'Hidden 404 alt' } },
+      { type: 'image', attrs: { fileId: 'f-network', alt: 'Hidden network alt' } },
+      { type: 'image', attrs: { fileId: 'f-corrupt', alt: 'Hidden corrupt alt' } },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide two picture' }] },
+      { type: 'image', attrs: { fileId: 'f-slide2', alt: 'Second slide chart' } },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide three external' }] },
+      { type: 'image', attrs: { src: 'https://images.example/good.png', alt: 'External photo' } },
+      { type: 'image', attrs: { src: 'https://images.example/broken.png', alt: 'Broken external alt' } },
+      { type: 'image', attrs: { src: 'http://insecure.example/x.png', alt: 'Blocked http alt' } },
+      { type: 'image', attrs: { src: 'javascript:alert(1)', alt: 'Blocked js alt' } },
+      { type: 'image', attrs: { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Blocked data alt' } },
+      { type: 'image', attrs: { src: '/api/files/f-relative', alt: 'Blocked relative alt' } },
+      { type: 'image', attrs: { src: '\u00A0https://images.example/nbsp.png', alt: 'Blocked nbsp alt' } },
+      { type: 'image', attrs: { fileId: '   ', src: 'https://images.example/ws-fallback.png', alt: 'Blocked ws fallback alt' } },
+      { type: 'image', attrs: { src: 'deft-embed:figma/design/SecretFigmaKey123456789012', alt: 'Secret board name' } },
+    ],
+  };
+  try {
+    const fileCalls: Array<{ id: string; auth: string | undefined }> = [];
+    const { tab, errors, externalRequests } = await open(browser, 1280, {
+      document: { live: false, title: 'Pictures deck', content_json: pictureDoc },
+      capabilities: { import_export_enabled: false },
+      file: (id, headers) => {
+        fileCalls.push({ id, auth: headers.authorization });
+        if (id === 'f-ok' || id === 'f-slide2') return { status: 200, bytes: PNG_800X600 };
+        if (id === 'f-corrupt') return { status: 200, bytes: Buffer.from('not-a-valid-png'), contentType: 'image/png' };
+        if (id === 'f-network') return null;
+        if (id === 'f-403') return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+        return { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } };
+      },
+      external: (url) => {
+        if (url.href === 'https://images.example/good.png') return { status: 200, bytes: PNG_800X600 };
+        if (url.href === 'https://images.example/broken.png') return { status: 404, body: { error: 'Not found' } };
+        return null;
+      },
+      ready: 'Slide one pictures',
+    });
+
+    await tab.waitForFunction(
+      () => Boolean(
+        document.querySelector('.ProseMirror [data-document-image] img[src^="blob:"]')
+        && document.querySelector('.ProseMirror [data-document-image] img[alt="Second slide chart"][src^="blob:"]')
+        && document.querySelector('.ProseMirror [data-document-image] img[alt="Hidden corrupt alt"][src^="blob:"]'),
+      ),
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    await tab.evaluate(() => {
+      const created: string[] = [];
+      const revoked: string[] = [];
+      const caches: Array<{ origin: string; pathname: string; cache: string | undefined }> = [];
+      const origCreate = URL.createObjectURL.bind(URL);
+      const origRevoke = URL.revokeObjectURL.bind(URL);
+      const origFetch = window.fetch.bind(window);
+      const win = window as PresentTestWindow;
+      win.__presentBlobs = { created, revoked, caches };
+      URL.createObjectURL = (obj: Blob | MediaSource) => {
+        const url = origCreate(obj);
+        created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        origRevoke(url);
+      };
+      window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        try {
+          const parsed = new URL(raw, window.location.origin);
+          if (parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/files/')) {
+            caches.push({ origin: parsed.origin, pathname: parsed.pathname, cache: init?.cache });
+          }
+        } catch {
+          // ignore unparseable URLs
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    const fileStart = fileCalls.length;
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Present' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+    await dialog.waitFor({ timeout: 5_000 });
+
+    // Slide 1: f-ok renders as 800x600 blob image with no-store auth fetch; alt stays strictly on <img> with no visible <figcaption>.
+    const slide1Img = dialog.locator(`img[alt="${uploadedFilenameAlt}"]`);
+    await slide1Img.waitFor({ timeout: 5_000 });
+    await tab.waitForFunction((expectedAlt: string) => {
+      const img = document.querySelector<HTMLImageElement>(`dialog img[alt="${expectedAlt}"]`);
+      return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
+    }, uploadedFilenameAlt, { timeout: 5_000 });
+    assert.equal(await dialog.locator('figcaption').count(), 0, 'alt is never rendered as visible figcaption');
+    assert.equal(await dialog.locator('figure').count(), 0, 'image does not wrap in a captioned figure');
+    await eventually(async () => (await dialog.getByText('Image not available').count()) === 4, '403, 404, network failure, and decode error unavailable shown', 5_000);
+    const slide1Alts = await tab.evaluate(() => Array.from(document.querySelectorAll('dialog img')).map((img) => img.getAttribute('alt') ?? ''));
+    assert.deepEqual(slide1Alts, [uploadedFilenameAlt], 'only authorized decoded image keeps an img element and alt attribute');
+    const slide1Text = (await dialog.textContent()) ?? '';
+    for (const forbidden of [uploadedFilenameAlt, 'Ignored caption text', 'Hidden 403 alt', 'Hidden 404 alt', 'Hidden network alt', 'Hidden corrupt alt']) {
+      assert.equal(slide1Text.includes(forbidden), false, `slide 1 text must not leak ${forbidden}`);
+    }
+    const slide1Calls = fileCalls.slice(fileStart);
+    assert.ok(slide1Calls.some((c) => c.id === 'f-ok' && typeof c.auth === 'string' && c.auth.startsWith('Bearer ')), 'f-ok fetched with viewer auth');
+    assert.ok(slide1Calls.some((c) => c.id === 'f-network'), 'f-network attempted');
+    assert.ok(slide1Calls.some((c) => c.id === 'f-corrupt'), 'f-corrupt attempted');
+    assert.equal(slide1Calls.some((c) => c.id === 'f-slide2'), false, 'unshown slide 2 image not fetched on slide 1');
+    const trackedFetch: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
+    assert.ok(
+      trackedFetch.caches?.some((c) => c.origin === ORIGIN && c.pathname === '/api/files/f-ok' && c.cache === 'no-store'),
+      'fileId fetch uses cache: no-store',
+    );
+    const slide1BlobUrl = await slide1Img.getAttribute('src');
+    assert.ok(slide1BlobUrl?.startsWith('blob:'));
+    const desktopOverflowWhileOpen = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(desktopOverflowWhileOpen <= 0, `desktop overflow while presenting: ${desktopOverflowWhileOpen}px`);
+
+    // Navigate to Slide 2: slide 1 blob URL is revoked and slide 2 image fetches with viewer auth.
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    const slide2Img = dialog.locator('img[alt="Second slide chart"]');
+    await slide2Img.waitFor({ timeout: 5_000 });
+    await tab.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>('dialog img[alt="Second slide chart"]');
+      return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
+    }, undefined, { timeout: 5_000 });
+    const afterSlide2Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
+    assert.equal(afterSlide2Blobs.revoked.includes(slide1BlobUrl!), true, 'slide 1 blob URL revoked on slide change');
+    const slide2Calls = fileCalls.slice(fileStart);
+    assert.ok(slide2Calls.some((c) => c.id === 'f-slide2' && typeof c.auth === 'string' && c.auth.startsWith('Bearer ')), 'f-slide2 fetched with viewer auth');
+    const slide2BlobUrl = await slide2Img.getAttribute('src');
+    assert.ok(slide2BlobUrl?.startsWith('blob:'));
+
+    // Navigate to Slide 3: slide 2 blob URL revoked; https renders with no-referrer and no visible figcaption; broken https and blocked schemes show unavailable without leaking alt attributes.
+    await tab.keyboard.press('ArrowRight');
+    await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    const extImg = dialog.locator('img[alt="External photo"]');
+    await extImg.waitFor({ timeout: 5_000 });
+    assert.equal(await extImg.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.equal(await dialog.locator('figcaption').count(), 0, 'external image renders no figcaption');
+    await tab.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>('dialog img[alt="External photo"]');
+      return Boolean(img && img.complete && img.naturalWidth === 800 && img.naturalHeight === 600);
+    }, undefined, { timeout: 5_000 });
+    await eventually(async () => (await dialog.getByText('Image not available').count()) === 7, 'broken https and blocked images unavailable', 5_000);
+    await dialog.getByText('Embed', { exact: true }).waitFor({ timeout: 2_000 });
+    const slide3Alts = await tab.evaluate(() => Array.from(document.querySelectorAll('dialog img')).map((img) => img.getAttribute('alt') ?? ''));
+    assert.deepEqual(slide3Alts, ['External photo'], 'broken and blocked external images do not leave img alt attributes in DOM');
+    const slide3Text = (await dialog.textContent()) ?? '';
+    for (const forbidden of [
+      'External photo', 'Broken external alt', 'Blocked http alt', 'Blocked js alt', 'Blocked data alt',
+      'Blocked relative alt', 'Blocked nbsp alt', 'Blocked ws fallback alt',
+      'SecretFigmaKey123456789012', 'Secret board name',
+    ]) {
+      assert.equal(slide3Text.includes(forbidden), false, `slide 3 must not leak ${forbidden}`);
+    }
+    const goodReq = externalRequests.find((r) => r.url === 'https://images.example/good.png');
+    assert.ok(goodReq, 'https external image requested');
+    assert.equal(goodReq?.referer, undefined, 'no Referer header sent with no-referrer');
+    assert.equal(externalRequests.some((r) => new URL(r.url).origin === 'http://insecure.example'), false, 'http image never requested');
+    assert.equal(externalRequests.some((r) => r.url === 'https://images.example/nbsp.png'), false, 'nbsp-prefixed https image never requested');
+    assert.equal(externalRequests.some((r) => r.url === 'https://images.example/ws-fallback.png'), false, 'whitespace-only fileId never falls back to external src');
+    assert.equal(fileCalls.some((c) => c.id === 'f-relative'), false, 'relative /api/files src never requested');
+    const afterSlide3Blobs: PresentBlobTracker = await tab.evaluate(() => (window as PresentTestWindow).__presentBlobs!);
+    assert.equal(afterSlide3Blobs.revoked.includes(slide2BlobUrl!), true, 'slide 2 blob URL revoked on slide change');
+    assert.equal(afterSlide3Blobs.created.every((u) => afterSlide3Blobs.revoked.includes(u)), true, 'every slide blob URL revoked');
+
+    await tab.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.deepEqual(errors, []);
+    await tab.close();
+
+    // Tall 600x900 image fits inside the 16:9 stage below the heading on desktop (1280x800), portrait tablet (768x1024), and phone (390x844).
+    const fitViewports = [
+      { label: 'desktop', width: 1280, height: 800, touch: false, mobile: false },
+      { label: 'portrait', width: 768, height: 1024, touch: true, mobile: false },
+      { label: 'phone', width: 390, height: 844, touch: true, mobile: true },
+    ] as const;
+    for (const vp of fitViewports) {
+      const view = await open(browser, vp.width, {
+        height: vp.height,
+        touch: vp.touch,
+        mobile: vp.mobile,
+        document: {
+          live: false,
+          title: 'Stage fit deck',
+          content_json: {
+            type: 'doc',
+            content: [
+              { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Tall visual' }] },
+              { type: 'image', attrs: { fileId: 'f-tall', alt: 'Tall diagram' } },
+            ],
+          },
+        },
+        capabilities: { import_export_enabled: false },
+        file: () => ({ status: 200, bytes: PNG_600X900 }),
+        ready: 'Tall visual',
+      });
+      if (vp.mobile) await ensureNameGuard(view.tab);
+      await view.tab.getByRole('button', { name: 'More actions' }).click();
+      if (vp.mobile) {
+        await view.tab.getByRole('dialog', { name: 'Document actions' }).getByRole('menuitem', { name: 'Present' }).click();
+      } else {
+        await view.tab.getByRole('menuitem', { name: 'Present' }).click();
+      }
+      const presentDialog = view.tab.getByRole('dialog', { name: 'Presentation' });
+      await presentDialog.locator('img[alt="Tall diagram"]').waitFor({ timeout: 5_000 });
+      await view.tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog img[alt="Tall diagram"]');
+        return Boolean(img && img.complete && img.naturalWidth === 600 && img.naturalHeight === 900);
+      }, undefined, { timeout: 5_000 });
+      const fit = await view.tab.evaluate(() => {
+        const sec = document.querySelector('dialog section')!.getBoundingClientRect();
+        const h1 = document.querySelector('dialog h1')!.getBoundingClientRect();
+        const img = document.querySelector('dialog img[alt="Tall diagram"]')!.getBoundingClientRect();
+        return {
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          stageWidth: sec.width,
+          stageHeight: sec.height,
+          imgHeight: img.height,
+          belowHeading: img.top >= h1.bottom - 1,
+          fitsWidth: img.right <= sec.right + 1,
+          fitsHeight: img.bottom <= sec.bottom + 1 && img.height <= sec.height * 0.55,
+        };
+      });
+      assert.ok(fit.overflow <= 0, `${vp.label}: overflow ${fit.overflow}px`);
+      assert.equal(fit.belowHeading, true, `${vp.label}: tall image sits below heading`);
+      assert.equal(fit.fitsWidth, true, `${vp.label}: tall image fits within stage width`);
+      assert.equal(fit.fitsHeight, true, `${vp.label}: tall image (${fit.imgHeight}px) fits inside 16:9 stage height (${fit.stageHeight}px)`);
+      assert.deepEqual(view.errors, [], `${vp.label}: zero page errors`);
+      await view.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present exposes accessible loading semantics, prevents stale blob leaks, and revokes already-displayed blobs on cross-tab StorageEvent and same-window session replacement', { timeout: 45_000 }, async () => {
+  const browser = await launch();
+  try {
+    let resolveSlide1!: (reply: Reply | null) => void;
+    let resolveSlide2!: (reply: Reply | null) => void;
+    let slide1Requested = false;
+    let slide2Requested = false;
+    let presentActive = false;
+
+    const rapidDoc = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Rapid one' }] },
+        { type: 'image', attrs: { fileId: 'f-rapid-1', alt: 'Rapid img 1' } },
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Rapid two' }] },
+        { type: 'image', attrs: { fileId: 'f-rapid-2', alt: 'Rapid img 2' } },
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Rapid three' }] },
+        { type: 'image', attrs: { fileId: 'f-rapid-3', alt: 'Rapid img 3' } },
+      ],
+    };
+
+    const rapid = await open(browser, 1280, {
+      document: { live: false, title: 'Rapid deck', content_json: rapidDoc },
+      capabilities: { import_export_enabled: false },
+      file: (id) => {
+        if (!presentActive) return { status: 200, bytes: PNG };
+        if (id === 'f-rapid-1') {
+          slide1Requested = true;
+          return new Promise<Reply | null>((resolve) => { resolveSlide1 = resolve; });
+        }
+        if (id === 'f-rapid-2') {
+          slide2Requested = true;
+          return new Promise<Reply | null>((resolve) => { resolveSlide2 = resolve; });
+        }
+        return { status: 200, bytes: PNG_800X600 };
+      },
+      ready: 'Rapid one',
+    });
+
+    await rapid.tab.waitForFunction(
+      () => document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length === 3,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await rapid.tab.evaluate(() => {
+      const created: string[] = [];
+      const revoked: string[] = [];
+      const origCreate = URL.createObjectURL.bind(URL);
+      const origRevoke = URL.revokeObjectURL.bind(URL);
+      const win = window as PresentTestWindow;
+      win.__rapidBlobs = { created, revoked };
+      URL.createObjectURL = (obj: Blob | MediaSource) => {
+        const url = origCreate(obj);
+        created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        origRevoke(url);
+      };
+    });
+
+    presentActive = true;
+    await rapid.tab.getByRole('button', { name: 'More actions' }).click();
+    await rapid.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const rapidDialog = rapid.tab.getByRole('dialog', { name: 'Presentation' });
+    await rapidDialog.waitFor({ timeout: 5_000 });
+    await eventually(() => slide1Requested, 'slide 1 fetch started', 3_000);
+
+    // Loading placeholder exposes role="img" aria-label="Loading image" while preserving the single status live region.
+    const loadingPlaceholder = rapidDialog.getByRole('img', { name: 'Loading image' });
+    await loadingPlaceholder.waitFor({ timeout: 3_000 });
+    assert.equal(await loadingPlaceholder.getAttribute('aria-busy'), 'true');
+    assert.equal(await rapidDialog.getByRole('status').count(), 1, 'single presentation status live region preserved');
+
+    await rapid.tab.keyboard.press('ArrowRight');
+    await rapidDialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+    await eventually(() => slide2Requested, 'slide 2 fetch started', 3_000);
+
+    await rapid.tab.keyboard.press('ArrowRight');
+    await rapidDialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+    await rapidDialog.locator('img[alt="Rapid img 3"]').waitFor({ timeout: 5_000 });
+
+    resolveSlide1({ status: 200, bytes: PNG_800X600 });
+    resolveSlide2({ status: 200, bytes: PNG_800X600 });
+    await rapid.tab.waitForFunction(() => {
+      const img = document.querySelector<HTMLImageElement>('dialog img[alt="Rapid img 3"]');
+      return Boolean(img && img.complete && img.naturalWidth === 800);
+    }, undefined, { timeout: 5_000 });
+
+    const rapidAlts = await rapid.tab.evaluate(() => Array.from(document.querySelectorAll('dialog img')).map((img) => img.getAttribute('alt') ?? ''));
+    assert.deepEqual(rapidAlts, ['Rapid img 3'], 'only the active slide image is shown');
+    const blobsBeforeClose: PresentBlobTracker = await rapid.tab.evaluate(() => (window as PresentTestWindow).__rapidBlobs!);
+    assert.equal(blobsBeforeClose.created.length, 1, 'aborted earlier slides never created stale blob URLs');
+
+    await rapid.tab.keyboard.press('Escape');
+    await rapidDialog.waitFor({ state: 'detached', timeout: 5_000 });
+    const blobsAfterClose: PresentBlobTracker = await rapid.tab.evaluate(() => (window as PresentTestWindow).__rapidBlobs!);
+    assert.equal(blobsAfterClose.created.every((u) => blobsAfterClose.revoked.includes(u)), true, 'all created blobs revoked on close');
+    assert.deepEqual(rapid.errors, []);
+    await rapid.tab.close();
+
+    // Session replacement in storage while the protected image fetch is in flight blocks display and creates zero blob URLs.
+    let resolveSessionImg!: (reply: Reply | null) => void;
+    let sessionImgRequested = false;
+    let sessionPresentActive = false;
+
+    const sessionDoc = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Session check' }] },
+        { type: 'image', attrs: { fileId: 'f-session', alt: 'Private chart alt' } },
+      ],
+    };
+
+    const sess = await open(browser, 1280, {
+      document: { live: false, title: 'Session deck', content_json: sessionDoc },
+      capabilities: { import_export_enabled: false },
+      file: () => {
+        if (!sessionPresentActive) return { status: 200, bytes: PNG };
+        sessionImgRequested = true;
+        return new Promise<Reply | null>((resolve) => { resolveSessionImg = resolve; });
+      },
+      ready: 'Session check',
+    });
+
+    await sess.tab.waitForFunction(
+      () => document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length === 1,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await sess.tab.evaluate(() => {
+      const created: string[] = [];
+      const revoked: string[] = [];
+      const origCreate = URL.createObjectURL.bind(URL);
+      const origRevoke = URL.revokeObjectURL.bind(URL);
+      const win = window as PresentTestWindow;
+      win.__sessionBlobs = { created, revoked };
+      URL.createObjectURL = (obj: Blob | MediaSource) => {
+        const url = origCreate(obj);
+        created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        origRevoke(url);
+      };
+    });
+
+    sessionPresentActive = true;
+    await sess.tab.getByRole('button', { name: 'More actions' }).click();
+    await sess.tab.getByRole('menuitem', { name: 'Present' }).click();
+    const sessDialog = sess.tab.getByRole('dialog', { name: 'Presentation' });
+    await sessDialog.waitFor({ timeout: 5_000 });
+    await eventually(() => sessionImgRequested, 'session image fetch started', 3_000);
+
+    await sess.tab.evaluate((nextToken: string) => {
+      localStorage.setItem('deft-access-token', nextToken);
+    }, token({ id: 'other-user', org_id: 'org', sid: 'other-session', jti: 'v2' }));
+
+    resolveSessionImg({ status: 200, bytes: PNG_800X600 });
+    await sessDialog.getByText('Image not available').waitFor({ timeout: 5_000 });
+    assert.equal(await sessDialog.locator('img').count(), 0, 'image never renders after session changed while loading');
+    const sessBlobs: PresentBlobTracker = await sess.tab.evaluate(() => (window as PresentTestWindow).__sessionBlobs!);
+    assert.equal(sessBlobs.created.length, 0, 'no blob URL created when session changed while loading');
+    assert.equal(((await sessDialog.textContent()) ?? '').includes('Private chart alt'), false, 'no alt leakage on session change');
+    assert.deepEqual(sess.errors, []);
+    await sess.tab.close();
+
+    // Already-displayed blob URLs revoke immediately across cross-tab StorageEvent, same-window session scope/role change, and same-window storage replacement on focus.
+    const revocationScenarios = [
+      {
+        label: 'cross-tab StorageEvent',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'cross-tab-session', jti: 'v3' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            window.dispatchEvent(new StorageEvent('storage', {
+              key: 'deft-access-token',
+              newValue: nextToken,
+              storageArea: localStorage,
+            }));
+          }, next);
+        },
+      },
+      {
+        label: 'same-window session scope replacement',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          await tab.evaluate(() => {
+            (window as PresentTestWindow).__deftSetSessionScope?.('org:other-user:same-window-scope:2');
+          });
+        },
+      },
+      {
+        label: 'same-window session role replacement',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          await tab.evaluate(() => {
+            (window as PresentTestWindow).__deftSetSessionRole?.('guest');
+          });
+        },
+      },
+      {
+        label: 'same-window storage replacement on focus',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'focus-session', jti: 'v4' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            window.dispatchEvent(new Event('focus'));
+          }, next);
+        },
+      },
+      {
+        label: 'same-window storage replacement on visibilitychange',
+        trigger: async (tab: Awaited<ReturnType<typeof open>>['tab']) => {
+          const next = token({ id: 'other-user', org_id: 'org', sid: 'visibility-session', jti: 'v5' });
+          await tab.evaluate((nextToken: string) => {
+            localStorage.setItem('deft-access-token', nextToken);
+            document.dispatchEvent(new Event('visibilitychange'));
+          }, next);
+        },
+      },
+    ] as const;
+
+    for (const scenario of revocationScenarios) {
+      const live = await open(browser, 1280, {
+        document: { live: false, title: 'Displayed blob deck', content_json: sessionDoc },
+        capabilities: { import_export_enabled: false },
+        file: () => ({ status: 200, bytes: PNG_800X600 }),
+        ready: 'Session check',
+      });
+      await live.tab.waitForFunction(
+        () => document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length === 1,
+        undefined,
+        { timeout: 5_000 },
+      );
+      await live.tab.evaluate(() => {
+        const created: string[] = [];
+        const revoked: string[] = [];
+        const origCreate = URL.createObjectURL.bind(URL);
+        const origRevoke = URL.revokeObjectURL.bind(URL);
+        const win = window as PresentTestWindow;
+        win.__sessionBlobs = { created, revoked };
+        URL.createObjectURL = (obj: Blob | MediaSource) => {
+          const url = origCreate(obj);
+          created.push(url);
+          return url;
+        };
+        URL.revokeObjectURL = (url: string) => {
+          revoked.push(url);
+          origRevoke(url);
+        };
+      });
+
+      await live.tab.getByRole('button', { name: 'More actions' }).click();
+      await live.tab.getByRole('menuitem', { name: 'Present' }).click();
+      const liveDialog = live.tab.getByRole('dialog', { name: 'Presentation' });
+      const liveImg = liveDialog.locator('img[alt="Private chart alt"]');
+      await liveImg.waitFor({ timeout: 5_000 });
+      await live.tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog img[alt="Private chart alt"]');
+        return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+      const displayedBlobUrl = await liveImg.getAttribute('src');
+      assert.ok(displayedBlobUrl?.startsWith('blob:'), `${scenario.label}: displayed blob URL captured`);
+
+      await scenario.trigger(live.tab);
+
+      await liveDialog.getByText('Image not available').waitFor({ timeout: 5_000 });
+      assert.equal(await liveDialog.locator('img').count(), 0, `${scenario.label}: displayed img removed immediately`);
+      const after: PresentBlobTracker = await live.tab.evaluate(() => (window as PresentTestWindow).__sessionBlobs!);
+      assert.equal(after.revoked.includes(displayedBlobUrl!), true, `${scenario.label}: already-displayed blob URL revoked immediately`);
+      assert.deepEqual(live.errors, [], `${scenario.label}: zero page errors`);
+      await live.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present renders bounded tables with merged spans, ordered cell parts, checklists, explicit header associations, multiline cell code, cell images, keyboard scroll, and collapsed closed fold-outs cleanly on desktop and phone', { timeout: 45_000 }, async () => {
+  const browser = await launch();
+  const oversizedRows = Array.from({ length: 22 }, (_, r) => ({
+    type: 'tableRow',
+    content: Array.from({ length: 12 }, (_, c) => ({
+      type: r === 0 ? 'tableHeader' : 'tableCell',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: `R${r}C${c}_wide_metric_column_value` }] }],
+    })),
+  }));
+  const richDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Release status' }] },
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', attrs: { colspan: 2 }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Release metrics' }] }] },
+              { type: 'tableHeader', attrs: { rowspan: 2 }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Owner' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Target' }] }] },
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Preview' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              {
+                type: 'tableCell',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Step one' }] },
+                  {
+                    type: 'taskList',
+                    content: [
+                      { type: 'taskItem', attrs: { checked: true }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Tests green' }] }] },
+                      { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Final signoff' }] }] },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'tableCell',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Before visual' }] },
+                  { type: 'image', attrs: { fileId: 'f-cell', alt: 'Cell thumbnail' } },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'After visual' }] },
+                ],
+              },
+              {
+                type: 'tableCell',
+                content: [{ type: 'paragraph', content: [{ type: 'nativeMention', attrs: { kind: 'person', id: 'u-ana' } }] }],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', attrs: { colspan: 3 }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Phase 2 rollout' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Canary' }] }] },
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '10%' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'On track (' },
+                      { type: 'text', text: 'pnpm test', marks: [{ type: 'code' }] },
+                      { type: 'text', text: ')' },
+                    ],
+                  },
+                  {
+                    type: 'codeBlock',
+                    content: [{ type: 'text', text: '  if (canary) {\n    promote();\n  }' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Rollout checklist' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  { type: 'text', text: 'Verify canary metrics with ' },
+                  { type: 'nativeMention', attrs: { kind: 'task', id: 'task-1' } },
+                ],
+              },
+              { type: 'image', attrs: { src: 'https://closed-toggle.example/tracker.png', alt: 'Closed tracker alt' } },
+              { type: 'image', attrs: { fileId: 'f-closed-auth', alt: 'Closed auth visual' } },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Open notes' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'image', attrs: { src: 'https://open-toggle.example/chart.png', alt: 'Open toggle chart' } },
+            ],
+          },
+        ],
+      },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Large table slide' }] },
+      { type: 'table', content: oversizedRows },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Final summary' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'All checks complete.' }] },
+    ],
+  };
+
+  const resolveMentions = (body: unknown): Reply => {
+    const refs = Array.isArray((body as { refs?: unknown[] } | null)?.refs)
+      ? (body as { refs: Array<{ resource_type: string; resource_id: string }> }).refs
+      : [];
+    const items = refs.map((ref) => {
+      const key = `${ref.resource_type}:${ref.resource_id}`;
+      if (key === 'person:u-ana') return { ref, state: 'available', label: 'Ana Rao', group: 'People' };
+      if (key === 'task:task-1') return { ref, state: 'available', label: 'Ship canary', group: 'Tasks', href: '/tasks/task-1' };
+      return { ref, state: 'unavailable' };
+    });
+    return { status: 200, body: { items } };
+  };
+
+  try {
+    for (const width of [1280, 390]) {
+      const fileCalls: string[] = [];
+      const { tab, errors, externalRequests } = await open(browser, width, {
+        ...(width === 390 ? { height: 844, touch: true, mobile: true } : {}),
+        document: { live: false, title: 'Rich deck', content_json: richDoc },
+        capabilities: { import_export_enabled: false },
+        file: (id) => {
+          fileCalls.push(id);
+          return { status: 200, bytes: PNG_800X600 };
+        },
+        external: (url) => (
+          url.href === 'https://open-toggle.example/chart.png'
+            ? { status: 200, bytes: PNG_800X600 }
+            : null
+        ),
+        resolveMentions,
+        ready: 'Rollout checklist',
+      });
+      await ensureNameGuard(tab);
+      await tab.waitForFunction(() => (
+        document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length > 0
+        && document.querySelectorAll('.ProseMirror [data-document-image] [role="status"]').length === 0
+      ), undefined, { timeout: 5_000 });
+      const fileStart = fileCalls.length;
+
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      if (width === 390) {
+        await tab.getByRole('dialog', { name: 'Document actions' }).getByRole('menuitem', { name: 'Present' }).click();
+      } else {
+        await tab.getByRole('menuitem', { name: 'Present' }).click();
+      }
+      const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+      await dialog.waitFor({ timeout: 5_000 });
+
+      assert.equal((await dialog.getByRole('status').textContent())?.trim(), 'Slide 1 of 3: Release status');
+      await dialog.getByRole('columnheader', { name: 'Release metrics' }).waitFor({ timeout: 3_000 });
+      await dialog.getByRole('columnheader', { name: 'Owner' }).waitFor({ timeout: 3_000 });
+      await dialog.getByRole('columnheader', { name: 'Target' }).waitFor({ timeout: 3_000 });
+      await dialog.getByText('Step one').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Tests green').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Final signoff').waitFor({ timeout: 3_000 });
+      await dialog.getByText('@Ana Rao').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Rollout checklist').waitFor({ timeout: 3_000 });
+      await dialog.getByText('Open notes').waitFor({ timeout: 3_000 });
+
+      await dialog.locator('table img[alt="Cell thumbnail"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell thumbnail"]');
+        return Boolean(img && img.src.startsWith('blob:') && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+
+      // Verify colspan/rowspan attributes, explicit id/headers associations with zero orphan colgroup/rowgroup scopes, multiline cell code, cell part order, and checklist checked state.
+      const spanTableInfo = await dialog.locator('table').evaluate((table: HTMLTableElement) => {
+        const headRows = Array.from(table.querySelectorAll('thead tr'));
+        const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+        const allCells = Array.from(table.querySelectorAll('th, td'));
+        const thCells = Array.from(table.querySelectorAll('th'));
+        const orphanGroupScopes = table.querySelectorAll('[scope="colgroup"], [scope="rowgroup"]').length;
+        const thScopes = thCells.map((el) => el.getAttribute('scope'));
+        const thIds = thCells.map((el) => el.getAttribute('id') ?? '');
+        const uniqueThIdCount = new Set(thIds).size;
+        const everyThIdValid = thIds.every((id) => /^slide-table-[a-zA-Z0-9_-]+-h-\d+-\d+$/.test(id));
+        const resolveHeaders = (cell: Element | undefined) => {
+          const raw = cell?.getAttribute('headers')?.trim();
+          if (!raw) return { missing: [] as string[], selfRef: false, labels: [] as string[] };
+          const ids = raw.split(/\s+/);
+          const missing: string[] = [];
+          const labels: string[] = [];
+          let selfRef = false;
+          for (const id of ids) {
+            if (cell?.id && id === cell.id) selfRef = true;
+            const target = document.getElementById(id);
+            if (!target || target.tagName !== 'TH' || !table.contains(target)) {
+              missing.push(id);
+            } else {
+              labels.push(target.textContent?.trim() ?? '');
+            }
+          }
+          return { missing, selfRef, labels };
+        };
+        const invalidHeaderRefs = allCells.flatMap((cell) => {
+          const res = resolveHeaders(cell);
+          return [...res.missing, ...(res.selfRef ? ['self-ref'] : [])];
+        });
+        const metricsTh = headRows[0]?.children[0] as HTMLTableCellElement | undefined;
+        const ownerTh = headRows[0]?.children[1] as HTMLTableCellElement | undefined;
+        const targetTh = headRows[1]?.children[0] as HTMLTableCellElement | undefined;
+        const previewTh = headRows[1]?.children[1] as HTMLTableCellElement | undefined;
+        const checklistCell = bodyRows[0]?.children[0] as HTMLTableCellElement | undefined;
+        const orderedCell = bodyRows[0]?.children[1] as HTMLTableCellElement | undefined;
+        const ownerCell = bodyRows[0]?.children[2] as HTMLTableCellElement | undefined;
+        const phase2Th = bodyRows[1]?.children[0] as HTMLTableCellElement | undefined;
+        const canaryTh = bodyRows[2]?.children[0] as HTMLTableCellElement | undefined;
+        const pctCell = bodyRows[2]?.children[1] as HTMLTableCellElement | undefined;
+        const codeCell = bodyRows[2]?.children[2] as HTMLTableCellElement | undefined;
+        const preEl = codeCell?.querySelector('pre');
+        const checklistItems = Array.from(checklistCell?.querySelectorAll('li') ?? []).map((li) => li.textContent?.trim() ?? '');
+        const orderedChildren = Array.from(orderedCell?.firstElementChild?.children ?? []).map((el) => (
+          el.tagName === 'IMG' ? 'IMG' : (el.textContent?.trim() ?? '')
+        ));
+        return {
+          headRowCount: headRows.length,
+          headRow0CellCount: headRows[0]?.children.length ?? 0,
+          headRow1CellCount: headRows[1]?.children.length ?? 0,
+          bodyRowCount: bodyRows.length,
+          bodyRow0CellCount: bodyRows[0]?.children.length ?? 0,
+          metricsColSpan: metricsTh?.colSpan ?? 0,
+          ownerRowSpan: ownerTh?.rowSpan ?? 0,
+          orphanGroupScopes,
+          thScopes,
+          uniqueThIdCount,
+          thCount: thCells.length,
+          everyThIdValid,
+          invalidHeaderRefs,
+          resolvedHeaders: {
+            metrics: resolveHeaders(metricsTh).labels,
+            owner: resolveHeaders(ownerTh).labels,
+            target: resolveHeaders(targetTh).labels,
+            preview: resolveHeaders(previewTh).labels,
+            checklist: resolveHeaders(checklistCell).labels,
+            ordered: resolveHeaders(orderedCell).labels,
+            ownerCell: resolveHeaders(ownerCell).labels,
+            phase2: resolveHeaders(phase2Th).labels,
+            canary: resolveHeaders(canaryTh).labels,
+            pct: resolveHeaders(pctCell).labels,
+            codeCell: resolveHeaders(codeCell).labels,
+          },
+          preCodeText: preEl?.querySelector('code')?.textContent ?? null,
+          preWhiteSpace: preEl ? getComputedStyle(preEl).whiteSpace : null,
+          inlineCodeText: codeCell?.querySelector('div > code')?.textContent ?? null,
+          checklistItems,
+          orderedChildren,
+        };
+      });
+      assert.deepEqual(spanTableInfo, {
+        headRowCount: 2,
+        headRow0CellCount: 2,
+        headRow1CellCount: 2,
+        bodyRowCount: 3,
+        bodyRow0CellCount: 3,
+        metricsColSpan: 2,
+        ownerRowSpan: 2,
+        orphanGroupScopes: 0,
+        thScopes: [null, null, null, null, null, null],
+        uniqueThIdCount: 6,
+        thCount: 6,
+        everyThIdValid: true,
+        invalidHeaderRefs: [],
+        resolvedHeaders: {
+          metrics: [],
+          owner: [],
+          target: ['Release metrics'],
+          preview: ['Release metrics'],
+          checklist: ['Release metrics', 'Target'],
+          ordered: ['Release metrics', 'Preview'],
+          ownerCell: ['Owner'],
+          phase2: [],
+          canary: ['Release metrics', 'Target', 'Phase 2 rollout'],
+          pct: ['Release metrics', 'Preview', 'Phase 2 rollout', 'Canary'],
+          codeCell: ['Owner', 'Phase 2 rollout', 'Canary'],
+        },
+        preCodeText: '  if (canary) {\n    promote();\n  }',
+        preWhiteSpace: 'pre-wrap',
+        inlineCodeText: 'pnpm test',
+        checklistItems: ['\u2611Checked: Tests green', '\u2610Unchecked: Final signoff'],
+        orderedChildren: ['Before visual', 'IMG', 'After visual'],
+      }, `${width}: table preserves spans, explicit header associations, multiline cell code, checklist checked states, and text -> image -> text order`);
+
+      // Closed fold-out stays collapsed (▸ + title only, zero inner content or fetches); open fold-out loads external https image.
+      await dialog.locator('img[alt="Open toggle chart"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('dialog img[alt="Open toggle chart"]');
+        return Boolean(img && img.complete && img.naturalWidth === 800);
+      }, undefined, { timeout: 5_000 });
+      const slide1Toggles = await dialog.locator('section').evaluate((section: HTMLElement) => (
+        Array.from(section.querySelectorAll('p'))
+          .filter((p) => {
+            const first = p.firstElementChild;
+            return first?.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((p) => ({
+            marker: p.firstElementChild?.textContent ?? '',
+            title: p.children[1]?.textContent?.trim() ?? '',
+            hasBody: p.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(slide1Toggles, [
+        { marker: '\u25B8', title: 'Rollout checklist', hasBody: false },
+        { marker: '\u25BE', title: 'Open notes', hasBody: true },
+      ], `${width}: closed fold-out stays collapsed with ▸ and open fold-out expands with ▾`);
+      const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide1Alts, ['Cell thumbnail', 'Open toggle chart'], `${width}: only open and table images render on Slide 1`);
+      const presentFileCalls = fileCalls.slice(fileStart);
+      assert.equal(presentFileCalls.includes('f-cell'), true, `${width}: visible table cell fileId fetched`);
+      assert.equal(presentFileCalls.includes('f-closed-auth'), false, `${width}: closed fold-out fileId never fetched`);
+      assert.equal(externalRequests.some((r) => new URL(r.url).hostname === 'closed-toggle.example'), false, `${width}: closed fold-out never contacts external server`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://open-toggle.example/chart.png'), true, `${width}: open fold-out loads external https image`);
+      const slide1Text = (await dialog.textContent()) ?? '';
+      for (const forbidden of ['Verify canary metrics with', 'Ship canary', 'Closed tracker alt', 'Closed auth visual']) {
+        assert.equal(slide1Text.includes(forbidden), false, `${width}: closed fold-out must not leak ${forbidden}`);
+      }
+
+      // Stage remains inert (no links or buttons inside stage).
+      assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body is inert`);
+
+      // Navigate to Slide 2: bounded 20x10 wide table + truncation note + keyboard table scroll.
+      await tab.keyboard.press('Space');
+      await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+      await dialog.getByText('Part of this table is hidden to fit the slide. Exit to view the full table.').waitFor({ timeout: 2_000 });
+      const tableShape = await dialog.locator('table').evaluate((table: HTMLTableElement) => {
+        const ths = Array.from(table.querySelectorAll('th'));
+        return {
+          rows: table.querySelectorAll('tr').length,
+          cols: table.querySelector('tr')?.children.length ?? 0,
+          orphanGroupScopes: table.querySelectorAll('[scope="colgroup"], [scope="rowgroup"]').length,
+          allSimpleColScopes: ths.length === 10 && ths.every((th) => th.getAttribute('scope') === 'col' && !th.hasAttribute('id') && !th.hasAttribute('headers')),
+        };
+      });
+      assert.deepEqual(tableShape, { rows: 20, cols: 10, orphanGroupScopes: 0, allSimpleColScopes: true }, `${width}: oversized simple table bounded to 20x10 with simple col scopes`);
+      const scroller = dialog.locator('[data-slide-table-scroll]');
+      assert.equal(await scroller.getAttribute('role'), 'region');
+      assert.equal(await scroller.getAttribute('aria-label'), 'Table');
+      assert.equal(await scroller.getAttribute('tabindex'), '0');
+      const scrollerMetrics = await scroller.evaluate((el: HTMLElement) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        scrollLeft: el.scrollLeft,
+      }));
+      assert.ok(scrollerMetrics.scrollWidth > scrollerMetrics.clientWidth, `${width}: wide table overflows its scroll region`);
+
+      await scroller.focus();
+      await tab.keyboard.press('ArrowRight');
+      await tab.keyboard.press('ArrowRight');
+      await eventually(
+        async () => (await scroller.evaluate((el: HTMLElement) => el.scrollLeft)) > 0,
+        `${width}: ArrowRight horizontally scrolled the focused overflowing table`,
+        3_000,
+      );
+      assert.equal(await dialog.getByText('2 / 3').count(), 1, `${width}: ArrowRight in overflowing table did not change slide`);
+      await eventually(
+        async () => {
+          const first = await scroller.evaluate((el: HTMLElement) => el.scrollLeft);
+          await tab.waitForTimeout(80);
+          const second = await scroller.evaluate((el: HTMLElement) => el.scrollLeft);
+          return second > 0 && second === first;
+        },
+        `${width}: horizontal scroll settled`,
+        3_000,
+      );
+      const scrolledRight = await scroller.evaluate((el: HTMLElement) => el.scrollLeft);
+      await tab.keyboard.press('ArrowLeft');
+      await tab.keyboard.press('ArrowLeft');
+      await eventually(
+        async () => (await scroller.evaluate((el: HTMLElement) => el.scrollLeft)) < scrolledRight,
+        `${width}: ArrowLeft scrolled the focused overflowing table back left`,
+        3_000,
+      );
+      assert.equal(await dialog.getByText('2 / 3').count(), 1, `${width}: ArrowLeft in overflowing table did not change slide`);
+
+      await tab.keyboard.press('PageDown');
+      await dialog.getByText('3 / 3').waitFor({ timeout: 2_000 });
+      await tab.keyboard.press('PageUp');
+      await dialog.getByText('2 / 3').waitFor({ timeout: 2_000 });
+
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: zero sideways overflow (${overflow}px)`);
+
+      await tab.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+      assert.deepEqual(errors, [], `${width}: zero page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: Present keeps closed and untitled fold-outs collapsed on slides and inside table cells while rendering open fold-out content on desktop and phone', { timeout: 45_000 }, async () => {
+  const browser = await launch();
+  const closedBody = (prefix: string) => ({
+    type: 'detailsContent',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: `${prefix} hidden text` }] },
+      { type: 'image', attrs: { fileId: `f-${prefix}`, alt: `${prefix} file alt` } },
+      { type: 'image', attrs: { src: `https://${prefix}.example/pic.png`, alt: `${prefix} ext alt` } },
+      {
+        type: 'table',
+        content: [{
+          type: 'tableRow',
+          content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: `${prefix} inner table` }] }] }],
+        }],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: `${prefix} nested open title` }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: `${prefix} nested open text` }] },
+              { type: 'image', attrs: { fileId: `f-${prefix}-nested`, alt: `${prefix} nested file alt` } },
+              { type: 'image', attrs: { src: `https://${prefix}-nested.example/pic.png`, alt: `${prefix} nested ext alt` } },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const foldoutDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Slide fold-outs' }] },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Closed speaker notes' }] },
+          closedBody('closed-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Default closed notes' }] },
+          closedBody('default-closed-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: false },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: '   ' }] },
+          closedBody('untitled-empty-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        content: [
+          closedBody('untitled-missing-slide'),
+        ],
+      },
+      {
+        type: 'details',
+        attrs: { open: true },
+        content: [
+          { type: 'detailsSummary', content: [{ type: 'text', text: 'Open rollout brief' }] },
+          {
+            type: 'detailsContent',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Visible open brief text' }] },
+              { type: 'image', attrs: { fileId: 'f-open-slide', alt: 'Open slide diagram' } },
+              { type: 'image', attrs: { src: 'https://open-slide.example/chart.png', alt: 'Open slide chart' } },
+              {
+                type: 'table',
+                content: [{
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Open metric' }] }] },
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '99.9%' }] }] },
+                  ],
+                }],
+              },
+              {
+                type: 'details',
+                attrs: { open: false },
+                content: [
+                  { type: 'detailsSummary', content: [{ type: 'text', text: 'Nested closed backup' }] },
+                  closedBody('nested-closed-slide'),
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Table cell fold-outs' }] },
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Case' }] }] },
+              { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Details' }] }] },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Closed' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'details',
+                    attrs: { open: false },
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell closed notes' }] },
+                      closedBody('cell-closed'),
+                    ],
+                  },
+                  {
+                    type: 'details',
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell default closed' }] },
+                      closedBody('cell-default-closed'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Untitled' }] }] },
+              {
+                type: 'tableCell',
+                content: [
+                  {
+                    type: 'details',
+                    attrs: { open: false },
+                    content: [
+                      { type: 'detailsSummary', content: [{ type: 'text', text: '   ' }] },
+                      closedBody('cell-untitled-empty'),
+                    ],
+                  },
+                  {
+                    type: 'details',
+                    content: [
+                      closedBody('cell-untitled-missing'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Open' }] }] },
+              {
+                type: 'tableCell',
+                content: [{
+                  type: 'details',
+                  attrs: { open: true },
+                  content: [
+                    { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell open checklist' }] },
+                    {
+                      type: 'detailsContent',
+                      content: [
+                        { type: 'paragraph', content: [{ type: 'text', text: 'Visible cell open text' }] },
+                        { type: 'image', attrs: { fileId: 'f-cell-open', alt: 'Cell open diagram' } },
+                        { type: 'image', attrs: { src: 'https://cell-open.example/icon.png', alt: 'Cell open icon' } },
+                        {
+                          type: 'details',
+                          attrs: { open: false },
+                          content: [
+                            { type: 'detailsSummary', content: [{ type: 'text', text: 'Cell nested closed' }] },
+                            closedBody('cell-nested-closed'),
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const closedPrefixes = [
+    'closed-slide',
+    'default-closed-slide',
+    'untitled-empty-slide',
+    'untitled-missing-slide',
+    'nested-closed-slide',
+    'cell-closed',
+    'cell-default-closed',
+    'cell-untitled-empty',
+    'cell-untitled-missing',
+    'cell-nested-closed',
+  ] as const;
+
+  const forbiddenHosts = new Set<string>(
+    closedPrefixes.flatMap((prefix) => [`${prefix}.example`, `${prefix}-nested.example`]),
+  );
+  const forbiddenFileIds = new Set<string>(
+    closedPrefixes.flatMap((prefix) => [`f-${prefix}`, `f-${prefix}-nested`]),
+  );
+
+  try {
+    for (const width of [1280, 390]) {
+      const fileCalls: string[] = [];
+      const { tab, errors, externalRequests } = await open(browser, width, {
+        ...(width === 390 ? { height: 844, touch: true, mobile: true } : {}),
+        document: { live: false, title: 'Fold-out deck', content_json: foldoutDoc },
+        capabilities: { import_export_enabled: false },
+        file: (id) => {
+          fileCalls.push(id);
+          return { status: 200, bytes: PNG_800X600 };
+        },
+        external: (url) => {
+          if (url.href === 'https://open-slide.example/chart.png') return { status: 200, bytes: PNG_800X600 };
+          if (url.href === 'https://cell-open.example/icon.png') return { status: 200, bytes: PNG_800X600 };
+          return null;
+        },
+        ready: 'Open rollout brief',
+      });
+      await ensureNameGuard(tab);
+      await tab.waitForFunction(() => (
+        document.querySelectorAll('.ProseMirror [data-document-image] img[src^="blob:"]').length > 0
+        && document.querySelectorAll('.ProseMirror [data-document-image] [role="status"]').length === 0
+      ), undefined, { timeout: 5_000 });
+      const fileStart = fileCalls.length;
+
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      if (width === 390) {
+        await tab.getByRole('dialog', { name: 'Document actions' }).getByRole('menuitem', { name: 'Present' }).click();
+      } else {
+        await tab.getByRole('menuitem', { name: 'Present' }).click();
+      }
+      const dialog = tab.getByRole('dialog', { name: 'Presentation' });
+      await dialog.waitFor({ timeout: 5_000 });
+
+      // Slide 1: closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
+      await dialog.getByText('Visible open brief text').waitFor({ timeout: 3_000 });
+      await dialog.getByText('99.9%').waitFor({ timeout: 3_000 });
+      await dialog.locator('img[alt="Open slide diagram"]').waitFor({ timeout: 5_000 });
+      await dialog.locator('img[alt="Open slide chart"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const fileImg = document.querySelector<HTMLImageElement>('dialog img[alt="Open slide diagram"]');
+        const extImg = document.querySelector<HTMLImageElement>('dialog img[alt="Open slide chart"]');
+        return Boolean(
+          fileImg && fileImg.src.startsWith('blob:') && fileImg.complete && fileImg.naturalWidth === 800
+          && extImg && extImg.complete && extImg.naturalWidth === 800,
+        );
+      }, undefined, { timeout: 5_000 });
+
+      const slide1Toggles = await dialog.locator('section').evaluate((section: HTMLElement) => (
+        Array.from(section.querySelectorAll('p'))
+          .filter((p) => {
+            const first = p.firstElementChild;
+            return first?.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((p) => ({
+            marker: p.firstElementChild?.textContent ?? '',
+            title: p.children[1]?.textContent?.trim() ?? '',
+            hasBody: p.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(slide1Toggles, [
+        { marker: '\u25B8', title: 'Closed speaker notes', hasBody: false },
+        { marker: '\u25B8', title: 'Default closed notes', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25BE', title: 'Open rollout brief', hasBody: true },
+        { marker: '\u25B8', title: 'Nested closed backup', hasBody: false },
+      ], `${width}: Slide 1 renders closed toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
+
+      const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide1Alts, ['Open slide diagram', 'Open slide chart'], `${width}: Slide 1 renders only open fold-out images`);
+
+      const slide1Text = (await dialog.textContent()) ?? '';
+      for (const prefix of closedPrefixes) {
+        for (const forbidden of [
+          `${prefix} hidden text`,
+          `${prefix} file alt`,
+          `${prefix} ext alt`,
+          `${prefix} inner table`,
+          `${prefix} nested open title`,
+          `${prefix} nested open text`,
+        ]) {
+          assert.equal(slide1Text.includes(forbidden), false, `${width}: Slide 1 must not leak ${forbidden}`);
+        }
+      }
+
+      // Slide 2: table cells containing closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
+      await tab.keyboard.press('ArrowRight');
+      await dialog.getByText('2 / 2').waitFor({ timeout: 2_000 });
+      await dialog.getByText('Visible cell open text').waitFor({ timeout: 3_000 });
+      await dialog.locator('table img[alt="Cell open diagram"]').waitFor({ timeout: 5_000 });
+      await dialog.locator('table img[alt="Cell open icon"]').waitFor({ timeout: 5_000 });
+      await tab.waitForFunction(() => {
+        const fileImg = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell open diagram"]');
+        const extImg = document.querySelector<HTMLImageElement>('dialog table img[alt="Cell open icon"]');
+        return Boolean(
+          fileImg && fileImg.src.startsWith('blob:') && fileImg.complete && fileImg.naturalWidth === 800
+          && extImg && extImg.complete && extImg.naturalWidth === 800,
+        );
+      }, undefined, { timeout: 5_000 });
+
+      const tableToggles = await dialog.locator('table').evaluate((table: HTMLTableElement) => (
+        Array.from(table.querySelectorAll('div'))
+          .filter((div) => {
+            const first = div.firstElementChild;
+            return first?.tagName === 'SPAN' && first.getAttribute('aria-hidden') === 'true' && (first.textContent === '\u25B8' || first.textContent === '\u25BE');
+          })
+          .map((div) => ({
+            marker: div.firstElementChild?.textContent ?? '',
+            title: div.children[1]?.textContent?.trim() ?? '',
+            hasBody: div.nextElementSibling !== null,
+          }))
+      ));
+      assert.deepEqual(tableToggles, [
+        { marker: '\u25B8', title: 'Cell closed notes', hasBody: false },
+        { marker: '\u25B8', title: 'Cell default closed', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25B8', title: 'Closed section', hasBody: false },
+        { marker: '\u25BE', title: 'Cell open checklist', hasBody: true },
+        { marker: '\u25B8', title: 'Cell nested closed', hasBody: false },
+      ], `${width}: Slide 2 table cells render closed/untitled toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
+
+      const slide2Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
+      assert.deepEqual(slide2Alts, ['Cell open diagram', 'Cell open icon'], `${width}: Slide 2 renders only open cell fold-out images`);
+
+      const slide2Text = (await dialog.textContent()) ?? '';
+      for (const prefix of closedPrefixes) {
+        for (const forbidden of [
+          `${prefix} hidden text`,
+          `${prefix} file alt`,
+          `${prefix} ext alt`,
+          `${prefix} inner table`,
+          `${prefix} nested open title`,
+          `${prefix} nested open text`,
+        ]) {
+          assert.equal(slide2Text.includes(forbidden), false, `${width}: Slide 2 must not leak ${forbidden}`);
+        }
+      }
+
+      // Network verification: Present requested ONLY open fileId and external images, and ZERO closed ones.
+      const presentFileCalls = fileCalls.slice(fileStart);
+      assert.equal(presentFileCalls.includes('f-open-slide'), true, `${width}: open slide fileId fetched`);
+      assert.equal(presentFileCalls.includes('f-cell-open'), true, `${width}: open table cell fileId fetched`);
+      assert.equal(presentFileCalls.some((id) => forbiddenFileIds.has(id)), false, `${width}: zero closed fold-out fileId requests (${presentFileCalls.join(', ')})`);
+
+      assert.equal(externalRequests.some((r) => r.url === 'https://open-slide.example/chart.png'), true, `${width}: open slide external image fetched`);
+      assert.equal(externalRequests.some((r) => r.url === 'https://cell-open.example/icon.png'), true, `${width}: open cell external image fetched`);
+      assert.equal(externalRequests.some((r) => forbiddenHosts.has(new URL(r.url).hostname)), false, `${width}: zero closed fold-out external requests`);
+
+      assert.equal(await dialog.locator('section a, section button').count(), 0, `${width}: slide body remains inert`);
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: zero sideways overflow (${overflow}px)`);
+
+      await tab.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+      assert.deepEqual(errors, [], `${width}: zero page errors`);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

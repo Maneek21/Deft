@@ -1,6 +1,6 @@
 import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
-import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
+import { directReply, isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
@@ -156,6 +156,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
       eq(messages.id, messageId),
       eq(messages.org_id, orgId),
       eq(messages.is_deleted, false),
+      isNotHiddenMessageSql(messages.metadata),
       access === 'read'
         ? or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(userId))
         : isNotNull(spaceMembers.id),
@@ -212,7 +213,12 @@ messageRoutes.post('/forward', async (c) => {
       by_defty: eq(users.email, DEFTY_EMAIL),
     }).from(messages)
       .innerJoin(users, eq(users.id, messages.user_id))
-      .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
+      .where(and(
+        eq(messages.id, message_id),
+        eq(messages.org_id, user.org_id),
+        eq(messages.is_deleted, false),
+        isNotHiddenMessageSql(messages.metadata),
+      ))
       .limit(1);
 
     // A source the caller cannot read answers exactly like a missing one, so
@@ -267,6 +273,7 @@ async function unreadThreadIds(parentIds: string[], { id: userId, org_id: orgId 
       ne(messages.user_id, userId),
       eq(messages.is_deleted, false),
       isConversationMessageSql(messages.metadata),
+      isNotHiddenMessageSql(messages.metadata),
       sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
         WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${userId}), 'epoch'::timestamp)`,
     ))
@@ -292,7 +299,9 @@ messageRoutes.get('/:spaceId', async (c) => {
     // "around" mode: fetch messages around a specific message ID
     if (around) {
       const [targetMsg] = await db.select({ created_at: messages.created_at })
-        .from(messages).where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id))).limit(1);
+        .from(messages)
+        .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNotHiddenMessageSql(messages.metadata)))
+        .limit(1);
       if (!targetMsg) {
         return c.json({ messages: [], next_cursor: null });
       }
@@ -744,7 +753,7 @@ messageRoutes.patch('/:id', async (c) => {
   const updated = await againAfterDeadlock(() => db.transaction(async tx => {
     // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
     const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).for('no key update');
     if (!before) return undefined;
     await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
@@ -786,7 +795,7 @@ messageRoutes.delete('/:id', async (c) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
       // Of two deletes at once, only one takes the message from the Inbox entries that count it.
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
@@ -1002,6 +1011,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
     const body = await c.req.json().catch(() => ({})) as { through?: unknown };
     if (body && body.through !== undefined) {
       if (typeof body.through !== 'string') return c.json({ error: 'through must be a reply id', code: 'VALIDATION_ERROR' }, 400);
+      // That can be a work step, which screens hold but do not draw: this moves only the reader's own mark.
       const [shown] = await db.select({ id: messages.id })
         .from(messages)
         .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))

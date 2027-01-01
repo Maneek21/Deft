@@ -160,6 +160,7 @@ type Props = {
   mentionReach?: MentionReachContext | null;
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
   draftKey?: string | null;
+  enableCustomEmoji?: boolean;
 };
 
 /**
@@ -249,6 +250,7 @@ export function RichComposer({
   broadcasts = true,
   mentionReach = null,
   draftKey = null,
+  enableCustomEmoji = false,
 }: Props) {
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
@@ -789,7 +791,34 @@ export function RichComposer({
   };
 
   const handleEmoji = (emoji: string) => {
-    editor?.chain().focus().insertContent(emoji).run();
+    if (!editor) {
+      return;
+    }
+    if (/^:[a-zA-Z0-9_]+:$/.test(emoji)) {
+      const {
+        doc,
+        selection: { from, to, $from, $to },
+      } = editor.state;
+      const before =
+        $from.parent.isTextblock && from > $from.start()
+          ? doc.textBetween(from - 1, from, '', '')
+          : '';
+      const after =
+        $to.parent.isTextblock && to < $to.end()
+          ? doc.textBetween(to, to + 1, '', '')
+          : '';
+      const value = `${/[a-zA-Z0-9_]/.test(before) ? ' ' : ''}${emoji}${/[a-zA-Z0-9_]/.test(after) ? ' ' : ''}`;
+      editor
+        .chain()
+        .focus()
+        .command(({ tr }) => {
+          tr.insertText(value);
+          return true;
+        })
+        .run();
+    } else {
+      editor.chain().focus().insertContent(emoji).run();
+    }
   };
 
   const handleMentionSelect = (selected: MentionSelection) => {
@@ -1161,6 +1190,8 @@ export function RichComposer({
         {emojiOpen && (
           <EmojiPicker
             anchorRef={emojiBtnRef}
+            enableCustomEmoji={enableCustomEmoji}
+            customSelectMode={enableCustomEmoji ? 'shortcode' : undefined}
             onSelect={handleEmoji}
             onClose={() => setEmojiOpen(false)}
           />

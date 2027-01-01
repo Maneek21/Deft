@@ -4,10 +4,10 @@ import {
   labels,
   projects,
   taskActivity,
-  taskAssignees,
   taskLabels,
   tasks,
 } from '@deft/db/schema';
+import { clearAdditionalAssigneeForPrimary } from './task-additional-assignees.js';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
 import { startTaskRules, type TaskRuleChange } from './task-rules.js';
@@ -16,7 +16,7 @@ import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
-import { holdAccount, tasksStillOpen } from './task-held.js';
+import { holdAccounts, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -118,15 +118,16 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const changes = (id: string, field: keyof typeof updates) => updates[field] !== undefined && !leftOut.get(id)?.has(field);
 
   const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
+  const refuseAssignee = async (id: string): Promise<never> => {
+    const { status, body } = await assigneeRefusal(id, actor.orgId, by);
+    throw new BulkTaskUpdateError(body.error, body.code, status, 'reason' in body ? body.reason : undefined);
+  };
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {
     if (updates.assignee_id === null || updates.assignee_id === '') nextAssigneeId = null;
     else {
       nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, by))?.id;
-      if (nextAssigneeId === undefined) {
-        const { status, body } = await assigneeRefusal(updates.assignee_id, actor.orgId, by);
-        throw new BulkTaskUpdateError(body.error, body.code, status, 'reason' in body ? body.reason : undefined);
-      }
+      if (nextAssigneeId === undefined) await refuseAssignee(updates.assignee_id);
     }
   }
 
@@ -251,8 +252,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const committedAssigneeChangedIds = new Set<string>();
 
   let endTurn: (() => void) | undefined;
+  let assigneeRefused = false;
   await db.transaction(async (tx) => {
-    await holdAccount(tx, actor.userId);
+    await holdAccounts(tx, [actor.userId, updates.assignee_id !== undefined ? nextAssigneeId : null]);
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
@@ -312,6 +314,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         return liveAssignee !== nextAssigneeId;
       })
       : [];
+    // Asked again: they may have left, or be closed to this person, while this one waited.
+    if (nextAssigneeId && actualAssigneeChangedTasks.length && !(await resolveAssignableAssigneeId(nextAssigneeId, actor.orgId, by, tx))) {
+      assigneeRefused = true;
+      throw new Error('The assignee can no longer be given these tasks');
+    }
     actualAssigneeChangedIds = new Set(actualAssigneeChangedTasks.map((task) => task.id));
     for (const task of actualAssigneeChangedTasks) {
       assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
@@ -443,7 +450,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
     }
     if (updates.assignee_id !== undefined && nextAssigneeId && actualAssigneeChangedIds.size) {
-      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
+      await clearAdditionalAssigneeForPrimary(tx, actor.orgId, [...actualAssigneeChangedIds], nextAssigneeId);
     }
     if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
     // The live rows decided what really changed.
@@ -472,7 +479,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
   }).then(() => {
     if (order) for (const id of liveById.keys()) taskChangeOrder.note(actor, order, id, things);
-  }).finally(() => endTurn?.());
+  }).finally(() => endTurn?.()).catch(async (error) => {
+    // Said once the transaction and its connection are free again.
+    if (assigneeRefused && nextAssigneeId) await refuseAssignee(nextAssigneeId);
+    throw error;
+  });
 
   for (const task of nextTasks) emitOrgTaskEvent(actor.orgId, 'task:created', task);
 

@@ -1,6 +1,7 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { truncatePlainText } from '../lib/plain-text.js';
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, inArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, desc, inArray, notInArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -362,40 +363,89 @@ searchRoutes.get('/', async (c) => {
 
     // Search tasks (by title or prefix-number)
     const tasksRead = read(async () => {
-      const prefixMatch = q.match(/^([A-Z]+)-?(\d+)?$/i);
       // Tasks in deleted or archived projects are not found here.
-      let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
-
-      if (prefixMatch) {
-        const prefix = prefixMatch[1]!.toUpperCase();
-        const num = prefixMatch[2] ? parseInt(prefixMatch[2]) : null;
-        const [proj] = await db.select({ id: projects.id }).from(projects)
-          .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix),
-            // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
-            visibleProjectSql(user.id))).limit(1);
-        if (proj) {
-          if (num) {
-            taskConditions.push(and(eq(tasks.project_id, proj.id), eq(tasks.number, num)));
-          } else {
-            taskConditions.push(eq(tasks.project_id, proj.id));
-          }
-        } else {
-          taskConditions.push(ilike(tasks.title, pattern));
-        }
-      } else {
-        taskConditions.push(ilike(tasks.title, pattern));
-      }
-
-      const rows = await db.select({
+      const baseConditions: SQL[] = [
+        eq(tasks.org_id, user.org_id),
+        eq(tasks.is_deleted, false),
+        liveProjectSql(),
+        visibleTaskCondition(user.id, user.org_id),
+      ];
+      const selectTasks = (extra: SQL[], orderBy: SQL[] = [desc(tasks.updated_at)]) => db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority,
         project_prefix: projects.prefix, project_name: projects.name,
       })
         .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(...taskConditions, visibleTaskCondition(user.id, user.org_id)))
-        .orderBy(desc(tasks.updated_at))
+        .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
+        .where(and(...baseConditions, ...extra))
+        .orderBy(...orderBy)
         .limit(5);
+      // Only live, visible projects resolve as keys so archived, deleted or hidden ones never suppress titles.
+      const lookupProjects = (prefixes: string[]) => db.select({ id: projects.id, prefix: projects.prefix })
+        .from(projects)
+        .where(and(
+          eq(projects.org_id, user.org_id),
+          prefixes.length === 1 ? eq(projects.prefix, prefixes[0]!) : inArray(projects.prefix, prefixes),
+          liveProjectSql(),
+          // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
+          visibleProjectSql(user.id),
+        ));
+      const parseTaskNumber = (digits: string): number | null => {
+        const trimmed = digits.replace(/^0+/, '');
+        if (!trimmed || trimmed.length > 10) return null;
+        const num = Number(trimmed);
+        return Number.isSafeInteger(num) && num >= 1 && num <= 2_147_483_647 ? num : null;
+      };
+      const appendTitleHits = async (keyRows: Awaited<ReturnType<typeof selectTasks>>) => {
+        const titleRows = await selectTasks([
+          ilike(tasks.title, pattern),
+          ...(keyRows.length > 0 ? [notInArray(tasks.id, keyRows.map((row) => row.id))] : []),
+        ]);
+        return [...keyRows, ...titleRows];
+      };
+
+      const hyphenMatch = q.match(/^([A-Z0-9]+)-(\d*)$/i);
+      let rows: Awaited<ReturnType<typeof selectTasks>>;
+      if (hyphenMatch) {
+        const prefix = hyphenMatch[1]!.toUpperCase();
+        const digits = hyphenMatch[2]!;
+        const num = digits ? parseTaskNumber(digits) : null;
+        if (digits && num === null) {
+          rows = await selectTasks([ilike(tasks.title, pattern)]);
+        } else {
+          const [proj] = await lookupProjects([prefix]);
+          rows = proj
+            ? await selectTasks(num !== null ? [eq(tasks.project_id, proj.id), eq(tasks.number, num)] : [eq(tasks.project_id, proj.id)])
+            : await selectTasks([ilike(tasks.title, pattern)]);
+        }
+      } else if (/^[A-Z0-9]+$/i.test(q)) {
+        const upper = q.toUpperCase();
+        const compactMatch = upper.match(/^([A-Z0-9]*[A-Z])(\d+)$/);
+        const compactPrefix = compactMatch?.[1] ?? null;
+        const compactNum = compactMatch ? parseTaskNumber(compactMatch[2]!) : null;
+        const prefixes = compactPrefix && compactNum !== null && compactPrefix !== upper ? [upper, compactPrefix] : [upper];
+        const matched = await lookupProjects(prefixes);
+        const bareProj = matched.find((p) => p.prefix === upper);
+        const compactProj = compactPrefix && compactNum !== null ? matched.find((p) => p.prefix === compactPrefix) : undefined;
+
+        if (bareProj && compactProj && compactNum !== null) {
+          const exactCompact = and(eq(tasks.project_id, compactProj.id), eq(tasks.number, compactNum))!;
+          const keyRows = await selectTasks(
+            [or(exactCompact, eq(tasks.project_id, bareProj.id))!],
+            [sql`CASE WHEN ${exactCompact} THEN 0 ELSE 1 END`, desc(tasks.updated_at)],
+          );
+          rows = await appendTitleHits(keyRows);
+        } else if (bareProj) {
+          rows = await appendTitleHits(await selectTasks([eq(tasks.project_id, bareProj.id)]));
+        } else if (compactProj && compactNum !== null) {
+          rows = await selectTasks([eq(tasks.project_id, compactProj.id), eq(tasks.number, compactNum)]);
+        } else {
+          rows = await selectTasks([ilike(tasks.title, pattern)]);
+        }
+      } else {
+        rows = await selectTasks([ilike(tasks.title, pattern)]);
+      }
+
       return withAdditionalAssignees(rows, { orgId: user.org_id, userId: user.id, context: c });
     });
 
@@ -481,7 +531,7 @@ searchRoutes.get('/', async (c) => {
       .map((r) => ({
         id: r.source_id,
         title: r.title,
-        summary: r.content ? r.content.slice(0, 120) : null,
+        summary: r.content ? truncatePlainText(r.content, 120) : null,
         source_id: r.source_id,
         url: `/d/${r.source_id}`,
       }));

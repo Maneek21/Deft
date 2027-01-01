@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The one Apps page, mounted in Chromium: every kind of file goes through the
 // one "Upload an app" button and reaches its existing endpoint. The server is
@@ -29,6 +30,12 @@ import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-conte
 import { AppHeaderProvider } from ${JSON.stringify(path.join(web, 'src/components/app-header-context.tsx'))};
 import { AppsClient } from ${JSON.stringify(path.join(web, 'src/app/(app)/settings/apps/apps-client.tsx'))};
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppHeaderProvider, null, createElement(AppsClient, {}))));`;
+
+// With the app's own styles, as people see it. On a page without any, the click after a chosen
+// file now and then did not get through within 15 seconds in Chromium 156 and Chrome 158.
+let html: Promise<string> | undefined;
+const page = () => (html ??= appStyles(['src/app/(app)/settings/apps', 'src/components/apps', 'src/components/modules', 'src/components/ui', 'src/components/sidebar.tsx'])
+  .then((css) => appHtml({ theme: 'dark', css }).replace('</body>', () => '<script src="/bundle.js"></script></body>')));
 
 async function bundle(entry = APPS_PAGE): Promise<string> {
   const result = await build({
@@ -118,7 +125,7 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
       const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== ORIGIN) return route.abort();
       if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: await page() });
       if (method !== 'GET') calls.push({ method, path: p, body: request.postData(), ifMatch: request.headers()['if-match'] });
       if (p === '/api/auth/me') return reply(200, fixture.answers.auth_me.body);
       if (p === '/api/modules' && method === 'GET') return reply(200, { modules: state.modules });
@@ -236,7 +243,7 @@ test('Apps page: owners and admins are told which app cannot be read; the others
         const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
         if (url.origin !== ORIGIN) return route.abort();
         if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-        if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+        if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: await page() });
         if (p === '/api/auth/me') return reply(200, { ...me, user: { ...me.user, role } });
         if (p === '/api/modules') return reply(200, { modules: [installation(hiring('1.0.0'), 'sha256:active')],
           ...(unreadable && { unreadable_modules: unreadable.map((slug) => ({ id: `inst-${slug}`, slug, module_id: `workspace.${slug}`, source: 'sideloaded', enabled: true })) }) });
@@ -270,7 +277,7 @@ test('Apps page: a guest gets a plain no-access state and the page asks for no a
       const url = new URL(route.request().url()), p = url.pathname;
       if (url.origin !== ORIGIN) return route.abort();
       if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: await page() });
       requested.push(p);
       if (p === '/api/auth/me') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(me) });
       return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden', code: 'FORBIDDEN' }) });
@@ -304,7 +311,7 @@ test('Apps page: templates install with no file, the Defty question sets access,
       const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== ORIGIN) return route.abort();
       if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: await page() });
       if (method !== 'GET') calls.push({ method, path: p, body: request.postData(), ifMatch: request.headers()['if-match'] });
       if (p === '/api/auth/me') return reply(200, fixture.answers.auth_me.body);
       if (p === '/api/modules' && method === 'GET') return reply(200, { modules: state.modules });
@@ -476,7 +483,7 @@ test('Apps page: a server with Apps off is not a failure, and every other answer
         : route.fulfill({ status: answer.status, contentType: answer.type ?? 'application/json', body: answer.body }));
       if (url.origin !== ORIGIN) return route.abort();
       if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: await page() });
       if (p === '/api/auth/me') return reply(json(200, fixture.answers.auth_me.body));
       if (p === '/api/modules') return reply(state.modules ?? json(200, { modules: [installation(hiring('1.0.0'), 'sha256:active')] }));
       if (p === '/api/modules/bundled') return reply(json(200, { modules: [] }));

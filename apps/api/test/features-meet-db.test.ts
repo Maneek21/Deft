@@ -429,7 +429,8 @@ test('undoing an import keeps a task with hours or one a project update names, a
   const once = await say(owner, ws.projectId, `<p>[[deft:task:${tasks['Named once']}]]</p>`);
   assert.equal((await web(owner, 'DELETE', `/projects/${ws.projectId}/updates/${once.body.update.id}`)).status, 200);
   const undone = await web(member, 'POST', `/imports/${made.id}/undo`);
-  assert.deepEqual([undone.status, undone.body.import?.undone], [200, { removed: 2, kept: 2 }], JSON.stringify(undone.body));
+  assert.deepEqual([undone.status, undone.body.import?.undone?.removed, undone.body.import?.undone?.kept], [200, 2, 2], JSON.stringify(undone.body));
+  assert.deepEqual(undone.body.import?.undone?.kept_tasks?.map((t: { title: string }) => t.title).sort(), ['Named', 'Worked on']);
   const names = (await rows(sql`SELECT title FROM tasks WHERE id = ANY(${sql.param(Object.values(tasks))}::text[]) AND is_deleted = false`)).map((row) => row.title);
   assert.deepEqual(names.filter((name) => name !== 'Pick a name').sort(), ['Named', 'Worked on']);
 });

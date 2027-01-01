@@ -46,6 +46,7 @@ import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { agentBesidePeople } from '../lib/agent-diagnostics.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -501,20 +502,32 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');
 
   const reassignedAt = new Date();
-  const reassignedTasks = await tx
-    .update(tasks)
-    .set({
-      assignee_id: replacementUserId,
-      updated_at: reassignedAt,
-      metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()),
-    })
+  const lockedTaskRows = await tx
+    .select({ id: tasks.id })
+    .from(tasks)
     .where(and(
       eq(tasks.org_id, orgId),
       eq(tasks.assignee_id, memberId),
       writableTaskCondition(),
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
-    .returning({ id: tasks.id });
+    .orderBy(tasks.id)
+    .for('no key update');
+  const lockedTaskIds = lockedTaskRows.map((row) => row.id);
+  const reassignedTasks = lockedTaskIds.length > 0
+    ? await tx
+      .update(tasks)
+      .set({
+        assignee_id: replacementUserId,
+        updated_at: reassignedAt,
+        metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()),
+      })
+      .where(inArray(tasks.id, lockedTaskIds))
+      .returning({ id: tasks.id })
+    : [];
+  if (reassignedTasks.length > 0) {
+    await clearAdditionalAssigneeForPrimary(tx, orgId, reassignedTasks.map((task) => task.id), replacementUserId);
+  }
   await startTaskRules(tx, {
     orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),
   });

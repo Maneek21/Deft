@@ -1,6 +1,6 @@
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { roomMessageDeleted } from '../lib/room-notices.js';
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { isConversationMessageSql, isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionRequesterIdSql, actionReviewerSql, loadActionRequesterIds } from '../lib/agent-action-requester.js';
 import { canUndoAgentAction } from '../lib/agent-action-visibility.js';
@@ -23,6 +23,8 @@ import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { receiptTold } from '../lib/agent-action-people.js';
 import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { clearAdditionalAssigneeForPrimary } from '../lib/task-additional-assignees.js';
+import { holdAccounts } from '../lib/task-held.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -40,6 +42,7 @@ import {
   projects,
   messages,
   taskActivity,
+  taskAssignees,
   users,
   spaces,
   spaceMembers,
@@ -79,6 +82,7 @@ import {
   viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { activeInOrgSql, mayAssign } from '../lib/resolve-assignee.js';
 import { actionsInRoomSql } from '../lib/agent-action-placement.js';
 import { pendingApprovalSql, waitingApprovalSql } from '../lib/pending-approval-audience.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
@@ -365,7 +369,7 @@ async function maybePostApprovalConfirmation(params: {
       const [replies] = await db.select({
         reply_count: sql<number>`count(*)::int`,
         latest_reply_at: sql<string | null>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata), isNotHiddenMessageSql(messages.metadata)));
       io.to(`space:${spaceId}`).emit('thread:updated', { parent_id: parentId, ...replies });
     }
   }
@@ -2245,10 +2249,25 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
       const undoable = undoKindFor({ ...claimed, undone_at: null, employee });
       if (!undoable.ok) throw new UndoRefusal(undoable);
       const undoKind = undoable.kind;
-      const check = await checkUndo(tx, undoKind, claimed, true);
-      if (!check.ok) throw new UndoRefusal(check);
       const beforeState = claimed.before_state as Record<string, any> | null;
       const afterState = claimed.after_state as Record<string, any> | null;
+      if (undoKind === 'assign_task') {
+        const oldAssigneeId = typeof beforeState?.assignee_id === 'string' && beforeState.assignee_id.length > 0
+          ? beforeState.assignee_id
+          : null;
+        const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+          ? beforeState.removed_additional_assignee_id
+          : null;
+        await holdAccounts(tx, [user.id, oldAssigneeId, restoredAdditionalAssigneeId]);
+      }
+      const check = await checkUndo(tx, undoKind, claimed, true);
+      // Asked again with everything held: this person may have been removed, got another role, or lost the task, while the undo waited.
+      const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true))).limit(1);
+      if (!membership || !(await canUndoAgentAction({ ...user, role: membership.role }, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+        throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
+      }
+      if (!check.ok) throw new UndoRefusal(check);
       const [targetId, ...subtaskIds] = check.ids;
       const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({
         orgId: user.org_id,
@@ -2304,6 +2323,21 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'assign_task': {
           const oldAssigneeId = beforeState?.assignee_id ?? null;
+          const restoredAdditionalAssigneeId = typeof beforeState?.removed_additional_assignee_id === 'string' && beforeState.removed_additional_assignee_id.length > 0
+            ? beforeState.removed_additional_assignee_id
+            : null;
+          if (oldAssigneeId) {
+            const [formerActive] = await tx.select({ id: users.id }).from(users)
+              .where(and(eq(users.id, oldAssigneeId), activeInOrgSql(user.org_id, users.id)))
+              .limit(1);
+            if (!formerActive || !(await mayAssign(oldAssigneeId, user.org_id, { visibleTo: user.id }, tx))) {
+              throw new UndoRefusal({
+                status: 409,
+                code: 'UNDO_CONFLICT',
+                message: 'The previous assignee can no longer be assigned to this task.',
+              });
+            }
+          }
           await tx.update(tasks).set({
             assignee_id: oldAssigneeId,
             updated_at: new Date(),
@@ -2313,6 +2347,19 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             ),
           })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
+          if (oldAssigneeId) {
+            await clearAdditionalAssigneeForPrimary(tx, user.org_id, targetId!, oldAssigneeId);
+          }
+          if (restoredAdditionalAssigneeId && restoredAdditionalAssigneeId !== oldAssigneeId) {
+            const [stillActive] = await tx.select({ id: users.id }).from(users)
+              .where(and(eq(users.id, restoredAdditionalAssigneeId), activeInOrgSql(user.org_id, users.id)))
+              .limit(1);
+            if (stillActive && await mayAssign(restoredAdditionalAssigneeId, user.org_id, { visibleTo: user.id }, tx)) {
+              await tx.insert(taskAssignees)
+                .values({ task_id: targetId!, user_id: restoredAdditionalAssigneeId })
+                .onConflictDoNothing();
+            }
+          }
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
             task_id: targetId,

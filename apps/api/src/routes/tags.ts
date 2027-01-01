@@ -12,6 +12,7 @@ import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { accessibleClipSql } from '../lib/clip-visibility.js';
+import { messagePreviewTexts } from '../lib/message-preview-text.js';
 
 export const tagRoutes = new Hono();
 
@@ -106,7 +107,12 @@ async function resolveVisibleTagEntities(
       .where(and(inArray(messages.id, messageIds), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false),
         access === 'read' ? readableSpaceSql(user.id, messages.space_id, messages.org_id)
           : sql`EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${messages.space_id} AND ${spaceMembers.user_id} = ${user.id})`));
-    for (const m of msgRows) messageMap.set(m.id, { content: m.content.slice(0, 120), user_name: m.user_name, space_id: m.space_id });
+    const previews = msgRows.length > 0
+      ? await messagePreviewTexts({ orgId: user.org_id, userId: user.id }, msgRows.map((m) => m.content), 120)
+      : [];
+    for (const [idx, m] of msgRows.entries()) {
+      messageMap.set(m.id, { content: previews[idx] ?? '', user_name: m.user_name, space_id: m.space_id });
+    }
   }
 
   if (documentIds.length > 0) {

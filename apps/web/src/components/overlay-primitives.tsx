@@ -21,6 +21,12 @@ import type { TiptapEditorHTMLElement } from '@tiptap/core';
 import { Check } from 'lucide-react';
 import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
 import { isComposingKey } from '@/lib/composing-key';
+import {
+  EMPTY_TYPEAHEAD_STATE,
+  isEditableElement,
+  nextMenuTypeaheadMatch,
+  type MenuTypeaheadState,
+} from '@/lib/menu-typeahead';
 
 function useMounted() {
   const [mounted, setMounted] = useState(false);
@@ -599,6 +605,7 @@ export function AnchoredOverlay({
   role = 'dialog',
   ariaLabel,
   viewportRef,
+  onKeyDown,
 }: {
   open: boolean;
   onClose: () => void;
@@ -610,6 +617,7 @@ export function AnchoredOverlay({
   role?: string;
   ariaLabel?: string;
   viewportRef?: RefObject<HTMLElement | null>;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -702,6 +710,7 @@ export function AnchoredOverlay({
       data-overlay=""
       role={role}
       aria-label={ariaLabel}
+      onKeyDown={onKeyDown}
       className="deft-menu-surface z-[95] overflow-y-auto py-1.5 outline-none"
       style={{
         ...style,
@@ -763,10 +772,38 @@ export function AppMenu({
   useReturnFocus(open, anchorRef);
   const menuId = useId();
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const typeaheadRef = useRef<MenuTypeaheadState>(EMPTY_TYPEAHEAD_STATE);
   const [isMobile, setIsMobile] = useState(false);
   const [raised, setRaised] = useState(false);
   // A menu opened from inside a dialog shows above it.
   useEffect(() => { if (open) setRaised(insideModal(anchorRef.current)); }, [anchorRef, open]);
+  useEffect(() => { if (!open) typeaheadRef.current = EMPTY_TYPEAHEAD_STATE; }, [open]);
+
+  const handleMenuKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || isComposingKey(event) || event.key === 'Process') {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!target || isEditableElement(target)) return;
+    const itemEl = target.closest<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]');
+    const currentIndex = itemEl ? itemRefs.current.indexOf(itemEl) : -1;
+    if (currentIndex === -1 && target !== event.currentTarget) return;
+    if (event.key.length !== 1) {
+      if (event.key !== 'Shift' && event.key !== 'Dead') typeaheadRef.current = EMPTY_TYPEAHEAD_STATE;
+      return;
+    }
+    const result = nextMenuTypeaheadMatch(items, currentIndex, event.key, typeaheadRef.current, Date.now());
+    typeaheadRef.current = result.state;
+    if (!result.handled) return;
+    event.preventDefault();
+    if (result.index !== null) {
+      const nextItem = itemRefs.current[result.index];
+      if (nextItem && !nextItem.disabled) {
+        nextItem.focus();
+        nextItem.scrollIntoView?.({ block: 'nearest' });
+      }
+    }
+  }, [items]);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -809,8 +846,9 @@ export function AppMenu({
           onKeyDown={(event) => {
             // Tab leaves the menu: it closes, and the browser moves on from its button. The trap of a dialog around the
             // menu sees this event after us, with the focus on that button.
-            if(event.key==='Tab'){anchorRef.current?.focus();onClose();return;}
+            if(event.key==='Tab'){typeaheadRef.current=EMPTY_TYPEAHEAD_STATE;anchorRef.current?.focus();onClose();return;}
             if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+            typeaheadRef.current=EMPTY_TYPEAHEAD_STATE;
             event.preventDefault();
             const enabled=itemRefs.current.filter((item):item is HTMLButtonElement=>!!item&&!item.disabled);
             if(!enabled.length)return;
@@ -833,7 +871,7 @@ export function AppMenu({
         );
     };
     return (
-    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
+    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined} onKeyDown={isMobile ? handleMenuKeyDown : undefined}>
       {header && (
         <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {header}
@@ -856,7 +894,7 @@ export function AppMenu({
       })}
     </div>
     );
-  }, [anchorRef, ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
+  }, [anchorRef, ariaLabel, focusMenu, handleMenuKeyDown, header, isMobile, items, menuId, onClose]);
 
   if (isMobile) {
     return (
@@ -867,7 +905,7 @@ export function AppMenu({
   }
 
   return (
-    <AnchoredOverlay open={open} onClose={onClose} anchorRef={anchorRef} width={width} role="menu" ariaLabel={ariaLabel}>
+    <AnchoredOverlay open={open} onClose={onClose} anchorRef={anchorRef} width={width} role="menu" ariaLabel={ariaLabel} onKeyDown={handleMenuKeyDown}>
       {content}
     </AnchoredOverlay>
   );

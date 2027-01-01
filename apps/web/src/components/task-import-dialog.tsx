@@ -501,9 +501,27 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
       </>
     );
   } else if (step === 'done' && done) {
+    const keptTasks = done.undone?.kept_tasks ?? [];
+    const moreKept = done.undone ? Math.max(0, done.undone.kept - keptTasks.length) : 0;
     body = (
       <div role="status" className="space-y-1 text-[14px] leading-5 text-[var(--on-surface)]">
-        {done.undone ? <p className="font-semibold">{undoneText(done.undone)}</p> : (
+        {done.undone ? (
+          <>
+            <p className="font-semibold">{undoneText(done.undone)}</p>
+            {keptTasks.length > 0 && (
+              <ul tabIndex={0} aria-label="Tasks that were kept" className={`mt-2 max-h-48 overflow-y-auto px-3 py-1.5 ${BOX.replace('overflow-hidden ', '')} ${QUIET}`}>
+                {keptTasks.map((task) => (
+                  <li key={task.key} className="py-0.5 [overflow-wrap:anywhere]">
+                    <span className="deft-num font-medium text-[var(--on-surface)]">{task.key}</span> {task.title}
+                  </li>
+                ))}
+                {moreKept > 0 && (
+                  <li className="py-0.5 text-[var(--outline)]">and {moreKept.toLocaleString('en-US')} more</li>
+                )}
+              </ul>
+            )}
+          </>
+        ) : (
           <>
             <p className="font-semibold [overflow-wrap:anywhere]">{countOf(done.task_count, 'task')} added to {done.project.name}</p>
             <p className={QUIET}>You can undo this until {formatDateTime(done.undo_until)}. Tasks that somebody changes before then are kept.</p>

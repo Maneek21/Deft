@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
+import { countedMessageSql } from '../lib/thread-turns.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { mentionPreviewTexts, notificationBodyShape } from '../lib/mention-preview-text.js';
 import {
@@ -21,6 +22,7 @@ import { redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
+import { isVoiceMessageText, VOICE_MESSAGE_PREVIEW } from '../lib/preview-cut.js';
 import { asStoredNotificationType, type AnyNotificationType, type NotificationType } from '../lib/notification-types.js';
 
 export const inboxRoutes = new Hono();
@@ -229,30 +231,30 @@ inboxRoutes.get('/', async (c) => {
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
-        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND is_deleted = false ORDER BY created_at DESC LIMIT 1)`,
+        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND ${countedMessageSql()} ORDER BY created_at DESC, id DESC LIMIT 1)`,
       })
         .from(messages)
         .where(and(
           eq(messages.space_id, s.space_id),
           eq(messages.org_id, user.org_id),
-          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
-          eq(messages.is_deleted, false),
+          sql`${messages.created_at} > ${roomReadMarker(user.id, s.space_id)}`,
+          countedMessageSql(),
           sql`${messages.user_id} != ${user.id}`,
-          sql`${messages.parent_id} IS NULL`,
         ));
       if (!agg) continue;
       const count = agg.count ?? 0;
       if (count <= 0) continue;
+      const preview = agg.preview !== null && isVoiceMessageText(agg.preview) ? VOICE_MESSAGE_PREVIEW : agg.preview;
       dmItems.push({
         id: `dm:${s.space_id}`,
         kind: 'dm_unread',
         title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
-        body: agg.preview,
+        body: preview,
         link: `/chat?space=${s.space_id}`,
         created_at: (agg.latest ?? new Date()).toISOString(),
         read: false,
         source: 'dm',
-        dm: { space_id: s.space_id, unread_count: count, last_message_preview: agg.preview },
+        dm: { space_id: s.space_id, unread_count: count, last_message_preview: preview },
       });
     }
 

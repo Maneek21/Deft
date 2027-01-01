@@ -1491,7 +1491,7 @@ Stop the old app before you run `pnpm db:upgrade`, and start the new one after
 it. The upgrades only add tables, columns and indexes. Check that `/health`
 reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 `schema_head` and `schema_applied`. If you go straight to a newer one, it reports that
-release, and `0.3.0-preview.179` for both.
+release, and `0.3.0-preview.182` for both.
 
 - The first start ends agent keys, live connections and webhooks made by
   somebody who is no longer a member: removed, or now a guest. An agent that

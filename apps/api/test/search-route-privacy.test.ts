@@ -222,6 +222,27 @@ test('global search keeps single-word title matches and excludes unknown project
   assert.deepEqual(body.tasks, []);
 });
 
+test('task search names only projects of the own workspace', { skip: !canRun }, async () => {
+  const elsewhere = randomUUID(), foreignProject = `srp-foreign-project-${randomUUID()}`, task = `srp-crossed-task-${randomUUID()}`;
+  const title = `Crossed ${randomUUID()}`;
+  await withClient(async (c) => {
+    try {
+      await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Search Elsewhere', $2)`, [elsewhere, `search-elsewhere-${elsewhere}`]);
+      await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter, is_archived, is_deleted, created_at, updated_at)
+        VALUES ($1, $2, 'Elsewhere', 'ELSE', 1, false, false, NOW(), NOW())`, [foreignProject, elsewhere]);
+      await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, description, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, created_at, updated_at)
+        VALUES ($1, $2, $3, 90, $4, '', 'todo', 'p2', $5, $5, false, false, 1, NOW(), NOW())`, [task, ORG_ID, foreignProject, title, USER_ID]);
+      assert.deepEqual((await callSearch(USER_ID, title)).tasks, []);
+      await c.query('UPDATE tasks SET project_id = $2 WHERE id = $1', [task, projectId]);
+      assert.deepEqual((await callSearch(USER_ID, title)).tasks.map((found: any) => found.id), [task], 'in a project of the own workspace it is found');
+    } finally {
+      await c.query('DELETE FROM tasks WHERE id = $1', [task]);
+      await c.query('DELETE FROM projects WHERE id = $1', [foreignProject]);
+      await c.query('DELETE FROM orgs WHERE id = $1', [elsewhere]);
+    }
+  });
+});
+
 async function callTaskRoute(path: string, userId = USER_ID): Promise<Response> {
   const { taskRoutes } = await import('../src/routes/tasks.js');
   const app = new Hono();
@@ -301,4 +322,258 @@ test('task and project routes hide restricted tasks from unrelated members', { s
   const memberProjectBody = await memberProject.json() as any[];
   assert.ok(memberProjectBody.some((t: any) => t.id === visibleTaskId));
   assert.ok(!memberProjectBody.some((t: any) => t.id === restrictedTaskId));
+});
+
+test('task search resolves alphanumeric keys, guards task numbers, and keeps compact and trailing-hyphen lookups', { skip: !canRun }, async () => {
+  const createdProjects: string[] = [];
+  const createdTasks: string[] = [];
+  const addProject = async (c: pg.Client, prefix: string, name: string) => {
+    const id = `srp-proj-${randomUUID()}`;
+    await c.query(
+      `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter, is_archived, is_deleted, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 10, false, false, NOW(), NOW())`,
+      [id, ORG_ID, name, prefix, OTHER_USER_ID],
+    );
+    createdProjects.push(id);
+    return id;
+  };
+  const addTask = async (
+    c: pg.Client,
+    projId: string,
+    num: number,
+    title: string,
+    opts: { offsetSec?: number; metadata?: Record<string, unknown> } = {},
+  ) => {
+    const id = `srp-task-${randomUUID()}`;
+    const offsetSec = opts.offsetSec ?? 0;
+    await c.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, description, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, '', 'todo', 'p2', $6, $6, false, false, 1, $7::jsonb, NOW() + make_interval(secs => $8), NOW() + make_interval(secs => $8))`,
+      [id, ORG_ID, projId, num, title, OTHER_USER_ID, opts.metadata ? JSON.stringify(opts.metadata) : null, offsetSec],
+    );
+    createdTasks.push(id);
+    return id;
+  };
+
+  try {
+    let r9gTask1 = '';
+    let numPrefixTask4 = '';
+    let webTask1 = '';
+    let webTask12 = '';
+    let webTaskMax = '';
+    let webLiteralTask = '';
+    let abTask1 = '';
+    let abRestrictedTask2 = '';
+    let ab1Task1 = '';
+    await withClient(async (c) => {
+      const r9gProj = await addProject(c, 'R9G', 'Alphanumeric Prefix');
+      const numProj = await addProject(c, '842', 'Numeric Prefix');
+      const webProj = await addProject(c, 'WEB', 'Web Platform');
+      const abProj = await addProject(c, 'AB', 'Short Prefix');
+      const ab1Proj = await addProject(c, 'AB1', 'Ambiguous Prefix');
+
+      r9gTask1 = await addTask(c, r9gProj, 1, 'Alpha rollout');
+      await addTask(c, r9gProj, 2, 'Beta rollout');
+      numPrefixTask4 = await addTask(c, numProj, 4, 'Numeric prefix task');
+
+      webTask1 = await addTask(c, webProj, 1, 'Homepage refresh', { offsetSec: 10 });
+      webTask12 = await addTask(c, webProj, 12, 'Billing form', { offsetSec: 20 });
+      webTaskMax = await addTask(c, webProj, 2_147_483_647, 'Max int4 task', { offsetSec: 30 });
+      webLiteralTask = await addTask(
+        c,
+        webProj,
+        2,
+        'Literal WEB-0 WEB0 WEB-2147483648 WEB-9999999999 WEB9999999999 WEB-99999999999999999999',
+        { offsetSec: 5 },
+      );
+
+      abTask1 = await addTask(c, abProj, 1, 'Compact exact match', { offsetSec: 1 });
+      abRestrictedTask2 = await addTask(c, abProj, 2, 'Restricted AB task', {
+        offsetSec: 2,
+        metadata: { visibility: 'restricted', visible_user_ids: [OTHER_USER_ID] },
+      });
+      ab1Task1 = await addTask(c, ab1Proj, 1, 'Bare AB1 task', { offsetSec: 100 });
+    });
+
+    assert.deepEqual((await callSearch(USER_ID, 'R9G-1')).tasks.map((t: any) => t.id), [r9gTask1]);
+    const r9gTrailing = await callSearch(USER_ID, 'R9G-');
+    assert.ok(r9gTrailing.tasks.length === 2 && r9gTrailing.tasks.every((t: any) => t.project_prefix === 'R9G'));
+    assert.deepEqual((await callSearch(USER_ID, '842-4')).tasks.map((t: any) => t.id), [numPrefixTask4]);
+
+    for (const q of ['WEB-12', 'WEB-012', 'WEB12', 'WEB012']) {
+      assert.deepEqual((await callSearch(USER_ID, q)).tasks.map((t: any) => t.id), [webTask12], q);
+    }
+    const webTrailing = await callSearch(USER_ID, 'WEB-');
+    assert.ok(webTrailing.tasks.every((t: any) => t.project_prefix === 'WEB'));
+    assert.ok(webTrailing.tasks.some((t: any) => t.id === webTask1));
+    assert.deepEqual((await callSearch(USER_ID, 'WEB-2147483647')).tasks.map((t: any) => t.id), [webTaskMax]);
+
+    for (const invalidKey of ['WEB-0', 'WEB0', 'WEB-2147483648', 'WEB-9999999999', 'WEB9999999999', 'WEB-99999999999999999999']) {
+      const res = await callSearch(USER_ID, invalidKey);
+      assert.deepEqual(res.tasks.map((t: any) => t.id), [webLiteralTask], invalidKey);
+    }
+
+    const ambiguous = await callSearch(USER_ID, 'AB1');
+    assert.deepEqual(ambiguous.tasks.map((t: any) => t.id), [abTask1, ab1Task1]);
+    assert.deepEqual((await callSearch(USER_ID, 'AB-2')).tasks, []);
+    assert.deepEqual((await callSearch(OTHER_USER_ID, 'AB-2')).tasks.map((t: any) => t.id), [abRestrictedTask2]);
+  } finally {
+    await withClient(async (c) => {
+      if (createdTasks.length > 0) await c.query(`DELETE FROM tasks WHERE id = ANY($1::text[])`, [createdTasks]);
+      if (createdProjects.length > 0) await c.query(`DELETE FROM projects WHERE id = ANY($1::text[])`, [createdProjects]);
+    });
+  }
+});
+
+test('task search skips archived and deleted prefixes and appends distinct title hits for a bare live prefix', { skip: !canRun }, async () => {
+  const createdProjects: string[] = [];
+  const createdTasks: string[] = [];
+  try {
+    let arcTitleTask = '';
+    let delTitleTask = '';
+    const kwdKeyIds: string[] = [];
+    const othTitleIds: string[] = [];
+    let restrictedKwdTitle = '';
+
+    await withClient(async (c) => {
+      const insertProj = async (prefix: string, archived: boolean, deleted: boolean) => {
+        const id = `srp-proj-${randomUUID()}`;
+        await c.query(
+          `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter, is_archived, is_deleted, deleted_at, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, 20, $6, $7, $8, NOW(), NOW())`,
+          [id, ORG_ID, `Proj ${prefix}`, prefix, OTHER_USER_ID, archived, deleted, deleted ? new Date() : null],
+        );
+        createdProjects.push(id);
+        return id;
+      };
+      const insertTask = async (
+        projId: string,
+        num: number,
+        title: string,
+        offsetSec: number,
+        metadata?: Record<string, unknown>,
+      ) => {
+        const id = `srp-task-${randomUUID()}`;
+        await c.query(
+          `INSERT INTO tasks (id, org_id, project_id, number, title, description, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, '', 'todo', 'p2', $6, $6, false, false, 1, $7::jsonb, NOW() + make_interval(secs => $8), NOW() + make_interval(secs => $8))`,
+          [id, ORG_ID, projId, num, title, OTHER_USER_ID, metadata ? JSON.stringify(metadata) : null, offsetSec],
+        );
+        createdTasks.push(id);
+        return id;
+      };
+
+      const arcProj = await insertProj('ZQX', true, false);
+      const delProj = await insertProj('DEL', false, true);
+      const kwdProj = await insertProj('KWD', false, false);
+      const othProj = await insertProj('OTH', false, false);
+
+      await insertTask(arcProj, 1, 'Inside archived ZQX project', 100);
+      await insertTask(delProj, 1, 'Inside deleted DEL project', 100);
+
+      for (let i = 1; i <= 6; i += 1) {
+        const title = i === 6 ? 'KWD duplicate title in own project' : `Key item ${i}`;
+        kwdKeyIds.push(await insertTask(kwdProj, i, title, i * 10));
+      }
+
+      arcTitleTask = await insertTask(othProj, 1, 'Review ZQX migration', 10);
+      delTitleTask = await insertTask(othProj, 2, 'Remove DEL leftovers', 10);
+      for (let i = 1; i <= 6; i += 1) {
+        othTitleIds.push(await insertTask(othProj, 10 + i, `Other KWD title ${i}`, i * 10));
+      }
+      restrictedKwdTitle = await insertTask(othProj, 99, 'Secret KWD title', 500, {
+        visibility: 'restricted',
+        visible_user_ids: [OTHER_USER_ID],
+      });
+    });
+
+    assert.deepEqual((await callSearch(USER_ID, 'ZQX')).tasks.map((t: any) => t.id), [arcTitleTask]);
+    assert.deepEqual((await callSearch(USER_ID, 'DEL')).tasks.map((t: any) => t.id), [delTitleTask]);
+
+    const bare = await callSearch(USER_ID, 'KWD');
+    const bareIds = bare.tasks.map((t: any) => t.id);
+    const expectedKeyFive = [kwdKeyIds[5], kwdKeyIds[4], kwdKeyIds[3], kwdKeyIds[2], kwdKeyIds[1]];
+    const expectedTitleFive = [othTitleIds[5], othTitleIds[4], othTitleIds[3], othTitleIds[2], othTitleIds[1]];
+    assert.deepEqual(bareIds, [...expectedKeyFive, ...expectedTitleFive]);
+    assert.equal(new Set(bareIds).size, 10, 'no duplicates between key hits and title hits');
+    assert.ok(!bareIds.includes(restrictedKwdTitle));
+
+    assert.deepEqual((await callSearch(USER_ID, 'KWD-')).tasks.map((t: any) => t.id), expectedKeyFive);
+    assert.deepEqual((await callSearch(USER_ID, 'KWD-1')).tasks.map((t: any) => t.id), [kwdKeyIds[0]]);
+  } finally {
+    await withClient(async (c) => {
+      if (createdTasks.length > 0) await c.query(`DELETE FROM tasks WHERE id = ANY($1::text[])`, [createdTasks]);
+      if (createdProjects.length > 0) await c.query(`DELETE FROM projects WHERE id = ANY($1::text[])`, [createdProjects]);
+    });
+  }
+});
+
+test('task search keeps guest project and task visibility on bare keys and titles', { skip: !canRun }, async () => {
+  const guestId = `srp-guest-${randomUUID()}`;
+  const guestSpaceId = `srp-gspace-${randomUUID()}`;
+  const guestMemberId = `srp-gmember-${randomUUID()}`;
+  const projLinkId = `srp-plink-${randomUUID()}`;
+  const visibleProjId = `srp-gok-${randomUUID()}`;
+  const hiddenProjId = `srp-ghd-${randomUUID()}`;
+  const createdTasks: string[] = [];
+
+  try {
+    let gokTask1 = '';
+    let gokTask3 = '';
+    await withClient(async (c) => {
+      await c.query(`INSERT INTO users (id, email, name, is_agent) VALUES ($1, $2, 'Search Guest', false)`, [guestId, `${guestId}@test.local`]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'guest', true)`, [ORG_ID, guestId]);
+      await c.query(
+        `INSERT INTO spaces (id, org_id, name, type, is_default, is_archived, agent_enabled, created_at, updated_at)
+         VALUES ($1, $2, 'Guest Search Room', 'private', false, false, true, NOW(), NOW())`,
+        [guestSpaceId, ORG_ID],
+      );
+      await c.query(
+        `INSERT INTO space_members (id, space_id, user_id, is_muted, notification_level, joined_at)
+         VALUES ($1, $2, $3, false, 'all', NOW())`,
+        [guestMemberId, guestSpaceId, guestId],
+      );
+      for (const [id, prefix] of [[visibleProjId, 'GOK'], [hiddenProjId, 'GHD']] as const) {
+        await c.query(
+          `INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter, is_archived, is_deleted, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, 5, false, false, NOW(), NOW())`,
+          [id, ORG_ID, `Project ${prefix}`, prefix, OTHER_USER_ID],
+        );
+      }
+      await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)`, [projLinkId, visibleProjId, guestSpaceId]);
+
+      const addTask = async (projId: string, num: number, title: string, offsetSec: number, metadata?: Record<string, unknown>) => {
+        const id = `srp-gtask-${randomUUID()}`;
+        await c.query(
+          `INSERT INTO tasks (id, org_id, project_id, number, title, description, status, priority, assignee_id, created_by, is_deleted, is_template, sort_order, metadata, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, '', 'todo', 'p2', $6, $6, false, false, 1, $7::jsonb, NOW() + make_interval(secs => $8), NOW() + make_interval(secs => $8))`,
+          [id, ORG_ID, projId, num, title, OTHER_USER_ID, metadata ? JSON.stringify(metadata) : null, offsetSec],
+        );
+        createdTasks.push(id);
+        return id;
+      };
+
+      gokTask1 = await addTask(visibleProjId, 1, 'Guest visible item', 20);
+      await addTask(visibleProjId, 2, 'GOK restricted item', 30, { visibility: 'restricted', visible_user_ids: [OTHER_USER_ID] });
+      gokTask3 = await addTask(visibleProjId, 3, 'Notes referencing GHD', 10);
+      await addTask(hiddenProjId, 1, 'Hidden project GOK title', 40);
+      await addTask(hiddenProjId, 2, 'Hidden GHD task', 50);
+    });
+
+    assert.deepEqual((await callSearch(guestId, 'GHD')).tasks.map((t: any) => t.id), [gokTask3]);
+    for (const q of ['GHD-', 'GHD-1', 'GHD1']) {
+      assert.deepEqual((await callSearch(guestId, q)).tasks, [], q);
+    }
+    assert.deepEqual((await callSearch(guestId, 'GOK')).tasks.map((t: any) => t.id), [gokTask1, gokTask3]);
+  } finally {
+    await withClient(async (c) => {
+      if (createdTasks.length > 0) await c.query(`DELETE FROM tasks WHERE id = ANY($1::text[])`, [createdTasks]);
+      await c.query(`DELETE FROM project_spaces WHERE id = $1`, [projLinkId]);
+      await c.query(`DELETE FROM projects WHERE id = ANY($1::text[])`, [[visibleProjId, hiddenProjId]]);
+      await c.query(`DELETE FROM space_members WHERE id = $1`, [guestMemberId]);
+      await c.query(`DELETE FROM spaces WHERE id = $1`, [guestSpaceId]);
+      await c.query(`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [ORG_ID, guestId]);
+      await c.query(`DELETE FROM users WHERE id = $1`, [guestId]);
+    });
+  }
 });

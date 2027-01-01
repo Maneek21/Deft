@@ -4,7 +4,7 @@ import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { nextDailyCount, nextDailyCost, nextResetAt, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
-import { canonicalMcpToolName } from './mcp-tool-identity.js';
+import { canonicalMcpToolName, mcpToolNameForms } from './mcp-tool-identity.js';
 import { isPostMessagesOnly, postingOnlyCallableTool } from './agent-posting-only.js';
 
 export interface ActiveAgentToolPolicy {
@@ -78,9 +78,12 @@ export function isAgentToolDisabled(
     return options.source === 'external' || !postingOnlyCallableTool(toolName);
   }
   const canonicalRequested = aliases[toolName] ?? canonicalMcpToolName(toolName);
+  const requestedForms = new Set(mcpToolNameForms(toolName));
   return (disabledTools ?? []).some((configuredName) => {
     const canonicalConfigured = aliases[configuredName] ?? canonicalMcpToolName(configuredName);
-    return configuredName === toolName || canonicalConfigured === canonicalRequested;
+    return configuredName === toolName
+      || canonicalConfigured === canonicalRequested
+      || mcpToolNameForms(configuredName).some((form) => requestedForms.has(form));
   });
 }
 

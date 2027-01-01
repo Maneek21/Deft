@@ -3,7 +3,7 @@
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { isPausedStart } from './paused-start.js';
-import { csvLine, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
+import { csvLine, exportAccessChangedError, fileNamePart, makeCsvFile, stillAskedFor, TaskExportError, type TaskCsvFile } from './task-csv-export.js';
 import { timeExportReads, type TimeQuery, type TimeRow, type TimeViewer } from './task-time.js';
 
 export const TIME_EXPORT_MAX_ROWS = 100_000;
@@ -17,30 +17,41 @@ const csvRow = ({ day, person, project, task, minutes, note }: TimeRow) => csvLi
 
 export async function exportTimeCsv(query: TimeQuery, viewer: TimeViewer, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(viewer.id, signal, async (out) => {
-    const { rows, projectName } = await db.transaction(async (tx) => {
+    const { ids, needsTask, projectName } = await db.transaction(async (tx) => {
       const { projectName } = await timeExportReads.requireScope(tx, viewer, query);
       const ids = await timeExportReads.chosenIds(tx, timeExportReads.chosenTimeSql(viewer, query), TIME_EXPORT_MAX_ROWS + 1);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'There are no hours to download. Choose another period.');
       if (ids.length > TIME_EXPORT_MAX_ROWS) {
         throw new TaskExportError(422, 'EXPORT_TOO_LARGE', `This is more than ${TIME_EXPORT_MAX_ROWS.toLocaleString('en-US')} entries. Choose a shorter period, then try again.`);
       }
+      const needsTask: boolean[] = [];
       await out.appendFile(`\uFEFF${csvLine(HEADERS)}`);
       for (let start = 0; start < ids.length; start += PAGE_ROWS) {
         signal?.throwIfAborted();
         const page = ids.slice(start, start + PAGE_ROWS);
         const found = await timeExportReads.timeRows(tx, viewer, page);
         // Read in the same snapshot as the order, so each is there.
-        await out.appendFile(page.map((id) => csvRow(found.get(id)!)).join(''));
+        const lines: string[] = [];
+        for (const id of page) {
+          const row = found.get(id)!;
+          needsTask.push(row.task.state === 'open' || (!row.mine && row.note !== null && row.note !== ''));
+          lines.push(csvRow(row));
+        }
+        await out.appendFile(lines.join(''));
       }
-      return { rows: ids.length, projectName };
+      return { ids, needsTask, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
     await stillAskedFor(viewer, signal);
+    await timeExportReads.requireScope(db, viewer, query);
+    if (await timeExportReads.countStillVisibleTime(db, viewer, ids, needsTask) < ids.length) {
+      throw exportAccessChangedError();
+    }
     // As for tasks: no file leaves without its entry, and a paused install writes none.
     if (!isPausedStart()) await logAuditEvent({
       orgId: viewer.org_id, actorType: 'user', actorId: viewer.id, action: 'hours.exported',
       entityType: projectName === null ? 'user' : 'project', entityId: projectName === null ? viewer.id : query.project_id!,
-      metadata: { rows, list: query.scope },
+      metadata: { rows: ids.length, list: query.scope },
     }, db);
 
     const whose = query.scope === 'mine' ? 'my' : query.scope === 'everyone' ? 'everyone' : fileNamePart(projectName ?? '');
