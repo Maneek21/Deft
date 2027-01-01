@@ -185,7 +185,8 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
   assert.ok(rewrites.length > 0, 'the draft-body rule rewrites an item');
   // A draft's body (DOCUMENT_DRAFT_ITEM_BODY), for anyone but its asker a document
   // edit's summary (EDIT_SUMMARY_HIDDEN, consult O-F4), and the kind of a request its reader is not told.
-  assert.deepEqual([...new Set(rewrites)].sort(), ['body: DOCUMENT_DRAFT_ITEM_BODY', 'body: EDIT_SUMMARY_HIDDEN', 'body: kindOf(action)'],
+  // A missing or unreadable request leaves no body to show.
+  assert.deepEqual([...new Set(rewrites)].sort(), ['body: DOCUMENT_DRAFT_ITEM_BODY', 'body: EDIT_SUMMARY_HIDDEN', 'body: kindOf(action)', 'body: null'],
     'it replaces only the body, so the type and source stay the item\'s');
   assert.match(attention, /export function approvalToAttentionDraft[\s\S]*?sourceType: 'agent_action'/, 'an approval\'s item has source_type agent_action');
 });
