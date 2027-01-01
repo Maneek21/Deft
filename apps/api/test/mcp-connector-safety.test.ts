@@ -555,6 +555,24 @@ for (const reason of ['abort', 'disconnect']) {
   });
 }
 
+test('shutdown cancels a waiting call but the same manager can be used again', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = tightPool(t);
+  const running = f.call('a', 'hold');
+  await f.ready;
+  const waiting = f.call('b');
+  await f.turn();
+  assert.deepEqual([...f.sent], ['a']);
+
+  await f.manager.shutdown();
+  assert.equal((await running).success, false);
+  assert.match((await waiting).error ?? '', /cancelled before sending/i);
+  assert.equal((await f.call('b')).success, true);
+  assert.deepEqual(f.sent, ['a', 'b']);
+  t.mock.timers.tick(360_001);
+  assert.deepEqual(f.closed, ['a', 'b']);
+});
+
 test('idle cleanup skips a running call and collects the connection once idle', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
   const f = tightPool(t);
