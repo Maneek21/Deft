@@ -18,7 +18,6 @@ import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibilit
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { toldTaskActivitySql, toldTaskActivityValueSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
-import { assignedToUserSql } from '../lib/my-tasks.js';
 import { withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
@@ -311,9 +310,11 @@ dashboardRoutes.get('/', async (c) => {
               project_id: tasks.project_id,
               total: sql<number>`count(*)::int`,
               done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
-              mine: sql<number>`(count(*) filter (where ${assignedToUserSql(user.id)}))::int`,
+              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id} OR ${taskAssignees.task_id} IS NOT NULL))::int`,
             })
               .from(tasks)
+              // The unique (task_id, user_id) pair keeps one row per task, even for a primary assignee.
+              .leftJoin(taskAssignees, and(eq(taskAssignees.task_id, tasks.id), eq(taskAssignees.user_id, user.id)))
               .where(and(
                 sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
                 eq(tasks.org_id, user.org_id),
