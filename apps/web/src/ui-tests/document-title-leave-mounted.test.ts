@@ -480,7 +480,10 @@ test('document title: pagehide flushes pending title once and subsequent unmount
   }
 });
 
-test('document title: a delayed first save must not erase a second pending title before Back', async () => {
+test('document title: a delayed first save must not erase a second pending title before Back', () => delayedFirstSave(false));
+test('document title: a delayed save from before Back keeps a new edit after Forward', () => delayedFirstSave(true));
+
+async function delayedFirstSave(reopen: boolean) {
   const docs: Record<string, DocRecord> = {
     'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },
   };
@@ -501,8 +504,16 @@ test('document title: a delayed first save must not erase a second pending title
     });
     const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
     await field.fill('First save');
-    await field.blur();
-    await sent;
+    if (reopen) {
+      await tab.goBack();
+      await tab.getByTestId('drive-page').waitFor();
+      await sent;
+      await tab.goForward();
+      await field.waitFor();
+    } else {
+      await field.blur();
+      await sent;
+    }
     await field.fill('Second save');
     const refreshed = tab.waitForResponse(async (res: any) =>
       res.url().endsWith('/api/documents/doc-1')
@@ -527,7 +538,7 @@ test('document title: a delayed first save must not erase a second pending title
     release();
     await context.close();
   }
-});
+}
 
 test('document title: genuinely external server rename still updates the field and clears local draft', async () => {
   const docs: Record<string, DocRecord> = {

@@ -449,6 +449,7 @@ type QueuedTitleWrite = {
 };
 type TitleWriteLane = {
   seq: number;
+  latestTitle: string;
   inFlight: boolean;
   queued: QueuedTitleWrite | null;
 };
@@ -495,8 +496,10 @@ function enqueueTitleWrite(
   const laneKey = `${target.scope}\u0000${target.documentId}`;
   let lane = titleWriteLanes.get(laneKey);
   if (!lane) {
-    lane = { seq: 0, inFlight: false, queued: null };
+    lane = { seq: 0, latestTitle: title, inFlight: false, queued: null };
     titleWriteLanes.set(laneKey, lane);
+  } else {
+    lane.latestTitle = title;
   }
   const seq = ++lane.seq;
   const entry: QueuedTitleWrite = { target, title, keepalive: Boolean(options?.keepalive), seq, onSettled };
@@ -595,6 +598,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, []);
   useEffect(() => {
     currentTargetRef.current = { scope: scope ?? null, documentId };
+    // Back may have started a save that is still pending when Forward reopens this page.
+    const pending = scope ? titleWriteLanes.get(`${scope}\u0000${documentId}`) : undefined;
+    lastOwnSavedRef.current = scope && pending ? { scope, documentId, title: pending.latestTitle } : null;
   }, [scope, documentId]);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [presentation, setPresentation] = useState<{ key: string; slides: Slide[]; startedAt: number } | null>(null);
