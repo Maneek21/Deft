@@ -12,7 +12,7 @@ import {
   card, changed, column, comeBack, descriptionOf, dragFirstCard, dropOn, elsewhere, exportQuery,
   fileRow, goTo, h1, heading, hold, letGo, onServer, open, otherVersion, panelOf, panelReads,
   messages, part, refuseTask, sent, storeToken, task, typeAtEnd, untilUnsaved, watchColumn, web, works,
-} from './task-screens-harness';
+} from '../../test/mounted/task-screens-harness';
 
 test('all six columns fit unfolded beside the open side menu at 1440; at 1280 the board scrolls inside itself', async (t) => {
   for (const [width, fits] of [[1190, true], [1030, false]] as const) {

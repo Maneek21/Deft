@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { appHtml, appStyles } from './app-styles';
 
 // Each task test file runs in its own process with one browser and bundle.
 // Mount the real page with the network, socket and sign-in replaced.

@@ -8,7 +8,7 @@ import {
   card, changed, column, comeBack, descriptionOf, dragFirstCard, dropOn, elsewhere, exportQuery,
   fileRow, goTo, h1, heading, hold, js, letGo, onServer, open, otherVersion, panelOf, panelReads,
   messages, refuseTask, sent, storeToken, task, typeAtEnd, unsaved, untilUnsaved, watchColumn, works,
-} from './task-screens-harness';
+} from '../../test/mounted/task-screens-harness';
 
 const refuse = (page: any, refused: Record<string, unknown>) => page.evaluate((r: unknown) => { (window as any).__deftTestData.refused = r; }, refused);
 const kept = (page: any, id = 't4') => page.evaluate((one: string) => (window as any).__deftTestData.tasks.find((row: any) => row.id === one), id);
