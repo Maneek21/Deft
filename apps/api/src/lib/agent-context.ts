@@ -1140,6 +1140,7 @@ async function executeToolCallFor(
               eq(messages.org_id, orgId),
               readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
+              isNotHiddenMessageSql(messages.metadata),
               gte(messages.created_at, since),
             ),
           );
@@ -1155,6 +1156,7 @@ async function executeToolCallFor(
               eq(messages.org_id, orgId),
               readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
+              isNotHiddenMessageSql(messages.metadata),
               gte(messages.created_at, since),
             ),
           );
@@ -1643,6 +1645,7 @@ async function executeToolCallFor(
             eq(messages.org_id, orgId),
             readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
+            isNotHiddenMessageSql(messages.metadata),
             gte(messages.created_at, since),
           ),
         )
@@ -2106,6 +2109,7 @@ async function executeToolCallFor(
           sql`${messages.user_id} = any(${memberIds})`,
           readableSpaceSql(_userId, messages.space_id, messages.org_id),
           eq(messages.is_deleted, false),
+          isNotHiddenMessageSql(messages.metadata),
           gte(messages.created_at, oneWeekAgo),
         ))
         .groupBy(messages.user_id);
