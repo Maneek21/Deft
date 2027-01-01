@@ -3,8 +3,14 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
-import { humanAttentionList } from '../src/lib/mcp-tools/human/domains/triage.js';
+import { agentActions, attentionItems } from '@deft/db/schema';
+import { eq } from 'drizzle-orm';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { projectAttentionItemsForReader } from '../src/lib/attention.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { humanApprovalGet, humanAttentionList } from '../src/lib/mcp-tools/human/domains/triage.js';
+import { actionContentVisibleSql } from '../src/lib/module-action-visibility.js';
+import { attentionPushPayload } from '../src/lib/web-push.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
@@ -13,13 +19,16 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const skip = url ? false : 'Needs a disposable test database';
 const orgId = randomUUID();
+const employee = randomUUID();
+const agent = randomUUID();
+const project = randomUUID();
 const owner = { id: randomUUID(), role: 'owner' as const, org_id: orgId };
 const admin = { id: randomUUID(), role: 'admin' as const, org_id: orgId };
 const leaver = { id: randomUUID(), role: 'member' as const, org_id: orgId };
 type Reviewer = typeof owner | typeof admin;
 const client = new pg.Client({ connectionString: url ?? undefined });
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
-const mcpCtx = (person: Reviewer) => ({ org_id: orgId, user_id: person.id, role: person.role, scopes: ['read:workspace','approve:actions','read:tasks'] });
+const mcpCtx = (person: Reviewer) => ({ org_id: orgId, user_id: person.id, role: person.role, scopes: ['read:workspace', 'approve:actions', 'read:tasks', 'write:workspace'] });
 function appFor(route: Hono, actor: Reviewer) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -40,6 +49,11 @@ before(async () => {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [person.id, person.id + '@example.test', person.role]);
     await q('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,$5)', [randomUUID(), orgId, person.id, person.role, person !== leaver]);
   }
+  await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Shared project','SHR',$3)", [project, orgId, owner.id]);
+  await q("INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,'Shared','agent',true,$3)",
+    [agent, agent + '@example.test', employee]);
+  await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+    VALUES($1,$2,$3,'Shared',$4,'custom','Test agent','standard',true,true,'custom_mcp',$5)`, [employee, orgId, agent, 'agent-' + employee, owner.id]);
 });
 
 after(async () => {
@@ -50,7 +64,7 @@ after(async () => {
     await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
   }
   await q('DELETE FROM orgs WHERE id=$1', [orgId]);
-  await q('DELETE FROM users WHERE id=ANY($1::text[])', [[owner.id, admin.id, leaver.id]]);
+  await q('DELETE FROM users WHERE id=ANY($1::text[])', [[owner.id, admin.id, leaver.id, agent]]);
   await client.end();
   await closeDb();
 });
@@ -84,6 +98,69 @@ for (const first of ['badge', 'list', 'MCP']) {
       assert.ok(!(await (await appFor(route, admin).request(path)).text()).includes(id), path);
     }
     assert.deepEqual(await approversOf(id), []);
+    const result = await appFor(agentRoutes, owner).request(`/actions/${id}/reject`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Done' }),
+    });
+    assert.equal(result.status, 200);
+    assert.ok((await approversOf(id)).some((row) => row.user_id === owner.id && row.decision === 'rejected'));
+  });
+}
+
+for (const room of ['private', 'dm', 'unknown']) {
+  test(`Employee request with citation (${room}) preserves reviewer access and limits the preview`, { skip }, async () => {
+    const space = randomUUID();
+    const source_message_id = randomUUID();
+    if (room !== 'unknown') {
+      await q('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,$4,$5)', [space, orgId, 'room-' + space, room, owner.id]);
+      for (const uid of [owner.id, leaver.id, agent]) {
+        await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), space, uid]);
+      }
+      await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Discussion')",
+        [source_message_id, orgId, space, leaver.id]);
+    }
+    const title = 'Supplies ' + randomUUID();
+    const link = room === 'dm' ? { space_id: space } : {};
+    const saved = await executeActionDirect('create_task', { title, resolved_project_id: project, source_message_id, ...link },
+      orgId, agent, null, 'full', { source: 'mcp', agentEmployeeId: employee, forceApproval: true });
+    assert.equal(saved.requiresApproval, true);
+    const id = saved.actionId;
+    assert.equal((await q('SELECT message_id FROM agent_actions WHERE id=$1', [id])).rows[0].message_id, null);
+    assert.deepEqual((await approversOf(id)).map((r) => r.user_id), [admin.id, owner.id].sort());
+    const stored = await db.select().from(attentionItems).where(eq(attentionItems.source_id, id));
+    const outside = stored.find((row) => row.user_id === admin.id);
+    assert.ok(outside);
+    if (link.space_id) assert.ok(outside.link?.includes(source_message_id));
+    const reveals = (s: string) => s.includes(title) || s.includes(source_message_id);
+    const check: Record<string, boolean> = {};
+    for (const person of [owner, admin]) {
+      const [row] = await db.select({ shown: actionContentVisibleSql(person.role, { userId: person.id, orgId }) })
+        .from(agentActions).where(eq(agentActions.id, id));
+      const visible = person === owner || room === 'unknown';
+      check[person.role + '-content'] = row?.shown === visible;
+      const contents: Record<string, string> = {
+        mcp: (await humanApprovalGet({ action_id: id }, mcpCtx(person))).content[0]!.text,
+        triage: (await humanAttentionList({ lane: 'needs_you' }, mcpCtx(person))).content[0]!.text,
+      };
+      for (const [name, route, path] of [['pending', agentRoutes, '/actions/pending'], ['inbox', inboxRoutes, '/?kind=pending_approval'],
+        ['attention', attentionRoutes, '/?lane=needs_you']] as const) {
+        const response = await appFor(route, person).request(path);
+        assert.equal(response.status, 200);
+        contents[name] = await response.text();
+      }
+      for (const [name, text] of Object.entries(contents)) {
+        assert.ok(text.includes(id), name);
+        check[person.role + '-' + name] = visible ? text.includes(title) : !reveals(text);
+      }
+    }
+    check.push = !reveals(await attentionPushPayload(outside));
+    const inside = stored.find((row) => row.user_id === owner.id);
+    assert.ok(inside);
+    const [full, ...limited] = await projectAttentionItemsForReader([inside, outside, { ...outside, body: null }]);
+    assert.ok(full?.body?.includes(title));
+    if (link.space_id) assert.ok(full.link?.includes(source_message_id));
+    const projected = JSON.stringify(limited);
+    check.realtime = room === 'unknown' ? projected.includes(title) : !reveals(projected);
+    assert.deepEqual(Object.keys(check).filter((key) => !check[key]), []);
     const result = await appFor(agentRoutes, owner).request(`/actions/${id}/reject`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'Done' }),
     });

@@ -19,7 +19,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitToUser } from '../socket.js';
-import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
+import { citedMessageReadableSql, isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import { nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving } from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
@@ -459,6 +459,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
+  link?: string | null;
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
@@ -469,23 +470,37 @@ type ReaderItem = {
  * owner or admin, an assigned reviewer) reads DOCUMENT_DRAFT_ITEM_BODY. This
  * covers items raised before fix round 4 named a draft to its reviewer, with
  * no data migration. A create_document item says that body to everyone
- * (fix round 2), and so does an item whose action is gone. Every other item
- * is returned as it is.
+ * (fix round 2), and so does an item whose action is gone. A reviewer's
+ * preview and chat link also follow the cited message's room membership.
  */
 export async function withReaderDraftItemBodies<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
   const approvals = items.filter((item) => item.kind === 'approval' && item.source_type === 'agent_action' && typeof item.source_id === 'string');
   if (approvals.length === 0) return [...items];
-  const ids = [...new Set(approvals.map((item) => item.source_id as string))];
   const orgIds = [...new Set(approvals.map((item) => item.org_id))];
-  const actions = await db.select({ id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id })
-    .from(agentActions)
-    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
-  const byId = new Map(actions.map((action) => [action.id, action]));
+  // A single delivery batch may contain the same action for different readers.
+  const reader = sql.raw('audience.reader_id');
+  const actions = await db.select({
+    id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id,
+    reader: sql<string>`${reader}`,
+    hide: sql<boolean>`CASE WHEN ${citedMessageReadableSql(reader)} THEN false
+      ELSE ${withActionRequesterSql((requester) => sql`${requester.id} IS DISTINCT FROM ${reader}`)} END`,
+  }).from(agentActions)
+    .innerJoin(sql`unnest(${sql.param(approvals.map((item) => item.source_id))}::text[],
+      ${sql.param(approvals.map((item) => item.user_id))}::text[]) AS audience(action_id, reader_id)`,
+      sql`${agentActions.id} = audience.action_id`)
+    .where(inArray(agentActions.org_id, orgIds));
+  const byReader = new Map(actions.map((action) => [`${action.id}\u0000${action.reader}`, action]));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
-    const action = byId.get(item.source_id);
+    const action = byReader.get(`${item.source_id}\u0000${item.user_id}`);
     const named = objectMetadata(item.metadata).action;
     if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+    if (action.hide) {
+      const body = action.action === 'edit_document' ? EDIT_SUMMARY_HIDDEN
+        : isDraftTextAction(action.action) ? DOCUMENT_DRAFT_ITEM_BODY : action.action.replaceAll('_', ' ');
+      return { ...item, body, ...(item.link?.startsWith('/chat?')
+        ? { link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` } : {}) };
+    }
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
     if (!isDraftTextAction(action.action)) return item;

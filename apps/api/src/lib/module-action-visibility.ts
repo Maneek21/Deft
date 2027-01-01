@@ -289,6 +289,16 @@ function planTasksReadableSql(userId: string | SQL): SQL {
   ) END)`;
 }
 
+// An employee can cite a message only in params. An assignment gives the
+// reviewer a decision, but no additional access to the cited room. An id
+// that doesn't resolve in this workspace adds no room to check.
+export function citedMessageReadableSql(userId: string | SQL): SQL {
+  return sql`(${agentActions.agent_employee_id} IS NULL OR ${agentActions.params}->>'source_message_id' IS NULL OR NOT EXISTS (
+    SELECT 1 FROM messages cited WHERE cited.org_id = ${agentActions.org_id} AND cited.id = ${agentActions.params}->>'source_message_id'
+      AND NOT COALESCE(${readableSpaceSql(userId, sql.raw('cited.space_id'), sql.raw('cited.org_id'))}, false)
+  ))`;
+}
+
 /** Everyone but who asked needs the action's rooms, a plan's included. Only ordinary readers also need the plan's tasks. */
 function actionContentParts(role: string | undefined, userId: string | SQL, orgId: string | SQL | undefined) {
   const specialApproval = role === 'owner' || role === 'admin'
@@ -306,7 +316,7 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR ${specialApproval}))`,
     // Looks up the person's place in the workspace: a guest is never assigned.
     assigned: (requester: BoundRequester) => assignedReviewerSql(userId, orgId, requester.id),
-    rooms: sql`(CASE
+    rooms: sql`(${citedMessageReadableSql(userId)} AND CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         ELSE ${sourceMessageRoomSql(userId, 'history')}
       END)`,
