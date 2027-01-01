@@ -128,6 +128,7 @@ import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql, visibleProjectSql } from './project-visibility.js';
 import { PLAN_TASK_NEEDS_PROJECT, projectForTask, taskAddRefusal } from './resolve-project-target.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { guardNewWikiPageSlug, insertWikiPageWithRetry, newWikiPageBaseSlug } from './wiki-page-slug.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
   employeeProjectAccessAllows,
@@ -2789,20 +2790,9 @@ export async function executeAction(
           'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact';
 
         const title = params.title as string;
-        const baseSlug = title.toLowerCase()
-          .replace(/[^a-z0-9\s-]/g, '')
-          .replace(/\s+/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 80) || 'knowledge';
+        const baseSlug = newWikiPageBaseSlug(title, 'knowledge');
 
-        const [existingSlug] = await db.select({ id: wikiPages.id })
-          .from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, baseSlug)))
-          .limit(1);
-        const slug = existingSlug ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
-
-        const [entry] = await db
+        const entry = await insertWikiPageWithRetry(baseSlug, (slug) => db
           .insert(wikiPages)
           .values({
             org_id: orgId,
@@ -2815,14 +2805,15 @@ export async function executeAction(
             content: text,
             confidence: 1.0,
           })
-          .returning();
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning());
 
         await db
           .update(agentActions)
           .set({
-            result: { knowledge_id: entry!.id, title, space: space.name },
+            result: { knowledge_id: entry.id, title, space: space.name },
             before_state: null,
-            after_state: { id: entry!.id, type: wikiType, title, space_id: space.id },
+            after_state: { id: entry.id, type: wikiType, title, space_id: space.id },
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -2833,13 +2824,13 @@ export async function executeAction(
           actorId: userId,
           action: 'add_knowledge',
           entityType: 'knowledge',
-          entityId: entry!.id,
+          entityId: entry.id,
           beforeState: null,
           afterState: { type: wikiType, title, space: space.name },
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { knowledge_id: entry!.id, title, space: space.name } };
+        return { success: true, result: { knowledge_id: entry.id, title, space: space.name } };
       }
 
       case 'wiki_write':
@@ -3719,23 +3710,13 @@ export async function executeAction(
 
         if (isKnowledgePageTooLong(note.markdown)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
 
-        // Build a unique slug from the title.
-        const baseSlug = note.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60) || 'untitled-note';
-        let slug = baseSlug;
-        let suffix = 1;
-        // Collision loop (bounded)
-        while (suffix < 50) {
-          const [collision] = await db
-            .select({ id: wikiPages.id })
-            .from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)))
-            .limit(1);
-          if (!collision) break;
-          suffix += 1;
-          slug = `${baseSlug}-${suffix}`;
-        }
+        // Build a unique slug from the title, keeping this path's own normalization.
+        const baseSlug = guardNewWikiPageSlug(
+          note.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60),
+          'untitled-note',
+        );
 
-        const [page] = await db
+        const page = await insertWikiPageWithRetry(baseSlug, (slug) => db
           .insert(wikiPages)
           .values({
             org_id: orgId,
@@ -3747,13 +3728,14 @@ export async function executeAction(
             content: note.markdown,
             confidence: 0.8,
           })
-          .returning();
+          .onConflictDoNothing({ target: [wikiPages.org_id, wikiPages.slug] })
+          .returning(), 'numbered');
 
         await db
           .update(agentActions)
           .set({
-            result: { wiki_page_id: page!.id, slug: page!.slug } as any,
-            after_state: { wiki_page_id: page!.id, source_document_id: note.id } as any,
+            result: { wiki_page_id: page.id, slug: page.slug } as any,
+            after_state: { wiki_page_id: page.id, source_document_id: note.id } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3764,13 +3746,13 @@ export async function executeAction(
           actorId: userId,
           action: 'note_to_wiki',
           entityType: 'wiki_page',
-          entityId: page!.id,
+          entityId: page.id,
           beforeState: null,
-          afterState: { title: note.title, slug, source_document_id: note.id } as any,
+          afterState: { title: note.title, slug: page.slug, source_document_id: note.id } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { wiki_page_id: page!.id, slug: page!.slug, title: page!.title } };
+        return { success: true, result: { wiki_page_id: page.id, slug: page.slug, title: page.title } };
       }
 
       default:

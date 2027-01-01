@@ -18,6 +18,7 @@ import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../src/lib/guest-org-memory.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
+import { createNativeKnowledge } from '../src/lib/native-context-create.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const run = randomUUID().slice(0, 8);
@@ -146,6 +147,7 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
         sql`DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = ${ORG})`,
         sql`DELETE FROM wiki_links WHERE org_id = ${ORG}`,
         sql`DELETE FROM notifications WHERE org_id = ${ORG}`,
+        sql`DELETE FROM audit_log WHERE org_id = ${ORG}`,
         sql`DELETE FROM agent_actions WHERE org_id = ${ORG}`,
         sql`DELETE FROM wiki_pages WHERE org_id = ${ORG}`,
         sql`DELETE FROM space_members WHERE space_id IN (${PRIVATE_SPACE}, ${LEFT_SPACE}, ${SHARED_SPACE})`,
@@ -396,5 +398,186 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     assert.equal(allowedProposal.actions.length, 1, JSON.stringify(allowedProposal.warnings));
     const actionUpdate = await runAction({ slug: NO_SPACE.slug, content: 'author updated via action' }, A);
     assert.equal(actionUpdate.success, true, JSON.stringify(actionUpdate));
+  });
+
+  test('wiki_write, add_knowledge and createNativeKnowledge guard reserved and empty titles and handle duplicates', async () => {
+    const reserved = ['Graph', 'Log', 'Stats', 'Contradictions', 'Export', 'Doctor'];
+    const removePages = async (ids: string[]) => {
+      for (const id of ids) {
+        await db.execute(sql`DELETE FROM wiki_ops_log WHERE org_id = ${ORG} AND page_id = ${id}`);
+        await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${ORG} AND id = ${id}`);
+      }
+    };
+    const pageById = async (id: string) =>
+      rows<{ id: string; slug: string; title: string; content: string; scope: string; space_id: string | null; origin_space_id: string | null; origin_user_id: string | null; created_via: string | null }>(
+        await db.execute(sql`SELECT id, slug, title, content, scope, space_id, origin_space_id, origin_user_id, created_via
+          FROM wiki_pages WHERE org_id = ${ORG} AND id = ${id}`),
+      )[0];
+    const pageBySlug = async (slug: string) =>
+      rows<{ id: string; slug: string; title: string; content: string }>(
+        await db.execute(sql`SELECT id, slug, title, content FROM wiki_pages WHERE org_id = ${ORG} AND slug = ${slug}`),
+      )[0];
+
+    // 1. wiki_write tool creates: reserved titles, empty-normalizing titles, and duplicate/concurrent names.
+    const wikiToolIds: string[] = [];
+    for (const word of reserved) {
+      const res = await tool('wiki_write', { title: word, content: `body for ${word}`, type: 'fact', related_slugs: [ORG_TARGET.slug] }, A);
+      const result = res.result as { success?: boolean; slug?: string; action?: string };
+      assert.equal(result.success, true, JSON.stringify(res));
+      assert.equal(result.action, 'created');
+      const expected = `${word.toLowerCase()}-page`;
+      assert.equal(result.slug, expected, `reserved title ${word}`);
+      const saved = await pageBySlug(expected);
+      assert.ok(saved, `row stored for ${expected}`);
+      assert.equal(saved.title, word);
+      assert.deepEqual(await linksFrom(saved.id), [ORG_TARGET.id]);
+      wikiToolIds.push(saved.id);
+    }
+
+    const emptyFirst = (await tool('wiki_write', { title: '!!!', content: 'first empty', type: 'fact' }, A)).result as { success?: boolean; slug?: string };
+    const emptySecond = (await tool('wiki_write', { title: '???', content: 'second empty', type: 'fact' }, A)).result as { success?: boolean; slug?: string };
+    assert.equal(emptyFirst.success, true);
+    assert.equal(emptySecond.success, true);
+    assert.equal(emptyFirst.slug, 'page');
+    assert.match(emptySecond.slug!, /^page-[0-9a-f]+$/);
+    for (const [slug, content] of [[emptyFirst.slug!, 'first empty'], [emptySecond.slug!, 'second empty']] as const) {
+      const saved = await pageBySlug(slug);
+      assert.ok(saved, `row stored for ${slug}`);
+      assert.equal(saved.content, content);
+      wikiToolIds.push(saved.id);
+    }
+
+    const dupFirst = (await tool('wiki_write', { title: 'Sprint Notes', content: 'dup 1', type: 'fact' }, A)).result as { success?: boolean; slug?: string };
+    assert.equal(dupFirst.success, true);
+    assert.equal(dupFirst.slug, 'sprint-notes');
+    const [dupTwo, dupThree] = await Promise.all([
+      tool('wiki_write', { title: 'Sprint Notes', content: 'dup 2', type: 'fact', related_slugs: [ORG_TARGET.slug] }, A),
+      tool('wiki_write', { title: 'Sprint Notes', content: 'dup 3', type: 'fact', related_slugs: [ORG_TARGET.slug] }, A),
+    ]);
+    const dupResults = [dupFirst, dupTwo.result as { success?: boolean; slug?: string }, dupThree.result as { success?: boolean; slug?: string }];
+    const dupSlugs = dupResults.map((r) => {
+      assert.equal(r.success, true, JSON.stringify(r));
+      return r.slug!;
+    });
+    assert.equal(new Set(dupSlugs).size, 3, 'all duplicate wiki_write creates receive distinct slugs');
+    for (const slug of dupSlugs.slice(1)) {
+      assert.match(slug, /^sprint-notes-[0-9a-f]+$/);
+    }
+    for (const slug of dupSlugs) {
+      const saved = await pageBySlug(slug);
+      assert.ok(saved, `row stored for ${slug}`);
+      assert.equal(saved.title, 'Sprint Notes');
+      const [ops] = rows<{ n: number }>(await db.execute(sql`SELECT count(*)::int AS n FROM wiki_ops_log
+        WHERE org_id = ${ORG} AND operation = 'create' AND page_id = ${saved.id}`));
+      assert.equal(ops?.n, 1);
+      wikiToolIds.push(saved.id);
+    }
+    await removePages(wikiToolIds);
+
+    // 2. add_knowledge action creates: reserved titles, existing 'knowledge' fallback, ordinary and duplicate names.
+    const [sharedSpace] = rows<{ name: string }>(await db.execute(sql`SELECT name FROM spaces WHERE org_id = ${ORG} AND id = ${SHARED_SPACE}`));
+    const runAddKnowledge = async (title: string, content = 'body') => {
+      const params = { space_name: sharedSpace!.name, title, content, type: 'note' };
+      const id = randomUUID();
+      const kept = await wikiProposalTargetValues('add_knowledge', params, ORG, A);
+      await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status, before_state)
+        VALUES (${id}, ${ORG}, ${A}, 'native', 'add_knowledge', ${JSON.stringify(params)}::jsonb, 'quick', 'pending', ${kept.before_state ? JSON.stringify(kept.before_state) : null}::jsonb)`);
+      return executeAction(id, 'add_knowledge', params, ORG, A);
+    };
+
+    const knowledgeActionIds: string[] = [];
+    for (const word of reserved) {
+      const res = await runAddKnowledge(word, `space note for ${word}`);
+      assert.equal(res.success, true, JSON.stringify(res));
+      const saved = await pageById(res.result.knowledge_id);
+      assert.ok(saved);
+      assert.equal(saved.slug, `${word.toLowerCase()}-page`);
+      assert.equal(saved.scope, 'space');
+      assert.equal(saved.space_id, SHARED_SPACE);
+      knowledgeActionIds.push(saved.id);
+    }
+
+    const emptyK1 = await runAddKnowledge('!!!', 'first empty');
+    const emptyK2 = await runAddKnowledge('???', 'second empty');
+    assert.equal(emptyK1.success, true, JSON.stringify(emptyK1));
+    assert.equal(emptyK2.success, true, JSON.stringify(emptyK2));
+    const emptyK1Row = await pageById(emptyK1.result.knowledge_id);
+    const emptyK2Row = await pageById(emptyK2.result.knowledge_id);
+    assert.equal(emptyK1Row?.slug, 'knowledge', 'empty title keeps knowledge fallback');
+    assert.match(emptyK2Row?.slug ?? '', /^knowledge-[0-9a-f]+$/);
+    knowledgeActionIds.push(emptyK1Row!.id, emptyK2Row!.id);
+
+    const ordinaryK = await runAddKnowledge('Release Checklist', 'v1');
+    assert.equal(ordinaryK.success, true, JSON.stringify(ordinaryK));
+    const ordinaryKRow = await pageById(ordinaryK.result.knowledge_id);
+    assert.equal(ordinaryKRow?.slug, 'release-checklist');
+    knowledgeActionIds.push(ordinaryKRow!.id);
+
+    const dupK = await Promise.all([
+      runAddKnowledge('Release Checklist', 'v2'),
+      runAddKnowledge('Release Checklist', 'v3'),
+    ]);
+    const dupKSlugs = new Set<string>([ordinaryKRow!.slug]);
+    for (const res of dupK) {
+      assert.equal(res.success, true, JSON.stringify(res));
+      const saved = await pageById(res.result.knowledge_id);
+      assert.ok(saved);
+      assert.match(saved.slug, /^release-checklist-[0-9a-f]+$/);
+      dupKSlugs.add(saved.slug);
+      knowledgeActionIds.push(saved.id);
+    }
+    assert.equal(dupKSlugs.size, 3);
+    await removePages(knowledgeActionIds);
+
+    // 3. createNativeKnowledge: reserved titles, 'knowledge' fallback, ordinary and concurrent duplicates (including tx).
+    const nativeIds: string[] = [];
+    for (const word of reserved) {
+      const entry = await createNativeKnowledge(db, { id: A, org_id: ORG }, {
+        space_id: SHARED_SPACE, type: 'fact', title: word, content: `native ${word}`, metadata: null,
+      });
+      assert.equal(entry.slug, `${word.toLowerCase()}-page`);
+      const saved = await pageById(entry.id);
+      assert.equal(saved?.slug, entry.slug);
+      assert.equal(saved?.origin_space_id, SHARED_SPACE);
+      assert.equal(saved?.origin_user_id, A);
+      assert.equal(saved?.created_via, 'space_knowledge_panel');
+      nativeIds.push(entry.id);
+    }
+
+    const nativeEmpty1 = await createNativeKnowledge(db, { id: A, org_id: ORG }, {
+      space_id: SHARED_SPACE, type: 'fact', title: '!!!', content: 'empty 1', metadata: null,
+    });
+    const nativeEmpty2 = await db.transaction((tx) => createNativeKnowledge(tx, { id: A, org_id: ORG }, {
+      space_id: SHARED_SPACE, type: 'fact', title: '   ', content: 'empty 2', metadata: null,
+    }));
+    assert.equal(nativeEmpty1.slug, 'knowledge');
+    assert.match(nativeEmpty2.slug, /^knowledge-[0-9a-f]+$/);
+    assert.equal((await pageById(nativeEmpty1.id))?.slug, nativeEmpty1.slug);
+    assert.equal((await pageById(nativeEmpty2.id))?.slug, nativeEmpty2.slug);
+    nativeIds.push(nativeEmpty1.id, nativeEmpty2.id);
+
+    const nativeOrdinary = await createNativeKnowledge(db, { id: A, org_id: ORG }, {
+      space_id: SHARED_SPACE, type: 'fact', title: 'Design Review', content: 'd1', metadata: null,
+    });
+    assert.equal(nativeOrdinary.slug, 'design-review');
+    nativeIds.push(nativeOrdinary.id);
+
+    const nativeDups = await Promise.all([
+      createNativeKnowledge(db, { id: A, org_id: ORG }, {
+        space_id: SHARED_SPACE, type: 'fact', title: 'Design Review', content: 'd2', metadata: null,
+      }),
+      db.transaction((tx) => createNativeKnowledge(tx, { id: A, org_id: ORG }, {
+        space_id: SHARED_SPACE, type: 'fact', title: 'Design Review', content: 'd3', metadata: null,
+      })),
+    ]);
+    const nativeDupSlugs = new Set<string>([nativeOrdinary.slug]);
+    for (const entry of nativeDups) {
+      assert.match(entry.slug, /^design-review-[0-9a-f]+$/);
+      assert.equal((await pageById(entry.id))?.slug, entry.slug);
+      nativeDupSlugs.add(entry.slug);
+      nativeIds.push(entry.id);
+    }
+    assert.equal(nativeDupSlugs.size, 3);
+    await removePages(nativeIds);
   });
 });

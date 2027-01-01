@@ -33,6 +33,7 @@ import { logAuditEvent } from './audit.js';
 import { askedInValues, requestPlaces, textRoom } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
+import { guardNewWikiPageSlug } from './wiki-page-slug.js';
 
 type Executor = Pick<typeof db, 'select'>;
 type Params = Record<string, any>;
@@ -104,9 +105,10 @@ function refusedWith(code: WikiProposalRefusalCode) {
 }
 
 function slugFromTitle(title: unknown): string {
-  return typeof title === 'string'
+  const normalized = typeof title === 'string'
     ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
     : '';
+  return guardNewWikiPageSlug(normalized);
 }
 
 function existingSlugOf(params: Params): string | null {
@@ -400,6 +402,7 @@ export async function executeWikiWriteAction(input: {
   if (isKnowledgePageTooLong(content)) return refused(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
   const slug = slugFromTitle(title);
+  // An older proposal may name a reserved address. Never redirect that approval.
   if (slug !== target.slug) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
 
   const created = await db.transaction(async (tx) => {
