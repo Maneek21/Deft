@@ -15,7 +15,7 @@ import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
-import { inboxRoutes } from '../src/routes/inbox.js';
+import { inboxRoutes, type InboxItem } from '../src/routes/inbox.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -284,6 +284,49 @@ const mainActor = (who: 'owner' | 'admin' | 'activeMember' | 'guest') => ({
   id: people[who].id,
   org_id: orgId,
   role: people[who].role,
+});
+
+test('Inbox assigns a waiting request only on its page between items at the same instant', { skip }, async () => {
+  const app = appFor(inboxRoutes, mainActor('owner'));
+  const at = '2026-06-06T10:20:30.123456';
+  const prefix = randomUUID();
+  const before = prefix + '-z', waiting = prefix + '-m', after = prefix + '-a';
+  const notification = randomUUID();
+  try {
+    await q(`INSERT INTO notifications(id,org_id,user_id,type,title,created_at)
+      VALUES ($1,$2,$3,'mention','Mention',$4::timestamp)`, [notification, orgId, people.owner.id, at]);
+    for (const id of [after, waiting, before]) {
+      await q(`INSERT INTO agent_actions(id,org_id,user_id,source,action,params,approval_tier,approval_status,created_at)
+        VALUES ($1,$2,$3,'chat','create_task',$4::jsonb,'full','pending',$5::timestamp)`,
+      [id, orgId, id === waiting ? people.leaver.id : people.owner.id,
+        JSON.stringify({ title: id === waiting ? 'Review this request' : 'Own request', resolved_project_id: projectId }), at]);
+    }
+
+    let cursor = '';
+    for (const id of [`notif:${notification}`, `approval:${before}`, `approval:${waiting}`, `approval:${after}`]) {
+      const res = await app.request('/?limit=1' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+      assert.equal(res.status, 200);
+      const page = await res.json() as { items: InboxItem[]; unread_count: number; next_cursor: string };
+      assert.equal(page.unread_count, 4);
+      assert.deepEqual(page.items.map((item) => item.id), [id]);
+      const item = page.items[0]!;
+      assert.equal(page.next_cursor, `${at}|${item.source}|${id}`);
+      cursor = page.next_cursor;
+      if (id === `approval:${waiting}`) {
+        assert.equal(item.approval?.content_redacted, undefined);
+        assert.equal(item.approval?.params.title, 'Review this request');
+        assert.deepEqual((await approversOf(waiting)).map((row) => row.user_id), expectedAdminIds());
+      } else if (id !== `approval:${after}`) {
+        assert.deepEqual(await approversOf(waiting), [], 'later pages have no effect on this read');
+      }
+    }
+    const end = await app.request('/?limit=1&cursor=' + encodeURIComponent(cursor));
+    assert.equal(end.status, 200);
+    assert.deepEqual((await end.json() as { items: InboxItem[] }).items, []);
+  } finally {
+    await q('DELETE FROM notifications WHERE org_id=$1 AND id=$2', [orgId, notification]);
+    await q('DELETE FROM agent_actions WHERE org_id=$1 AND id=ANY($2::text[])', [orgId, [before, waiting, after]]);
+  }
 });
 
 test('first answer for owner and admin gives full content and assigns approvers across every surface without warm-up', { skip }, async (t) => {
