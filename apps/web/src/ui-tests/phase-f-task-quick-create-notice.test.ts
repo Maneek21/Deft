@@ -86,17 +86,37 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
   win.document.body.appendChild(container);
   const root = createRoot(container);
 
+  const subtle = globalThis.crypto?.subtle;
+  assert.ok(subtle, 'globalThis.crypto.subtle must be available');
+  const origDigestDescriptor = Object.getOwnPropertyDescriptor(subtle, 'digest');
+  const origDigest = subtle.digest;
+  let digestCalls = 0;
+  let pendingDigest: Promise<void> = Promise.resolve();
+  let digestWrapped = false;
+
   let resolveCreated!: () => void;
   let rejectCreated!: (err: Error) => void;
   const createdDone = new Promise<void>((resolve, reject) => {
     resolveCreated = resolve;
     rejectCreated = reject;
   });
-  let createdTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
-    rejectCreated(new Error('TaskQuickCreate did not call onCreated within 5000ms'));
-  }, 5_000);
+  let createdTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    Object.defineProperty(subtle, 'digest', {
+      configurable: true,
+      writable: true,
+      enumerable: origDigestDescriptor?.enumerable ?? true,
+      value(this: SubtleCrypto, algorithm: AlgorithmIdentifier, data: BufferSource): Promise<ArrayBuffer> {
+        digestCalls++;
+        const promise = origDigest.call(this, algorithm, data);
+        const settled = promise.then(() => undefined, () => undefined);
+        pendingDigest = Promise.all([pendingDigest, settled]).then(() => undefined);
+        return promise;
+      },
+    });
+    digestWrapped = true;
+
     await act(async () => {
       root.render(createElement(TaskQuickCreate, {
         projectId: 'proj-1',
@@ -119,10 +139,15 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
     assert.ok(form, 'TaskQuickCreate form must render');
 
     await act(async () => {
+      createdTimer = setTimeout(() => {
+        createdTimer = undefined;
+        rejectCreated(new Error('TaskQuickCreate did not call onCreated within 5000ms'));
+      }, 5_000);
       form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
       await createdDone;
     });
 
+    assert.equal(digestCalls, 1);
     assert.equal(postCalls, 1);
     assert.equal(readBodyCount, 1, 'TaskQuickCreate must read the 201 JSON response body');
     assert.equal(createdResults.length, 1);
@@ -142,13 +167,22 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
     // Submitting again after the task is already saved must NOT create a duplicate
     await act(async () => {
       form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+      await pendingDigest;
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
+    assert.equal(digestCalls, 1, 'already-saved task must not enter async intent-key generation');
     assert.equal(postCalls, 1, 'already-saved task must not submit a duplicate POST');
   } finally {
     if (createdTimer !== undefined) {
       clearTimeout(createdTimer);
       createdTimer = undefined;
+    }
+    if (digestWrapped) {
+      if (origDigestDescriptor) {
+        Object.defineProperty(subtle, 'digest', origDigestDescriptor);
+      } else {
+        delete (subtle as { digest?: SubtleCrypto['digest'] }).digest;
+      }
     }
     await act(async () => {
       root.unmount();

@@ -179,14 +179,30 @@ test('a busy or unreachable server offers another try, and a new link in the sam
   status = 200;
   await tab.getByRole('button', { name: 'Try again' }).click();
   await tab.getByRole('heading', { name: 'Depot plan.pdf' }).waitFor();
-  const otherOpen = tab.waitForResponse(
-    (res: any) =>
-      res.request().method() === 'POST' &&
-      new URL(res.url()).pathname === '/api/file-links/open' &&
-      res.request().postDataJSON?.()?.token === OTHER,
-  );
-  await tab.evaluate((next: string) => { location.hash = next; }, OTHER);
-  await otherOpen;
+  await Promise.all([
+    tab.waitForResponse((res: any) => {
+      const req = res.request();
+      const url = new URL(res.url());
+      if (req.method() !== 'POST' || url.pathname !== '/api/file-links/open' || url.search !== '') {
+        return false;
+      }
+      try {
+        const body = req.postDataJSON?.();
+        return (
+          body !== null &&
+          typeof body === 'object' &&
+          !Array.isArray(body) &&
+          Object.getPrototypeOf(body) === Object.prototype &&
+          Object.keys(body).length === 1 &&
+          Object.prototype.hasOwnProperty.call(body, 'token') &&
+          body.token === OTHER
+        );
+      } catch {
+        return false;
+      }
+    }),
+    tab.evaluate((next: string) => { location.hash = next; }, OTHER),
+  ]);
   assert.equal(seen.at(-1)!.body.token, OTHER);
   await tab.context().close();
 });
@@ -365,9 +381,19 @@ test('Copy pressed twice asks once', async () => {
   await tab.getByRole('button', { name: /^Copy the link that ends/ }).dblclick();
   await tab.getByText('Link copied.').waitFor();
   assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 1);
-  const secondCopy = tab.waitForResponse((res: any) => new URL(res.url()).pathname.endsWith('/copy'));
-  await tab.getByRole('button', { name: /^Copy the link that ends/ }).press('Enter');
-  await secondCopy;
+  await Promise.all([
+    tab.waitForResponse((res: any) => {
+      const req = res.request();
+      const url = new URL(res.url());
+      return (
+        req.method() === 'POST' &&
+        url.pathname === '/api/drive-files/file1/links/a/copy' &&
+        url.search === '' &&
+        (req.postData() ?? '') === ''
+      );
+    }),
+    tab.getByRole('button', { name: /^Copy the link that ends/ }).press('Enter'),
+  ]);
   assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 2, 'later it can be copied again');
   await tab.context().close();
 });
