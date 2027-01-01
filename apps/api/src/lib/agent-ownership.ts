@@ -387,7 +387,7 @@ async function takeOverAccount(
   const leave = new Set<string>(), publicIds: string[] = [];
   for (const { seat, type, shared } of rooms) {
     // A clone's direct conversation cannot acquire an extra participant.
-    if (sibling && (type === 'dm' || type === 'group_dm')) leave.add(seat.space_id);
+    if (sibling && (type === 'dm' || type === 'group_dm' || type === 'agent_conversation')) leave.add(seat.space_id);
     else if (!shared && type === 'public') publicIds.push(seat.space_id);
     else if (!shared) leave.add(seat.space_id);
   }

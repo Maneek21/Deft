@@ -32,6 +32,7 @@ import { loadRoomReads, roomLookupRefusal, ROOM_LOOKUP_REFUSAL } from '../src/li
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
+import { agentRoutes } from '../src/routes/agent.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentWebhookRoutes, publicAgentWebhookRoutes } from '../src/routes/agent-webhooks.js';
@@ -63,7 +64,7 @@ async function as(userId: string, method: string, path: string, body?: unknown) 
     c.set('user', { id: userId, org_id: ws.orgId, email: `${userId}@test.invalid`, name: 'Person', role, sid: `leaves-${userId}` } as never);
     await next();
   });
-  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['skills', skillsRoutes]] as const) app.route(`/api/${at}`, routes);
+  for (const [at, routes] of [['agent', agentRoutes], ['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['skills', skillsRoutes]] as const) app.route(`/api/${at}`, routes);
   const response = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, any> };
@@ -569,6 +570,9 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   }
   const hidden = await ws.room('private', [owner, agent.userId]);
   const shared = await ws.room('private', [maya, agent.userId]);
+  const agentConv = await ws.room('agent_conversation', [maya, agent.userId]);
+  await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${agentConv}, ${maya}, 'Prior shared-account conversation history')`);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
   const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
@@ -589,9 +593,20 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
     assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE org_id = ${ws.orgId} AND id = ${page.id}`),
       { is_deleted: page.employeeId === agent.id });
   }
-  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared}, ${linked})`);
+  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared}, ${linked}, ${agentConv})`);
   assert.deepEqual(await rooms(live.user_id), [{ space_id: shared }]);
-  assert.equal((await rooms(agent.userId)).length, 3);
+  assert.equal((await rooms(agent.userId)).length, 4);
+  const membersOf = async (spaceId: string) => (await rowsOf<{ user_id: string }>(sql`SELECT user_id FROM space_members WHERE space_id = ${spaceId} ORDER BY user_id`)).map((r) => r.user_id);
+  const originalConvMembers = [agent.userId, maya].sort();
+  assert.deepEqual(await membersOf(agentConv), originalConvMembers, 'original human keeps exact agent_conversation membership without new agent user');
+  // New owner can open a fresh conversation with the taken-over employee after resume; original conversation & history stay separate.
+  const fresh = await ok(as(maya, 'POST', '/api/agent/conversations', { agent_employee_id: agent.id, title: 'Fresh post-takeover chat' }));
+  assert.notEqual(fresh.id, agentConv, 'fresh conversation gets a distinct room ID');
+  assert.deepEqual(await one(sql`SELECT type FROM spaces WHERE id = ${fresh.id}`), { type: 'agent_conversation' });
+  assert.deepEqual(await membersOf(fresh.id), [live.user_id, maya].sort(), 'fresh conversation holds only the new owner and new agent user');
+  assert.equal((await rowsOf(sql`SELECT id FROM messages WHERE space_id = ${fresh.id}`)).length, 0, 'no old history copied into fresh conversation');
+  assert.deepEqual(await membersOf(agentConv), originalConvMembers, 'original conversation membership stays unchanged after opening fresh conversation');
+  assert.equal((await rowsOf(sql`SELECT id FROM messages WHERE space_id = ${agentConv}`)).length, 1, 'original conversation history remains intact');
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));

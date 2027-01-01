@@ -120,7 +120,7 @@ async function joinDefaultSpaces(orgId: string, userId: string): Promise<string[
       .innerJoin(orgMembers, and(
         eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'),
       ))
-      .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true)));
+      .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true), inArray(spaces.type, ['public', 'private'])));
     if (defaultSpaces.length === 0) return [];
     // In id order: two joins wait for each other instead of deadlocking.
     const joined = await tx.insert(spaceMembers)
