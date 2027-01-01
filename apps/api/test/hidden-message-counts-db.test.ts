@@ -221,12 +221,20 @@ test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and
 
   // 7. Who took a decision in a thread did not reply there.
   await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,metadata,created_at) VALUES
-    ($1,$2,$3,$4,'',$5,'{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:07:00')`, [`cr2-${run}`, org, channel, alice, rootId]);
-  await notifyThreadRepliers({
+    ($1,$2,$3,$4,'',$5,'{"kind":"tool_result","hidden":true}'::jsonb,timestamp '2026-04-01 10:07:00'),
+    ($6,$2,$3,$7,'A later reply',$5,NULL,timestamp '2026-04-01 10:08:00')`,
+  [`cr2-${run}`, org, channel, alice, rootId, `cr3-${run}`, bot]);
+  const notify = () => notifyThreadRepliers({
     orgId: org, spaceId: channel, space: { type: 'public', name: 'general' }, parentId: rootId, replyId: `cr3-${run}`,
     senderName: 'Bot', body: 'A later reply', excludeUserIds: [bot, bob], noticeId: (userId) => `notice-${userId}`,
   });
+  await notify();
   assert.deepEqual((await client.query('SELECT user_id FROM notifications WHERE org_id = $1', [org])).rows, [], 'no notice of a later reply');
+
+  // With a visible earlier reply instead, the same delivery must reach Alice.
+  await client.query("UPDATE messages SET metadata = NULL, content = 'Earlier reply' WHERE org_id = $1 AND id = $2", [org, `cr2-${run}`]);
+  await notify();
+  assert.deepEqual((await client.query('SELECT user_id FROM notifications WHERE org_id = $1', [org])).rows, [{ user_id: alice }]);
 });
 
 test('the unread count of a room with 4,000 messages reads what is new, not what was read', { skip }, async (t) => {
