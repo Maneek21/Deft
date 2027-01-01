@@ -456,7 +456,7 @@ export function namedTargetSql(target: ActionTarget): SQL {
  * `named` (the targets of an `ActionRuleScope`) leaves out the lookups of the
  * other kinds, and an action that names one of those is false.
  */
-function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<ActionTarget>): SQL {
+export function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<ActionTarget>): SQL {
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;

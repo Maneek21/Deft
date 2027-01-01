@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
+import { ensureFallbackActionApprovers, mayTriggerFallbackAssignment, withFallbackSnapshot, type WriteTx } from './action-fallback-approvers.js';
 import { withAgentsTold } from './agent-action-people.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { ONE_SNAPSHOT, readActionRuleScope } from './agent-action-rule-scope.js';
@@ -20,8 +21,11 @@ type Tx = Pick<typeof db, 'select' | 'execute'>;
 /**
  * `reviewed`: the caller read these actions, all of them pending, under the
  * check of the approve and reject routes, so it is not asked again.
+ * `assignFallback`: when true on `listWithContent`, eligible unassigned pending
+ * actions whose original asker left are assigned to all active human owners and
+ * admins before content visibility is evaluated, preserving one coherent snapshot.
  */
-type Options = { reviewed?: boolean };
+type Options = { reviewed?: boolean; assignFallback?: boolean };
 
 /** Whether the viewer is told each action in full, and the stored version of the row it was asked of. */
 export type ActionContentAnswers = ReadonlyMap<string, { visible: boolean; version: string }>;
@@ -99,10 +103,13 @@ export async function withContentVisible<T extends { id: string }>(
 export async function listWithContent<T extends { id: string }>(
   viewer: Viewer, list: (tx: Tx) => Promise<readonly T[]>, options?: Options,
 ): Promise<{ rows: Array<T & { content_visible: boolean }>; answers: ActionContentAnswers }> {
-  return db.transaction(async (tx) => {
+  const assign = options?.assignFallback && mayTriggerFallbackAssignment(viewer);
+  const read = async (tx: WriteTx) => {
     const rows = await list(tx);
+    if (assign) await ensureFallbackActionApprovers(viewer, rows.map((row) => row.id), tx);
     const answers = await readActionContentAnswers(tx, viewer, rows.map((row) => row.id), options);
     const told = await withAgentsTold(viewer, rows, tx);
     return { rows: told.map((row) => ({ ...row, content_visible: answers.get(row.id)?.visible === true })), answers };
-  }, ONE_SNAPSHOT);
+  };
+  return assign ? withFallbackSnapshot(read) : db.transaction(read, ONE_SNAPSHOT);
 }

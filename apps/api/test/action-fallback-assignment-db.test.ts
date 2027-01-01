@@ -1,0 +1,763 @@
+// Early fallback approver assignment when the original asker can no longer review an action.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { after, before } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { closeDb } from '../src/lib/db.js';
+import {
+  humanApprovalApprove,
+  humanApprovalGet,
+  humanApprovalList,
+  humanApprovalReject,
+} from '../src/lib/mcp-tools/human/domains/triage.js';
+import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
+import { agentRoutes } from '../src/routes/agent.js';
+import { attentionRoutes } from '../src/routes/attention.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const url = safeTestDatabaseUrl();
+const skip = url ? false : 'Set matching DATABASE_URL and DEFT_TEST_DATABASE_URL to a disposable test database';
+
+const orgId = randomUUID();
+const mixedOrgId = randomUUID();
+
+const people = {
+  owner: { id: randomUUID(), role: 'owner' as const, active: true },
+  admin: { id: randomUUID(), role: 'admin' as const, active: true },
+  leaver: { id: randomUUID(), role: 'member' as const, active: false },
+  activeMember: { id: randomUUID(), role: 'member' as const, active: true },
+  rejoiner: { id: randomUUID(), role: 'member' as const, active: true },
+  guest: { id: randomUUID(), role: 'guest' as const, active: true },
+};
+const mixedPeople = {
+  owner: { id: randomUUID(), role: 'owner' as const, active: true },
+  admin: { id: randomUUID(), role: 'admin' as const, active: true },
+  leaver: { id: randomUUID(), role: 'member' as const, active: false },
+};
+
+const agents = {
+  shared: { employee: randomUUID(), user: randomUUID() },
+  paused: { employee: randomUUID(), user: randomUUID() },
+  personal: { employee: randomUUID(), user: randomUUID() },
+  ownerOnly: { employee: randomUUID(), user: randomUUID() },
+  mixedShared: { employee: randomUUID(), user: randomUUID() },
+};
+
+const projectId = randomUUID();
+const rooms = {
+  publicRoom: randomUUID(),
+  mixedPrivate: randomUUID(),
+  mixedDm: randomUUID(),
+};
+const messages = {
+  mixedPrivateMsg: randomUUID(),
+  mixedDmMsg: randomUUID(),
+};
+
+let client: pg.Client;
+let seeded = false;
+const q = (text: string, values: unknown[] = []) => client.query(text, values);
+
+function appFor(
+  route: Hono,
+  actor: { id: string; org_id: string; role: string },
+) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user' as never, { ...actor, email: `${actor.id}@example.test` } as never);
+    await next();
+  });
+  app.route('/', route);
+  return app;
+}
+
+function mcpCtx(
+  actor: { id: string; org_id: string; role: 'owner' | 'admin' | 'member' | 'guest' },
+  scopes: string[] = ['read:workspace', 'write:workspace', 'approve:actions', 'write:tasks'],
+): HumanToolContext {
+  return {
+    org_id: actor.org_id,
+    user_id: actor.id,
+    role: actor.role,
+    scopes,
+  };
+}
+
+async function approversOf(actionId: string): Promise<Array<{ user_id: string; decision: string }>> {
+  const res = await q(
+    'SELECT user_id, decision FROM agent_action_approvers WHERE action_id = $1 ORDER BY user_id',
+    [actionId],
+  );
+  return res.rows as Array<{ user_id: string; decision: string }>;
+}
+
+async function insertAction(opts: {
+  org_id?: string;
+  user_id: string;
+  agent_employee_id?: string | null;
+  source?: string;
+  action?: string;
+  params?: Record<string, unknown>;
+  approval_tier?: 'auto' | 'quick' | 'full';
+  approval_status?: 'pending' | 'approved' | 'rejected' | 'expired';
+  conversation_id?: string | null;
+  message_id?: string | null;
+  created_at?: Date;
+}): Promise<string> {
+  const id = randomUUID();
+  await q(
+    `INSERT INTO agent_actions(
+      id, org_id, user_id, agent_employee_id, source, action, params,
+      approval_tier, approval_status, conversation_id, message_id, created_at
+    ) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::approval_status,$10,$11,$12)`,
+    [
+      id,
+      opts.org_id ?? orgId,
+      opts.user_id,
+      opts.agent_employee_id ?? null,
+      opts.source ?? 'chat',
+      opts.action ?? 'create_task',
+      JSON.stringify(opts.params ?? { title: `Secret work ${id}`, resolved_project_id: projectId }),
+      opts.approval_tier ?? 'full',
+      opts.approval_status ?? 'pending',
+      opts.conversation_id ?? null,
+      opts.message_id ?? null,
+      opts.created_at ?? new Date(),
+    ],
+  );
+  return id;
+}
+
+async function insertExistingAttentionItem(actorId: string, actionId: string) {
+  const itemId = randomUUID();
+  const now = new Date();
+  await q(
+    `INSERT INTO attention_items(
+      id, org_id, user_id, kind, lane, state, title, body, link,
+      source_type, source_id, source_event_id, dedupe_key, version, last_event_at, created_at, updated_at
+    ) VALUES($1,$2,$3,'approval_requested','needs_you','open_unseen','Approval requested',NULL,$4,'agent_action',$5,$6,$7,1,$8,$8,$8)`,
+    [
+      itemId,
+      orgId,
+      actorId,
+      `/inbox?tab=approvals&action=${actionId}`,
+      actionId,
+      `approval-requested:${actionId}`,
+      `approval:${actionId}`,
+      now,
+    ],
+  );
+  await q(
+    `INSERT INTO attention_events(
+      id, org_id, attention_item_id, user_id, event_type, source_event_id, payload, created_at
+    ) VALUES($1,$2,$3,$4,'source_event',$5,'{}'::jsonb,$6)`,
+    [randomUUID(), orgId, itemId, actorId, `approval-requested:${actionId}`, now],
+  );
+  return itemId;
+}
+
+before(async () => {
+  if (skip) return;
+  client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+  await client.connect();
+  for (const [id, name] of [[orgId, 'Fallback Main'], [mixedOrgId, 'Fallback Mixed']] as const) {
+    await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [id, name, `fallback-${id}`]);
+  }
+  seeded = true;
+
+  for (const [name, p] of Object.entries(people)) {
+    await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [p.id, `${p.id}@example.test`, name]);
+    await q('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,$5)', [randomUUID(), orgId, p.id, p.role, p.active]);
+  }
+  for (const [name, p] of Object.entries(mixedPeople)) {
+    await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [p.id, `${p.id}@example.test`, `mixed-${name}`]);
+    await q('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,$5)', [randomUUID(), mixedOrgId, p.id, p.role, p.active]);
+  }
+
+  // Project for create_task approvals
+  await q(
+    "INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Main Project','MAIN',$3)",
+    [projectId, orgId, people.owner.id],
+  );
+
+  // Agents
+  const seedAgent = async (
+    targetOrg: string,
+    agent: { employee: string; user: string },
+    opts: { name: string; runtime_kind: string; is_active: boolean; created_by: string; heartbeat_overrides?: Record<string, unknown> },
+  ) => {
+    await q(
+      "INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,$3,'agent',true,$4)",
+      [agent.user, `${agent.user}@example.test`, opts.name, agent.employee],
+    );
+    await q(
+      `INSERT INTO agent_employees(
+        id, org_id, user_id, name, slug, role, system_prompt, trust_level,
+        is_active, is_byoa, runtime_kind, created_by, heartbeat_overrides
+      ) VALUES($1,$2,$3,$4,$5,'custom','Test agent','standard',$6,true,$7,$8,$9::jsonb)`,
+      [
+        agent.employee,
+        targetOrg,
+        agent.user,
+        opts.name,
+        `agent-${agent.employee}`,
+        opts.is_active,
+        opts.runtime_kind,
+        opts.created_by,
+        JSON.stringify(opts.heartbeat_overrides ?? {}),
+      ],
+    );
+  };
+
+  await seedAgent(orgId, agents.shared, { name: 'Shared', runtime_kind: 'custom_mcp', is_active: true, created_by: people.owner.id });
+  await seedAgent(orgId, agents.paused, { name: 'Paused', runtime_kind: 'custom_mcp', is_active: false, created_by: people.owner.id });
+  await seedAgent(orgId, agents.personal, {
+    name: 'Personal',
+    runtime_kind: 'claude_code',
+    is_active: false,
+    created_by: people.leaver.id,
+    heartbeat_overrides: { personal_agent: 'claude' },
+  });
+  await seedAgent(orgId, agents.ownerOnly, {
+    name: 'OwnerOnly',
+    runtime_kind: 'claude_code',
+    is_active: false,
+    created_by: people.leaver.id,
+  });
+  await seedAgent(mixedOrgId, agents.mixedShared, { name: 'MixedShared', runtime_kind: 'custom_mcp', is_active: true, created_by: mixedPeople.owner.id });
+
+  // Rooms
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by,is_archived) VALUES($1,$2,'general','public',$3,false)", [rooms.publicRoom, orgId, people.owner.id]);
+  for (const uid of [people.owner.id, people.admin.id, people.activeMember.id, agents.shared.user, agents.paused.user]) {
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.publicRoom, uid]);
+  }
+
+  // Mixed org rooms: mixedOwner + mixedLeaver + mixedShared are seated; mixedAdmin is NOT seated in either!
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by,is_archived) VALUES($1,$2,'secret-room','private',$3,false)", [rooms.mixedPrivate, mixedOrgId, mixedPeople.owner.id]);
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by,is_archived) VALUES($1,$2,'dm-owner-leaver','dm',$3,false)", [rooms.mixedDm, mixedOrgId, mixedPeople.owner.id]);
+  for (const spaceId of [rooms.mixedPrivate, rooms.mixedDm]) {
+    for (const uid of [mixedPeople.owner.id, mixedPeople.leaver.id, agents.mixedShared.user]) {
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, uid]);
+    }
+  }
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Private room discussion')", [messages.mixedPrivateMsg, mixedOrgId, rooms.mixedPrivate, mixedPeople.leaver.id]);
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Private DM discussion')", [messages.mixedDmMsg, mixedOrgId, rooms.mixedDm, mixedPeople.leaver.id]);
+});
+
+after(async () => {
+  if (seeded) {
+    const orgsList = [orgId, mixedOrgId];
+    await q('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [Object.values(rooms)]);
+    for (const table of [
+      'attention_events',
+      'attention_items',
+      'action_receipts',
+      'agent_action_approvers',
+      'agent_actions',
+      'task_activity',
+      'tasks',
+      'projects',
+      'notifications',
+      'messages',
+      'spaces',
+      'org_members',
+      'agent_employees',
+    ]) {
+      await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgsList]);
+    }
+    await q('DELETE FROM orgs WHERE id = ANY($1::text[])', [orgsList]);
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[
+      ...Object.values(people).map((p) => p.id),
+      ...Object.values(mixedPeople).map((p) => p.id),
+      ...Object.values(agents).map((a) => a.user),
+    ]]);
+  }
+  await client?.end();
+  await closeDb();
+});
+
+const expectedAdminIds = () => [people.owner.id, people.admin.id].sort();
+const mainActor = (who: 'owner' | 'admin' | 'activeMember' | 'guest') => ({
+  id: people[who].id,
+  org_id: orgId,
+  role: people[who].role,
+});
+
+test('first answer for owner and admin gives full content and assigns approvers across every surface without warm-up', { skip }, async (t) => {
+  const mkPending = (tag: string) => insertAction({
+    user_id: people.leaver.id,
+    action: 'create_task',
+    params: { title: `Full words ${tag}`, resolved_project_id: projectId },
+  });
+
+  for (const role of ['owner', 'admin'] as const) {
+    await t.test(`GET /actions/pending (${role})`, async () => {
+      const id = await mkPending(`pending-${role}`);
+      assert.deepEqual(await approversOf(id), []);
+      const res = await appFor(agentRoutes, mainActor(role)).request('/actions/pending');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { actions: Array<Record<string, any>> };
+      const row = body.actions.find((a) => a.id === id);
+      assert.ok(row, 'action listed');
+      assert.equal(row.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(row.params?.title, `Full words pending-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    });
+
+    await t.test(`GET /inbox (${role}) and count_only unchanged`, async () => {
+      const id = await mkPending(`inbox-${role}`);
+      const app = appFor(inboxRoutes, mainActor(role));
+      const beforeCountRes = await app.request('/?count_only=1');
+      assert.equal(beforeCountRes.status, 200);
+      const beforeCount = (await beforeCountRes.json() as { unread_count: number }).unread_count;
+      // count_only must not assign fallback approvers.
+      assert.deepEqual(await approversOf(id), [], 'count_only must not insert approvers');
+
+      const res = await app.request('/?kind=pending_approval');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { items: Array<Record<string, any>> };
+      const item = body.items.find((i) => i.approval?.action_id === id);
+      assert.ok(item, 'approval listed in inbox');
+      assert.equal(item.approval.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(item.approval.params?.title, `Full words inbox-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+
+      const afterCountRes = await app.request('/?count_only=1');
+      assert.equal((await afterCountRes.json() as { unread_count: number }).unread_count, beforeCount);
+    });
+
+    await t.test(`GET /attention (${role}) hydrateApprovals and count_only unchanged`, async () => {
+      const id = await mkPending(`attention-${role}`);
+      // Pre-create attention item + source event so ensureAttentionBackfillForUser does not backfill it;
+      // hydrateApprovals must perform the early fallback assignment before reading content.
+      await insertExistingAttentionItem(people[role].id, id);
+      const app = appFor(attentionRoutes, mainActor(role));
+
+      const beforeCountRes = await app.request('/?count_only=1&lane=needs_you');
+      assert.equal(beforeCountRes.status, 200);
+      const beforeCounts = (await beforeCountRes.json() as { counts: Record<string, number> }).counts;
+      assert.deepEqual(await approversOf(id), [], 'attention count_only must not insert approvers');
+
+      const res = await app.request('/?lane=needs_you');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { items: Array<Record<string, any>> };
+      const item = body.items.find((i) => i.source_id === id);
+      assert.ok(item?.approval, 'attention approval hydrated');
+      assert.equal(item.approval.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(item.approval.params?.title, `Full words attention-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+
+      const afterCountRes = await app.request('/?count_only=1&lane=needs_you');
+      assert.deepEqual((await afterCountRes.json() as { counts: Record<string, number> }).counts, beforeCounts);
+    });
+
+    await t.test(`GET /dashboard (${role}) recentAgentActivity`, async () => {
+      const id = await mkPending(`dash-${role}`);
+      const res = await appFor(dashboardRoutes, mainActor(role)).request('/');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { agent_activity: Array<Record<string, any>> };
+      const row = body.agent_activity.find((a) => a.id === id);
+      assert.ok(row, 'action present in dashboard agent_activity');
+      assert.equal(row.content_redacted, undefined, 'not redacted on first answer');
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    });
+
+    await t.test(`GET /dashboard/agent-activity (${role})`, async () => {
+      const id = await mkPending(`dash-act-${role}`);
+      const res = await appFor(dashboardRoutes, mainActor(role)).request('/agent-activity');
+      assert.equal(res.status, 200);
+      const body = await res.json() as Array<Record<string, any>>;
+      const row = body.find((a) => a.id === id);
+      assert.ok(row, 'action present in dashboard/agent-activity');
+      assert.equal(row.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(row.params?.title, `Full words dash-act-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    });
+
+    await t.test(`MCP approval_list (${role})`, async () => {
+      const id = await mkPending(`mcp-list-${role}`);
+      const result = await humanApprovalList({ status: 'pending', limit: 50 }, mcpCtx(mainActor(role)));
+      assert.ok(!result.isError);
+      const rows = JSON.parse(result.content[0]!.text) as Array<Record<string, any>>;
+      const row = rows.find((a) => a.id === id);
+      assert.ok(row, 'action present in MCP approval_list');
+      assert.equal(row.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(row.params?.title, `Full words mcp-list-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    });
+
+    await t.test(`MCP approval_get (${role})`, async () => {
+      const id = await mkPending(`mcp-get-${role}`);
+      const result = await humanApprovalGet({ action_id: id }, mcpCtx(mainActor(role)));
+      assert.ok(!result.isError);
+      const row = JSON.parse(result.content[0]!.text) as Record<string, any>;
+      assert.equal(row.id, id);
+      assert.equal(row.content_redacted, undefined, 'not redacted on first answer');
+      assert.equal(row.params?.title, `Full words mcp-get-${role}`);
+      assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+    });
+  }
+});
+
+test('approve and reject via API and MCP assign fallback approvers BEFORE recording the decision', { skip }, async (t) => {
+  await t.test('API approve before any listing', async () => {
+    const id = await insertAction({
+      user_id: agents.shared.user,
+      agent_employee_id: agents.shared.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'API direct approve task', project_id: projectId },
+    });
+    assert.deepEqual(await approversOf(id), []);
+    const res = await appFor(agentRoutes, mainActor('owner')).request(`/actions/${id}/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as Record<string, any>;
+    assert.equal(body.status, 'approved');
+    const approvers = await approversOf(id);
+    assert.deepEqual(
+      approvers,
+      [
+        { user_id: people.owner.id, decision: 'approved' },
+        { user_id: people.admin.id, decision: 'superseded' },
+      ].sort((a, b) => a.user_id.localeCompare(b.user_id)),
+      'other eligible admin must be superseded, proving assignment ran before decision',
+    );
+  });
+
+  await t.test('API reject before any listing', async () => {
+    const id = await insertAction({
+      user_id: people.leaver.id,
+      action: 'create_task',
+      params: { title: 'API direct reject task', resolved_project_id: projectId },
+    });
+    assert.deepEqual(await approversOf(id), []);
+    const res = await appFor(agentRoutes, mainActor('admin')).request(`/actions/${id}/reject`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'Not needed' }),
+    });
+    assert.equal(res.status, 200);
+    const approvers = await approversOf(id);
+    assert.deepEqual(
+      approvers,
+      [
+        { user_id: people.admin.id, decision: 'rejected' },
+        { user_id: people.owner.id, decision: 'superseded' },
+      ].sort((a, b) => a.user_id.localeCompare(b.user_id)),
+      'other eligible owner must be superseded, proving assignment ran before decision',
+    );
+  });
+
+  await t.test('MCP approval_approve before any listing', async () => {
+    const id = await insertAction({
+      user_id: agents.shared.user,
+      agent_employee_id: agents.shared.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'MCP direct approve task', project_id: projectId },
+    });
+    assert.deepEqual(await approversOf(id), []);
+    const result = await humanApprovalApprove({ action_id: id }, mcpCtx(mainActor('owner')));
+    assert.ok(!result.isError, result.content[0]?.text);
+    const body = JSON.parse(result.content[0]!.text) as Record<string, any>;
+    assert.equal(body.status, 'approved');
+    const approvers = await approversOf(id);
+    assert.deepEqual(
+      approvers,
+      [
+        { user_id: people.owner.id, decision: 'approved' },
+        { user_id: people.admin.id, decision: 'superseded' },
+      ].sort((a, b) => a.user_id.localeCompare(b.user_id)),
+    );
+  });
+
+  await t.test('MCP approval_reject before any listing', async () => {
+    const id = await insertAction({
+      user_id: people.leaver.id,
+      action: 'create_task',
+      params: { title: 'MCP direct reject task', resolved_project_id: projectId },
+    });
+    assert.deepEqual(await approversOf(id), []);
+    const result = await humanApprovalReject({ action_id: id, reason: 'Declined' }, mcpCtx(mainActor('admin')));
+    assert.ok(!result.isError, result.content[0]?.text);
+    const approvers = await approversOf(id);
+    assert.deepEqual(
+      approvers,
+      [
+        { user_id: people.admin.id, decision: 'rejected' },
+        { user_id: people.owner.id, decision: 'superseded' },
+      ].sort((a, b) => a.user_id.localeCompare(b.user_id)),
+    );
+  });
+});
+
+test('mixed-admin private room and params.source_message_id citations perform NO early assignment and never expose cited content', { skip }, async (t) => {
+  const mixedOwner = { id: mixedPeople.owner.id, org_id: mixedOrgId, role: 'owner' as const };
+  const mixedAdmin = { id: mixedPeople.admin.id, org_id: mixedOrgId, role: 'admin' as const };
+
+  const verifyAllOrNothing = async (actionId: string, secretText: string, expectedAdminInPending: boolean) => {
+    const adminInbox = appFor(inboxRoutes, mixedAdmin);
+    const beforeCount = (await (await adminInbox.request('/?count_only=1')).json() as { unread_count: number }).unread_count;
+
+    // Seated owner reads every surface
+    const ownerPending = await (await appFor(agentRoutes, mixedOwner).request('/actions/pending')).json() as { actions: Array<Record<string, any>> };
+    const ownerPendingRow = ownerPending.actions.find((a) => a.id === actionId);
+    assert.ok(ownerPendingRow, 'seated owner still sees action in pending');
+    assert.equal(ownerPendingRow.content_redacted, undefined, 'seated owner still gets unredacted content');
+    assert.equal(ownerPendingRow.params?.title, secretText);
+
+    await appFor(inboxRoutes, mixedOwner).request('/?kind=pending_approval');
+    await appFor(dashboardRoutes, mixedOwner).request('/agent-activity');
+    await humanApprovalList({ status: 'pending' }, mcpCtx(mixedOwner));
+    await humanApprovalGet({ action_id: actionId }, mcpCtx(mixedOwner));
+
+    assert.deepEqual(await approversOf(actionId), [], 'all-or-nothing: zero approver rows inserted');
+
+    // Excluded admin's inbox count must be unchanged
+    const afterCount = (await (await adminInbox.request('/?count_only=1')).json() as { unread_count: number }).unread_count;
+    assert.equal(afterCount, beforeCount, 'excluded admin inbox count unchanged');
+
+    // Excluded admin reads pending, inbox, dashboard/agent-activity, MCP list & get: secret never exposed
+    const adminPendingRes = await appFor(agentRoutes, mixedAdmin).request('/actions/pending');
+    const adminPending = await adminPendingRes.json() as { actions: Array<Record<string, any>> };
+    const adminPendingRow = adminPending.actions.find((a) => a.id === actionId);
+    if (expectedAdminInPending) {
+      assert.ok(adminPendingRow, 'admin sees redacted row');
+      assert.equal(adminPendingRow.content_redacted, true);
+      assert.deepEqual(adminPendingRow.params, { redacted: true });
+    } else {
+      assert.equal(adminPendingRow, undefined, 'admin not in room does not see pending row');
+    }
+    assert.ok(!JSON.stringify(adminPending).includes(secretText), 'secret not in pending response');
+
+    const adminInboxFull = await (await adminInbox.request('/?kind=pending_approval')).json();
+    assert.ok(!JSON.stringify(adminInboxFull).includes(secretText), 'secret not in inbox response');
+
+    const adminDash = await (await appFor(dashboardRoutes, mixedAdmin).request('/agent-activity')).json();
+    assert.ok(!JSON.stringify(adminDash).includes(secretText), 'secret not in dashboard activity response');
+
+    const adminMcpList = await humanApprovalList({ status: 'pending' }, mcpCtx(mixedAdmin));
+    assert.ok(!adminMcpList.content[0]!.text.includes(secretText), 'secret not in MCP approval_list');
+
+    const adminMcpGet = await humanApprovalGet({ action_id: actionId }, mcpCtx(mixedAdmin));
+    assert.ok(!adminMcpGet.content[0]!.text.includes(secretText), 'secret not in MCP approval_get');
+
+    assert.deepEqual(await approversOf(actionId), [], 'still zero approver rows after excluded admin reads');
+  };
+
+  await t.test('cited private room message only in params.source_message_id', async () => {
+    const id = await insertAction({
+      org_id: mixedOrgId,
+      user_id: agents.mixedShared.user,
+      agent_employee_id: agents.mixedShared.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'Private room cited secret', source_message_id: messages.mixedPrivateMsg },
+      message_id: null,
+      conversation_id: null,
+    });
+    await verifyAllOrNothing(id, 'Private room cited secret', true);
+  });
+
+  await t.test('cited DM message only in params.source_message_id', async () => {
+    const id = await insertAction({
+      org_id: mixedOrgId,
+      user_id: agents.mixedShared.user,
+      agent_employee_id: agents.mixedShared.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'DM cited secret', source_message_id: messages.mixedDmMsg },
+      message_id: null,
+      conversation_id: null,
+    });
+    await verifyAllOrNothing(id, 'DM cited secret', true);
+  });
+
+  await t.test('mixed private source room on Defty action', async () => {
+    const id = await insertAction({
+      org_id: mixedOrgId,
+      user_id: mixedPeople.leaver.id,
+      source: 'chat',
+      action: 'create_task',
+      params: { title: 'Private room Defty secret' },
+      conversation_id: rooms.mixedPrivate,
+      message_id: null,
+    });
+    await verifyAllOrNothing(id, 'Private room Defty secret', false);
+  });
+});
+
+test('boundary rules: eligibility, exclusions, existing assignments, and concurrent admins', { skip }, async (t) => {
+  await t.test('active asker and rejoined asker get nobody new', async () => {
+    const activeId = await insertAction({ user_id: people.activeMember.id, params: { title: 'Active asker work' } });
+    const rejoinId = await insertAction({ user_id: people.rejoiner.id, params: { title: 'Rejoined asker work' } });
+    await appFor(dashboardRoutes, mainActor('owner')).request('/agent-activity');
+    await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+    await humanApprovalList({ status: 'pending' }, mcpCtx(mainActor('owner')));
+    assert.deepEqual(await approversOf(activeId), []);
+    assert.deepEqual(await approversOf(rejoinId), []);
+  });
+
+  await t.test('guest asker is fallback-eligible', async () => {
+    const guestActionId = await insertAction({
+      user_id: people.guest.id,
+      params: { title: 'Guest asker proposal', resolved_project_id: projectId },
+    });
+    const res = await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+    const body = await res.json() as { actions: Array<Record<string, any>> };
+    const row = body.actions.find((a) => a.id === guestActionId);
+    assert.ok(row);
+    assert.equal(row.content_redacted, undefined);
+    assert.equal(row.params?.title, 'Guest asker proposal');
+    assert.deepEqual((await approversOf(guestActionId)).map((r) => r.user_id), expectedAdminIds());
+  });
+
+  await t.test('paused non-personal agent action is still reviewable and gets assigned', async () => {
+    const pausedId = await insertAction({
+      user_id: agents.paused.user,
+      agent_employee_id: agents.paused.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'Paused non-personal proposal' },
+    });
+    const res = await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+    const body = await res.json() as { actions: Array<Record<string, any>> };
+    const row = body.actions.find((a) => a.id === pausedId);
+    assert.ok(row, 'paused non-personal agent action is reviewable');
+    assert.equal(row.content_redacted, undefined);
+    assert.equal(row.params?.title, 'Paused non-personal proposal');
+    assert.deepEqual((await approversOf(pausedId)).map((r) => r.user_id), expectedAdminIds());
+  });
+
+  await t.test('personal agent and owner-only agent are NEVER assigned', async () => {
+    const personalId = await insertAction({
+      user_id: agents.personal.user,
+      agent_employee_id: agents.personal.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'Personal agent work' },
+    });
+    const ownerOnlyId = await insertAction({
+      user_id: agents.ownerOnly.user,
+      agent_employee_id: agents.ownerOnly.employee,
+      source: 'mcp',
+      action: 'task_create',
+      params: { title: 'Owner only agent work' },
+    });
+    await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+    await appFor(dashboardRoutes, mainActor('owner')).request('/agent-activity');
+    await humanApprovalList({ status: 'all' }, mcpCtx(mainActor('owner')));
+    assert.deepEqual(await approversOf(personalId), []);
+    assert.deepEqual(await approversOf(ownerOnlyId), []);
+  });
+
+  await t.test('non-admin member and guest callers never trigger assignment', async () => {
+    const id = await insertAction({ user_id: people.leaver.id, params: { title: 'Member/guest caller test' } });
+    for (const caller of ['activeMember', 'guest'] as const) {
+      await appFor(agentRoutes, mainActor(caller)).request('/actions/pending');
+      await appFor(inboxRoutes, mainActor(caller)).request('/?kind=pending_approval');
+      await appFor(dashboardRoutes, mainActor(caller)).request('/agent-activity');
+      await humanApprovalList({ status: 'pending' }, mcpCtx(mainActor(caller)));
+    }
+    assert.deepEqual(await approversOf(id), []);
+  });
+
+  await t.test('a project lead and a former assignee do not become fallback reviewers', async () => {
+    const id = await insertAction({ user_id: people.leaver.id });
+    await q('UPDATE projects SET lead_id=$2 WHERE id=$1', [projectId, people.activeMember.id]);
+    await q('INSERT INTO agent_action_approvers(id,org_id,action_id,user_id) VALUES($1,$2,$3,$4)',
+      [randomUUID(), orgId, id, people.leaver.id]);
+    try {
+      const pending = async (actor: { id: string; role: string; org_id: string }) => {
+        const res = await appFor(agentRoutes, actor).request('/actions/pending');
+        assert.equal(res.status, 200);
+        const body = await res.json() as { actions: Array<{ id: string; params?: { title?: string } }> };
+        return body.actions.find((a) => a.id === id);
+      };
+      for (const who of ['activeMember', 'guest'] as const) assert.equal(await pending(mainActor(who)), undefined);
+      const former = { ...people.leaver, org_id: orgId };
+      assert.equal(await pending(former), undefined);
+      assert.deepEqual((await approversOf(id)).map((row) => row.user_id), [former.id]);
+      assert.equal((await pending(mainActor('admin')))?.params?.title, `Secret work ${id}`);
+      assert.deepEqual((await approversOf(id)).map((row) => row.user_id), [...expectedAdminIds(), former.id].sort());
+      for (const who of ['activeMember', 'guest'] as const) assert.equal(await pending(mainActor(who)), undefined);
+      assert.equal(await pending(former), undefined);
+    } finally {
+      await q('UPDATE projects SET lead_id=$2 WHERE id=$1', [projectId, people.owner.id]);
+    }
+  });
+
+  await t.test('edit_document and decided actions are NEVER assigned', async () => {
+    const editDocId = await insertAction({
+      user_id: people.leaver.id,
+      action: 'edit_document',
+      params: { title: 'Doc suggestion' },
+    });
+    const approvedId = await insertAction({ user_id: people.leaver.id, approval_status: 'approved' });
+    const rejectedId = await insertAction({ user_id: people.leaver.id, approval_status: 'rejected' });
+    const expiredId = await insertAction({ user_id: people.leaver.id, approval_status: 'expired' });
+
+    await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+    await appFor(dashboardRoutes, mainActor('owner')).request('/agent-activity');
+    await humanApprovalList({ status: 'all' }, mcpCtx(mainActor('owner')));
+
+    for (const id of [editDocId, approvedId, rejectedId, expiredId]) {
+      assert.deepEqual(await approversOf(id), [], `must not assign ${id}`);
+    }
+  });
+
+  await t.test('existing active eligible assigned admin is preserved and late/other admin is NOT added', async () => {
+    const id = await insertAction({
+      user_id: people.leaver.id,
+      params: { title: 'Already assigned to owner only' },
+    });
+    await q(
+      "INSERT INTO agent_action_approvers(id,org_id,action_id,user_id,decision) VALUES($1,$2,$3,$4,'pending')",
+      [randomUUID(), orgId, id, people.owner.id],
+    );
+
+    // Other active admin reads pending, inbox, dashboard/agent-activity, MCP
+    const adminPending = await (await appFor(agentRoutes, mainActor('admin')).request('/actions/pending')).json() as { actions: Array<Record<string, any>> };
+    assert.equal(adminPending.actions.find((a) => a.id === id), undefined, 'unassigned admin does not review it');
+    await appFor(inboxRoutes, mainActor('admin')).request('/?kind=pending_approval');
+    await appFor(dashboardRoutes, mainActor('admin')).request('/agent-activity');
+    await humanApprovalList({ status: 'pending' }, mcpCtx(mainActor('admin')));
+    await appFor(agentRoutes, mainActor('owner')).request('/actions/pending');
+
+    assert.deepEqual(await approversOf(id), [{ user_id: people.owner.id, decision: 'pending' }]);
+  });
+
+  await t.test('two admins reading concurrently each get one row and full content with no error', async () => {
+    const id = await insertAction({
+      user_id: people.leaver.id,
+      params: { title: 'Concurrent first answer', resolved_project_id: projectId },
+    });
+    const [ownerRes, adminRes] = await Promise.all([
+      appFor(agentRoutes, mainActor('owner')).request('/actions/pending'),
+      appFor(agentRoutes, mainActor('admin')).request('/actions/pending'),
+    ]);
+    assert.equal(ownerRes.status, 200);
+    assert.equal(adminRes.status, 200);
+    const [ownerBody, adminBody] = await Promise.all([
+      ownerRes.json() as Promise<{ actions: Array<Record<string, any>> }>,
+      adminRes.json() as Promise<{ actions: Array<Record<string, any>> }>,
+    ]);
+    for (const body of [ownerBody, adminBody]) {
+      const row = body.actions.find((a) => a.id === id);
+      assert.ok(row);
+      assert.equal(row.content_redacted, undefined);
+      assert.equal(row.params?.title, 'Concurrent first answer');
+    }
+    assert.deepEqual(
+      await approversOf(id),
+      expectedAdminIds().map((user_id) => ({ user_id, decision: 'pending' })),
+    );
+  });
+});
