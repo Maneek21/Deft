@@ -11,6 +11,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { sendMessageAlerts } from '../src/lib/message-alerts.js';
 import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -25,7 +26,7 @@ let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test da
 let seeded = false;
 let app: Hono | undefined;
 
-async function post(actor: string, space: string, content: string, parentId?: string): Promise<string> {
+async function postWithoutSettling(actor: string, space: string, content: string, parentId?: string): Promise<string> {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('user', { id: actor, org_id: orgId, email: `${actor}@example.test`, sid: `thread-${actor}`, role: 'member' } as any);
@@ -38,8 +39,13 @@ async function post(actor: string, space: string, content: string, parentId?: st
   });
   const text = await response.text();
   assert.equal(response.status, 201, text);
-  await settleMessageAlerts(orgId);
   return JSON.parse(text).id as string;
+}
+
+async function post(actor: string, space: string, content: string, parentId?: string): Promise<string> {
+  const id = await postWithoutSettling(actor, space, content, parentId);
+  await settleMessageAlerts(orgId);
+  return id;
 }
 
 /** Seeds a reply straight into the table, as if it was posted earlier. */
@@ -165,4 +171,84 @@ test('with more than 50 earlier repliers, the 50 most recent are told', async (t
   const told = (await noticesFor(reply)).filter((notice) => notice.type === 'message').map((notice) => notice.user_id).sort();
   assert.equal(told.length, 50);
   assert.deepEqual(told, extra.slice(2).sort());
+});
+
+test('a delayed thread reply notifies only people who replied strictly before it, not later repliers', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(ids.Ada, S.general, 'Delayed delivery thread root');
+  // Ben replies before Cara's held-back reply.
+  await post(ids.Ben, S.general, 'Earlier reply from Ben', parent);
+  // Cara posts while message-alerts delivery is held back; Dev replies strictly afterwards.
+  const heldReply = await postWithoutSettling(ids.Cara, S.general, 'Held-back reply from Cara', parent);
+  const laterReply = await postWithoutSettling(ids.Dev, S.general, 'Later reply from Dev', parent);
+
+  await settleMessageAlerts(orgId);
+
+  const heldThreadNotices = (await noticesFor(heldReply)).filter((n) => n.type === 'message');
+  assert.deepEqual(heldThreadNotices.map((n) => n.user_id), [ids.Ben], 'Dev replied after Cara and must not be notified for Cara');
+  const heldParentNotices = (await noticesFor(heldReply)).filter((n) => n.user_id === ids.Ada);
+  assert.deepEqual(heldParentNotices.map((n) => n.type), ['mention']);
+
+  // Re-running delivery for the same reply must stay deduplicated.
+  await sendMessageAlerts({ orgId, spaceId: S.general, messageId: heldReply, mentionedUserIds: [], nativeRecipientIds: [] });
+  assert.equal((await noticesFor(heldReply)).filter((n) => n.user_id === ids.Ben).length, 1);
+
+  // Dev's later reply still notifies both Ben and Cara who replied before Dev.
+  const laterThreadNotices = (await noticesFor(laterReply)).filter((n) => n.type === 'message');
+  assert.deepEqual(laterThreadNotices.map((n) => n.user_id).sort(), [ids.Ben, ids.Cara].sort());
+
+  // 50-participant limit: a reply posted AFTER the held-back reply must not promote an older participant into the top 50.
+  const crowdParent = await post(ids.Ada, S.crowd, 'Crowd delayed thread root');
+  for (const [index, user] of extra.entries()) await seedReply(user, S.crowd, crowdParent, 200 - index);
+  const heldCrowdReply = await postWithoutSettling(ids.Cara, S.crowd, 'Held-back crowd reply', crowdParent);
+  await postWithoutSettling(extra[0]!, S.crowd, 'Later follow-up from oldest participant', crowdParent);
+  await settleMessageAlerts(orgId);
+
+  const toldCrowd = (await noticesFor(heldCrowdReply)).filter((n) => n.type === 'message').map((n) => n.user_id).sort();
+  assert.equal(toldCrowd.length, 50);
+  assert.deepEqual(toldCrowd, extra.slice(2).sort(), 'later reply must not inflate max(created_at) for an earlier held-back notice');
+});
+
+test('a delayed thread reply breaks same-timestamp ties by message id and preserves microsecond order', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const tieSpace = randomUUID();
+  const early = '2026-06-01T11:00:00.000000Z';
+  const tieAt = '2026-06-01T12:00:00.123456Z';
+  const beforeMicro = '2026-06-01T12:00:00.123455Z';
+  const afterMicro = '2026-06-01T12:00:00.123457Z';
+  const tieMembers = [ids.Ada, ids.Ben, ids.Cara, ids.Dev, ids.Mira, ids.Hal];
+  await client!.query('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,$4,$5)',
+    [tieSpace, orgId, `tie-${tieSpace.slice(0, 8)}`, 'public', ids.Ada]);
+  for (const member of tieMembers) {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id,joined_at) VALUES($1,$2,$3,$4)',
+      [randomUUID(), tieSpace, member, early]);
+  }
+  const parentId = randomUUID();
+  await client!.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,created_at)
+    VALUES($1,$2,$3,$4,'Tie root',NULL,$5)`, [parentId, orgId, tieSpace, ids.Ada, early]);
+
+  const tail = randomUUID().slice(24);
+  const idEarlierTie = `11111111-1111-4111-8111-${tail}`;
+  const idTarget = `22222222-2222-4222-8222-${tail}`;
+  const idLaterTie = `33333333-3333-4333-8333-${tail}`;
+  // Reversed ids across 1-microsecond boundaries prove created_at takes precedence without millisecond truncation.
+  const idMicroBefore = `99999999-9999-4999-8999-${tail}`;
+  const idMicroAfter = `00000000-0000-4000-8000-${tail}`;
+
+  await client!.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,created_at) VALUES
+    ($1,$6,$7,$8,'Tie before',$13,$14),
+    ($2,$6,$7,$9,'Target reply',$13,$14),
+    ($3,$6,$7,$10,'Tie after',$13,$14),
+    ($4,$6,$7,$11,'Micro before',$13,$15),
+    ($5,$6,$7,$12,'Micro after',$13,$16)`,
+  [idEarlierTie, idTarget, idLaterTie, idMicroBefore, idMicroAfter,
+    orgId, tieSpace, ids.Ben, ids.Cara, ids.Dev, ids.Mira, ids.Hal,
+    parentId, tieAt, beforeMicro, afterMicro]);
+
+  await sendMessageAlerts({ orgId, spaceId: tieSpace, messageId: idTarget, mentionedUserIds: [], nativeRecipientIds: [] });
+
+  const threadTold = (await noticesFor(idTarget)).filter((n) => n.type === 'message').map((n) => n.user_id).sort();
+  assert.deepEqual(threadTold, [ids.Ben, ids.Mira].sort(), 'only strictly earlier (created_at, id) repliers may be notified');
+  const parentTold = (await noticesFor(idTarget)).filter((n) => n.user_id === ids.Ada).map((n) => n.type);
+  assert.deepEqual(parentTold, ['mention']);
 });
