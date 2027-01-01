@@ -10,6 +10,59 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.182] — 2027-01-01 (prerelease)
+
+Your team's own emoji in messages, pictures and tables on slides, and unread counts that are quick and right.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **This version has one database upgrade, `0.3.0-preview.182`.** Make a backup, stop the old app and run `pnpm db:upgrade`. It adds four indexes and changes nothing that is stored. It usually takes seconds; with a million messages it took up to 14 seconds in our tests. From 174 to 178 the same command runs the upgrade of 179 too. From 173 or older, read **Before you upgrade** of 174 below as well.
+- **To go back to 181,** start it again with the same database. Only its own `pnpm db:upgrade` refuses, because the database is newer.
+- **Is the name of a connected tool something like `mcp__crm__search`, and had you switched it off?** Look at it in **Settings > Integrations** after the update, and switch it off once more if it is on.
+- **An app's request to send into a public room that still waits for approval** is asked for once more after the update.
+- **Do you use Email with Deft?** The setup lines now name Email 0.3.0. Updating Email is separate: make a backup first, as its [release notes](https://github.com/Maneek21/deft-email/releases/tag/mail-v0.3.0) say.
+- **Reload open pages** after the update.
+
+### Added
+
+- **Your team's own emoji in messages.** Choose one in the message field, or type its name between colons, like `:party:`. Copying a message keeps the name. Guests see the name as text.
+- **Slides show pictures and tables.** A table shows up to 20 rows and 10 columns and says when there is more. A closed fold-out shows only its title, an open one its content too.
+- **Typing in an open menu goes to the entry that starts with it.**
+- The up and down arrow keys scroll a slide that is taller than the screen.
+- After undoing an import, you see which tasks stayed, and not only how many.
+
+### Changed
+
+- **Unread counts are quicker, and count what the chat shows.** The Inbox opens two to three times as fast with many conversations. Steps of an agent's work no longer count as unread.
+- **A document sent to one person goes to a chat with just the sender and recipient.** Retrying the same approved send returns the original result.
+- **Scheduled messages and voice messages tell people like typed ones:** mentions, keywords and direct messages, with each person's mute and quiet settings.
+- **A person is on a task once.** Somebody who is given a task is no longer an additional person on it as well. Undo gives the additional place back.
+- **The card for sending from an app** names the room or project, counts everybody who can read it there, and asks again when something has changed since you looked.
+- **Downloads of tasks and hours are checked once more** before they are handed over. If you may no longer read something in the file, Deft says so and you can download again.
+- **Nobody can be added to a direct conversation any more.** Start a new group instead.
+- What agents read of a message is plain words, with the names its reader may see.
+- Knowledge pages that belong to a room follow one rule in every list, search and link.
+
+### Fixed
+
+- **Search finds a task by its key** when the project's short name has digits, like `R9G-1`, and an archived project no longer hides other results.
+- **Calendar feeds** in another calendar show all-day events as whole days and leave out cancelled ones.
+- **Changing a series of events:** when the change is refused, nothing of it is kept.
+- **Every connected tool has its own switch and approval setting.** Changing one no longer changes the other, and switched-off tools stay on the page. A connected server can have a name in any script.
+- **A connected AI gets the right answer back** from a tool of an installed app, and is told when a filter does not exist.
+- **The list of subpages** follows pages that are deleted or moved, without a reload.
+- The task table sorted by size goes on past its first page, and a copied task shows its labels at once.
+- Threads leave out the steps of an agent's work, and save to Knowledge once, like the room does.
+- Days whose clocks skip midnight, as in Cairo or Beirut, start at the right moment.
+- Meeting briefs quote messages in plain words.
+- A reminder "one day before" a daily event comes again after the server was off.
+- Checking Knowledge for pages that nothing links to is about three times as fast.
+
+### Known limits
+
+- The known limits of 177 below still apply.
+
 ## [0.3.0-preview.181] — 2026-12-31 (prerelease)
 
 Everyday repairs, a document goes exactly where you want it, and everybody reads names by the same rules.

@@ -31,7 +31,7 @@ export type AddressApp = {
   };
 };
 
-export const EMAIL_VERSION = '0.2.0';
+export const EMAIL_VERSION = '0.3.0';
 const EMAIL_GUIDE = 'https://github.com/Maneek21/deft-email/blob/main/mail/README.md';
 
 export const ADDRESS_APPS: readonly AddressApp[] = [

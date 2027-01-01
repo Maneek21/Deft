@@ -72,8 +72,14 @@ function replaceOutsideCode(html: string, replace: (segment: string) => string):
 export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typeof document === 'undefined' ? undefined : document): string {
   if (!doc) return '';
   // Process mentions within HTML outside <pre>/<code>: replace <@id|name> with styled spans.
-  const chip = '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>';
-  const processed = replaceOutsideCode(text, (segment) => segment.replace(/&lt;@([^|]+)\|([^&]+)&gt;/g, chip).replace(/<@([^|]+)\|([^>]+)>/g, chip));
+  const chip =
+    '<span data-mention-name="" class="px-1 py-0.5 rounded text-[13px] font-medium" ' +
+    'style="background:var(--accent-subtle);color:var(--accent)">@$2</span>';
+  const processed = replaceOutsideCode(text, (segment) =>
+    segment
+      .replace(/&lt;@((?:(?!&gt;|&lt;)[^|<>])+)\|((?:(?!&gt;|&lt;)[^<>])+)&gt;/g, chip)
+      .replace(/<@([^|]+)\|([^>]+)>/g, chip),
+  );
   // A project's prefix is two to six capitals and digits; digits alone are a number or a date.
   const tokens = broadcasts ? /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)|@(here|all|channel)\b/g : /#((?=\d*[A-Z])[A-Z0-9]{2,6}-\d+)/g;
   if (processed.search(tokens) === -1) return processed;
