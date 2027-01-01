@@ -4,7 +4,7 @@
 //
 // Run:
 //   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/event-replies-db.test.ts
-import { before, after, test } from 'node:test';
+import { before, beforeEach, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -37,7 +37,12 @@ const people: Array<[string, string, string | null, boolean, 'human' | 'agent']>
 const emailOf = (id: string) => `evr-${run}-${id}@test.local`;
 const roleOf = (id: string) => people.find(([p]) => p === id)![2] ?? 'member';
 const HOUR = 3600_000;
-const at = (hours: number) => new Date(Math.floor(Date.now() / 60_000) * 60_000 + hours * HOUR).toISOString();
+const currentMinute = () => Math.floor(Date.now() / 60_000) * 60_000;
+let testMinute = currentMinute();
+const at = (hours: number) => new Date(testMinute + hours * HOUR).toISOString();
+beforeEach(() => {
+  testMinute = currentMinute();
+});
 
 before(async () => {
   await c.connect();
