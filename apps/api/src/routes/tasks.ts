@@ -680,11 +680,12 @@ type TaskTableCursorRow = {
   updated_at: Date | string;
   group_cursor_value: string | number | null;
   name_cursor_values: Array<string | null> | null;
+  estimation_cursor_value?: string | null;
 };
 
 /** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
 function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
-  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project', 'estimation'].includes(key.field));
+  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project'].includes(key.field));
 }
 
 function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: TableOrderKey[]): string | number | null {
@@ -697,7 +698,8 @@ function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: Ta
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
     case 'updated_at': return new Date(task.updated_at).toISOString();
-    case 'title': case 'assignee': case 'labels': case 'project': case 'estimation':
+    case 'estimation': return task.estimation_cursor_value ?? null;
+    case 'title': case 'assignee': case 'labels': case 'project':
       return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
 }
@@ -759,6 +761,7 @@ taskRoutes.get('/table', async (c) => {
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
+    const sizeKey = keys.find((key) => key.field === 'estimation');
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -775,7 +778,7 @@ taskRoutes.get('/table', async (c) => {
       // from another timezone (or from before midnight) is not reused.
       days: query.group?.field === 'due_date' || query.due ? days : null,
       // Estimation cursors carry size-ranked keys; invalidate only older estimation cursors.
-      ...(keys.some((key) => key.field === 'estimation') ? { estimationOrder: 'size_v1' } : {}),
+      ...(sizeKey ? { estimationOrder: 'size_v1' } : {}),
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
@@ -789,13 +792,13 @@ taskRoutes.get('/table', async (c) => {
     }
 
     const baseWhere = and(...baseConditions);
-    const [countRow] = await db.select({ total: sql<number>`count(*)::int` })
+    const readCount = db.select({ total: sql<number>`count(*)::int` })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
       .where(baseWhere);
 
-    const rows = await db.select({
+    const readPage = db.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
@@ -824,8 +827,10 @@ taskRoutes.get('/table', async (c) => {
       group_cursor_value: query.group
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
+      // Select the exact ORDER BY expression so PostgreSQL can reuse it for the cursor.
+      ...(sizeKey ? { estimation_cursor_value: sql<string | null>`${tableOrderExpression(sizeKey, days)}` } : {}),
       name_cursor_values: names.length
-        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => sql`(${tableOrderExpression(key, days)}) collate "default"`), sql`, `)}]::text[]`
+        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
         : sql<null>`null`,
     })
       .from(tasks)
@@ -835,6 +840,11 @@ taskRoutes.get('/table', async (c) => {
       .orderBy(...tableOrderBy(keys, days))
       .limit(query.pageSize + 1);
 
+    // Size ranking adds work to the page query. Its count is independent.
+    // Keep the same two-read ceiling as the hydration below.
+    const [[countRow], rows] = sizeKey
+      ? await Promise.all([readCount, readPage])
+      : [await readCount, await readPage] as const;
     const rawPageRows = rows.slice(0, query.pageSize);
     const taskIds = rawPageRows.map((task) => task.id);
     if (taskIds.length === 0) {
@@ -888,7 +898,7 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, estimation_cursor_value: _size, ...task }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,

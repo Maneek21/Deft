@@ -86,6 +86,10 @@ test('local table fallback sorts sizes XS..XL, puts legacy words after known siz
       viewConfig: { ...DEFAULT_TASK_VIEW_CONFIG, view: 'table', sort },
       onViewConfigChange: () => {},
     }));
+    const options = /aria-label="Estimate for Row M"[^>]*>(.*?)<\/select>/.exec(html)?.[1];
+    assert.match(options ?? '', /<option value="m" selected="">M<\/option>/, 'stored M selects the M option');
+    const legacy = /aria-label="Estimate for Row 02"[^>]*>(.*?)<\/select>/.exec(html)?.[1];
+    assert.match(legacy ?? '', /<option value="02" disabled="" selected="">02<\/option>/, 'legacy estimate is shown without adding a new size');
     return [...html.matchAll(/aria-label="Estimate for ([^"]+)"/g)].map((m) => m[1]);
   };
 

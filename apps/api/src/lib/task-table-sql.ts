@@ -34,15 +34,19 @@ export async function tableDays(requestedTz: string | undefined, user: { id: str
   };
 }
 
-function estimationOrderSql(direction: 'asc' | 'desc'): SQL {
+export function estimationOrderSql(direction: 'asc' | 'desc'): SQL {
   const knownPrefix = direction === 'desc' ? '1' : '0';
   const otherPrefix = direction === 'desc' ? '0' : '1';
   const cases = TASK_SIZES.map(
     (size, index) => `when '${size}' then '${knownPrefix}:${String(index).padStart(2, '0')}'`,
   ).join(' ');
-  return sql`(case
-    when ${tasks.estimation} is null or btrim(${tasks.estimation}) = '' then null
-    else case lower(btrim(${tasks.estimation})) ${sql.raw(cases)} else '${sql.raw(otherPrefix)}:' || lower(btrim(${tasks.estimation})) end
+  // The stored codes take the short path, including in each cursor comparison.
+  // Imported estimates can have a different case or surrounding whitespace.
+  const normalized = sql`lower(btrim(${tasks.estimation}, E' \\t\\n\\r\\f\\013'))`;
+  return sql`(case ${tasks.estimation} ${sql.raw(cases)}
+    else case ${normalized} when '' then null ${sql.raw(cases)}
+      else '${sql.raw(otherPrefix)}:' || ${normalized}
+    end
   end) collate "C"`;
 }
 
@@ -123,9 +127,11 @@ export function tableFilterConditions(query: TaskTableQuery, user: { id: string;
 
 export function tableOrderKeys(query: TaskTableQuery): TableOrderKey[] {
   const configured = query.sorts.length ? query.sorts : [{ field: 'number', direction: 'desc', nulls: 'last' } satisfies TaskTableSort];
+  // A second size sort cannot break a tie, and its direction would encode a different cursor key.
+  const firstSize = configured.findIndex((sort) => sort.field === 'estimation');
   return [
     ...(query.group ? [{ ...query.group, group: true }] : []),
-    ...configured.filter((sort) => sort.field !== query.group?.field),
+    ...configured.filter((sort, index) => sort.field !== query.group?.field && (sort.field !== 'estimation' || index === firstSize)),
     { field: 'id', direction: 'asc', nulls: 'last' },
   ];
 }

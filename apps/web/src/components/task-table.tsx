@@ -538,6 +538,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
             const due = taskDue(task.due_date, task.status);
             const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
             const isSelected = task.id === selectedTaskId;
+            const estimate = task.estimation?.trim() ?? '';
+            const size = TASK_SIZES.find((option) => option === estimate.toLowerCase());
             const isChecked = selectionMode && selectedTaskIds?.has(task.id);
 
             const group = viewConfig.groupBy ? taskGroup(task, viewConfig.groupBy.field) : null;
@@ -771,14 +773,15 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   <div className="flex items-center gap-1.5">
                   <select
                     aria-label={`Estimate for ${task.title}`}
-                    value={task.estimation ?? ''}
+                    value={size ?? estimate}
                     disabled={savingCells.has(`${task.id}:estimation`)}
                     onChange={(event) => void save(task.id, 'estimation', { estimation: event.target.value || null })}
                     className={FIELD}
                     style={{ color: task.estimation ? 'var(--on-surface-variant)' : 'var(--outline)' }}
                   >
                     <option value="">None</option>
-                    {TASK_SIZES.map((estimate) => <option key={estimate} value={estimate}>{estimate.toUpperCase()}</option>)}
+                    {estimate && !size && <option value={estimate} disabled>{estimate}</option>}
+                    {TASK_SIZES.map((option) => <option key={option} value={option}>{option.toUpperCase()}</option>)}
                   </select>
                   {cellState(task.id, 'estimation')}
                   </div>

@@ -5,6 +5,7 @@ import pg from 'pg';
 import { Hono } from 'hono';
 
 import { encodeTaskTableCursor } from '../src/lib/task-table-query.js';
+import { queryCompactTasks } from '../src/lib/task-compact-query.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 
 const DATABASE_URL = process.env.DATABASE_URL!;
@@ -182,7 +183,16 @@ test('table route paginates size-ordered estimations in both directions with nul
     assert.deepEqual(norm(await paginate('estimation:asc:first')), [null, null, ...ascKnownThenOther], 'asc:first');
     assert.deepEqual(norm(await paginate('estimation:desc:first')), [null, null, ...descKnownThenOther], 'desc:first');
 
-    // Multi-key pagination: ties ('M'/'m' and null/null) break stably by secondary number:asc:last across page boundaries.
+    for (const direction of ['asc', 'desc'] as const) {
+      const compact = await queryCompactTasks({
+        project_id: estProjectId, sort: { field: 'estimation', direction },
+      }, { orgId: ORG_ID, userId: USER_ID });
+      const table = await paginate('estimation:' + direction + ':last');
+      assert.deepEqual(compact.map((row) => row.id), table.map((row) => row.id), 'compact size order ' + direction);
+    }
+    // Equal sizes use the next sort field across page boundaries.
+    const repeated = await paginate('estimation:asc:last,estimation:desc:last', 1);
+    assert.deepEqual(norm(repeated), [...ascKnownThenOther, null, null], 'a repeated field cannot change its own ties');
     const multiDesc = await paginate('estimation:desc:last,number:asc:last', 2);
     assert.deepEqual(
       multiDesc.map((r) => r.title),
