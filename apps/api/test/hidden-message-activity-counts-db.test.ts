@@ -84,6 +84,15 @@ after(async () => {
   }
 });
 
+test('activity can look up just the hidden messages in a period and the tasks of one person', { skip }, async () => {
+  const { rows } = await client.query(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+    AND indexname IN ('message_hidden_org_created_id_idx', 'task_assignee_user_task_idx') ORDER BY indexname`);
+  assert.deepEqual(rows.map(row => row.indexdef), [
+    "CREATE INDEX message_hidden_org_created_id_idx ON public.messages USING btree (org_id, created_at, id) WHERE ((metadata -> 'hidden'::text) = 'true'::jsonb)",
+    'CREATE INDEX task_assignee_user_task_idx ON public.task_assignees USING btree (user_id, task_id)',
+  ]);
+});
+
 test('get_workspace_stats excludes hidden decision records from messages_sent and active_users', { skip }, async () => {
   const allRes = await executeToolCall('get_workspace_stats', { time_range: '7d', metric: 'all' }, org, alice);
   const allStats = allRes.result as { messages_sent: number; active_users: number };
@@ -119,4 +128,18 @@ test('get_team_health excludes hidden decision records from weekly message count
   assert.equal(bobCard.messages_7d, 0);
   assert.equal(bobCard.status, 'yellow');
   assert.equal(bobCard.insight, 'Low engagement this week');
+});
+
+test('activity includes replies and only the boolean hidden flag excludes a message', { skip }, async () => {
+  await client.query(`INSERT INTO messages(id, org_id, space_id, user_id, parent_id, content, metadata, created_at) VALUES
+    (gen_random_uuid()::text, $1, $2, $3, $4, 'Reply', '{"hidden":"true"}', now()),
+    (gen_random_uuid()::text, $1, $2, $3, $4, 'Earlier', '{"hidden":true}', now() - interval '8 days'),
+    (gen_random_uuid()::text, $1, $2, $3, $4, 'Work', '{"hidden":true}', now())`,
+    [org, room, bob, `hac-m-alice-vis-${run}`]);
+  const stats = async () => (await executeToolCall('get_workspace_stats', { time_range: '7d', metric: 'all' }, org, alice)).result;
+  const before = await stats();
+  assert.equal((before as { messages_sent: number }).messages_sent, 2);
+  assert.equal((before as { active_users: number }).active_users, 2);
+  await client.query(`DELETE FROM messages WHERE org_id = $1 AND metadata->'hidden' = 'true'::jsonb`, [org]);
+  assert.deepEqual(await stats(), before);
 });

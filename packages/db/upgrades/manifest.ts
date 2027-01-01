@@ -370,6 +370,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.174.2',file:'0.3.0-preview.174.2-app-date-reminders.sql',description:'Add reminders for a date field of an app, and whom each told about which record, with org-qualified app and record keys and a workspace check on the people'},
     {version:'0.3.0-preview.179',file:'0.3.0-preview.179-activity-file-and-reminder-indexes.sql',description:'Index task activity by workspace and time, approved agent actions waiting to run, message edit history, legacy message files, and open reminders by person and time'},
     {version:'0.3.0-preview.182',file:'0.3.0-preview.182-chat-count-and-task-link-indexes.sql',description:'Index the messages of a chat that count as unread, the links of a task from both sides, and agents by the person they act as'},
+    {version:'0.3.0-preview.184',file:'0.3.0-preview.184-activity-indexes.sql',description:'Index shared task assignments by person and hidden messages by workspace and time'},
   ] satisfies UpgradeMigration[],
 } as const;
 
