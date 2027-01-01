@@ -168,3 +168,35 @@ for (const room of ['private', 'dm', 'unknown']) {
     assert.ok((await approversOf(id)).some((row) => row.user_id === owner.id && row.decision === 'rejected'));
   });
 }
+
+test('request previews ask for the requester only when a citation is not readable', { skip }, async (t) => {
+  const { withReaderDraftItemBodies } = await import('../src/lib/attention.js');
+  const msg = randomUUID(), space = randomUUID(), id = randomUUID();
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'private',$4)", [space, orgId, space, owner.id]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), space, owner.id]);
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Discussion')", [msg, orgId, space, owner.id]);
+  await q(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,source,action,params,approval_tier,approval_status)
+    VALUES($1,$2,$3,$4,'mcp','create_task',$5,'full','pending')`, [id, orgId, agent, employee, JSON.stringify({ source_message_id: msg })]);
+  const item = { org_id: orgId, user_id: owner.id, source_type: 'agent_action', source_id: id, kind: 'approval',
+    title: 'Review', body: 'Private words', metadata: {}, link: '/chat?message=' + msg };
+  const query = pg.Client.prototype.query;
+  let lookups = 0, citations = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+    if (text?.includes('bound_requester')) lookups++;
+    if (text?.includes('audience(action_id, reader_id)')) citations++;
+    return Reflect.apply(query, this, args);
+  });
+  assert.deepEqual(await withReaderDraftItemBodies([item, item]), [item, item]);
+  assert.deepEqual([citations, lookups], [1, 0]);
+  const outside = { ...item, user_id: admin.id };
+  const [yes, no, own] = await withReaderDraftItemBodies([item, outside, { ...item, user_id: agent }]);
+  assert.deepEqual([citations, lookups], [2, 1]);
+  assert.deepEqual(yes, item);
+  assert.equal(no?.body, 'create task');
+  assert.equal(no?.link, '/inbox?lane=needs_you&action=' + id);
+  assert.equal(own?.body, item.body);
+  const [missing] = await withReaderDraftItemBodies([{ ...item, source_id: randomUUID() }]);
+  assert.equal(missing?.body, null);
+  assert.ok(missing?.link?.startsWith('/inbox?'));
+});

@@ -477,25 +477,44 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
   const approvals = items.filter((item) => item.kind === 'approval' && item.source_type === 'agent_action' && typeof item.source_id === 'string');
   if (approvals.length === 0) return [...items];
   const orgIds = [...new Set(approvals.map((item) => item.org_id))];
-  // A single delivery batch may contain the same action for different readers.
+  // Read the citation once per action and reader. PostgreSQL otherwise plans
+  // the full requester rule even when every citation is readable.
   const reader = sql.raw('audience.reader_id');
-  const actions = await db.select({
-    id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id,
-    reader: sql<string>`${reader}`,
-    hide: sql<boolean>`CASE WHEN ${citedMessageReadableSql(reader)} THEN false
-      ELSE ${withActionRequesterSql((requester) => sql`${requester.id} IS DISTINCT FROM ${reader}`)} END`,
-  }).from(agentActions)
-    .innerJoin(sql`unnest(${sql.param(approvals.map((item) => item.source_id))}::text[],
-      ${sql.param(approvals.map((item) => item.user_id))}::text[]) AS audience(action_id, reader_id)`,
-      sql`${agentActions.id} = audience.action_id`)
-    .where(inArray(agentActions.org_id, orgIds));
+  const actions = await db.transaction(async (tx) => {
+    const rows = await tx.select({
+      id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id,
+      reader: sql<string>`${reader}`,
+      readable: sql<boolean>`${citedMessageReadableSql(reader)}`,
+    }).from(agentActions)
+      .innerJoin(sql`unnest(${sql.param(approvals.map((item) => item.source_id))}::text[],
+        ${sql.param(approvals.map((item) => item.user_id))}::text[]) AS audience(action_id, reader_id)`,
+        sql`${agentActions.id} = audience.action_id`)
+      .where(inArray(agentActions.org_id, orgIds));
+    const ids = [...new Set(rows.filter((row) => row.readable !== true).map((row) => row.id))];
+    if (ids.length) {
+      const requesters = await tx.select({
+        id: agentActions.id, requester: sql<string | null>`${withActionRequesterSql((requester) => requester.id)}`,
+      }).from(agentActions).where(and(inArray(agentActions.org_id, orgIds), inArray(agentActions.id, ids)));
+      const byId = new Map(requesters.map((row) => [row.id, row.requester]));
+      for (const row of rows) {
+        if (row.readable !== true) row.readable = byId.get(row.id) === row.reader;
+      }
+    }
+    return rows;
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' }).catch(() => {
+    console.warn('[attention] request previews withheld after a read error');
+    return [];
+  });
   const byReader = new Map(actions.map((action) => [`${action.id}\u0000${action.reader}`, action]));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byReader.get(`${item.source_id}\u0000${item.user_id}`);
     const named = objectMetadata(item.metadata).action;
-    if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
-    if (action.hide) {
+    if (!action || action.org_id !== item.org_id) {
+      return { ...item, body: isDraftTextAction(named) ? DOCUMENT_DRAFT_ITEM_BODY : null, ...(item.link?.startsWith('/chat?')
+        ? { link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` } : {}) };
+    }
+    if (action.readable !== true) {
       const body = action.action === 'edit_document' ? EDIT_SUMMARY_HIDDEN
         : isDraftTextAction(action.action) ? DOCUMENT_DRAFT_ITEM_BODY : action.action.replaceAll('_', ' ');
       return { ...item, body, ...(item.link?.startsWith('/chat?')
