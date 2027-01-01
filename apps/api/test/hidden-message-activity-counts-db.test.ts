@@ -85,8 +85,9 @@ after(async () => {
 });
 
 test('activity can look up just the hidden messages in a period and the tasks of one person', { skip }, async () => {
-  const { rows } = await client.query(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
-    AND indexname IN ('message_hidden_org_created_id_idx', 'task_assignee_user_task_idx') ORDER BY indexname`);
+  const { rows } = await client.query(`SELECT pg_get_indexdef(indexrelid) AS indexdef FROM pg_index
+    WHERE indexrelid IN (to_regclass('public.message_hidden_org_created_id_idx'), to_regclass('public.task_assignee_user_task_idx'))
+      AND indisready AND indisvalid ORDER BY indexdef`);
   assert.deepEqual(rows.map(row => row.indexdef), [
     "CREATE INDEX message_hidden_org_created_id_idx ON public.messages USING btree (org_id, created_at, id) WHERE ((metadata -> 'hidden'::text) = 'true'::jsonb)",
     'CREATE INDEX task_assignee_user_task_idx ON public.task_assignees USING btree (user_id, task_id)',
@@ -131,15 +132,33 @@ test('get_team_health excludes hidden decision records from weekly message count
 });
 
 test('activity includes replies and only the boolean hidden flag excludes a message', { skip }, async () => {
-  await client.query(`INSERT INTO messages(id, org_id, space_id, user_id, parent_id, content, metadata, created_at) VALUES
-    (gen_random_uuid()::text, $1, $2, $3, $4, 'Reply', '{"hidden":"true"}', now()),
-    (gen_random_uuid()::text, $1, $2, $3, $4, 'Earlier', '{"hidden":true}', now() - interval '8 days'),
-    (gen_random_uuid()::text, $1, $2, $3, $4, 'Work', '{"hidden":true}', now())`,
-    [org, room, bob, `hac-m-alice-vis-${run}`]);
-  const stats = async () => (await executeToolCall('get_workspace_stats', { time_range: '7d', metric: 'all' }, org, alice)).result;
-  const before = await stats();
-  assert.equal((before as { messages_sent: number }).messages_sent, 2);
-  assert.equal((before as { active_users: number }).active_users, 2);
-  await client.query(`DELETE FROM messages WHERE org_id = $1 AND metadata->'hidden' = 'true'::jsonb`, [org]);
-  assert.deepEqual(await stats(), before);
+  const counts = async () => {
+    const stats = await executeToolCall('get_workspace_stats', { time_range: '7d', metric: 'all' }, org, alice);
+    const { messages_sent, active_users } = stats.result as { messages_sent: number; active_users: number };
+    const activity = await executeToolCall('get_user_activity', { user_name: 'Bob', days: 7 }, org, alice);
+    const { message_counts_by_space } = activity.result as { message_counts_by_space: Record<string, number> };
+    const health = await executeToolCall('get_team_health', {}, org, alice);
+    const { cards } = health.result as { cards: Array<{ user_id: string; messages_7d: number }> };
+    return [messages_sent, active_users, message_counts_by_space, cards.find(c => c.user_id === bob)?.messages_7d];
+  };
+  const hiddenIds = [`hac-m-alice-dec-${run}`, `hac-m-bob-dec-${run}`];
+  const parent = `hac-m-alice-vis-${run}`;
+  try {
+    await client.query(`INSERT INTO messages(id, org_id, space_id, user_id, parent_id, content, metadata) VALUES
+      (gen_random_uuid()::text, $1, $2, $3, $4, 'Reply', '{"hidden":"true"}'),
+      (gen_random_uuid()::text, $1, $2, $3, $4, 'Another', NULL),
+      (gen_random_uuid()::text, $1, $2, $3, $4, 'Work', '{"hidden":true}')`, [org, room, bob, parent]);
+    const expected = [3, 2, { general: 2 }, 2];
+    assert.deepEqual(await counts(), expected);
+    await client.query(`UPDATE messages SET created_at = now() - interval '8 days'
+      WHERE org_id = $1 AND metadata->'hidden' = 'true'::jsonb`, [org]);
+    assert.deepEqual(await counts(), expected);
+    await client.query(`UPDATE messages SET metadata = metadata - 'hidden'
+      WHERE org_id = $1 AND metadata->'hidden' = 'true'::jsonb`, [org]);
+    assert.deepEqual(await counts(), expected);
+  } finally {
+    await client.query('DELETE FROM messages WHERE org_id = $1 AND parent_id = $2', [org, parent]);
+    await client.query(`UPDATE messages SET metadata = metadata || '{"hidden":true}'::jsonb, created_at = updated_at
+      WHERE org_id = $1 AND id = ANY($2::text[])`, [org, hiddenIds]);
+  }
 });

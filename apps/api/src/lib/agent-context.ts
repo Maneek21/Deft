@@ -169,6 +169,7 @@ function visibleActivitySince(since: Date): SQL {
     AND NOT EXISTS (SELECT 1 FROM messages step
       WHERE step.org_id = ${messages.org_id}
         AND step.created_at >= ${sql.param(since, messages.created_at)}
+        AND step.created_at = ${messages.created_at}
         AND step.id = ${messages.id}
         AND step.metadata->'hidden' = 'true'::jsonb)`;
 }
