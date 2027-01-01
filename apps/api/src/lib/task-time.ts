@@ -273,14 +273,21 @@ export type TimeRow = {
 /** Entries by id, in no order. The note on a task the viewer can't open is about that task: only its writer sees it. */
 async function timeRows(reader: Reader, viewer: TimeViewer, ids: string[]): Promise<Map<string, TimeRow>> {
   const state = taskStateSql(viewer);
-  const rows = ids.length === 0 ? [] : await reader.select({
+  if (ids.length === 0) return new Map();
+  // Each id is unique. Bound the input before joining so a fresh database
+  // cannot repeat the page lookup for every task in the workspace.
+  const page = reader.select().from(taskTimeEntries).where(and(
+    eq(taskTimeEntries.org_id, viewer.org_id),
+    sql`${taskTimeEntries.id} = ANY(${sql.param(ids)}::text[])`,
+  )).limit(ids.length).as('task_time_entries');
+  const rows = await reader.select({
     ...ENTRY, user_id: users.id, user_name: users.name, project_id: projects.id, project_name: projects.name, prefix: projects.prefix,
     number: tasks.number, title: tasks.title, state, may_open: sql<boolean>`${visibleTaskCondition(viewer.id, viewer.org_id)}`,
-  }).from(taskTimeEntries)
-    .innerJoin(tasks, eq(tasks.id, taskTimeEntries.task_id))
+  }).from(page)
+    .innerJoin(tasks, eq(tasks.id, page.task_id))
     .innerJoin(projects, eq(projects.id, tasks.project_id))
-    .innerJoin(users, eq(users.id, taskTimeEntries.user_id))
-    .where(and(visibleTimeSql(viewer), sql`${taskTimeEntries.id} = ANY(${sql.param(ids)}::text[])`));
+    .innerJoin(users, eq(users.id, page.user_id))
+    .where(visibleTimeSql(viewer));
   return new Map(rows.map((row) => {
     const mine = row.user_id === viewer.id;
     return [row.id, {

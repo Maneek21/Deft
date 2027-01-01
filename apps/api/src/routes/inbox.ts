@@ -5,7 +5,6 @@ import { withoutUnreadablePreps } from '../lib/meeting-prep-access.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, inArray, getTableColumns } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { roomReadMarker } from '../lib/room-read-marker.js';
 import { countedMessageSql } from '../lib/thread-turns.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { mentionPreviewTexts, notificationBodyShape } from '../lib/mention-preview-text.js';
@@ -268,14 +267,36 @@ inboxRoutes.get('/', async (c) => {
       source: 'notification',
     }));
 
+    // One statement for every DM. Compare the room marker in PostgreSQL to
+    // preserve microseconds and return previews for rooms with unread messages.
+    const incoming = and(
+      eq(messages.org_id, user.org_id),
+      eq(messages.space_id, spaceMembers.space_id),
+      sql`${messages.user_id} <> ${user.id}`,
+      countedMessageSql(),
+    );
+    const unread = db.select({
+      count: sql<number>`count(*)::int`.as('unread_count'),
+      latest: sql<Date>`MAX(${messages.created_at})`.mapWith(messages.created_at).as('latest_at'),
+      exact: sql<string>`to_char(MAX(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.US')`.as('exact_at'),
+    }).from(messages).where(and(
+      incoming,
+      sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
+    )).as('unread');
+    const last = db.select({ content: messages.content }).from(messages)
+      .where(incoming).orderBy(desc(messages.created_at), desc(messages.id)).limit(1).as('last_incoming');
     const dmSpaces = !wantsKind('dm_unread') ? [] : await db.select({
       space_id: spaceMembers.space_id,
-      last_read_at: spaceMembers.last_read_at,
       space_name: spaces.name,
-      space_type: spaces.type,
+      count: unread.count,
+      latest: unread.latest,
+      exact: unread.exact,
+      preview: last.content,
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
+      .innerJoinLateral(unread, sql`${unread.count} > 0`)
+      .innerJoinLateral(last, sql`true`)
       .where(and(
         eq(spaceMembers.user_id, user.id),
         eq(spaces.org_id, user.org_id),
@@ -285,32 +306,16 @@ inboxRoutes.get('/', async (c) => {
 
     const dmItems: InboxItem[] = [];
     for (const s of dmSpaces) {
-      const [agg] = await db.select({
-        count: sql<number>`count(*)::int`,
-        latest: sql<Date | null>`MAX(${messages.created_at})`.mapWith(messages.created_at),
-        latest_at: sql<string | null>`to_char(MAX(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
-        preview: sql<string | null>`(SELECT content FROM ${messages} WHERE space_id = ${s.space_id} AND org_id = ${user.org_id} AND user_id <> ${user.id} AND ${countedMessageSql()} ORDER BY created_at DESC, id DESC LIMIT 1)`,
-      })
-        .from(messages)
-        .where(and(
-          eq(messages.space_id, s.space_id),
-          eq(messages.org_id, user.org_id),
-          sql`${messages.created_at} > ${roomReadMarker(user.id, s.space_id)}`,
-          countedMessageSql(),
-          sql`${messages.user_id} != ${user.id}`,
-        ));
-      if (!agg) continue;
-      const count = agg.count ?? 0;
-      if (count <= 0 || !agg.latest_at) continue;
-      const preview = agg.preview !== null && isVoiceMessageText(agg.preview) ? VOICE_MESSAGE_PREVIEW : agg.preview;
-      exactAtById.set(`dm:${s.space_id}`, agg.latest_at);
+      const count = s.count;
+      const preview = s.preview !== null && isVoiceMessageText(s.preview) ? VOICE_MESSAGE_PREVIEW : s.preview;
+      exactAtById.set(`dm:${s.space_id}`, s.exact);
       dmItems.push({
         id: `dm:${s.space_id}`,
         kind: 'dm_unread',
         title: `${count} unread message${count === 1 ? '' : 's'} in ${s.space_name ?? 'DM'}`,
         body: preview,
         link: `/chat?space=${s.space_id}`,
-        created_at: (agg.latest ?? new Date()).toISOString(),
+        created_at: s.latest.toISOString(),
         read: false,
         source: 'dm',
         dm: { space_id: s.space_id, unread_count: count, last_message_preview: preview },

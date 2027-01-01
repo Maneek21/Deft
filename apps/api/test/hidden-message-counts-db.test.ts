@@ -178,12 +178,30 @@ test('sidebar, dashboard, inbox, and thread counts leave out hidden messages and
   assert.equal(dashMap.get(dm)?.unread_count, 1, 'dashboard DM unread_count leaves out hidden rows');
   assert.equal(dashMap.get(dm)?.last_message, 'Real DM text', 'dashboard DM preview skips trailing hidden row');
 
-  // 3. Inbox DM unread counts (GET /api/inbox?kinds=dm_unread)
-  const inbox = await get(alice, '/api/inbox?kinds=dm_unread');
+  // 3. Inbox DM unread counts (GET /api/inbox?kind=dm_unread)
+  const inbox = await get(alice, '/api/inbox?kind=dm_unread');
+  assert.equal(seen.length, 1, 'one statement reads all conversations, their counts and previews');
   const dmItems = new Map((inbox.items as Array<any>).map((item) => [item.dm.space_id, item.dm]));
   assert.equal(dmItems.get(groupDm), undefined, 'inbox omits group DM with only hidden messages');
   assert.equal(dmItems.get(dm)?.unread_count, 1, 'inbox DM unread_count leaves out hidden rows');
   assert.equal(dmItems.get(dm)?.last_message_preview, 'Real DM text', 'inbox DM preview skips trailing hidden row');
+
+  const extra = `g4-${run}`;
+  try {
+    await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,created_at)
+      VALUES ($1,$2,$3,$4,'Group message',timestamp '2026-04-01 10:01:00.000001')`, [extra, org, groupDm, bob]);
+    const both = await get(alice, '/api/inbox?kind=dm_unread');
+    assert.equal(both.items.length, 2);
+    assert.equal(seen.length, 1, 'another unread room does not add a preview query');
+    await client.query(`UPDATE space_members SET last_read_at = timestamp '2026-04-01 10:01:00.000001'
+      WHERE space_id = $1 AND user_id = $2`, [groupDm, alice]);
+    const afterRead = await get(alice, '/api/inbox?kind=dm_unread');
+    assert.deepEqual(afterRead.items.map((item: { id: string }) => item.id), [`dm:${dm}`]);
+  } finally {
+    await client.query(`UPDATE space_members SET last_read_at = timestamp '2026-04-01 10:00:00'
+      WHERE space_id = $1 AND user_id = $2`, [groupDm, alice]);
+    await client.query('DELETE FROM messages WHERE org_id = $1 AND id = $2', [org, extra]);
+  }
 
   // 4. Thread reply count and unread thread replies
   const stats = await getReplyStats([rootId]);
@@ -284,7 +302,7 @@ test('counting unread messages opens the details of none of them', { skip }, asy
   const counts: Array<[string, string, (text: string) => boolean, (answer: any) => number | undefined]> = [
     ['the sidebar', '/api/spaces/unread', (text) => text.includes('unread_count'), (answer) => answer.find((row: any) => row.space_id === room)?.unread],
     ['Home', '/api/dashboard?tz=UTC', (text) => text.includes('unread_count'), (answer) => answer.unread_spaces.find((row: any) => row.space_id === room)?.unread_count],
-    ['the Inbox', '/api/inbox?kinds=dm_unread', (text) => text.includes('MAX(') && text.includes('"messages"'), (answer) => answer.items.find((item: any) => item.dm.space_id === room)?.dm.unread_count],
+    ['the Inbox', '/api/inbox?kind=dm_unread', (text) => text.includes('MAX(') && text.includes('"messages"'), (answer) => answer.items.find((item: any) => item.dm.space_id === room)?.dm.unread_count],
   ];
   // As a statement is planned that has been used often: without the values it is called with.
   const literal = (value: unknown) => client.escapeLiteral(Array.isArray(value) ? `{${value.map((item) => JSON.stringify(item)).join(',')}}` : String(value));
