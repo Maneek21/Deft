@@ -69,10 +69,25 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   );
 } as never;
 
+const FIXED_NOW = Date.UTC(2026, 5, 15, 12, 0, 0);
+let fixedClockDepth = 0;
+
+/** Freezes `Date` at `FIXED_NOW` across nested helpers while keeping `performance.now` real. */
+async function withFixedDate<T>(fn: () => Promise<T>): Promise<T> {
+  if (fixedClockDepth === 0) mock.timers.enable({ apis: ['Date'], now: FIXED_NOW });
+  fixedClockDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    fixedClockDepth -= 1;
+    if (fixedClockDepth === 0) mock.timers.reset();
+  }
+}
+
 const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
-/** A stored timestamp `seconds` before now, as the app stores them (UTC, no zone). */
-const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString().replace('Z', '');
-const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+/** A stored timestamp `seconds` before `FIXED_NOW`, as the app stores them (UTC, no zone). */
+const ago = (seconds: number) => new Date(FIXED_NOW - seconds * 1000).toISOString().replace('Z', '');
+const day = (offset: number) => new Date(FIXED_NOW + offset * 86_400_000).toISOString().slice(0, 10);
 
 async function chat(type: 'public' | 'private' | 'dm', members: string[], options: { archived?: boolean } = {}): Promise<string> {
   const id = randomUUID();
@@ -241,28 +256,30 @@ after(async () => {
 
 /** One request, with what it asked of the database. */
 async function call(userId: string, path: string) {
-  Object.assign(counter, { on: true, statements: 0, rows: 0, assigneeRows: 0, ms: 0, texts: [] });
-  const started = performance.now();
-  const response = await fx.request(userId, 'GET', path);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  const wall = performance.now() - started;
-  counter.on = false;
-  const text = bytes.toString('utf8');
-  assert.equal(response.status, 200, text);
-  return { bytes, text, statements: counter.statements, texts: counter.texts, rows: counter.rows, assigneeRows: counter.assigneeRows, ms: counter.ms, wall };
+  return withFixedDate(async () => {
+    Object.assign(counter, { on: true, statements: 0, rows: 0, assigneeRows: 0, ms: 0, texts: [] });
+    const started = performance.now();
+    try {
+      const response = await fx.request(userId, 'GET', path);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const wall = performance.now() - started;
+      counter.on = false;
+      const text = bytes.toString('utf8');
+      assert.equal(response.status, 200, text);
+      return { bytes, text, statements: counter.statements, texts: counter.texts, rows: counter.rows, assigneeRows: counter.assigneeRows, ms: counter.ms, wall };
+    } finally {
+      counter.on = false;
+    }
+  });
 }
 
 /** The route as it was and as it is, asked at one instant. Only `Date` stands still; `performance.now` runs on. */
 async function pair(userId: string, zone: string) {
-  const now = Date.now();
-  mock.timers.enable({ apis: ['Date'], now });
-  try {
+  return withFixedDate(async () => {
     const was = await call(userId, `/api/before${zone}`);
     const is = await call(userId, `/api/dashboard${zone}`);
-    return { was, is, at: new Date(now).toISOString() };
-  } finally {
-    mock.timers.reset();
-  }
+    return { was, is, at: new Date(FIXED_NOW).toISOString() };
+  });
 }
 
 // The pool every request of the app reads through; the fixture has a connection of its own, outside it.
@@ -337,17 +354,14 @@ const rank = (values: number[], share: number) => [...values].sort((a, b) => a -
  */
 async function inTurn(label: string, userId: string, paths: Record<'before' | 'after', string>) {
   const runs = { before: [] as Pooled[], after: [] as Pooled[] };
-  mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  try {
+  await withFixedDate(async () => {
     for (let round = -WARM; round < ROUNDS; round += 1) {
       const one = {} as Record<'before' | 'after', Pooled>;
       for (const side of round % 2 ? ['after', 'before'] as const : ['before', 'after'] as const) one[side] = await pooled(userId, paths[side]);
       assertSameBytes(paths.before.startsWith('/api/before') ? withoutAdditionalAssignees(one.after.bytes) : one.after.bytes, one.before.bytes, `${label}, round ${round}`);
       if (round >= 0) { runs.before.push(one.before); runs.after.push(one.after); }
     }
-  } finally {
-    mock.timers.reset();
-  }
+  });
   return runs;
 }
 
@@ -576,14 +590,8 @@ test('of messages of one time the one with the highest id is read, every time, o
   for (const [at, room] of shown.slice(2).entries()) await say(room, writer, `Ask ${ask}`, ago(102 + at));
   for (const [at, room] of hidden.entries()) await say(room, writer, 'Far down', ago(6000 + at));
 
-  const now = Date.now();
   async function answer(path: string): Promise<Buffer> {
-    mock.timers.enable({ apis: ['Date'], now });
-    try {
-      return (await call(person, path)).bytes;
-    } finally {
-      mock.timers.reset();
-    }
+    return withFixedDate(async () => (await call(person, path)).bytes);
   }
   const card = (bytes: Buffer) => new Map<string, string>(JSON.parse(bytes.toString('utf8')).unread_spaces
     .map((space: { space_id: string; last_message: string }) => [space.space_id, space.last_message]));

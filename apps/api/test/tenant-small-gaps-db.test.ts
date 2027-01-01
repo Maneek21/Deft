@@ -10,13 +10,14 @@
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/tenant-small-gaps-db.test.ts
  */
-import { test, before, after } from 'node:test';
+import { test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import pg from 'pg';
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
 const stamp = Date.now();
+const STANDUP_AT = new Date('2026-06-15T12:00:00.000Z');
 const ORG_A = `s4-org-a-${stamp}`;
 const ORG_B = `s4-org-b-${stamp}`;
 const CALLER = `s4-caller-${stamp}`;
@@ -127,12 +128,12 @@ before(async () => {
       );
     }
 
-    // Dashboard fixtures: today's org-A standup, one open and one restricted
+    // Dashboard fixtures: org-A standup anchored to STANDUP_AT, one open and one restricted
     // task with activity, and an org-B notification for the caller.
     await c.query(
       `INSERT INTO standups (id, org_id, date, generated_by, summary, raw_data, created_at, updated_at)
-       VALUES (gen_random_uuid()::text, $1, NOW(), 'system', $2, '{"audience":"workspace_members"}'::jsonb, NOW(), NOW())`,
-      [ORG_A, `${SECRET} standup summary`],
+       VALUES (gen_random_uuid()::text, $1, $2::timestamptz AT TIME ZONE 'UTC', 'system', $3, '{"audience":"workspace_members"}'::jsonb, NOW(), NOW())`,
+      [ORG_A, STANDUP_AT, `${SECRET} standup summary`],
     );
     await c.query(
       `INSERT INTO projects (id, org_id, name, prefix, created_at, updated_at) VALUES ($1, $2, 's4 project', 'SFOUR', NOW(), NOW())`,
@@ -346,13 +347,18 @@ test('S4-f: creator-only space routes answer a missing space and a same-org spac
 });
 
 test('S4-e: guests do not receive the org standup on the dashboard', async () => {
-  const guest = await call('dashboard', { id: GUEST, org: ORG_A, role: 'guest' }, 'GET', '/api/dashboard?tz=UTC');
-  assert.equal(guest.status, 200, guest.text);
-  assert.equal((guest.json as { standup: unknown }).standup, null, `guest saw standup: ${guest.text.slice(0, 300)}`);
+  mock.timers.enable({ apis: ['Date'], now: STANDUP_AT.getTime() });
+  try {
+    const guest = await call('dashboard', { id: GUEST, org: ORG_A, role: 'guest' }, 'GET', '/api/dashboard?tz=UTC');
+    assert.equal(guest.status, 200, guest.text);
+    assert.equal((guest.json as { standup: unknown }).standup, null, `guest saw standup: ${guest.text.slice(0, 300)}`);
 
-  const member = await call('dashboard', callerA, 'GET', '/api/dashboard?tz=UTC');
-  assert.equal(member.status, 200, member.text);
-  assert.match(String((member.json as { standup: { summary: string } | null }).standup?.summary), /standup summary/);
+    const member = await call('dashboard', callerA, 'GET', '/api/dashboard?tz=UTC');
+    assert.equal(member.status, 200, member.text);
+    assert.match(String((member.json as { standup: { summary: string } | null }).standup?.summary), /standup summary/);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('S4-f: dashboard recent activity hides restricted tasks and the Inbox badge is bound to the active org', async () => {
