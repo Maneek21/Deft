@@ -10,8 +10,10 @@ import {enqueue,QUEUE_NAMES} from './queues.js';
 /** Reviewed Tasks are ordinary org-visible tasks. Source IDs stay in governed
  * citations; source_message_id remains a Chat-message foreign key. */
 export const appIntegrationTaskAdapter:Pick<AppIntegrationDestinationPorts<Tx>,'audience'|'create'>={
- async audience(tx,caller,destination,taskDetails){if(destination.kind!=='task')throw Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
-  const [project]=await tx.select().from(projects).where(and(eq(projects.org_id,caller.org_id),eq(projects.id,destination.project_id),eq(projects.is_deleted,false),eq(projects.is_archived,false))).for('share');
+ async audience(tx,caller,destination,taskDetails,intent){if(destination.kind!=='task')throw Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');
+  // A creation updates the project counter. Take its writer lock now so two
+  // senders cannot both hold a share and then wait for the other to give it up.
+  const [project]=await tx.select().from(projects).where(and(eq(projects.org_id,caller.org_id),eq(projects.id,destination.project_id),eq(projects.is_deleted,false),eq(projects.is_archived,false))).for(intent==='create'?'no key update':'share');
   const members=await tx.select({id:orgMembers.id,user_id:orgMembers.user_id,version:orgMembers.app_run_authorization_version}).from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.is_active,true))).for('share');
   if(!project||!members.some(m=>m.user_id===caller.user_id)||taskDetails?.assignee_id&&!members.some(m=>m.user_id===taskDetails.assignee_id))throw Error('APP_INTEGRATION_DESTINATION_CHANGED_OR_DENIED');members.sort((a,b)=>a.id.localeCompare(b.id));
   const prospectiveTask={id:sql`NULL::text`,orgId:sql`${caller.org_id}::text`,projectId:sql`${project.id}::text`,assigneeId:sql`${taskDetails?.assignee_id??null}::text`,createdBy:sql`${caller.user_id}::text`,metadata:sql`'{}'::jsonb`};
