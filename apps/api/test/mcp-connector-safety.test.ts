@@ -210,6 +210,275 @@ test('tool discovery explicitly bypasses the SDK response cache', async (t) => {
   assert.deepEqual(listOptions, { cacheMode: 'refresh' });
 });
 
+/** A workspace with a tight connection limit and one operation we can finish on demand. */
+function tightPool(t: { after(done: () => unknown): void }, limit = 1) {
+  const saved = process.env.MCP_MAX_CONNECTIONS_PER_ORG;
+  process.env.MCP_MAX_CONNECTIONS_PER_ORG = String(limit);
+  const manager = new MCPClientManager();
+  const sent: string[] = [], closed: string[] = [];
+  let held = false;
+  let finish!: (error?: Error) => void;
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const pending = new Promise<void>((resolve, reject) => {
+    finish = (error) => error ? reject(error) : resolve();
+  });
+  t.after(async () => {
+    finish();
+    if (saved === undefined) delete process.env.MCP_MAX_CONNECTIONS_PER_ORG;
+    else process.env.MCP_MAX_CONNECTIONS_PER_ORG = saved;
+    await manager.shutdown();
+  });
+
+  (manager as any).connectFreshClient = async ({ connectionId: id }: MCPConnectionConfig) => ({
+    callTool: async ({ name }: { name: string }, { signal }: { signal?: AbortSignal }) => {
+      sent.push(id);
+      if (name === 'cancel' && signal) {
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+      }
+      if (name === 'hold') {
+        held = true;
+        signal?.addEventListener('abort', () => finish(new Error('aborted')), { once: true });
+        started();
+        await pending;
+      }
+      return { content: [], isError: name === 'failed' };
+    },
+    listTools: async () => { held = true; started(); await pending; return { tools: [] }; },
+    close: async () => {
+      closed.push(id);
+      if (id === 'a' && held) finish(new Error('connection closed'));
+    },
+  });
+  const config = (id: string) => ({ ...connectionConfig, connectionId: id });
+  const call = (id: string, name = 'write', signal?: AbortSignal) =>
+    manager.executeTool(config(id), name, {}, signal);
+  return { manager, config, call, sent, closed, ready, finish, turn: () => new Promise<void>((resolve) => setImmediate(resolve)) };
+}
+
+test('a busy older connection survives eviction of a newer idle connection', async (t) => {
+  const f = tightPool(t, 2);
+  const a = f.call('a', 'hold');
+  await f.ready;
+  assert.equal((await f.call('b')).success, true);
+  assert.equal((await f.call('c')).success, true);
+  assert.deepEqual([...f.closed], ['b']);
+  f.finish();
+  assert.equal((await a).success, true);
+  assert.deepEqual(f.sent, ['a', 'b', 'c']);
+});
+
+for (const end of ['success', 'timeout', 'abort', 'server closed', 'disconnect']) {
+  test(`a waiting tool gets the slot after ${end}`, async (t) => {
+    const f = tightPool(t);
+    const controller = new AbortController();
+    const a = f.call('a', 'hold', controller.signal);
+    await f.ready;
+    const b = f.call('b');
+    await f.turn();
+    assert.deepEqual([...f.sent], ['a']);
+    assert.deepEqual([...f.closed], []);
+    if (end === 'disconnect') await f.manager.disconnect('a');
+    else if (end === 'abort') controller.abort();
+    else f.finish(end === 'success' ? undefined : new Error(end));
+
+    assert.equal((await a).success, end === 'success');
+    assert.equal((await b).success, true);
+    assert.deepEqual(f.sent, ['a', 'b']);
+    assert.deepEqual([...f.closed], ['a']);
+  });
+}
+
+test('discovery still holds the connection when a concurrent tool returns an error', async (t) => {
+  const f = tightPool(t);
+  const list = f.manager.discoverTools(f.config('a')).catch((error) => error);
+  await f.ready;
+  assert.equal((await f.call('a', 'failed')).success, false);
+  const b = f.call('b');
+  await f.turn();
+  assert.deepEqual([...f.closed], []);
+  f.finish();
+  assert.deepEqual(await list, []);
+  assert.equal((await b).success, true);
+});
+
+test('cancelling one sent call does not close another operation on its client', async (t) => {
+  const f = tightPool(t);
+  const list = f.manager.discoverTools(f.config('a')).catch((error) => error);
+  await f.ready;
+  const controller = new AbortController();
+  const write = f.call('a', 'cancel', controller.signal);
+  await f.turn();
+  controller.abort();
+  f.finish();
+  assert.match((await write).error ?? '', /unknown/i);
+  assert.deepEqual(await list, []);
+  assert.deepEqual(f.sent, ['a']);
+  assert.deepEqual([...f.closed], []);
+});
+
+test('aborting a waiter sends nothing and leaves the running call alone', async (t) => {
+  const f = tightPool(t);
+  const a = f.call('a', 'hold');
+  await f.ready;
+  const controller = new AbortController();
+  const b = f.call('b', 'write', controller.signal);
+  await f.turn();
+  controller.abort();
+  assert.equal((await b).success, false);
+  assert.deepEqual([...f.closed], []);
+  f.finish();
+  assert.equal((await a).success, true);
+  assert.deepEqual(f.sent, ['a']);
+});
+
+test('changed settings cancel queued work, even if no client has opened yet', async (t) => {
+  const f = tightPool(t);
+  const a = f.call('a', 'hold');
+  await f.ready;
+  const b = f.call('b');
+  await f.turn();
+  await f.manager.disconnect('b');
+  f.finish();
+  assert.equal((await a).success, true);
+  assert.equal((await b).success, false);
+  assert.deepEqual(f.sent, ['a']);
+});
+
+for (const reason of ['abort', 'disconnect']) {
+  test(`a pending handshake releases its slot on ${reason} and never sends late`, async (t) => {
+    const f = tightPool(t);
+    const controller = new AbortController();
+    const manager = f.manager as any;
+    const open = manager.connectFreshClient;
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    manager.connectFreshClient = async (config: MCPConnectionConfig) => {
+      if (config.connectionId === 'a') await pending;
+      return open(config);
+    };
+    const a = f.call('a', 'write', controller.signal);
+    await f.turn();
+    if (reason === 'disconnect') await f.manager.disconnect('a');
+    else controller.abort();
+    const b = f.call('b');
+    await f.turn();
+    const whilePending = [...f.sent];
+    resume();
+    assert.equal((await a).success, false);
+    assert.equal((await b).success, true);
+    assert.deepEqual(whilePending, ['b']);
+    assert.deepEqual(f.sent, ['b']);
+    assert.deepEqual([...f.closed], ['a']);
+  });
+}
+
+test('idle cleanup skips a running call and collects the connection once idle', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = tightPool(t);
+  const a = f.call('a', 'hold');
+  await f.ready;
+  t.mock.timers.tick(360_001);
+  assert.deepEqual([...f.closed], []);
+  f.finish();
+  assert.equal((await a).success, true);
+  t.mock.timers.tick(360_001);
+  assert.deepEqual([...f.closed], ['a']);
+});
+
+test('two waiters cannot both claim the one slot released by discovery', async (t) => {
+  const f = tightPool(t);
+  const list = f.manager.discoverTools(f.config('a')).catch((error) => error);
+  await f.ready;
+  const controller = new AbortController();
+  const b = f.call('b', 'cancel', controller.signal);
+  const c = f.call('c');
+  await f.turn();
+  assert.deepEqual([...f.sent], []);
+  f.finish();
+  assert.deepEqual(await list, []);
+  await f.turn();
+  assert.deepEqual([...f.sent], ['b']);
+  controller.abort();
+  assert.equal((await b).success, false);
+  assert.equal((await c).success, true);
+  assert.deepEqual(f.sent, ['b', 'c']);
+});
+
+for (const operation of ['connect', 'write', 'discover']) {
+  test(`a late ${operation} failure leaves the replacement write alone`, async (t) => {
+    const manager = new MCPClientManager();
+    t.after(() => manager.shutdown());
+    let fail!: (error: Error) => void, finish!: () => void;
+    const old = new Promise<never>((_, reject) => { fail = reject; });
+    const ongoing = new Promise<void>((resolve) => { finish = resolve; });
+    const closed: string[] = [], told: string[] = [];
+    manager.setAuthErrorHandler((id) => told.push(id));
+    let first = true;
+    (manager as any).connectFreshClient = async () => {
+      if (first) {
+        first = false;
+        if (operation === 'connect') return old;
+        return { callTool: () => old, listTools: () => old, close: async () => { closed.push('old'); } };
+      }
+      return {
+        callTool: async () => { await ongoing; return { content: [] }; },
+        close: async () => { closed.push('new'); },
+      };
+    };
+    const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const run = () => manager.executeTool(connectionConfig, 'write', {});
+    const previous = operation === 'discover'
+      ? manager.discoverTools(connectionConfig).then(() => true, () => false)
+      : run().then((result) => result.success);
+    await turn();
+    await manager.disconnect(connectionConfig.connectionId);
+    const current = run();
+    await turn();
+    fail(new Error(operation === 'connect' ? '401 Unauthorized' : 'transport closed'));
+    assert.equal(await previous, false);
+    finish();
+    assert.equal((await current).success, true);
+    assert.deepEqual([...closed], operation === 'connect' ? [] : ['old']);
+    assert.deepEqual(told, []);
+  });
+}
+
+test('one failed handshake does not cancel another opening with unchanged settings', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  let ready!: () => void;
+  const wait = new Promise<void>((resolve) => { ready = resolve; });
+  let first = true;
+  (manager as any).connectFreshClient = async () => {
+    if (first) { first = false; throw new Error('transport closed'); }
+    await wait;
+    return { callTool: async () => ({ content: [] }), close: async () => {} };
+  };
+  const a = manager.executeTool(connectionConfig, 'read', {});
+  const b = manager.executeTool(connectionConfig, 'read', {});
+  assert.equal((await a).success, false);
+  ready();
+  assert.equal((await b).success, true);
+});
+
+test('a full pool times out before sending and does not put the waiting server in backoff', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const f = tightPool(t);
+  const a = f.call('a', 'hold');
+  await f.ready;
+  for (let i = 0; i < 3; i++) {
+    const b = f.call('b');
+    await f.turn();
+    t.mock.timers.tick(30_001);
+    assert.match((await b).error ?? '', /busy/i);
+  }
+  assert.deepEqual(f.sent, ['a']);
+  f.finish();
+  assert.equal((await a).success, true);
+  assert.equal((await f.call('b')).success, true);
+});
+
 test('one listTools call yields exact legacy tools and a pre-policy provider projection', async (t) => {
   const manager = new MCPClientManager();
   t.after(() => manager.shutdown());
