@@ -43,6 +43,12 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
 import { parseCustomEmojiToken, useCustomEmoji } from '@/hooks/use-custom-emoji';
+import {
+  claimPendingReaction,
+  pendingEmojisForMessage,
+  releasePendingReaction,
+  usePendingMessageReactions,
+} from '@/hooks/use-message-reaction';
 import { CustomEmojiReaction } from './custom-emoji';
 import { ClipCard } from './clip-card';
 import { ClipRecorder } from './clip-recorder';
@@ -1222,19 +1228,15 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
 
   const [reactionError, setReactionError] = useState<string | null>(null);
-  const pendingReactionsRef = useRef(new Set<string>());
-  const [pendingReactions, setPendingReactions] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingReactions = usePendingMessageReactions();
   useEffect(() => { setReactionError(null); }, [messageId]);
 
   const toggleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
     const threadParentId = messageId;
     const msg = msgId === threadParentId ? shownParent : replies.find((r) => r.id === msgId);
-    const key = `${msgId}:${emoji}`;
-    if (!msg || pendingReactionsRef.current.has(key)) return;
+    if (!msg || !claimPendingReaction(msgId, emoji)) return;
     const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
-    pendingReactionsRef.current.add(key);
-    setPendingReactions(new Set(pendingReactionsRef.current));
     try {
       const { done, said, paused } = removing
         ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
@@ -1243,8 +1245,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         setReactionError(done ? null : paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
       }
     } finally {
-      pendingReactionsRef.current.delete(key);
-      setPendingReactions(new Set(pendingReactionsRef.current));
+      releasePendingReaction(msgId, emoji);
     }
   };
 
@@ -1503,7 +1504,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                       <button
                         key={reaction.emoji}
                         onClick={() => { void toggleReaction(msg.id, reaction.emoji); }}
-                        disabled={pendingReactions.has(`${msg.id}:${reaction.emoji}`)}
+                        disabled={pendingEmojisForMessage(pendingReactions, msg.id).has(reaction.emoji)}
                         type="button"
                         aria-pressed={userReacted}
                         className="deft-chip justify-center"

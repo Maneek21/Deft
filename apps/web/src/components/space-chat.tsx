@@ -67,7 +67,14 @@ import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { displayEmoji } from '@/lib/emoji-data';
 import { parseCustomEmojiToken, useCustomEmoji, type CustomEmojiItem } from '@/hooks/use-custom-emoji';
-import { QUICK_REACTION_EMOJIS, useQuickReactionsEnabled } from '@/hooks/use-message-reaction';
+import {
+  QUICK_REACTION_EMOJIS,
+  claimPendingReaction,
+  pendingEmojisForMessage,
+  releasePendingReaction,
+  usePendingMessageReactions,
+  useQuickReactionsEnabled,
+} from '@/hooks/use-message-reaction';
 import { CustomEmojiReaction } from './custom-emoji';
 import {
   buildCustomEmojiByName,
@@ -1774,24 +1781,20 @@ export function SpaceChat({
   };
 
   const showQuickReactions = useQuickReactionsEnabled(listContentRef);
-  const pendingReactionsRef = useRef(new Set<string>());
-  const [pendingReactions, setPendingReactions] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingReactions = usePendingMessageReactions();
   const toggleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
     const msg = messages.find((m) => m.id === msgId);
     const key = `${msgId}:${emoji}`;
-    if (!msg || pendingReactionsRef.current.has(key)) return;
+    if (!msg || !claimPendingReaction(msgId, emoji)) return;
     const removing = Boolean(user && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(user.id)));
-    pendingReactionsRef.current.add(key);
-    setPendingReactions(new Set(pendingReactionsRef.current));
     try {
       const { done, said, paused } = removing
         ? await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404])
         : await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
       ended(done, `message-reaction:${key}`, paused && said ? said : removing ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.");
     } finally {
-      pendingReactionsRef.current.delete(key);
-      setPendingReactions(new Set(pendingReactionsRef.current));
+      releasePendingReaction(msgId, emoji);
     }
   };
 
@@ -2148,7 +2151,7 @@ export function SpaceChat({
                 moreButtonRef={moreButtonRef}
                 scrollContainerRef={scrollContainerRef}
                 showQuickReactions={showQuickReactions}
-                pendingReactions={pendingReactions}
+                pendingEmojis={pendingEmojisForMessage(pendingReactions, msg.id)}
               />
             );
           })}
@@ -2646,7 +2649,7 @@ type MessageRowProps = {
   moreButtonRef: React.RefObject<HTMLButtonElement | null>;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   showQuickReactions: boolean;
-  pendingReactions: ReadonlySet<string>;
+  pendingEmojis: ReadonlySet<string>;
 };
 
 /** Whether two draws of a row would be the same: every prop is, or holds the same sender, or the same cards. */
@@ -2670,7 +2673,7 @@ const MessageRow = memo(function MessageRow({
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, editChanged, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
   orgMembers, customEmojiById, customEmojiContext, userId, userRole, sessionScope, spaceId,
-  spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef, showQuickReactions, pendingReactions,
+  spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef, showQuickReactions, pendingEmojis,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2846,7 +2849,7 @@ const MessageRow = memo(function MessageRow({
             </button>
             {showQuickReactions && QUICK_REACTION_EMOJIS.map((emoji) => {
               const reacted = Boolean(userId && msg.reactions?.some((r) => r.emoji === emoji && r.users.includes(userId)));
-              const pending = pendingReactions.has(`${msg.id}:${emoji}`);
+              const pending = pendingEmojis.has(emoji);
               return (
                 <button
                   key={emoji} type="button" tabIndex={-1} aria-disabled={pending || undefined}
@@ -3092,7 +3095,7 @@ const MessageRow = memo(function MessageRow({
                     sessionScope={sessionScope}
                     customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                    isPending={(emoji) => pendingReactions.has(`${msg.id}:${emoji}`)}
+                    isPending={(emoji) => pendingEmojis.has(emoji)}
                     emojiPickerOpen={reactionPickerOpen}
                     onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
                     onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
@@ -3268,7 +3271,7 @@ const MessageRow = memo(function MessageRow({
                     sessionScope={sessionScope}
                     customEmojiById={customEmojiById}
                     onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                    isPending={(emoji) => pendingReactions.has(`${msg.id}:${emoji}`)}
+                    isPending={(emoji) => pendingEmojis.has(emoji)}
                     emojiPickerOpen={reactionPickerOpen}
                     onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
                     onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}

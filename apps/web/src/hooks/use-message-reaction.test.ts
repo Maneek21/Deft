@@ -4,6 +4,11 @@ import {
   QUICK_REACTION_EMOJIS,
   QUICK_REACTION_MIN_VIEWPORT,
   QUICK_REACTION_MIN_WIDTH,
+  claimPendingReaction,
+  getPendingReactionsSnapshot,
+  pendingEmojisForMessage,
+  releasePendingReaction,
+  subscribePendingReactions,
   watchQuickReactionsEnabled,
 } from './use-message-reaction';
 
@@ -348,4 +353,82 @@ test('watchQuickReactionsEnabled reacts to container resize, viewport resize, an
   } finally {
     env.restore();
   }
+});
+
+test('claimPendingReaction refuses duplicate claims across independent callers until released', () => {
+  let notifications = 0;
+  const unsubscribe = subscribePendingReactions(() => {
+    notifications += 1;
+  });
+  const initialSnapshot = getPendingReactionsSnapshot();
+  try {
+    assert.equal(claimPendingReaction('msg-dup', '👍'), true);
+    assert.equal(notifications, 1);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'msg-dup').has('👍'), true);
+
+    assert.equal(claimPendingReaction('msg-dup', '👍'), false);
+    assert.equal(notifications, 1);
+
+    releasePendingReaction('msg-dup', '❤️');
+    assert.equal(notifications, 1);
+
+    releasePendingReaction('msg-dup', '👍');
+    assert.equal(notifications, 2);
+    assert.equal(pendingEmojisForMessage(getPendingReactionsSnapshot(), 'msg-dup').has('👍'), false);
+    assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
+
+    assert.equal(claimPendingReaction('msg-dup', '👍'), true);
+    assert.equal(notifications, 3);
+  } finally {
+    releasePendingReaction('msg-dup', '👍');
+    unsubscribe();
+  }
+});
+
+test('pendingEmojisForMessage returns a stable empty set and isolates per-message set references', () => {
+  const initialSnapshot = getPendingReactionsSnapshot();
+  const emptyA = pendingEmojisForMessage(initialSnapshot, 'msg-a');
+  const emptyB = pendingEmojisForMessage(initialSnapshot, 'msg-b');
+  const emptyC = pendingEmojisForMessage(initialSnapshot, 'msg-c');
+  assert.equal(emptyA, emptyB);
+  assert.equal(emptyB, emptyC);
+  assert.equal(emptyA.size, 0);
+
+  try {
+    assert.equal(claimPendingReaction('msg-b', '❤️'), true);
+    const snapshotAfterB = getPendingReactionsSnapshot();
+    const pendingB = pendingEmojisForMessage(snapshotAfterB, 'msg-b');
+    assert.equal(pendingB.has('❤️'), true);
+    assert.equal(pendingEmojisForMessage(snapshotAfterB, 'msg-a'), emptyA);
+    assert.equal(pendingEmojisForMessage(snapshotAfterB, 'msg-c'), emptyC);
+
+    assert.equal(claimPendingReaction('msg-a', '👍'), true);
+    const snapshotAfterAClaim = getPendingReactionsSnapshot();
+    assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-a').has('👍'), true);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-b'), pendingB);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAClaim, 'msg-c'), emptyC);
+
+    assert.equal(claimPendingReaction('msg-a', '🎉'), true);
+    const snapshotAfterASecond = getPendingReactionsSnapshot();
+    assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-a').has('👍'), true);
+    assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-a').has('🎉'), true);
+    assert.equal(pendingEmojisForMessage(snapshotAfterASecond, 'msg-b'), pendingB);
+
+    releasePendingReaction('msg-a', '👍');
+    const snapshotAfterAPartialRelease = getPendingReactionsSnapshot();
+    assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-a').has('👍'), false);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-a').has('🎉'), true);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAPartialRelease, 'msg-b'), pendingB);
+
+    releasePendingReaction('msg-a', '🎉');
+    const snapshotAfterAFullRelease = getPendingReactionsSnapshot();
+    assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-a'), emptyA);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-b'), pendingB);
+    assert.equal(pendingEmojisForMessage(snapshotAfterAFullRelease, 'msg-c'), emptyC);
+  } finally {
+    releasePendingReaction('msg-a', '👍');
+    releasePendingReaction('msg-a', '🎉');
+    releasePendingReaction('msg-b', '❤️');
+  }
+  assert.equal(getPendingReactionsSnapshot(), initialSnapshot);
 });
