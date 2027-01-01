@@ -25,7 +25,8 @@ import {
 } from '@deft/db/schema';
 import { clearAdditionalAssigneeForPrimary } from '../../lib/task-additional-assignees.js';
 import { workflowRuleSettings } from '@deft/db/task-rules';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, or, ne, isNotNull, notInArray, notExists, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
@@ -315,34 +316,60 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
             case 'unblock_dependents': {
               // Block 2.5 — find every task that THIS task was blocking
               // (source_task_id = this task, type = 'blocks') and DM that
-              // task's assignee that their blocker is done. Skips tasks that
-              // have no assignee and tasks that are themselves done/cancelled.
-              const edges = await tx
-                .select({
-                  dependent_id: taskRelationships.target_task_id,
+              // task's assignee that their blocker is done. Skips when the
+              // live locked source row is no longer done, skips tasks that
+              // have no assignee or are themselves done/cancelled, and
+              // suppresses dependents that still have another live unfinished
+              // blocker in the same org (even if invisible to the recipient).
+              if (currentTask.status !== 'done') {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
+                break;
+              }
+              const otherRel = alias(taskRelationships, 'other_rel');
+              const otherBlocker = alias(tasks, 'other_blocker');
+              const otherProject = alias(projects, 'other_project');
+              const dependents = await tx
+                .selectDistinct({
+                  id: tasks.id,
+                  title: tasks.title,
+                  assignee_id: tasks.assignee_id,
                 })
                 .from(taskRelationships)
+                .innerJoin(tasks, eq(tasks.id, taskRelationships.target_task_id))
                 .where(and(
-                  eq(taskRelationships.source_task_id, task.id),
+                  eq(taskRelationships.source_task_id, currentTask.id),
                   eq(taskRelationships.type, 'blocks' as any),
+                  eq(tasks.org_id, rule.org_id),
+                  writableTaskCondition(),
+                  isNotNull(tasks.assignee_id),
+                  notInArray(tasks.status, ['done', 'cancelled']),
+                  notExists(
+                    tx.select({ one: sql`1` })
+                      .from(otherRel)
+                      .innerJoin(otherBlocker, eq(otherBlocker.id, otherRel.source_task_id))
+                      .innerJoin(otherProject, and(
+                        eq(otherProject.id, otherBlocker.project_id),
+                        eq(otherProject.org_id, otherBlocker.org_id),
+                      ))
+                      .where(and(
+                        eq(otherRel.target_task_id, tasks.id),
+                        eq(otherRel.type, 'blocks' as any),
+                        ne(otherRel.source_task_id, currentTask.id),
+                        eq(otherBlocker.org_id, rule.org_id),
+                        eq(otherBlocker.is_deleted, false),
+                        eq(otherProject.is_deleted, false),
+                        notInArray(otherBlocker.status, ['done', 'cancelled']),
+                      )),
+                  ),
                 ));
-              if (edges.length === 0) {
-                results.push({ kind: 'unblock_dependents', ok: true });
+              if (dependents.length === 0) {
+                results.push({ kind: 'unblock_dependents', ok: true, count: 0 } as any);
                 break;
               }
               const eligible: Array<{ id: string; title: string; assignee_id: string; unblockerVisible: boolean }> = [];
               const missingRecipients: string[] = [];
-              for (const edge of edges) {
-                const [dep] = await tx
-                  .select({
-                    id: tasks.id, title: tasks.title, status: tasks.status,
-                    assignee_id: tasks.assignee_id,
-                  })
-                  .from(tasks)
-                  .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id), writableTaskCondition()))
-                  .limit(1);
-                if (!dep || !dep.assignee_id) continue;
-                if (dep.status === 'done' || dep.status === 'cancelled') continue;
+              for (const dep of dependents) {
+                if (!dep.assignee_id) continue;
                 if (!held.has(dep.assignee_id)) {
                   missingRecipients.push(dep.assignee_id);
                   continue;
@@ -354,7 +381,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 const [seen] = await tx.select({
                   unblocker: visibleTaskSql(dep.assignee_id).mapWith(Boolean),
                   member: fullWorkspaceViewSql(dep.assignee_id, tasks.org_id).mapWith(Boolean),
-                }).from(tasks).where(eq(tasks.id, task.id)).limit(1);
+                }).from(tasks).where(eq(tasks.id, currentTask.id)).limit(1);
                 const unblockerVisible = seen?.unblocker ?? false;
                 if (!unblockerVisible && !seen?.member) continue;
                 eligible.push({ id: dep.id, title: dep.title, assignee_id: dep.assignee_id, unblockerVisible });

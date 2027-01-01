@@ -226,6 +226,7 @@ test('a notice from a rule opens the task it is about', async () => {
     );
     const { rows: [{ prefix }] } = await c.query('SELECT prefix FROM projects WHERE id = $1', [projectId]);
     try {
+      await c.query(`UPDATE tasks SET status = 'done' WHERE id = $1`, [taskId]);
       await c.query(`INSERT INTO task_relationships (id, source_task_id, target_task_id, type) VALUES (gen_random_uuid()::text, $1, $2, 'blocks')`, [taskId, waiting.id]);
       await c.query(`UPDATE workflow_rules SET action_config = $1 WHERE id = $2`,
         [JSON.stringify({ actions: [{ kind: 'notify', user_id: USER_ID }, { kind: 'unblock_dependents' }] }), ruleId]);
@@ -236,6 +237,7 @@ test('a notice from a rule opens the task it is about', async () => {
       const { rows } = await c.query(`SELECT link, metadata->>'task_id' AS task_id FROM notifications WHERE user_id = $1 ORDER BY link`, [USER_ID]);
       assert.deepEqual(rows, [{ link: `/tasks?task=${prefix}-1`, task_id: taskId }, { link: `/tasks?task=${prefix}-2`, task_id: waiting.id }]);
     } finally {
+      await c.query(`UPDATE tasks SET status = 'in_review' WHERE id = $1`, [taskId]);
       await c.query('DELETE FROM notifications WHERE user_id = $1', [USER_ID]);
       await c.query('DELETE FROM task_relationships WHERE target_task_id = $1', [waiting.id]);
       await c.query('DELETE FROM tasks WHERE id = $1', [waiting.id]);
