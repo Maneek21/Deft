@@ -2399,3 +2399,70 @@ test('Drive page: mid-move tree refresh preserves links_work_again notice, and d
     await browser.close();
   }
 });
+
+test('Drive page: New folder keeps draft and refocuses on repeat, and Escape cancels cleanly', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    const newFolderBtn = tab.getByRole('button', { name: 'New folder' });
+    const folderInput = tab.getByRole('textbox', { name: 'Folder name' });
+
+    await newFolderBtn.click();
+    await folderInput.waitFor();
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Folder name');
+
+    // Even whitespace-only input is preserved and refocused when clicking New folder again.
+    await folderInput.fill('   ');
+    await newFolderBtn.click();
+    assert.equal(await folderInput.count(), 1, 'repeat New folder keeps input open for whitespace');
+    assert.equal(await folderInput.inputValue(), '   ', 'whitespace draft stays intact');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Folder name');
+
+    // Non-empty draft is preserved and refocused on repeat click.
+    await folderInput.fill('Q4 Specs');
+    await newFolderBtn.click();
+    assert.equal(await folderInput.count(), 1, 'repeat New folder keeps input open');
+    assert.equal(await folderInput.inputValue(), 'Q4 Specs', 'typed folder name stays intact');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Folder name');
+
+    // Escape cancels the inline folder form and returns focus to the New folder button.
+    await tab.keyboard.press('Escape');
+    await folderInput.waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'New folder');
+
+    // Reopening starts fresh.
+    await newFolderBtn.click();
+    await folderInput.waitFor();
+    assert.equal(await folderInput.inputValue(), '');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Folder name');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: deleting a document from the drive tree focuses the drive heading instead of body', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    await tab.getByRole('button', { name: 'Actions for Launch spec' }).click();
+    await tab.getByRole('menuitem', { name: 'Delete' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Delete this document?' });
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await dialog.waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor({ state: 'detached' });
+
+    const focused = await tab.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? null,
+      text: document.activeElement?.textContent?.trim() ?? null,
+      tabIndex: document.activeElement instanceof HTMLElement ? document.activeElement.tabIndex : null,
+    }));
+    assert.equal(focused.tag, 'H1', `expected drive heading focus after tree delete, got ${JSON.stringify(focused)}`);
+    assert.equal(focused.text, 'Plans');
+    assert.equal(focused.tabIndex, -1);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
