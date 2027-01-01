@@ -6748,6 +6748,10 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
       const dialog = tab.getByRole('dialog', { name: 'Presentation' });
       await dialog.waitFor({ timeout: 5_000 });
 
+      const checkFoldOut = async (label: string, state: RegExp) => {
+        const summary = dialog.getByText(label, { exact: true }).locator('..');
+        assert.match(await summary.ariaSnapshot(), state);
+      };
       // Slide 1: closed, default-closed, untitled-closed, and open fold-out with nested closed fold-out.
       await dialog.getByText('Visible open brief text').waitFor({ timeout: 3_000 });
       await dialog.getByText('99.9%').waitFor({ timeout: 3_000 });
@@ -6783,6 +6787,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
         { marker: '\u25B8', title: 'Nested closed backup', hasBody: false },
       ], `${width}: Slide 1 renders closed toggles with ▸ only and open toggle with ▾ + nested closed toggle`);
 
+      await checkFoldOut('Open rollout brief', /Expanded/);
+      await checkFoldOut('Nested closed backup', /Collapsed/);
       const slide1Alts = await dialog.evaluate((dlg: HTMLElement) => Array.from(dlg.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''));
       assert.deepEqual(slide1Alts, ['Open slide diagram', 'Open slide chart'], `${width}: Slide 1 renders only open fold-out images`);
 
@@ -6815,6 +6821,8 @@ test('mounted: Present keeps closed and untitled fold-outs collapsed on slides a
         );
       }, undefined, { timeout: 5_000 });
 
+      await checkFoldOut('Cell open checklist', /Expanded/);
+      await checkFoldOut('Cell nested closed', /Collapsed/);
       const tableToggles = await dialog.locator('table').evaluate((table: HTMLTableElement) => (
         Array.from(table.querySelectorAll('div'))
           .filter((div) => {
