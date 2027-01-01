@@ -277,7 +277,7 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  */
 function TitleField({ documentId, title, editable, syncValue, onSave, onDraftChange, onEnter }: {
   documentId: string; title: string; editable: boolean;
-  syncValue?: { value: string; seq: number } | null;
+  syncValue?: { value: string } | null;
   onSave: (next: string) => void;
   onDraftChange?: (next: string) => void;
   /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
@@ -438,6 +438,90 @@ const NO_IDS: ReadonlySet<string> = new Set();
 /** Documents left while an update still waited to be read: read again as soon as they open. */
 const updatesNotRead = new Set<string>();
 
+type TitleWriteTarget = { scope: string; documentId: string; driveId: string };
+type TitleWriteOutcome = { ok: true } | { ok: false; message: string };
+type QueuedTitleWrite = {
+  target: TitleWriteTarget;
+  title: string;
+  keepalive: boolean;
+  seq: number;
+  onSettled: (outcome: TitleWriteOutcome, isLatest: boolean) => void;
+};
+type TitleWriteLane = {
+  seq: number;
+  inFlight: boolean;
+  queued: QueuedTitleWrite | null;
+};
+
+/** Serializes title PATCHes per (session scope, documentId) so a slower earlier write cannot overwrite a newer edit. */
+const titleWriteLanes = new Map<string, TitleWriteLane>();
+
+function runTitleWrite(laneKey: string, lane: TitleWriteLane, entry: QueuedTitleWrite): void {
+  if (getActiveSessionCacheScope() !== entry.target.scope) {
+    lane.inFlight = false;
+    lane.queued = null;
+    titleWriteLanes.delete(laneKey);
+    return;
+  }
+  lane.inFlight = true;
+  const encodedId = encodeURIComponent(entry.target.documentId);
+  void sendWrite(
+    () => api.patch(`/api/documents/${encodedId}`, { title: entry.title }, entry.keepalive ? { keepalive: true } : undefined),
+    'Could not rename the document',
+  ).then((outcome) => {
+    const isLatest = lane.seq === entry.seq && lane.queued === null;
+    const next = lane.queued;
+    lane.queued = null;
+    if (next) {
+      runTitleWrite(laneKey, lane, next);
+    } else {
+      lane.inFlight = false;
+      titleWriteLanes.delete(laneKey);
+    }
+    entry.onSettled(
+      outcome.ok ? { ok: true } : { ok: false, message: outcome.refusal.message },
+      isLatest,
+    );
+  });
+}
+
+function enqueueTitleWrite(
+  target: TitleWriteTarget,
+  title: string,
+  options: { keepalive?: boolean } | undefined,
+  onSettled: QueuedTitleWrite['onSettled'],
+): void {
+  if (!target.scope || getActiveSessionCacheScope() !== target.scope) return;
+  const laneKey = `${target.scope}\u0000${target.documentId}`;
+  let lane = titleWriteLanes.get(laneKey);
+  if (!lane) {
+    lane = { seq: 0, inFlight: false, queued: null };
+    titleWriteLanes.set(laneKey, lane);
+  }
+  const seq = ++lane.seq;
+  const entry: QueuedTitleWrite = { target, title, keepalive: Boolean(options?.keepalive), seq, onSettled };
+  if (!lane.inFlight) {
+    runTitleWrite(laneKey, lane, entry);
+  } else if (entry.keepalive) {
+    // Whole-page exit while another PATCH is in flight: dispatch keepalive immediately
+    // since teardown may end the page before the earlier response settles.
+    lane.queued = null;
+    const encodedId = encodeURIComponent(target.documentId);
+    void sendWrite(
+      () => api.patch(`/api/documents/${encodedId}`, { title }, { keepalive: true }),
+      'Could not rename the document',
+    ).then((outcome) => {
+      const currentLane = titleWriteLanes.get(laneKey);
+      onSettled(
+        outcome.ok ? { ok: true } : { ok: false, message: outcome.refusal.message },
+        (!currentLane || currentLane === lane) && lane.seq === seq && lane.queued === null,
+      );
+    });
+  } else {
+    lane.queued = entry;
+  }
+}
+
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
 /** How often who-wrote-what is read again (S6): it changes as the document is stored. */
@@ -502,9 +586,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const currentTargetRef = useRef<{ scope: string | null; documentId: string }>({ scope: scope ?? null, documentId });
   const pendingTitleRef = useRef<{ scope: string; documentId: string; driveId: string; draft: string } | null>(null);
   const committedTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
-  const ownSavedTitlesRef = useRef<{ scope: string; documentId: string; titles: Set<string> } | null>(null);
+  const lastOwnSavedRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
   const seenServerTitleRef = useRef<{ scope: string; documentId: string; title: string } | null>(null);
-  const [titleSync, setTitleSync] = useState<{ documentId: string; value: string; seq: number } | null>(null);
+  const [titleSync, setTitleSync] = useState<{ documentId: string; value: string } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -862,75 +946,72 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (!prev || prev.scope !== scope || prev.documentId !== documentId || prev.title === serverTitle) return;
 
     const trimmed = serverTitle.trim();
-    const own = ownSavedTitlesRef.current;
-    const isOwnAck = Boolean(own && own.scope === scope && own.documentId === documentId && own.titles.delete(trimmed));
+    const own = lastOwnSavedRef.current;
+    const isOwnAck = Boolean(own && own.scope === scope && own.documentId === documentId && own.title === trimmed);
+    if (isOwnAck) lastOwnSavedRef.current = null;
+    const hasInFlightWrite = titleWriteLanes.has(`${scope}\u0000${documentId}`);
     const hasNewerPending = Boolean(
       pendingTitleRef.current
       && pendingTitleRef.current.scope === scope
       && pendingTitleRef.current.documentId === documentId,
     );
-    if (isOwnAck && hasNewerPending) return;
+    if (hasInFlightWrite || (isOwnAck && hasNewerPending)) return;
 
     pendingTitleRef.current = null;
     committedTitleRef.current = { scope, documentId, title: trimmed };
-    setTitleSync((prevSync) => ({ documentId, value: serverTitle, seq: (prevSync?.seq ?? 0) + 1 }));
+    setTitleSync({ documentId, value: serverTitle });
   }, [scope, documentId, serverTitle]);
 
-  const saveTitleFor = useCallback(async (
-    target: { scope: string; documentId: string; driveId: string },
+  const saveTitleFor = useCallback((
+    target: TitleWriteTarget,
     title: string,
     options?: { keepalive?: boolean },
   ) => {
     if (!target.scope || getActiveSessionCacheScope() !== target.scope) return;
-    const existingOwn = ownSavedTitlesRef.current;
-    if (existingOwn && existingOwn.scope === target.scope && existingOwn.documentId === target.documentId) {
-      existingOwn.titles.add(title);
-    } else {
-      ownSavedTitlesRef.current = { scope: target.scope, documentId: target.documentId, titles: new Set([title]) };
-    }
-    const stillHere = () =>
-      mountedRef.current
-      && currentTargetRef.current.scope === target.scope
-      && currentTargetRef.current.documentId === target.documentId;
-    const encodedTargetId = encodeURIComponent(target.documentId);
-    const outcome = await sendWrite(
-      () => api.patch(`/api/documents/${encodedTargetId}`, { title }, options?.keepalive ? { keepalive: true } : undefined),
-      'Could not rename the document',
-    );
-    if (getActiveSessionCacheScope() !== target.scope) return;
-    if (!outcome.ok) {
-      const own = ownSavedTitlesRef.current;
-      if (own && own.scope === target.scope && own.documentId === target.documentId) {
-        own.titles.delete(title);
-      }
-      if (stillHere()) {
+    lastOwnSavedRef.current = { scope: target.scope, documentId: target.documentId, title };
+    enqueueTitleWrite(target, title, options, (outcome, isLatest) => {
+      if (!isLatest || getActiveSessionCacheScope() !== target.scope) return;
+      const stillHere =
+        mountedRef.current
+        && currentTargetRef.current.scope === target.scope
+        && currentTargetRef.current.documentId === target.documentId;
+      if (!outcome.ok) {
         if (
-          committedTitleRef.current?.scope === target.scope
-          && committedTitleRef.current.documentId === target.documentId
-          && committedTitleRef.current.title === title
+          lastOwnSavedRef.current?.scope === target.scope
+          && lastOwnSavedRef.current.documentId === target.documentId
+          && lastOwnSavedRef.current.title === title
         ) {
-          committedTitleRef.current = null;
+          lastOwnSavedRef.current = null;
         }
-        setMessage({ tone: 'warn', text: outcome.refusal.message });
+        if (stillHere) {
+          if (
+            committedTitleRef.current?.scope === target.scope
+            && committedTitleRef.current.documentId === target.documentId
+            && committedTitleRef.current.title === title
+          ) {
+            committedTitleRef.current = null;
+          }
+          setMessage({ tone: 'warn', text: outcome.message });
+        }
+      } else {
+        // The sidebar and the drive page list the document by its title.
+        for (const key of documentTitleKeys(target.driveId)) void mutateCache(key);
       }
-    } else {
-      // The sidebar and the drive page list the document by its title.
-      for (const key of documentTitleKeys(target.driveId)) void mutateCache(key);
-    }
-    if (stillHere()) {
-      await revalidateRef.current();
-    } else if (outcome.ok) {
-      const targetDocKey = documentKey(target.scope, target.documentId);
-      if (targetDocKey) {
-        void mutateCache(
-          targetDocKey,
-          (current: { document?: DocumentView } | undefined) => (
-            current?.document ? { ...current, document: { ...current.document, title } } : current
-          ),
-          { revalidate: true },
-        );
+      if (stillHere) {
+        void revalidateRef.current();
+      } else if (outcome.ok) {
+        const targetDocKey = documentKey(target.scope, target.documentId);
+        if (targetDocKey) {
+          void mutateCache(
+            targetDocKey,
+            (current: { document?: DocumentView } | undefined) => (
+              current?.document ? { ...current, document: { ...current.document, title } } : current
+            ),
+            { revalidate: true },
+          );
+        }
       }
-    }
+    });
   }, [mutateCache]);
 
   useEffect(() => {
@@ -941,7 +1022,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       pendingTitleRef.current = null;
       if (getActiveSessionCacheScope() !== pending.scope) return;
       committedTitleRef.current = { scope: pending.scope, documentId: pending.documentId, title: pending.draft };
-      void saveTitleFor(
+      saveTitleFor(
         { scope: pending.scope, documentId: pending.documentId, driveId: pending.driveId },
         pending.draft,
         keepalive ? { keepalive: true } : undefined,
@@ -1028,7 +1109,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     const normalized = oneLine(title).trim();
     if (normalized === currentCommittedTitle()) return;
     committedTitleRef.current = { scope, documentId, title: normalized };
-    void saveTitleFor({ scope, documentId, driveId: document.drive.id }, normalized);
+    saveTitleFor({ scope, documentId, driveId: document.drive.id }, normalized);
   };
 
   const copyLink = async () => {

@@ -561,3 +561,81 @@ test('document title: genuinely external server rename still updates the field a
     await context.close();
   }
 });
+
+test('document title: Back during a slow title save preserves the latest edit', async () => {
+  const docs: Record<string, DocRecord> = {
+    'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },
+  };
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await navigateTo('doc-1');
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.waitFor();
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      const req = route.request();
+      if (req.method() === 'PATCH' && req.postDataJSON().title === 'First save') await gate;
+      await route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    const first = waitForPatchResponse('doc-1', 'First save');
+    const second = waitForPatchResponse('doc-1', 'Second save');
+    await field.fill('First save');
+    await field.blur();
+    await sent;
+    await field.fill('Second save');
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(patches.map((p) => p.title), ['First save', 'Second save']);
+    assert.equal(docs['doc-1']!.title, 'Second save');
+
+    await tab.goForward();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), 'Second save');
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test('document title: queued title write is dropped if session scope changes before in-flight save settles', async () => {
+  const docs: Record<string, DocRecord> = {
+    'doc-1': { id: 'doc-1', kind: 'document', title: 'Original', role: 'edit', live: true, driveId: 'd1' },
+  };
+  const { context, tab, patches, errors, navigateTo, waitForPatchResponse } = await openHarness(docs);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await navigateTo('doc-1');
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    await field.waitFor();
+    await tab.route('**/api/documents/doc-1', async (route: any) => {
+      const req = route.request();
+      if (req.method() === 'PATCH' && req.postDataJSON().title === 'First save') await gate;
+      await route.fallback();
+    });
+    const sent = tab.waitForRequest((req: any) => req.method() === 'PATCH');
+    const first = waitForPatchResponse('doc-1', 'First save');
+    await field.fill('First save');
+    await field.blur();
+    await sent;
+    await field.fill('Second save');
+    await tab.goBack();
+    await tab.getByTestId('drive-page').waitFor();
+    await tab.evaluate(() => { (window as any).__deftSetSessionScope('org1:u2:s2:2'); });
+    release();
+    await first;
+    await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(patches.map((p) => p.title), ['First save']);
+    assert.equal(docs['doc-1']!.title, 'First save');
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+});
