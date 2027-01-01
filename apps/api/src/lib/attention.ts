@@ -1442,7 +1442,10 @@ export async function ensureActionApprovers(action: AgentAction, knownReviewers?
   }
   // Recipients are the candidates the review gate accepts: assignees who
   // still pass the room and source checks, or the reviewers when none do.
-  const candidates = [...new Set([...reviewers, ...explicit.map((row) => row.user_id)])];
+  return currentActionRecipients(action, reviewers);
+}
+
+async function currentActionRecipients(action: AgentAction, candidates: string[]): Promise<string[]> {
   if (candidates.length === 0) return [];
   const accepted = await db.selectDistinct({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
     eq(orgMembers.org_id, action.org_id),
@@ -1494,6 +1497,10 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
+  return raiseApprovalItems(action, userIds, options?.deliver);
+}
+
+async function raiseApprovalItems(action: AgentAction, userIds: string[], deliver?: boolean) {
   const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
   const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
   if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
@@ -1518,7 +1525,7 @@ export async function syncApprovalToAttention(
     for (const [index, draft] of drafts.entries()) {
       const found = raised[index];
       written.push(found !== undefined ? found : await upsertAttentionItem(draft,
-        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+        { deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
     }
     return written;
   });
@@ -1629,7 +1636,10 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .limit(100);
   const reviewers = await loadActionReviewers(pendingActions);
   for (const action of pendingActions) {
-    await syncApprovalToAttention(action, { deliver: false, reviewers: reviewers.get(action.id) ?? [] });
+    // A badge or a missing item never grants authority. Only the selected page
+    // can assign fallback reviewers, after checking the entire group.
+    const recipients = await currentActionRecipients(action, reviewers.get(action.id) ?? []);
+    await raiseApprovalItems(action, recipients, false);
   }
 }
 

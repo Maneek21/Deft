@@ -844,3 +844,71 @@ test('a competing assignment or demotion after page selection is respected', { s
     });
   }
 });
+
+test('Attention backfills an untouched request without assigning anyone on a badge read', { skip }, async () => {
+  const { _forgetBadgeBackfillsForTest } = await import('../src/lib/attention.js');
+  _forgetBadgeBackfillsForTest();
+  const id = await insertAction({ user_id: people.leaver.id });
+  const app = appFor(attentionRoutes, mainActor('owner'));
+  const counts = await app.request('/?lane=needs_you&count_only=1');
+  assert.equal(counts.status, 200);
+  assert.ok((await counts.json() as { counts: { needs_you: { count: number } } }).counts.needs_you.count > 0);
+  assert.deepEqual(await approversOf(id), []);
+  const page = await app.request('/?lane=needs_you');
+  assert.equal(page.status, 200);
+  assert.ok((await page.json() as { items: Array<{ source_id: string }> }).items.some((item) => item.source_id === id));
+  assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+});
+
+test('Attention keeps an untouched group unassigned when reviewers have different room access', { skip }, async () => {
+  const id = await insertAction({ org_id: mixedOrgId, user_id: mixedPeople.leaver.id, conversation_id: rooms.mixedPrivate });
+  const owner = appFor(attentionRoutes, { id: mixedPeople.owner.id, org_id: mixedOrgId, role: 'owner' });
+  const page = await owner.request('/?lane=needs_you');
+  assert.equal(page.status, 200);
+  assert.ok((await page.json() as { items: Array<{ source_id: string }> }).items.some((item) => item.source_id === id));
+  assert.deepEqual(await approversOf(id), []);
+});
+
+test('Attention counts and lists keep cited requests redacted for a reviewer outside the conversation', { skip }, async () => {
+  const { _forgetBadgeBackfillsForTest } = await import('../src/lib/attention.js');
+  _forgetBadgeBackfillsForTest();
+  const admin = { id: mixedPeople.admin.id, org_id: mixedOrgId, role: 'admin' as const };
+  const ids: string[] = [];
+  for (const source_message_id of [messages.mixedPrivateMsg, messages.mixedDmMsg]) {
+    ids.push(await insertAction({ org_id: mixedOrgId, user_id: agents.mixedShared.user, agent_employee_id: agents.mixedShared.employee,
+      source: 'mcp', action: 'task_create', params: { title: 'Cited request', source_message_id } }));
+  }
+  const app = appFor(attentionRoutes, admin);
+  for (const path of ['/?count_only=1', '/?lane=needs_you']) {
+    const response = await app.request(path);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    for (const id of ids) assert.deepEqual(await approversOf(id), []);
+    for (const value of ['Cited request', messages.mixedPrivateMsg, messages.mixedDmMsg]) assert.ok(!text.includes(value));
+    const pending = await appFor(agentRoutes, admin).request('/actions/pending');
+    const rows = (await pending.json() as { actions: Array<{ id: string; content_redacted?: boolean }> }).actions;
+    for (const id of ids) assert.equal(rows.find((row) => row.id === id)?.content_redacted, true);
+  }
+});
+
+test('Attention rechecks membership between a badge and the first page', { skip }, async () => {
+  const { _forgetBadgeBackfillsForTest } = await import('../src/lib/attention.js');
+  _forgetBadgeBackfillsForTest();
+  const id = await insertAction({ user_id: people.leaver.id });
+  const app = appFor(attentionRoutes, mainActor('admin'));
+  assert.equal((await app.request('/?lane=needs_you&count_only=1')).status, 200);
+  assert.deepEqual(await approversOf(id), []);
+  try {
+    await q("UPDATE org_members SET role='member' WHERE org_id=$1 AND user_id=$2", [orgId, people.admin.id]);
+    const page = await app.request('/?lane=needs_you');
+    assert.equal(page.status, 200);
+    assert.ok(!(await page.text()).includes(id));
+    assert.deepEqual(await approversOf(id), []);
+  } finally {
+    await q("UPDATE org_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [orgId, people.admin.id]);
+  }
+  const page = await appFor(attentionRoutes, mainActor('owner')).request('/?lane=needs_you');
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes(id));
+  assert.deepEqual((await approversOf(id)).map((r) => r.user_id), expectedAdminIds());
+});
