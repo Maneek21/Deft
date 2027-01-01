@@ -338,3 +338,265 @@ test('the signed-in person: the address when asked for, the stored photo otherwi
     await client.query('UPDATE users SET avatar_url = $2, name = $3 WHERE id = $1', [linked, before, `P-${linked}`]);
   }
 });
+
+test('task detail and activity carry short addresses without extra queries and shrink responses', { skip }, async () => {
+  const varies = (response: Response) => (response.headers.get('vary') ?? '').split(',').map((name) => name.trim().toLowerCase()).filter(Boolean).sort();
+  const assertTextEqual = (actual: string, expected: string, message: string) => {
+    if (actual !== expected) {
+      assert.fail(`${message} (actual ${Buffer.byteLength(actual, 'utf8')}B vs expected ${Buffer.byteLength(expected, 'utf8')}B)`);
+    }
+  };
+  const syntheticPhoto = (index: number) => {
+    const bytes = crypto.randomBytes(30_000);
+    bytes.writeUInt32BE(index, 0);
+    return `data:image/png;base64,${bytes.toString('base64')}`;
+  };
+
+  const photoUsers = Array.from({ length: 60 }, () => randomUUID());
+  const photoByUser = new Map<string, string>(photoUsers.map((id, index) => [id, syntheticPhoto(index)]));
+  assert.equal(new Set(photoByUser.values()).size, 60);
+  const addressByUser = new Map<string, string>(photoUsers.map((id) => [id, addressOf(id, photoByUser.get(id)!, org)]));
+  const storedByAddress = new Map<string, string>(photoUsers.map((id) => [addressByUser.get(id)!, photoByUser.get(id)!]));
+  const expandAddresses = (body: string) => body.replace(/\/api\/avatars\/[A-Za-z0-9_-]+\/[0-9a-f]{64}/g, (match) => {
+    const value = storedByAddress.get(match);
+    if (value === undefined) assert.fail(`unexpected avatar address: ${match}`);
+    return value;
+  });
+
+  const creatorId = photoUsers[0]!;
+  const assigneeId = photoUsers[1]!;
+  const sourceAuthorId = photoUsers[2]!;
+  const sourceMsg = randomUUID();
+  const detailTask = randomUUID();
+  const activity100Task = randomUUID();
+  const singleAuthorTask = randomUUID();
+
+  const subtaskSpecs: Array<{ id: string; assignee: string | null; sortOrder: number; number: number }> = [
+    creatorId, assigneeId, sourceAuthorId,
+    creatorId, assigneeId, sourceAuthorId,
+    photoUsers[3]!, photoUsers[4]!,
+    viewer, null, linked, drawn,
+  ].map((assignee, index) => ({
+    id: randomUUID(),
+    assignee,
+    sortOrder: index + 1,
+    number: 1010 + index,
+  }));
+
+  const smallActivitySpecs: Array<{ id: string; userId: string | null; createdAt: Date }> = [
+    creatorId, assigneeId, creatorId, sourceAuthorId, photoUsers[3]!, viewer, null, linked,
+  ].map((userId, index) => ({
+    id: randomUUID(),
+    userId,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+  }));
+  const crossOrgActivityId = randomUUID();
+
+  const largeActivitySpecs: Array<{ id: string; userId: string | null; createdAt: Date }> = Array.from({ length: 100 }, (_, index) => ({
+    id: randomUUID(),
+    userId: photoUsers[index % photoUsers.length]!,
+    createdAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
+  }));
+
+  const subtaskIds = subtaskSpecs.map((s) => s.id);
+  const allFixtureTaskIds = [detailTask, activity100Task, singleAuthorTask];
+  const oneAuthor = largeActivitySpecs.map(({ createdAt }) => ({ id: randomUUID(), createdAt, userId: creatorId }));
+
+  try {
+    await client.query(
+      `INSERT INTO users (id, email, name, email_verified, avatar_url)
+       SELECT id, id || '@test.local', 'Photo-' || ord, true, avatar
+       FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(id, avatar, ord)`,
+      [photoUsers, photoUsers.map((id) => photoByUser.get(id)!)],
+    );
+    await client.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, is_active)
+       SELECT gen_random_uuid()::text, $1, id, 'member', true
+       FROM unnest($2::text[]) AS u(id)`,
+      [org, photoUsers],
+    );
+    await client.query(
+      `INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'source message')`,
+      [sourceMsg, org, room, sourceAuthorId],
+    );
+    await client.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by, source_message_id, sort_order)
+       VALUES ($1, $2, $3, 1001, 'Detail task', $4, $5, $6, 1001),
+              ($7, $2, $3, 1002, 'Large activity task', NULL, $8, NULL, 1002),
+              ($9, $2, $3, 1003, 'One author', NULL, $8, NULL, 1003)`,
+      [detailTask, org, project, assigneeId, creatorId, sourceMsg, activity100Task, viewer, singleAuthorTask],
+    );
+    await client.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by, parent_task_id, sort_order)
+       SELECT id, $1, $2, num, 'Subtask ' || num, assignee, $3, $4, sort_ord
+       FROM unnest($5::text[], $6::int[], $7::text[], $8::real[]) AS s(id, num, assignee, sort_ord)`,
+      [
+        org,
+        project,
+        creatorId,
+        detailTask,
+        subtaskSpecs.map((s) => s.id),
+        subtaskSpecs.map((s) => s.number),
+        subtaskSpecs.map((s) => s.assignee),
+        subtaskSpecs.map((s) => s.sortOrder),
+      ],
+    );
+    for (const [taskId, rows] of [
+      [detailTask, smallActivitySpecs],
+      [activity100Task, largeActivitySpecs],
+      [singleAuthorTask, oneAuthor],
+    ] as const) {
+      await client.query(
+        `INSERT INTO task_activity (id, org_id, task_id, user_id, action, created_at)
+         SELECT id, $1, $2, user_id, 'status_changed', ts AT TIME ZONE 'UTC'
+         FROM unnest($3::text[], $4::text[], $5::timestamptz[]) AS a(id, user_id, ts)`,
+        [org, taskId, rows.map((a) => a.id), rows.map((a) => a.userId), rows.map((a) => a.createdAt)],
+      );
+    }
+    await client.query(
+      `INSERT INTO task_activity (id, org_id, task_id, user_id, action) VALUES ($1, $2, $3, $4, 'status_changed')`,
+      [crossOrgActivityId, otherOrg, detailTask, outsider],
+    );
+
+    const detailPath = `/api/tasks/${detailTask}?include=sign_offs,time`;
+    const smallActivityPath = `/api/tasks/${detailTask}/activity`;
+    const singleAuthorPath = `/api/tasks/${singleAuthorTask}/activity`;
+    const largeActivityPath = `/api/tasks/${activity100Task}/activity`;
+    const cases = [
+      { label: 'task detail (?include=sign_offs,time)', path: detailPath },
+      { label: 'task activity (small)', path: smallActivityPath },
+      { label: 'task activity (100 rows, one author)', path: singleAuthorPath },
+      { label: 'task activity (100 rows, 60 authors)', path: largeActivityPath },
+    ] as const;
+
+    // Warm up pool connections and prepared statements before counting SQL statements.
+    for (const { label, path } of cases) {
+      for (const accept of [ACCEPT, 'application/json'] as const) {
+        const response = await get(path, viewer, accept);
+        const body = await response.text();
+        assert.equal(response.status, 200, `${label} warmup (${accept}): status ${response.status}: ${body.slice(0, 200)}`);
+      }
+    }
+
+    const measure = async (path: string, accept?: string) => {
+      let sqlCount = 0;
+      const query = pg.Client.prototype.query;
+      const spy = mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+        sqlCount += 1;
+        return (query as any).apply(this, args);
+      });
+      try {
+        const response = await get(path, viewer, accept);
+        const body = await response.text();
+        return { response, body, bytes: Buffer.byteLength(body, 'utf8'), sqlCount };
+      } finally {
+        spy.mock.restore();
+      }
+    };
+
+    const parsedOptIn = new Map<string, any>();
+    for (const { label, path } of cases) {
+      const optIn = await measure(path, ACCEPT);
+      const jsonLegacy = await measure(path, 'application/json');
+      const absentLegacy = await measure(path, undefined);
+
+      for (const [variant, result] of [['opt-in', optIn], ['application/json', jsonLegacy], ['absent Accept', absentLegacy]] as const) {
+        assert.equal(result.response.status, 200, `${label} (${variant}): status ${result.response.status}: ${result.body.slice(0, 200)}`);
+        assert.deepEqual(varies(result.response), ['accept', 'origin'], `${label} (${variant}) Vary header`);
+      }
+
+      assertTextEqual(jsonLegacy.body, absentLegacy.body, `${label}: application/json and absent Accept must respond identically`);
+      assert.ok(!optIn.body.includes('data:image/png;base64,'), `${label}: opt-in response leaked an uploaded photo`);
+      assert.ok(!jsonLegacy.body.includes('/api/avatars/'), `${label}: legacy response included a short avatar address`);
+      assertTextEqual(expandAddresses(optIn.body), jsonLegacy.body, `${label}: expanding short addresses must reconstruct legacy bytes`);
+
+      assert.ok(optIn.sqlCount > 0, `${label}: expected SQL queries`);
+      assert.ok(optIn.sqlCount <= jsonLegacy.sqlCount, `${label}: opt-in SQL count (${optIn.sqlCount}) exceeded application/json (${jsonLegacy.sqlCount})`);
+      assert.ok(optIn.sqlCount <= absentLegacy.sqlCount, `${label}: opt-in SQL count (${optIn.sqlCount}) exceeded absent Accept (${absentLegacy.sqlCount})`);
+      assert.ok(optIn.bytes < jsonLegacy.bytes, `${label}: opt-in bytes (${optIn.bytes}) did not decrease below legacy (${jsonLegacy.bytes})`);
+
+      console.log(`[avatar-address] ${label}: opt-in=${optIn.bytes}B (${optIn.sqlCount} SQL), application/json=${jsonLegacy.bytes}B (${jsonLegacy.sqlCount} SQL), absent=${absentLegacy.bytes}B (${absentLegacy.sqlCount} SQL)`);
+      parsedOptIn.set(path, JSON.parse(optIn.body));
+    }
+
+    const expectedAvatar = (userId: string | null): string | null => {
+      if (userId === null || userId === viewer) return null;
+      if (userId === linked) return stored[linked]!;
+      if (userId === drawn) return SVG;
+      return addressByUser.get(userId) ?? null;
+    };
+
+    const detail = parsedOptIn.get(detailPath);
+    assert.equal(detail.id, detailTask);
+    assert.ok('sign_offs' in detail && detail.sign_offs !== null, 'detail includes sign_offs');
+    assert.ok('time' in detail && detail.time !== null, 'detail includes time');
+    assert.equal(detail.creator_avatar, addressByUser.get(creatorId));
+    assert.equal(detail.creator?.avatar_url, addressByUser.get(creatorId));
+    assert.equal(detail.assignee_avatar, addressByUser.get(assigneeId));
+    assert.equal(detail.assignee?.avatar_url, addressByUser.get(assigneeId));
+    assert.equal(detail.source_message?.id, sourceMsg);
+    assert.equal(detail.source_message?.author_avatar, addressByUser.get(sourceAuthorId));
+    assert.deepEqual(detail.subtasks.map((s: any) => s.id), subtaskSpecs.map((s) => s.id), 'subtask order');
+    for (const [index, spec] of subtaskSpecs.entries()) {
+      const row = detail.subtasks[index];
+      assert.equal(row.assignee_id, spec.assignee, `subtask ${index} assignee_id`);
+      assert.equal(row.assignee_avatar, expectedAvatar(spec.assignee), `subtask ${index} assignee_avatar`);
+      if (spec.assignee === null) assert.equal(row.assignee_name, null, `subtask ${index} null assignee_name`);
+    }
+
+    const nullDetailRes = await get(`/api/tasks/${activity100Task}`, viewer, ACCEPT);
+    assert.equal(nullDetailRes.status, 200);
+    assert.deepEqual(varies(nullDetailRes), ['accept', 'origin']);
+    const nullDetail = await nullDetailRes.json() as any;
+    assert.equal(nullDetail.creator_avatar, null);
+    assert.equal(nullDetail.creator?.avatar_url, null);
+    assert.equal(nullDetail.assignee_avatar, null);
+    assert.equal(nullDetail.assignee, null);
+    assert.equal(nullDetail.source_message, null);
+
+    const smallActivity = parsedOptIn.get(smallActivityPath) as any[];
+    const expectedSmall = [...smallActivitySpecs].reverse();
+    assert.equal(smallActivity.length, expectedSmall.length, 'small activity excludes cross-org row');
+    assert.deepEqual(smallActivity.map((r) => r.id), expectedSmall.map((r) => r.id), 'small activity order');
+    for (const [index, spec] of expectedSmall.entries()) {
+      const row = smallActivity[index];
+      assert.equal(row.user_id, spec.userId, `small activity ${index} user_id`);
+      assert.equal(row.user_avatar, expectedAvatar(spec.userId), `small activity ${index} user_avatar`);
+      if (spec.userId === null) assert.equal(row.user_name, null, `small activity ${index} null user_name`);
+    }
+
+    const repeated = parsedOptIn.get(singleAuthorPath) as any[];
+    assert.deepEqual(repeated.map((row) => row.id), oneAuthor.map((row) => row.id).reverse());
+    for (const row of repeated) assert.equal(row.user_avatar, addressByUser.get(creatorId));
+
+    const largeActivity = parsedOptIn.get(largeActivityPath) as any[];
+    const expectedLarge = [...largeActivitySpecs].reverse();
+    assert.equal(largeActivity.length, 100, 'large activity row count');
+    assert.deepEqual(largeActivity.map((r) => r.id), expectedLarge.map((r) => r.id), 'large activity order');
+    const seenPhotoLinks = new Set<string>();
+    for (const [index, spec] of expectedLarge.entries()) {
+      const row = largeActivity[index];
+      assert.equal(row.user_id, spec.userId, `large activity ${index} user_id`);
+      assert.equal(row.user_avatar, expectedAvatar(spec.userId), `large activity ${index} user_avatar`);
+      if (spec.userId && addressByUser.has(spec.userId)) seenPhotoLinks.add(row.user_avatar);
+    }
+    assert.equal(seenPhotoLinks.size, 60, 'all 60 distinct photo addresses present in 100-row activity');
+
+    for (const userId of [creatorId, assigneeId, sourceAuthorId, photoUsers[59]!]) {
+      const link = addressByUser.get(userId)!;
+      const fetched = await get(link, viewer);
+      assert.equal(fetched.status, 200, `avatar link status for ${userId}`);
+      assert.equal(fetched.headers.get('content-type'), 'image/png');
+      const actualBytes = Buffer.from(await fetched.arrayBuffer());
+      const expectedBytes = Buffer.from(photoByUser.get(userId)!.split(',')[1]!, 'base64');
+      assert.ok(actualBytes.equals(expectedBytes), `avatar bytes mismatch for ${userId}`);
+    }
+  } finally {
+    await client.query('DELETE FROM task_activity WHERE task_id = ANY($1)', [allFixtureTaskIds]);
+    await client.query('DELETE FROM tasks WHERE id = ANY($1)', [subtaskIds]);
+    await client.query('DELETE FROM tasks WHERE id = ANY($1)', [allFixtureTaskIds]);
+    await client.query('DELETE FROM messages WHERE id = $1', [sourceMsg]);
+    await client.query('DELETE FROM org_members WHERE user_id = ANY($1)', [photoUsers]);
+    await client.query('DELETE FROM users WHERE id = ANY($1)', [photoUsers]);
+  }
+});

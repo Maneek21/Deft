@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
-import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
+import { avatarColumn, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
 import { canActorInvokeEmployee } from '../lib/agent-access-policy.js';
@@ -1474,7 +1474,7 @@ taskRoutes.get('/:id', async (c) => {
       const people = await db.select({
         id: users.id,
         name: users.name,
-        avatar_url: users.avatar_url,
+        avatar_url: avatarColumn(c),
         kind: users.kind,
       })
         .from(users)
@@ -1501,7 +1501,7 @@ taskRoutes.get('/:id', async (c) => {
         sort_order: tasks.sort_order,
         parent_task_id: tasks.parent_task_id,
         assignee_name: users.name,
-        assignee_avatar: users.avatar_url,
+        assignee_avatar: avatarColumn(c),
         assignee_kind: users.kind,
       })
         .from(tasks)
@@ -1524,7 +1524,7 @@ taskRoutes.get('/:id', async (c) => {
           space_name: spaces.name,
           user_id: messages.user_id,
           author_name: users.name,
-          author_avatar: users.avatar_url,
+          author_avatar: avatarColumn(c),
           author_kind: users.kind,
           created_at: messages.created_at,
         })
@@ -1934,7 +1934,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       new_value: toldTaskActivityValueSql(taskActivity.new_value, {}, viewer),
       created_at: taskActivity.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       user_kind: users.kind,
       acting_agent_employee_id: actingAgent(taskActivity.acting_agent_employee_id),
       agent_employee_name: actingAgent(agentEmployees.name),
@@ -1945,7 +1945,7 @@ taskRoutes.get('/:id/activity', async (c) => {
         eq(taskActivity.acting_agent_employee_id, agentEmployees.id),
         eq(taskActivity.org_id, agentEmployees.org_id),
       ))
-      .where(and(eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
+      .where(and(eq(taskActivity.org_id, user.org_id), eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
       .orderBy(desc(taskActivity.created_at));
 
     return c.json(result);
