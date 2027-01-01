@@ -3170,6 +3170,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
         description: original.description,
         status: 'backlog',
         priority: original.priority,
+        estimation: original.estimation,
         assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
           kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
         })} then ${original.assignee_id}::text else null end` : null,
