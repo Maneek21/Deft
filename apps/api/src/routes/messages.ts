@@ -9,7 +9,7 @@ import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudie
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
-import { eq, and, or, desc, lt, lte, gt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
+import { eq, and, or, asc, desc, lt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -299,13 +299,21 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // "around" mode: fetch messages around a specific message ID
     if (around) {
-      const [targetMsg] = await db.select({ created_at: messages.created_at })
+      const [targetMsg] = await db.select({ id: messages.id })
         .from(messages)
         .where(and(eq(messages.id, around), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNotHiddenMessageSql(messages.metadata)))
         .limit(1);
       if (!targetMsg) {
         return c.json({ messages: [], next_cursor: null });
       }
+      const aroundScope = and(
+        eq(messages.space_id, spaceId),
+        eq(messages.org_id, user.org_id),
+        isNull(messages.parent_id),
+      );
+      const targetRow = sql`(
+        SELECT target_row.created_at, target_row.id FROM messages AS target_row
+        WHERE target_row.id = ${targetMsg.id} AND target_row.space_id = ${spaceId} AND target_row.org_id = ${user.org_id})`;
       const [before, after] = await Promise.all([
         db.select({
           id: messages.id, content: messages.content, space_id: messages.space_id,
@@ -315,8 +323,8 @@ messageRoutes.get('/:spaceId', async (c) => {
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), lte(messages.created_at, targetMsg.created_at)))
-          .orderBy(desc(messages.created_at)).limit(25),
+          .where(and(aroundScope, sql`(${messages.created_at}, ${messages.id}) <= ${targetRow}`))
+          .orderBy(desc(messages.created_at), desc(messages.id)).limit(25),
         db.select({
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
@@ -325,8 +333,8 @@ messageRoutes.get('/:spaceId', async (c) => {
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), gt(messages.created_at, targetMsg.created_at)))
-          .orderBy(messages.created_at).limit(25),
+          .where(and(aroundScope, sql`(${messages.created_at}, ${messages.id}) > ${targetRow}`))
+          .orderBy(asc(messages.created_at), asc(messages.id)).limit(25),
       ]);
       const combined = [...before.reverse(), ...after];
       // Deduplicate
