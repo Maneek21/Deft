@@ -668,7 +668,7 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
+      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules key={employeeId} agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field

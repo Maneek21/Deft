@@ -10,6 +10,7 @@ import { bringIntoView, read, send } from '@/lib/settings-request';
 import { at, endsText, schedulesSectionId, scheduleTimes, skippedText, threadHref, waitingText, webhookName, WEEKDAYS, type AgentSchedule, type AgentScheduleList, type Repeats } from '@/lib/agent-schedules';
 
 const REFRESH_MS = 30_000;
+const INTERACTION_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> = {
   active: { label: 'On', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)]' },
   paused: { label: 'Paused', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)]' },
@@ -17,11 +18,33 @@ const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> =
   ended: { label: 'Ended', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)]' },
 };
 
+function useUserInteracted(active: boolean, stopped = false) {
+  const interacted = useRef(false);
+  useEffect(() => {
+    if (stopped) { interacted.current = true; return; }
+    if (!active || interacted.current || !window.location.hash.startsWith('#schedules-')) return;
+    const detach = () => { for (const name of INTERACTION_EVENTS) window.removeEventListener(name, mark, true); };
+    function mark() { interacted.current = true; detach(); }
+    for (const name of INTERACTION_EVENTS) window.addEventListener(name, mark, { capture: true, passive: true });
+    return detach;
+  }, [active, stopped]);
+  return interacted;
+}
+
 /**
  * An agent's schedules: at each one's time Deft posts its prompt in a room as the person who made it, and the agent
  * answers there. Shown to whoever may manage the agent; the API decides, and for anybody else this shows nothing.
  */
-export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRESH_MS }: { agentId: string; title?: string; refreshMs?: number }) {
+export function AgentSchedules({
+  agentId, title = 'Schedules', refreshMs = REFRESH_MS, aboveSettled = true, onSettled, userInteracted,
+}: {
+  agentId: string;
+  title?: string;
+  refreshMs?: number;
+  aboveSettled?: boolean;
+  onSettled?: (agentId: string) => void;
+  userInteracted?: { readonly current: boolean };
+}) {
   const [list, setList] = useState<AgentScheduleList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -41,7 +64,8 @@ export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRE
     const none = !answer.ok && (answer.refused || answer.code === 'NOT_FOUND');
     setHidden(answer.ok ? !answer.data.agent : none);
     setFailed(answer.ok || none ? null : answer.reason);
-  }, [agentId]);
+    onSettled?.(agentId);
+  }, [agentId, onSettled]);
 
   useEffect(() => {
     void load();
@@ -51,11 +75,19 @@ export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRE
     return () => { clearInterval(timer); window.removeEventListener('focus', again); };
   }, [load, refreshMs]);
 
-  // A notice links here before the list is there.
-  const ready = list !== null;
+  // A notice links here before the list (and any section above it) has settled.
+  const ready = list !== null && !hidden;
+  const settled = list !== null || hidden || failed !== null;
+  const scrolled = useRef(false);
+  const ownInteracted = useUserInteracted(!userInteracted && !settled);
+  const interacted = userInteracted ?? ownInteracted;
   useEffect(() => {
-    if (ready && window.location.hash === `#${sectionId}`) section.current?.scrollIntoView({ block: 'start' });
-  }, [ready, sectionId]);
+    if (scrolled.current || interacted.current) return;
+    if (hidden || failed !== null) { scrolled.current = true; return; }
+    if (!ready || !aboveSettled || window.location.hash !== `#${sectionId}`) return;
+    scrolled.current = true;
+    section.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }, [aboveSettled, failed, hidden, interacted, ready, sectionId]);
 
   // Whether the agent has taken a run is known a moment after it is posted.
   const later = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -334,7 +366,8 @@ function ScheduleForm({ agent, list, schedule, onClose, onSaved }: {
 
 /** For Personal AI connections: the schedules of the person's agents that answer only them and can have some, as the API lists them. Nothing without one. */
 export function OwnAgentSchedules() {
-  const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([]);
+  const [agents, setAgents] = useState<Array<{ id: string; name: string }> | null>(null);
+  const [settledIds, setSettledIds] = useState<ReadonlySet<string>>(() => new Set());
   const [failed, setFailed] = useState(false);
   const load = useCallback(async () => {
     const answer = await read<{ agents: Array<{ id: string; name: string }> }>(api.get('/api/agent-schedules/agents'));
@@ -342,6 +375,11 @@ export function OwnAgentSchedules() {
     if (answer.ok) setAgents(answer.data.agents ?? []);
   }, []);
   useEffect(() => { void load(); }, [load]);
+  const [targetSection] = useState(() => (typeof window !== 'undefined' && window.location.hash.startsWith('#schedules-') ? window.location.hash.slice(1) : null));
+  const markSettled = useCallback((id: string) => setSettledIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id))), []);
+  const targetIndex = agents && targetSection ? agents.findIndex((agent) => schedulesSectionId(agent.id) === targetSection) : -1;
+  const targetSettled = agents !== null && (targetIndex === -1 || agents.slice(0, targetIndex + 1).every((agent) => settledIds.has(agent.id)));
+  const userInteracted = useUserInteracted(targetSection !== null && !targetSettled, failed);
   if (failed) {
     return (
       <div role="alert" className="deft-soft-card flex flex-wrap items-center justify-between gap-3 p-3 text-sm text-[var(--on-surface)]">
@@ -350,6 +388,14 @@ export function OwnAgentSchedules() {
       </div>
     );
   }
+  if (!agents?.length) return null;
   // Each asks less often the more there are, so the page as a whole asks as often as for one.
-  return <>{agents.map((agent) => <AgentSchedules key={agent.id} agentId={agent.id} title={`Schedules for ${agent.name}`} refreshMs={REFRESH_MS * agents.length} />)}</>;
+  return (
+    <>
+      {agents.map((agent, index) => (
+        <AgentSchedules key={agent.id} agentId={agent.id} title={`Schedules for ${agent.name}`} refreshMs={REFRESH_MS * agents.length}
+          aboveSettled={agents.slice(0, index).every((above) => settledIds.has(above.id))} onSettled={markSettled} userInteracted={userInteracted} />
+      ))}
+    </>
+  );
 }
