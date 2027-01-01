@@ -8,6 +8,7 @@ import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgs, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { listWithContent } from '../lib/action-content.js';
+import { fallbackCandidateSql } from '../lib/action-fallback-approvers.js';
 import { readActionRuleScope, visibleActionSql } from '../lib/agent-action-rule-scope.js';
 import { moduleActionCandidateSql, redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
@@ -351,14 +352,15 @@ dashboardRoutes.get('/', async (c) => {
             agent_employee_id: agentActions.agent_employee_id,
             employee_name: agentEmployees.name,
             employee_slug: agentEmployees.slug,
+            fallback_candidate: fallbackCandidateSql(user),
           })
             .from(agentActions)
             .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
             .where(where)
             .orderBy(desc(agentActions.created_at), desc(agentActions.id))
             .limit(12),
-        }));
-        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, ...row }) => redactActionContent(row)), answers));
+        }), { assignFallback: true });
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, fallback_candidate: _candidate, ...row }) => redactActionContent(row)), answers));
         return shown;
       },
       recentDecisions: async () => {
@@ -754,15 +756,16 @@ dashboardRoutes.get('/agent-activity', async (c) => {
         created_at: agentActions.created_at,
         error: agentActions.error,
         agent_employee_id: agentActions.agent_employee_id,
+        fallback_candidate: fallbackCandidateSql(user),
       })
       .from(agentActions)
       .where(where)
       .orderBy(desc(agentActions.created_at), desc(agentActions.id))
       .limit(20),
-  }));
+  }), { assignFallback: true });
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
-    const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
+    const { user_id: _requester, fallback_candidate: _candidate, ...shown } = documentTextParamsForViewer(row, user.id);
     return shown;
   });
 

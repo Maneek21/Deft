@@ -212,8 +212,8 @@ export function visibleAgentActionSourceSql(options?: {
  * (an agent's own reads). For a person it is true when:
  *  - they are the requester;
  *  - they hold an approver assignment and review the action
- *    (`assignedReviewerSql`), and read the rooms it came from, as the approve
- *    and reject routes ask: an assigned admin keeps what it needs to decide;
+ *    (`assignedReviewerSql`), and can read its source rooms and any message
+ *    an employee cites, even when only its params name the message;
  *  - the action is an App Run release or record-mirror nomination, which
  *    owners/admins approve by their own path;
  *  - otherwise, they read the action's rooms (including the plan's rooms
@@ -304,7 +304,7 @@ function agentRequestDoneSql(role: string | undefined, userId: string | SQL, isA
  * A step follows both the task of its plan and the task passed down from a parent plan. Only tasks in this workspace
  * count. A reference that is no text fails closed, as the plan's source message does (`plan-room-access.ts`).
  */
-function planTasksReadableSql(userId: string | SQL): SQL {
+export function planTasksReadableSql(userId: string | SQL): SQL {
   const noText = (key: string) => sql`COALESCE(jsonb_typeof(origin.context->${sql.raw(`'${key}'`)}), 'string') <> 'string'`;
   return sql`(CASE WHEN ${agentActions.plan_id} IS NULL THEN true ELSE NOT EXISTS (
     SELECT 1 FROM agent_plans origin LEFT JOIN tasks plan_task ON plan_task.org_id = origin.org_id
@@ -327,6 +327,14 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   const sinceReaders = scope && !scope.knowledge ? sql`NOT ${actionNamesWikiSql()}` : actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`);
   const planTasks = scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : planTasksReadableSql(userId);
   const personal = personalAgentActionSql({ userId });
+  // An assignment permits a decision. Reading a cited message still requires
+  // access to its room, even when the employee kept the citation only in params.
+  const citation = citedMessage();
+  const citationReadable = scope && !scope.targets.has('message') ? sql`${citation} IS NULL` : sql`(
+    ${citation} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM messages cited WHERE cited.org_id = ${agentActions.org_id} AND cited.id = ${citation}
+        AND NOT COALESCE(${readableSpaceSql(userId, sql.raw('cited.space_id'), sql.raw('cited.org_id'))}, false)
+    ))`;
   // An update made from a guest's message repeats the whole page, which the guest may not read.
   const pageOfGuest = isGuestRole(role) ? sql`(NOT (${isCapture} AND ${agentActions.action} = 'wiki_update') OR EXISTS (SELECT 1 FROM ${wikiPages}
     WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
@@ -336,7 +344,7 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
     asked: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requester.id} = ${userId} OR (${specialApproval} AND ${personal})))`,
     // Looks up the person's place in the workspace: a guest is never assigned.
     assigned: (requester: BoundRequester) => assignedReviewerSql(userId, orgId, requester.id),
-    rooms: sql`(CASE
+    rooms: sql`(${citationReadable} AND CASE
         WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         ELSE ${sourceMessageRoomSql(userId, 'history', scope)}
       END)`,
@@ -358,7 +366,7 @@ function frozenWikiTarget(key: 'page_id' | 'slug'): SQL {
 }
 
 /** The Knowledge pages an action names whose titles and texts it can repeat, by id and by slug. */
-const namedWiki = () => ({
+export const namedWiki = () => ({
   pageIds: [...['page_id', 'wiki_page_id', 'knowledge_id', 'decision_id'].flatMap(namedInAction), frozenWikiTarget('page_id'), sql`${agentActions.params}->'_approval_guard'->>'page_id'`],
   slugs: [...namedInAction('slug'), frozenWikiTarget('slug')],
 });
@@ -456,7 +464,7 @@ export function namedTargetSql(target: ActionTarget): SQL {
  * `named` (the targets of an `ActionRuleScope`) leaves out the lookups of the
  * other kinds, and an action that names one of those is false.
  */
-function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<ActionTarget>): SQL {
+export function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<ActionTarget>): SQL {
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;

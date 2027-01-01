@@ -200,7 +200,10 @@ export function safeAttentionPushPayload(item: Pick<AttentionItem, 'title' | 'li
   return JSON.stringify({
     title: item.title.slice(0, 120),
     body: 'Open Deft to review.',
-    url: item.link ?? `/inbox?lane=${item.lane}`,
+    // A saved chat link can contain a citation the recipient may no longer read.
+    url: item.kind === 'approval' && item.source_id && item.link?.startsWith('/chat?')
+      ? `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}`
+      : item.link ?? `/inbox?lane=${item.lane}`,
     attention_id: item.id,
     tag: alertTag(item),
   });

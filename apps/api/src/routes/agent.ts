@@ -17,6 +17,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
+import { ensureFallbackActionApprovers } from '../lib/action-fallback-approvers.js';
 import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray, isNotNull } from 'drizzle-orm';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -1001,7 +1002,7 @@ agentRoutes.get('/actions/pending', async (c) => {
       .where(pendingApprovalSql(user, undefined, scope))
       .orderBy(desc(agentActions.created_at))
       .limit(50);
-  }, { reviewed: true });
+  }, { reviewed: true, assignFallback: true });
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
   const rows = requested.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
@@ -1498,6 +1499,10 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     return c.json({ error: 'Approve this bulk import in Deft', code: 'FORBIDDEN' }, 403);
   }
 
+  if (action.approval_status === 'pending' && action.approval_tier !== 'auto') {
+    await ensureFallbackActionApprovers(user, [action.id]);
+  }
+
   // Resolver-owned MCP writes and App Run releases enter the shared approval
   // boundary. Legacy Defty actions (create_task/update_task_status/…) still
   // use the original executeAction path.
@@ -1989,6 +1994,10 @@ export async function rejectActionAsReviewer(
     .limit(1);
 
   if (!action) return notReviewableAnswer(c, user, actionId);
+
+  if (action.approval_status === 'pending' && action.approval_tier !== 'auto') {
+    await ensureFallbackActionApprovers(user, [action.id]);
+  }
 
   // Resolver-owned MCP writes and App Run releases use the same idempotent,
   // permission-checked rejection boundary.

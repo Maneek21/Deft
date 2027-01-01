@@ -213,6 +213,8 @@ test('Home shows the newest twelve the rules show', { skip }, async () => {
   }
 });
 
+const isCandidateRead = (text: string) => /^\s*select\s+"id"\s+from\s+"agent_actions"\s+where/i.test(text) && /\blimit\s+\$/i.test(text);
+
 test('Home and agent-activity match the rules for every person and role, using both narrowed and full paths', { skip }, async (t) => {
   const query = pg.Client.prototype.query;
   let captured: string[] = [];
@@ -225,7 +227,6 @@ test('Home and agent-activity match the rules for every person and role, using b
 
   const isDashboardList = (text: string) => /from\s+"agent_actions"\s+left\s+join\s+"agent_employees"/i.test(text) && /source_space_id/i.test(text);
   const isActivityList = (text: string) => /select\s+"id",\s*"user_id",\s*"action",\s*"source",\s*"params",\s*"result",\s*"approval_status",\s*"approval_tier"/i.test(text);
-  const isCandidateRead = (text: string) => /^\s*select\s+"id"\s+from\s+"agent_actions"\s+where/i.test(text) && /\blimit\s+\$/i.test(text);
 
   const paths = {
     dashboard: { narrowedOnly: 0, fullFallback: 0 },
@@ -319,7 +320,7 @@ test('an action that changes between the reads is listed as it was at the first 
   t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
     const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
     const result = Reflect.apply(query, this, args);
-    if (this === client || typeof text !== 'string' || !/^\s*select\s+"id"\s+from\s+"agent_actions"\s+where/i.test(text) || !result?.then) return result;
+    if (this === client || typeof text !== 'string' || !isCandidateRead(text) || !result?.then) return result;
     return result.then(async (answer: unknown) => { changes += 1; await setStatus(changed); return answer; });
   });
 

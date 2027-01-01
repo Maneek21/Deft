@@ -504,6 +504,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
+  link?: string | null;
   org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
@@ -555,22 +556,27 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
     .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
   const byId = new Map(actions.map((action) => [action.id, action]));
   const kindOf = (action: { action: string }) => action.action.replaceAll('_', ' ');
-  // A body that names the kind only has no words to ask about.
-  const inWords = approvals.filter((item) => {
+  // Even an item with no body can have a chat link naming a cited message.
+  const toCheck = approvals.filter((item) => {
+    if (item.link?.startsWith('/chat?')) return true;
     const action = byId.get(item.source_id as string);
     return action && action.org_id === item.org_id && action.action !== 'edit_document'
       && !isDraftTextAction(action.action) && item.body !== null && item.body !== kindOf(action);
   });
-  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(inWords);
-  const withheld = new Set<ReaderItem>(inWords.filter((item) => !toldTo(item)));
+  const toldTo = told ? (item: ReaderItem) => told.has(item.source_id!) : await requestsTold(toCheck);
+  const withheld = new Set<ReaderItem>(toCheck.filter((item) => !toldTo(item)));
   return items.map((item) => {
     if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
     const action = byId.get(item.source_id);
     const named = objectMetadata(item.metadata).action;
+    const hide = withheld.has(item);
+    if (hide && item.link?.startsWith('/chat?')) {
+      item = { ...item, link: `/inbox?lane=needs_you&action=${encodeURIComponent(item.source_id)}` };
+    }
     if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
     // M7 consult O-F4: an edit's summary only for its asker.
     if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
-    if (withheld.has(item)) return { ...item, body: kindOf(action) };
+    if (hide && !isDraftTextAction(action.action)) return { ...item, body: kindOf(action) };
     if (!isDraftTextAction(action.action)) return item;
     const hidden = action.action === DOCUMENT_DRAFT_ACTION || documentTextHiddenFrom(action, item.user_id);
     return hidden ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
@@ -1444,7 +1450,10 @@ export async function ensureActionApprovers(action: AgentAction, knownReviewers?
   }
   // Recipients are the candidates the review gate accepts: assignees who
   // still pass the room and source checks, or the reviewers when none do.
-  const candidates = [...new Set([...reviewers, ...explicit.map((row) => row.user_id)])];
+  return currentActionRecipients(action, reviewers);
+}
+
+async function currentActionRecipients(action: AgentAction, candidates: string[]): Promise<string[]> {
   if (candidates.length === 0) return [];
   const accepted = await db.selectDistinct({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
     eq(orgMembers.org_id, action.org_id),
@@ -1496,6 +1505,17 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
+  return raiseApprovalItems(action, userIds, options?.deliver);
+}
+
+/** Replaying a saved request, like backfill, must not create an assignment. */
+export async function refreshApprovalItems(action: AgentAction, reviewers?: string[]) {
+  if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
+  const candidates = reviewers ?? (await loadActionReviewers([action])).get(action.id) ?? [];
+  return raiseApprovalItems(action, await currentActionRecipients(action, candidates), false);
+}
+
+async function raiseApprovalItems(action: AgentAction, userIds: string[], deliver?: boolean) {
   const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
   const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
   if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
@@ -1520,7 +1540,7 @@ export async function syncApprovalToAttention(
     for (const [index, draft] of drafts.entries()) {
       const found = raised[index];
       written.push(found !== undefined ? found : await upsertAttentionItem(draft,
-        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+        { deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
     }
     return written;
   });
@@ -1648,7 +1668,9 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .limit(100);
   const reviewers = await loadActionReviewers(pendingActions);
   for (const action of pendingActions) {
-    await syncApprovalToAttention(action, { deliver: false, reviewers: reviewers.get(action.id) ?? [] });
+    // A badge or a missing item never grants authority. Only the selected page
+    // can assign fallback reviewers, after checking the entire group.
+    await refreshApprovalItems(action, reviewers.get(action.id) ?? []);
   }
 }
 

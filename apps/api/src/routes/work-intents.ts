@@ -623,6 +623,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
       return {
         intent_id: intent.id,
         action_id: existingAction.id,
+        saved: 'existing' as const,
         approval_tier: existingAction.approval_tier,
       };
     }
@@ -651,11 +652,12 @@ workIntentRoutes.post('/:id/retry', async (c) => {
     return {
       intent_id: intent.id,
       action_id: action.id,
+      saved: 'new' as const,
       approval_tier: getApprovalTier(row.proposed_action),
     };
   });
 
-  await raiseApprovalAttention(user.org_id, retry.action_id);
+  await raiseApprovalAttention(user.org_id, retry.action_id, retry.saved);
   return c.json({
     success: true,
     intent: {
