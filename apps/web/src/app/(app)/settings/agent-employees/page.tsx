@@ -248,7 +248,7 @@ export default function AgentEmployeesPage() {
           </p>
         </div>
         {/* A guest cannot connect an agent. A member is told whom to ask. */}
-        {user?.role === 'guest' ? null : isSelfHosted ? (
+        {!user || user.role === 'guest' ? null : isSelfHosted ? (
           <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <ExternalLink size={13} />
             Connect external agent

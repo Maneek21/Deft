@@ -598,6 +598,7 @@ for (const name of ['create', '[id]/developer'] as const) {
 
 const RECORDS_BOX = 'Can change records in apps';
 const RECORDS_NOTE = 'Only in apps that are set to Read and write for agents. Its trust level decides what waits for approval.';
+const COMMENT_NOTE = 'When read access is off, comments that mention the agent arrive without the document title or quoted passage.';
 
 test('Connect an agent offers the right to change records in apps, off at first', async () => {
   const { tab, errors } = await mount(await page('create'), {}, createApi(() => developer(WAITING)));
@@ -606,6 +607,7 @@ test('Connect an agent offers the right to change records in apps, off at first'
   const box = tab.getByRole('checkbox', { name: RECORDS_BOX });
   assert.equal(await box.isChecked(), false);
   await tab.getByText(RECORDS_NOTE).waitFor();
+  assert.ok((await tab.locator('#root').innerText()).includes(COMMENT_NOTE));
   await box.check();
   await tab.getByRole('button', { name: 'Create', exact: true }).click();
   await tab.getByRole('dialog', { name: 'Start Casey' }).waitFor();
@@ -653,6 +655,7 @@ test('the Developer page sends only the boxes that the person changed, also when
   const [read, write] = [box('Can read workspace documents'), box('Can edit workspace documents')];
   // Changed and changed back is not changed.
   await write.uncheck();
+  assert.ok((await tab.locator('#root').innerText()).includes(COMMENT_NOTE));
   await write.check();
   assert.equal(await save.isDisabled(), true);
   await box(RECORDS_BOX).check();
