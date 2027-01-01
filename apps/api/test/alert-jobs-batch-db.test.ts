@@ -17,7 +17,7 @@ import { env } from '../src/lib/env.js';
 import { enqueue, enqueueMany, QUEUE_NAMES, type QueueName } from '../src/lib/queues.js';
 import { parseQueueWakePayload, QUEUE_WAKE_CHANNEL } from '../src/lib/queue-wake.js';
 import { roomEntryKey, roomNoticeId } from '../src/lib/room-notice-ids.js';
-import { PUSH_MAX_ATTEMPTS, scheduleAttentionDeliveries } from '../src/lib/web-push.js';
+import { PUSH_MAX_ATTEMPTS, scheduleAttentionDeliveries, scheduleAttentionDelivery } from '../src/lib/web-push.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -257,7 +257,7 @@ test('49 people with browser alerts: one statement, each with their own delay; n
   assert.equal(rows.size, 49);
   for (const delivery of deliveries) {
     const row = rows.get(delivery.id);
-    assert.deepEqual(queuedRow(row), expectedRow({ delivery_id: delivery.id }));
+    assert.deepEqual(queuedRow(row), expectedRow({ delivery_id: delivery.id }, { org_id: orgId }));
     if (quietRecipients.has(delivery.user_id)) assert.ok(Number(row.delay_ms) >= 45 * 60_000, `quiet hours kept (${row.delay_ms} ms)`);
     else assert.equal(Number(row.delay_ms), 10_000);
   }
@@ -283,6 +283,41 @@ test('when the jobs cannot be queued no delivery is kept, and the next attempt q
   const deliveries = await scheduleAttentionDeliveries(items, { roomMessageId: messageId });
   assert.equal(deliveries.length, 5);
   assert.equal((await queuedRows(QUEUE_NAMES.SCHEDULED_JOBS, deliveries.map((d) => d.id))).length, 5);
+});
+
+test('a failed alert rolls back and two concurrent retries queue one job for its workspace', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const messageId = await createMessage('A single update');
+  const [item] = await createRoomItems([recipientIds[5]!], messageId, 3);
+  assert.ok(item);
+  const { writes, failing } = watchJobWrites(t);
+
+  failing.next = true;
+  await assert.rejects(scheduleAttentionDelivery(item));
+  const { rows: [kept] } = await q('SELECT count(*)::int AS n FROM attention_deliveries WHERE attention_item_id = $1', [item.id]);
+  assert.equal(kept.n, 0);
+  assert.equal(writes.length, 1);
+
+  const beforeRetry = notices.length;
+  const retries = await Promise.all([scheduleAttentionDelivery(item), scheduleAttentionDelivery(item)]);
+  assert.equal(retries.filter((result) => result === null).length, 1);
+  const delivery = retries.find((result) => result !== null);
+  assert.ok(delivery);
+  assert.equal(writes.length, 2);
+
+  const rows = await queuedRows(QUEUE_NAMES.SCHEDULED_JOBS, [delivery.id]);
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.deepEqual(queuedRow(row), expectedRow({ delivery_id: delivery.id }, { org_id: orgId }));
+  assert.equal(Number(row.delay_ms), 10_000);
+  await eventually(
+    () => notices.slice(beforeRetry).some((n) => n.queue === QUEUE_NAMES.SCHEDULED_JOBS && n.dueMs === Number(row.due_ms)),
+    'workers are told when the single alert is due',
+  );
+
+  assert.equal(await scheduleAttentionDelivery(item), null);
+  assert.equal(writes.length, 2);
+  assert.equal((await queuedRows(QUEUE_NAMES.SCHEDULED_JOBS, [delivery.id])).length, 1);
 });
 
 test('enqueueMany: workspace, delay and dedupe key per row, as enqueue does; parts of 500', async (t) => {

@@ -494,27 +494,30 @@ export async function scheduleAttentionDelivery(item: AttentionItem) {
       )
     : 0;
   const delay = Math.max(baseDelay(item), quietDelay);
-  const [delivery] = await db
-    .insert(attentionDeliveries)
-    .values({
-      org_id: item.org_id,
-      attention_item_id: item.id,
-      user_id: item.user_id,
-      channel: 'web_push',
-      status: 'queued',
-      delivery_version: item.version,
-      next_attempt_at: new Date(now.getTime() + delay),
-    })
-    .onConflictDoNothing()
-    .returning();
-  if (!delivery) return null;
-  await enqueue(
-    QUEUE_NAMES.SCHEDULED_JOBS,
-    'attention-delivery',
-    { delivery_id: delivery.id },
-    { delay, maxAttempts: PUSH_MAX_ATTEMPTS, orgId: delivery.org_id },
-  );
-  return delivery;
+  // Saved together: a delivery without its job would never be sent, nor queued again.
+  return db.transaction(async (tx) => {
+    const [delivery] = await tx
+      .insert(attentionDeliveries)
+      .values({
+        org_id: item.org_id,
+        attention_item_id: item.id,
+        user_id: item.user_id,
+        channel: 'web_push',
+        status: 'queued',
+        delivery_version: item.version,
+        next_attempt_at: new Date(now.getTime() + delay),
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!delivery) return null;
+    await enqueue(
+      QUEUE_NAMES.SCHEDULED_JOBS,
+      'attention-delivery',
+      { delivery_id: delivery.id },
+      { delay, maxAttempts: PUSH_MAX_ATTEMPTS, orgId: delivery.org_id, executor: tx },
+    );
+    return delivery;
+  });
 }
 
 /** With `roomMessageId`, the alerts of that message of a room, whose id each delivery carries: one per person, whatever is on the entry since. */
@@ -588,6 +591,7 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[], { room
       deliveries.map((delivery) => ({
         data: { delivery_id: delivery.id },
         delay: delayByItem.get(delivery.attention_item_id) ?? 0,
+        orgId: delivery.org_id,
       })),
       { maxAttempts: PUSH_MAX_ATTEMPTS, executor: tx },
     );
