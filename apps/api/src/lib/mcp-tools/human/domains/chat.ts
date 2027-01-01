@@ -8,7 +8,7 @@ import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { holdRoomForMember, readableSpaceSql } from '../../../space-membership.js';
-import { directReply } from '../../../thread-turns.js';
+import { directReply, isNotHiddenMessageSql } from '../../../thread-turns.js';
 import { threadRootId } from '../../../thread-root.js';
 import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
@@ -346,9 +346,9 @@ export async function humanThreadFetch(args: { parent_message_id?: string; limit
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   if (!args.parent_message_id) return errorResult('thread_fetch requires parent_message_id');
-  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false))).limit(1);
+  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).limit(1);
   if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('thread_fetch: thread not visible');
-  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
+  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
   const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(
     { id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [parent, ...replies.reverse()]);
   return textResult({ parent: projectedParent, replies: projectedReplies });
@@ -413,6 +413,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
     WHERE m.org_id = ${ctx.org_id}
       AND m.is_deleted = false
+      AND ${isNotHiddenMessageSql(sql`m.metadata`)}
       AND s.is_archived = false
       AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND (${spaceResult.space ? sql`m.space_id = ${spaceResult.space.id}` : sql`true`})

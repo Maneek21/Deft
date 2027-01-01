@@ -61,7 +61,7 @@ import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
 import { PERSONAL_TOOL_REFUSAL, personalToolAllowed, withoutRefusedTools } from '../lib/mcp-tools/personal-access.js';
-import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { executePersonalInstalledTool, isUnknownInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
   humanToolChallengeScope,
@@ -1101,7 +1101,6 @@ mcpServerV1Routes.post('/', async (c) => {
             challengeScope,
           );
         }
-        const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
         const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
@@ -1135,7 +1134,7 @@ mcpServerV1Routes.post('/', async (c) => {
                     : null,
           },
         });
-        if (requestMetadata.era === 'modern' && !knownTool) {
+        if (requestMetadata.era === 'modern' && isUnknownInstalledTool(result)) {
           throw new McpJsonRpcError(
             -32602,
             `Unknown tool: ${toolName}`,

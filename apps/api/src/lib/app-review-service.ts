@@ -42,7 +42,7 @@ import {
 } from './app-grant-service.js';
 import { capabilityService, type CapabilityDiscoveryResult } from './capability-service.js';
 import { persistCapabilityProviderSnapshotWithExecutor } from './capability-provider-snapshot-repository.js';
-import { isMcpToolEnabled } from './mcp-tool-identity.js';
+import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
 import {
   CONNECTED_APP_ACTION_BINDING_VERSION,
   connectedAppActionBindingMatches,
@@ -1665,7 +1665,7 @@ export async function getConnectedAppGrantManagement(
     const candidates = connections.map((connection) => {
       const disabledOperations = new Set(overrides
         .filter((override) => override.mcp_connection_id === connection.id && override.is_disabled)
-        .map((override) => override.tool_name));
+        .flatMap((override) => [override.tool_name, canonicalMcpToolName(override.tool_name)]));
       const eligible = connection.is_active
         && !connection.connection_error
         && requiredOperations.every((operation) => (

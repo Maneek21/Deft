@@ -6,6 +6,7 @@ import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { pinnedMessages, messages, users } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { canReadSpace, holdRoomForMember, requireSpaceMembership } from '../lib/space-membership.js';
+import { isNotHiddenMessageSql } from '../lib/thread-turns.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 
 export const pinRoutes = new Hono();
@@ -16,11 +17,16 @@ export const pinRoutes = new Hono();
  * every update of a message (trigger on messages): the other way round the two would wait for each other.
  */
 async function holdMessageAndRoom(
-  tx: CoreDatabaseTransaction, at: { messageId: string; spaceId: string; orgId: string; userId: string },
+  tx: CoreDatabaseTransaction, at: { messageId: string; spaceId: string; orgId: string; userId: string; shownOnly?: boolean },
 ) {
   await tx.select({ id: users.id }).from(users).where(eq(users.id, at.userId)).for('key share');
   const [message] = await tx.select({ id: messages.id }).from(messages)
-    .where(and(eq(messages.id, at.messageId), eq(messages.space_id, at.spaceId), eq(messages.org_id, at.orgId)))
+    .where(and(
+      eq(messages.id, at.messageId),
+      eq(messages.space_id, at.spaceId),
+      eq(messages.org_id, at.orgId),
+      at.shownOnly ? and(eq(messages.is_deleted, false), isNotHiddenMessageSql(messages.metadata)) : undefined,
+    ))
     .for('no key update');
   return { message, room: await holdRoomForMember(tx, at.spaceId, at.userId) };
 }
@@ -37,7 +43,7 @@ pinRoutes.post('/:spaceId/pins', async (c) => {
   if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
   const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
-    const { message, room } = await holdMessageAndRoom(tx, { messageId: message_id, spaceId, orgId: user.org_id, userId: user.id });
+    const { message, room } = await holdMessageAndRoom(tx, { messageId: message_id, spaceId, orgId: user.org_id, userId: user.id, shownOnly: true });
     if (!room) return { status: 403 as const, body: { error: 'Not a member of this space', code: 'FORBIDDEN' } };
     if (room.is_archived) return { status: 409 as const, body: { error: 'This space is archived', code: 'SPACE_ARCHIVED' } };
     if (!message) return { status: 404 as const, body: { error: 'Message not found', code: 'NOT_FOUND' } };
@@ -131,6 +137,7 @@ pinRoutes.get('/:spaceId/pins', async (c) => {
       eq(messages.space_id, spaceId),
       eq(messages.org_id, user.org_id),
       eq(messages.is_deleted, false),
+      isNotHiddenMessageSql(messages.metadata),
     ))
     .innerJoin(users, eq(messages.user_id, users.id))
     .where(eq(pinnedMessages.space_id, spaceId))

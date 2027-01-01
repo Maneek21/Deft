@@ -124,7 +124,7 @@ function bundle(page: string, named = 'default'): Promise<string> {
           export const api = {
             get: (path) => send('GET', path), post: (path, body, init) => send('POST', path, body, init),
             patch: (path, body) => send('PATCH', path, body), put: (path, body) => send('PUT', path, body),
-            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path),
+            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path, typeof init?.body === 'string' ? JSON.parse(init.body) : undefined),
             getAccessToken: () => null,
           };` }));
       },
@@ -2397,4 +2397,35 @@ test('Connect an agent: the superintendent is a role to choose, and a role chose
   assert.notEqual(sent.runtime_kind, 'claude_code');
   enter(page, role, 'superintendent');
   await page.until('it is chosen', () => role.value === 'superintendent');
+});
+
+test('tool server settings match overrides by originalName rather than full tool name', async () => {
+  const tools_cache = [
+    { name: 'mcp__odd__mcp__odd__tool', originalName: 'mcp__odd__tool' },
+    { name: 'mcp__odd__tool', originalName: 'tool' },
+  ];
+  const tool_overrides = [
+    { id: 'ov-1', tool_name: 'mcp__odd__tool', trust_tier_override: 'auto', is_disabled: true },
+  ];
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => {
+      if (at === '/api/mcp-connections') return { body: [server({ tools_cache })] };
+      if (at === '/api/mcp-connections/c1') return { body: server({ tools_cache, tool_overrides }) };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const prefixedSwitch = () => page.document.querySelector('[role="switch"][aria-label="mcp__odd__mcp__odd__tool"]') as any;
+  const plainSwitch = () => page.document.querySelector('[role="switch"][aria-label="mcp__odd__tool"]') as any;
+  await page.until('both switches', () => prefixedSwitch() && plainSwitch());
+  assert.equal(prefixedSwitch().getAttribute('aria-checked'), 'false');
+  assert.equal(plainSwitch().getAttribute('aria-checked'), 'true');
+  assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__mcp__odd__tool"]') as any).value, 'auto');
+  assert.equal((page.document.querySelector('select[aria-label="Approval for mcp__odd__tool"]') as any).value, 'quick');
+
+  // The page says that it sends the tool's own name.
+  prefixedSwitch().click();
+  await page.until('the change is sent', () => page.calls.some((call) => call.method === 'PUT'));
+  assert.deepEqual(page.calls.filter((call) => call.method === 'PUT').map((call) => call.path), ['/api/mcp-connections/c1/tools/mcp__odd__tool']);
+  assert.deepEqual(bodies(page, 'PUT'), [{ is_disabled: false, name_is_original: true }]);
 });

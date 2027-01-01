@@ -356,3 +356,51 @@ test('a blocker added or removed, by a person or by an agent, names the project 
     });
   }
 });
+
+test('duplicate returns copied labels and emits task:created once after commit', async () => {
+  const [alphaLabel, betaLabel] = [randomUUID(), randomUUID()];
+  await withClient(async (c) => {
+    await c.query(
+      `INSERT INTO labels (id, org_id, name, color) VALUES ($1, $3, 'Alpha', '#111111'), ($2, $3, 'Beta', '#222222')`,
+      [alphaLabel, betaLabel, ORG],
+    );
+  });
+  const created = await callTasks(OWNER, 'POST', `/api/tasks/project/${PROJECT}`, { title: 'Original with labels' });
+  assert.equal(created.status, 201, created.text);
+  const originalId = created.json.id as string;
+  await withClient(async (c) => {
+    await c.query(
+      `INSERT INTO task_labels (task_id, label_id) VALUES ($1, $2), ($1, $3)`,
+      [originalId, betaLabel, alphaLabel],
+    );
+  });
+
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-dup-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const dup = await callTasks(OWNER, 'POST', `/api/tasks/${originalId}/duplicate`);
+    assert.equal(dup.status, 201, dup.text);
+    const copyId = dup.json.id as string;
+    assert.deepEqual(dup.json.labels, [
+      { id: alphaLabel, name: 'Alpha', color: '#111111' },
+      { id: betaLabel, name: 'Beta', color: '#222222' },
+    ]);
+
+    await waitFor(() => other.events.some((e) => e.event === 'task:created' && e.data?.id === copyId), 'duplicate task:created delivered');
+    await new Promise((r) => setTimeout(r, 50));
+    const events = other.events.filter((e) => e.event === 'task:created' && e.data?.id === copyId);
+    assert.equal(events.length, 1, 'task:created emitted once');
+    assertIdentifierOnly('task:created', events[0]!.data);
+    assert.equal(events[0]!.data.project_id, PROJECT);
+
+    const fetched = await callTasks(OWNER, 'GET', `/api/tasks/${copyId}`);
+    assert.equal(fetched.status, 200, fetched.text);
+    assert.deepEqual(fetched.json.labels, dup.json.labels);
+  } finally {
+    await harness.close();
+    await withClient(async (c) => {
+      await c.query(`DELETE FROM task_labels WHERE label_id = ANY($1::text[])`, [[alphaLabel, betaLabel]]);
+      await c.query(`DELETE FROM labels WHERE id = ANY($1::text[])`, [[alphaLabel, betaLabel]]);
+    });
+  }
+});

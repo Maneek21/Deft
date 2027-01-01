@@ -208,7 +208,7 @@ export default function IntegrationsPage() {
     changing(connectionId);
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
-      body: JSON.stringify(update),
+      body: JSON.stringify({ ...update, name_is_original: true }),
     }));
     const once = `connection-tool:${connectionId}:${toolName}`;
     if (!saved.ok) failed(connectionId, once, 'Could not change the tool.', saved.reason);
@@ -478,7 +478,7 @@ export default function IntegrationsPage() {
                         <div className="space-y-1">
                           {tools.map((tool) => {
                             const override = detail.overrides?.find(
-                              (item) => item.tool_name === (tool.originalName ?? tool.name) || item.tool_name === tool.name,
+                              (item) => item.tool_name === (tool.originalName ?? tool.name),
                             );
                             const isDisabled = override?.is_disabled ?? false;
                             const tierOverride = override?.trust_tier_override ?? null;

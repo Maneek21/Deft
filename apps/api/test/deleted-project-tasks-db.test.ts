@@ -353,3 +353,34 @@ test('task detail tells an editor when the project is still deleted', async () =
   assert.equal((await call('GET', `/tasks/${goneTask}`)).body.project_deleted, true);
   assert.equal((await call('GET', `/tasks/${liveTask}`)).body.project_deleted, false);
 });
+
+test('duplicating a task while its project is being deleted returns PROJECT_DELETED', async () => {
+  const racedProject = randomUUID(), racedTask = randomUUID();
+  await c.query(`INSERT INTO projects(id,org_id,name,prefix,task_counter) VALUES($1,$2,'Raced','RCD',1)`, [racedProject, org]);
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by) VALUES($1,$2,$3,1,'Race copy','todo',$4)`, [racedTask, org, racedProject, owner]);
+  const holder = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    const [{ pid }] = (await holder.query('SELECT pg_backend_pid() AS pid')).rows;
+    await holder.query('UPDATE projects SET is_deleted = true, deleted_at = now() WHERE id = $1', [racedProject]);
+    const duplicating = call('POST', `/tasks/${racedTask}/duplicate`);
+    let blocked = false;
+    for (let tries = 0; tries < 100; tries += 1) {
+      const { rows: [waiter] } = await c.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid]);
+      if (waiter.n > 0) { blocked = true; break; }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(blocked, true, 'duplicate waits on the project row lock');
+    await holder.query('COMMIT');
+    assert.deepEqual(await duplicating, refused);
+    const { rows } = await c.query('SELECT id FROM tasks WHERE project_id = $1', [racedProject]);
+    assert.deepEqual(rows.map((r) => r.id), [racedTask]);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await c.query('DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE project_id = $1)', [racedProject]).catch(() => undefined);
+    await c.query('DELETE FROM tasks WHERE project_id = $1', [racedProject]).catch(() => undefined);
+    await c.query('DELETE FROM projects WHERE id = $1', [racedProject]).catch(() => undefined);
+  }
+});

@@ -20,6 +20,8 @@ const LEGACY_MENTION = /<@[^|>\s]{1,80}\|[^>]{0,200}>|&lt;@[^|&\s]{1,80}\|[^\n]{
 // A mention span (older `data-mention-uuid`, or the chat composer's `data-deft-ref-kind` chip).
 const MENTION_SPAN = /<span\b[^>]{0,500}\bdata-(?:mention-uuid|deft-ref-kind)\b[^>]{0,500}>[^<]{0,200}<\/span>/gi;
 const NATIVE_TOKEN = /\[\[deft:[a-z_]{1,20}:[^\]]{0,300}\]\]/g;
+// A voice clip marker is server markup, not words anyone wrote.
+const CLIP_MARKER = /\[\[clip:[A-Za-z0-9_-]{1,128}(?::[a-z]{1,20})?\]\]/g;
 // A word written as `@word` is a tag (a group's handle, @here, a name), not a
 // keyword. An email address (letters before the "@") stays text.
 const AT_TAG = /(^|[^\p{L}\p{N}_.@])@[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
@@ -41,7 +43,7 @@ const EMPHASIS = /(?<![\p{L}\p{M}\p{N}_])(_{1,2})(?![\s_])([^_]+?)(?<!\s)\1(?![\
 export function keywordSearchText(content: string): string {
   const prose = content.replace(HTML_CODE, ' ').replace(MARKDOWN_CODE, ' ')
     .replace(LEGACY_MENTION, ' ').replace(MENTION_SPAN, ' ');
-  return toPlainText(prose).replace(NATIVE_TOKEN, ' ').replace(EMPHASIS, '$2').replace(AT_TAG, '$1 ').normalize('NFC');
+  return toPlainText(prose).replace(NATIVE_TOKEN, ' ').replace(CLIP_MARKER, ' ').replace(EMPHASIS, '$2').replace(AT_TAG, '$1 ').normalize('NFC');
 }
 
 /** One message's keyword patterns: each distinct keyword is compiled once, however many people saved it. */

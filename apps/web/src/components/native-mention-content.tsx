@@ -8,6 +8,7 @@ import type { CustomEmojiItem } from '@/hooks/use-custom-emoji';
 import { CustomEmojiImage } from './custom-emoji';
 import {
   CUSTOM_SHORTCODE_RE,
+  findPlainUrlRanges,
   hasCustomShortcodeCandidate,
   INLINE_CUSTOM_EMOJI_CLASS,
   isUsableCustomEmojiContext,
@@ -65,10 +66,12 @@ export function NativeMentionContent({
   html,
   mode,
   customEmoji,
+  className,
 }: {
   html: string;
   mode?: SanitizeMode;
   customEmoji?: ChatCustomEmojiContext | null;
+  className?: string;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const mountedEmojiRef = useRef<MountedEmojiState | null>(null);
@@ -122,7 +125,17 @@ export function NativeMentionContent({
     let remaining = MAX_INLINE_CUSTOM_EMOJI_PER_MESSAGE;
     for (const textNode of textNodes) {
       const rawText = textNode.nodeValue ?? '';
+      const urlRanges = findPlainUrlRanges(rawText);
+      let urlIdx = 0;
       for (const match of rawText.matchAll(new RegExp(CUSTOM_SHORTCODE_RE.source, 'g'))) {
+        const start = match.index!;
+        const end = start + match[0].length;
+        while (urlIdx < urlRanges.length && urlRanges[urlIdx]![1] <= start) {
+          urlIdx += 1;
+        }
+        if (urlIdx < urlRanges.length && urlRanges[urlIdx]![0] < end) {
+          continue;
+        }
         const name = match[1]!;
         candidateNames.add(name);
         if (!matchedByName.has(name)) {
@@ -154,11 +167,6 @@ export function NativeMentionContent({
           const mount = document.createElement('span');
           mount.dataset.customEmoji = part.item.name;
           mount.className = INLINE_CUSTOM_EMOJI_CLASS;
-          Object.assign(mount.style, {
-            width: '1em',
-            height: '1em',
-            verticalAlign: 'baseline',
-          });
           inserted.push(mount);
           next.push({
             element: mount,
@@ -194,7 +202,7 @@ export function NativeMentionContent({
     };
     setEmojiSlots((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, [safe, emojiContext]);
-  return <><span ref={root} dangerouslySetInnerHTML={{ __html: safe }} />
+  return <><span ref={root} className={className} dangerouslySetInnerHTML={{ __html: safe }} />
     {atoms.map((atom, index) => createPortal(atom.quoted ? <NativeReferenceName kind={atom.kind} id={atom.id} quoted />
       : <NativeReferenceChip kind={atom.kind} id={atom.id} />, atom.element, index))}
     {emojiContext &&
@@ -216,6 +224,7 @@ export function NativeMentionContent({
             size={18}
             sessionScope={emojiContext.sessionScope}
             role={emojiContext.role}
+            inline
           />,
           slot.element,
           `ce-${index}-${slot.item.id}`,

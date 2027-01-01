@@ -97,8 +97,11 @@ function alertIdSql(messageId: SQL, userId: SQL): SQL {
     FROM (SELECT encode(sha256(${part(sql`'message-alerts'`)} || '\\x00'::bytea || ${part(messageId)} || '\\x00'::bytea || ${part(userId)}), 'hex') AS h) hashed)`;
 }
 
-/** What a person's typed message may carry; one with anything else (a clip, a forward, a hook's) is not counted or shown. */
-const PLAIN_METADATA = ['documents', 'notice', 'reply_to_message_id', 'schedule', 'link_previews'];
+/** What a person's typed or voice message may carry; one with anything else (a forward, a hook's) is not counted or shown. */
+const PLAIN_METADATA = [
+  'documents', 'notice', 'reply_to_message_id', 'schedule', 'link_previews',
+  'clip_id', 'clip_status', 'clip_summary', 'clip_duration_s', 'clip_user_name', 'clip_has_transcript',
+];
 
 type Span = { userId: string; /** Counted from this message on. */ from: string | null; /** Only later than this one. */ after?: string | null; /** Only earlier than this one. */ before: string };
 

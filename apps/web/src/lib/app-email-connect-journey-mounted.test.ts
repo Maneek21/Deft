@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // A workspace owner takes the Email App from upload to the Connect account
 // button using only the screens: the real Apps settings page and the real
@@ -70,6 +71,9 @@ const expand = (value: unknown): unknown => value === '$package' ? JSON.parse(fi
 
 test('Email App: an owner gets from upload to the Connect account button with screens only', { timeout: 180_000 }, async () => {
   const script = await bundle();
+  // The app's own styles, for the reason given in apps-page-mounted.test.ts.
+  const css = await appStyles(['src/app/(app)/settings/apps', 'src/components/apps', 'src/components/modules', 'src/components/ui']);
+  const html = appHtml({ theme: 'dark', css }).replace('</body>', () => '<script src="/bundle.js"></script></body>');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   // What the recorded workspace had done so far. Answers follow it, as the server's did.
   const state = { phase: 'empty' as 'empty' | 'staged' | 'active', account: false };
@@ -85,7 +89,7 @@ test('Email App: an owner gets from upload to the Connect account button with sc
       const reply = (answer: Answer) => route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(expand(answer.body)) });
       if (url.origin !== ORIGIN) return route.abort();
       if (p === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: script });
-      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div><script src="/bundle.js"></script>' });
+      if (!p.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
       const body = request.postData() ? JSON.parse(request.postData()) : null;
       if (method !== 'GET') posted.push({ path: p, body });
       const app = `/api/apps/${installation}`, blob = `/api/apps/blob/composition/${installation}`, experience = `/api/app-experiences/${installation}/main`;

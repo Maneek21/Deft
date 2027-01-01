@@ -10,7 +10,8 @@ import { extractLegacyAttachmentIds, MAX_MESSAGE_ATTACHMENTS } from '../lib/mess
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { releaseScheduledMessageAttachments } from '../lib/scheduled-message-cancel.js';
 import { WorkspaceLimitError, assertScheduleRoom, limitResponse } from '../lib/workspace-limits.js';
-import { isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
+import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
+import { nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { nativeCreateKey, nativeCreateWithExecutor, NativeCreateError } from '../lib/native-create.js';
 
@@ -47,6 +48,13 @@ scheduledRoutes.post('/', async (c) => {
       error: `A scheduled message can include at most ${MAX_MESSAGE_ATTACHMENTS} attachments`,
       code: 'VALIDATION_ERROR',
     }, 400);
+  }
+  if (nativeMentionsEnabled()) {
+    try { extractNativeMentions(parsed.data.content); }
+    catch (error) {
+      if (error instanceof NativeMentionLimitError) return c.json({ error: error.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
+      throw error;
+    }
   }
 
   const scheduled = await againAfterDeadlock(() => db.transaction(async (tx) => {

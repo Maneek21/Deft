@@ -157,3 +157,176 @@ test('isValidTimezone accepts IANA zones and rejects empty or junk values', () =
   assert.equal(isValidTimezone(null), false);
   assert.equal(isValidTimezone(undefined), false);
 });
+
+test('skipped local midnights start and end at the first instant of the new day', () => {
+  // Africa/Cairo springs forward from 00:00 to 01:00 on 2026-04-24 (22:00Z) and 2027-04-30 (22:00Z);
+  // Asia/Beirut springs forward from 00:00 to 01:00 on 2026-03-29 (22:00Z) and 2027-03-28 (22:00Z);
+  // America/Santiago springs forward at 00:00 on 2026-09-06 (04:00Z); America/Havana on 2026-03-08 (05:00Z).
+  for (const [tz, day, start, end] of [
+    ['Africa/Cairo', '2026-04-23', '2026-04-22T22:00:00.000Z', '2026-04-23T22:00:00.000Z'],
+    ['Africa/Cairo', '2026-04-24', '2026-04-23T22:00:00.000Z', '2026-04-24T21:00:00.000Z'],
+    ['Africa/Cairo', '2027-04-29', '2027-04-28T22:00:00.000Z', '2027-04-29T22:00:00.000Z'],
+    ['Asia/Beirut', '2026-03-28', '2026-03-27T22:00:00.000Z', '2026-03-28T22:00:00.000Z'],
+    ['Asia/Beirut', '2026-03-29', '2026-03-28T22:00:00.000Z', '2026-03-29T21:00:00.000Z'],
+    ['Asia/Beirut', '2027-03-27', '2027-03-26T22:00:00.000Z', '2027-03-27T22:00:00.000Z'],
+    ['America/Santiago', '2026-09-05', '2026-09-05T04:00:00.000Z', '2026-09-06T04:00:00.000Z'],
+    ['America/Havana', '2026-03-07', '2026-03-07T05:00:00.000Z', '2026-03-08T05:00:00.000Z'],
+  ] as const) {
+    assert.deepEqual(
+      calendarRange(day, day, tz),
+      { from: day, to: day, start: new Date(start), end: new Date(end) },
+      `${tz} ${day}`,
+    );
+  }
+});
+
+test('all IANA zones in 2026-2027 match the first-instant reference on transitions and preserve all other days', () => {
+  const fmtCache = new Map<string, Intl.DateTimeFormat>();
+  const getFmt = (tz: string) => {
+    let f = fmtCache.get(tz);
+    if (!f) {
+      f = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      });
+      fmtCache.set(tz, f);
+    }
+    return f;
+  };
+  const wallOf = (ms: number, tz: string) => {
+    let y = 0, m = 0, d = 0, h = 0, min = 0;
+    for (const p of getFmt(tz).formatToParts(new Date(ms))) {
+      if (p.type === 'year') y = Number(p.value);
+      else if (p.type === 'month') m = Number(p.value);
+      else if (p.type === 'day') d = Number(p.value);
+      else if (p.type === 'hour') h = Number(p.value);
+      else if (p.type === 'minute') min = Number(p.value);
+    }
+    return { y, m, d, h, min, stamp: y * 10_000 + m * 100 + d };
+  };
+  // Slow, obviously right reference: earliest minute whose local date is >= (y, m, d).
+  const firstInstantRef = (y: number, m: number, d: number, tz: string) => {
+    const target = y * 10_000 + m * 100 + d;
+    let lo = Date.UTC(y, m - 1, d) - 18 * 3_600_000;
+    let hi = Date.UTC(y, m - 1, d) + 18 * 3_600_000;
+    while (hi - lo > 60_000) {
+      const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+      if (wallOf(mid, tz).stamp < target) lo = mid;
+      else hi = mid;
+    }
+    return hi;
+  };
+  // Previous 3-iteration fixed-point implementation, to verify non-skipped days are unchanged.
+  const previousMidnight = (y: number, m: number, d: number, tz: string) => {
+    const targetMs = Date.UTC(y, m - 1, d);
+    let utcMs = targetMs;
+    for (let i = 0; i < 3; i++) {
+      const c = wallOf(utcMs, tz);
+      const next = targetMs - (Date.UTC(c.y, c.m - 1, c.d, c.h, c.min) - utcMs);
+      if (next === utcMs) return utcMs;
+      utcMs = next;
+    }
+    return utcMs;
+  };
+  const offsetAt = (ms: number, tz: string) => {
+    const c = wallOf(ms, tz);
+    return Date.UTC(c.y, c.m - 1, c.d, c.h, c.min) - ms;
+  };
+
+  const fullYearSample = new Set([
+    'Africa/Cairo', 'Asia/Beirut', 'America/Santiago', 'America/Havana',
+    'America/Asuncion', 'America/Scoresbysund', 'Atlantic/Azores',
+    'Australia/Lord_Howe', 'America/New_York', 'America/Los_Angeles',
+    'Europe/London', 'Asia/Kolkata', 'Pacific/Kiritimati',
+  ]);
+  const zones = Intl.supportedValuesOf('timeZone');
+  assert.ok(zones.length > 300);
+
+  for (const tz of zones) {
+    // Check every day of 2026-2027 for the full-year sample; for every other zone,
+    // probe weekly to find every offset transition week and check every day around it plus year boundaries.
+    const daysToCheck = new Set<number>([0, 364, 365, 729]);
+    if (fullYearSample.has(tz)) {
+      for (let d = 0; d < 730; d += 1) daysToCheck.add(d);
+    } else {
+      let prevOff = offsetAt(Date.UTC(2025, 11, 25), tz);
+      for (let d = 0; d <= 735; d += 7) {
+        const off = offsetAt(Date.UTC(2026, 0, 1 + d), tz);
+        if (off !== prevOff) {
+          for (let k = Math.max(0, d - 8); k <= Math.min(729, d + 2); k += 1) daysToCheck.add(k);
+          prevOff = off;
+        }
+      }
+    }
+
+    for (const dayOff of daysToCheck) {
+      const startDate = new Date(Date.UTC(2026, 0, 1 + dayOff));
+      const nextDate = new Date(Date.UTC(2026, 0, 2 + dayOff));
+      const y = startDate.getUTCFullYear();
+      const m = startDate.getUTCMonth() + 1;
+      const d = startDate.getUTCDate();
+      const iso = startDate.toISOString().slice(0, 10);
+
+      const range = calendarRange(iso, iso, tz);
+      assert.equal(typeof range, 'object', `${tz} ${iso}`);
+      const { start, end } = range as { start: Date; end: Date };
+
+      const refStart = firstInstantRef(y, m, d, tz);
+      const refEnd = firstInstantRef(nextDate.getUTCFullYear(), nextDate.getUTCMonth() + 1, nextDate.getUTCDate(), tz);
+      assert.equal(start.getTime(), refStart, `${tz} ${iso} start`);
+      assert.equal(end.getTime(), refEnd, `${tz} ${iso} end`);
+
+      const wcStart = wallOf(refStart, tz);
+      const midnightExists = wcStart.h === 0 && wcStart.min === 0;
+      if (midnightExists) {
+        assert.equal(start.getTime(), previousMidnight(y, m, d, tz), `${tz} ${iso} non-skipped day must match previous result`);
+      }
+    }
+  }
+});
+
+test('formatter cache clears once it reaches 500 accepted timezone spellings', () => {
+  // Generate 505 distinct case spellings of Asia/Kolkata (11 letters -> 2048 valid spellings).
+  const base = 'asia/kolkata';
+  const spellings: string[] = [];
+  for (let mask = 0; spellings.length < 505; mask += 1) {
+    let bit = 0;
+    let out = '';
+    for (const ch of base) {
+      if (ch === '/') {
+        out += ch;
+      } else {
+        out += (mask & (1 << bit)) ? ch.toUpperCase() : ch;
+        bit += 1;
+      }
+    }
+    spellings.push(out);
+  }
+
+  const OriginalDtf = Intl.DateTimeFormat;
+  let wallClockBuilds = 0;
+  function SpyDtf(this: unknown, locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
+    if (options?.hourCycle === 'h23') wallClockBuilds += 1;
+    return new OriginalDtf(locales, options);
+  }
+  Object.setPrototypeOf(SpyDtf, OriginalDtf);
+  SpyDtf.prototype = OriginalDtf.prototype;
+  (Intl as unknown as { DateTimeFormat: typeof Intl.DateTimeFormat }).DateTimeFormat = SpyDtf as unknown as typeof Intl.DateTimeFormat;
+  try {
+    for (const tz of spellings) {
+      const r = calendarRange('2026-04-23', '2026-04-23', tz);
+      assert.equal(typeof r, 'object');
+    }
+    // The 500-entry cap cleared the cache before adding the last spellings, so
+    // the earliest spelling must rebuild while the newest spelling stays cached.
+    wallClockBuilds = 0;
+    calendarRange('2026-04-23', '2026-04-23', spellings[spellings.length - 1]!);
+    assert.equal(wallClockBuilds, 0, 'newest spelling remains cached');
+
+    wallClockBuilds = 0;
+    calendarRange('2026-04-23', '2026-04-23', spellings[0]!);
+    assert.equal(wallClockBuilds, 1, 'earliest spelling was evicted once cache reached 500 entries');
+  } finally {
+    (Intl as unknown as { DateTimeFormat: typeof Intl.DateTimeFormat }).DateTimeFormat = OriginalDtf;
+  }
+});

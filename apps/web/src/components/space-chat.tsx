@@ -74,6 +74,7 @@ import {
   hasCustomShortcodeCandidate,
   isEligibleCustomEmojiMessage,
   isNonForwardedMessageMetadata,
+  useDocumentCustomEmojiCopy,
   type ChatCustomEmojiContext,
 } from './chat-emoji-text';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
@@ -487,16 +488,16 @@ function renderContent(
       (emojiCtx && hasCustomShortcodeCandidate(text)))
   ) {
     return (
-      <span key="nmc" className="message-content">
-        <NativeMentionContent
-          html={decorateSpaceChatHtml(
-            isHtml ? text : renderSimpleMarkdown(text),
-            broadcasts,
-          )}
-          mode={ownPicturesOnly ? 'own-pictures' : undefined}
-          customEmoji={emojiCtx}
-        />
-      </span>
+      <NativeMentionContent
+        key="nmc"
+        className="message-content"
+        html={decorateSpaceChatHtml(
+          isHtml ? text : renderSimpleMarkdown(text),
+          broadcasts,
+        )}
+        mode={ownPicturesOnly ? 'own-pictures' : undefined}
+        customEmoji={emojiCtx}
+      />
     );
   }
 
@@ -625,6 +626,7 @@ export function SpaceChat({
   threadNoteEmployeeIds?: readonly string[];
 }) {
   const { user, org, sessionCacheScope } = useAuth();
+  useDocumentCustomEmojiCopy();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
@@ -2016,7 +2018,10 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div
+          className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`}
+          ref={scrollContainerRef}
+        >
           <div ref={listContentRef}>
           {recapSummary && (
             <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">

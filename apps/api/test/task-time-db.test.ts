@@ -15,6 +15,7 @@ import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
 import { timeRoutes } from '../src/routes/time.js';
+import { timeExportReads } from '../src/lib/task-time.js';
 
 const DATABASE_URL = safeTestDatabaseUrl();
 if (!DATABASE_URL) throw new Error('This test needs a disposable DEFT_TEST_DATABASE_URL');
@@ -621,4 +622,358 @@ test('the sign-offs in the answer of a task are of the same moment as its text',
   assert.ok(changed);
   const [request] = body.sign_offs.requests;
   assert.deepEqual([body.title, request.version === body.text_version, request.changed, request.can_answer], ['Plan the site', true, null, true]);
+});
+
+test('an hours export re-checks scope and row access at the end and passes when access does not narrow', async (t) => {
+  await log(P.member, T.web1, 60, { note: 'client call' });
+  const unrelatedRoom = id();
+  await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'hours unrelated', 'private', $3)`, [unrelatedRoom, org, P.owner]);
+  await q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`rel-${tag}`, unrelatedRoom, P.member]);
+  const auditCount = async (userId: string) =>
+    Number((await q(`SELECT count(*) FROM audit_log WHERE org_id = $1 AND actor_id = $2 AND action = 'hours.exported'`, [org, userId]))[0].count);
+  const origTimeRows = timeExportReads.timeRows;
+  const runWhileReading = async (meanwhile: () => Promise<unknown>, run: () => Promise<ReturnType<typeof file>>) => {
+    let did = false;
+    t.mock.method(timeExportReads, 'timeRows', async (...args: Parameters<typeof origTimeRows>) => {
+      if (!did) {
+        did = true;
+        await meanwhile();
+      }
+      return origTimeRows(...args);
+    });
+    try {
+      const res = await run();
+      assert.equal(did, true, 'change ran while rows were being read');
+      return res;
+    } finally {
+      t.mock.restoreAll();
+    }
+  };
+
+  try {
+    // 1. Member made a guest while reading their own hours: refused as a fresh request (404), no audit entry.
+    const memberBefore = await auditCount(P.member);
+    const becameGuest = await runWhileReading(
+      () => role(P.member, 'guest'),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(becameGuest.status, 404, becameGuest.text);
+    assert.equal(JSON.parse(becameGuest.text).code, 'NOT_FOUND');
+    assert.equal(await auditCount(P.member), memberBefore);
+    await role(P.member, 'member');
+
+    // 2. Admin demoted to member while reading everyone's hours: refused as a fresh request (403), no audit entry.
+    const adminBefore = await auditCount(P.admin);
+    const demoted = await runWhileReading(
+      () => role(P.admin, 'member'),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(demoted.status, 403, demoted.text);
+    assert.equal(JSON.parse(demoted.text).code, 'FORBIDDEN');
+    assert.equal(await auditCount(P.admin), adminBefore);
+    await role(P.admin, 'admin');
+
+    // 3. Lead of the asked project is taken away while reading project hours: refused as a fresh request (403), no audit entry.
+    const leadBefore = await auditCount(P.lead);
+    const unled = await runWhileReading(
+      () => q('UPDATE projects SET lead_id = NULL WHERE id = $1', [web]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(unled.status, 403, unled.text);
+    assert.equal(JSON.parse(unled.text).code, 'FORBIDDEN');
+    assert.equal(await auditCount(P.lead), leadBefore);
+    await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.lead]);
+
+    // 4. Task whose title and note went into the file becomes restricted while reading: 409 CONFLICT, no audit entry.
+    const restricted = await runWhileReading(
+      () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [T.web1]),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(restricted.status, 409, restricted.text);
+    assert.equal(JSON.parse(restricted.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.admin), adminBefore);
+    await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [T.web1]);
+
+    // 5. Entry's task moves to a project the lead does not lead while scope stays open: 409 CONFLICT, no audit entry.
+    const moved = await runWhileReading(
+      () => q('UPDATE tasks SET project_id = $2, number = 19 WHERE id = $1', [T.web1, app]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(moved.status, 409, moved.text);
+    assert.equal(JSON.parse(moved.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.lead), leadBefore);
+    await q('UPDATE tasks SET project_id = $2, number = 1 WHERE id = $1', [T.web1, web]);
+
+    // 6. Passes: owner made an admin while reading everyone's hours.
+    const ownerBefore = await auditCount(P.owner);
+    const ownerToAdmin = await runWhileReading(
+      () => role(P.owner, 'admin'),
+      () => file(P.owner, { scope: 'everyone' }),
+    );
+    assert.equal(ownerToAdmin.status, 200, ownerToAdmin.text);
+    assert.equal(ownerToAdmin.lines.length, 2);
+    assert.equal(await auditCount(P.owner), ownerBefore + 1);
+    await role(P.owner, 'owner');
+
+    // 7. Passes: member leaves an unrelated room while reading their own hours.
+    const leftUnrelated = await runWhileReading(
+      () => q(`DELETE FROM space_members WHERE id = $1`, [`rel-${tag}`]),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(leftUnrelated.status, 200, leftUnrelated.text);
+    assert.equal(leftUnrelated.lines.length, 2);
+    assert.equal(await auditCount(P.member), memberBefore + 1);
+
+    // 8. Passes: member gains a new room while reading.
+    const gained = await runWhileReading(
+      () => q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`gain-${tag}`, room, P.member]),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(gained.status, 200, gained.text);
+    assert.equal(gained.lines.length, 2);
+    assert.equal(await auditCount(P.member), memberBefore + 2);
+
+    // 9. Passes: project renamed while reading project hours.
+    const renamed = await runWhileReading(
+      () => q(`UPDATE projects SET name = 'Website Renamed' WHERE id = $1`, [web]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.equal(renamed.lines.length, 2);
+    assert.equal(await auditCount(P.lead), leadBefore + 1);
+  } finally {
+    await role(P.owner, 'owner');
+    await role(P.admin, 'admin');
+    await role(P.member, 'member');
+    await q(`UPDATE projects SET lead_id = $2, name = 'Website' WHERE id = $1`, [web, P.lead]);
+    await q(`UPDATE tasks SET project_id = $2, number = 1, metadata = '{}'::jsonb WHERE id = $1`, [T.web1, web]);
+    await q(`DELETE FROM space_members WHERE id IN ($1, $2)`, [`gain-${tag}`, `rel-${tag}`]);
+    await q(`DELETE FROM spaces WHERE id = $1`, [unrelatedRoom]);
+  }
+});
+
+test('an hours export protects notes on deleted tasks, tolerates mid-read deletions, and refuses deactivation', async (t) => {
+  const deletedTask = id();
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, is_deleted) VALUES ($1, $2, $3, 40, 'Old work', $4, true)`,
+    [deletedTask, org, app, P.owner],
+  );
+  const webEntryId = (await log(P.member, T.web1, 45, { note: 'live work' })).body.entry.id;
+  await log(P.member, T.hidden, 30, { note: 'hidden work' });
+  await q(
+    `INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes, note) VALUES
+      ($1, $3, $4, $5, $7, 20, NULL),
+      ($2, $3, $4, $6, $7, 15, 'my own deleted note')`,
+    [id(), id(), org, deletedTask, P.member, P.admin, today],
+  );
+
+  const auditCount = async (userId: string) =>
+    Number((await q(`SELECT count(*) FROM audit_log WHERE org_id = $1 AND actor_id = $2 AND action = 'hours.exported'`, [org, userId]))[0].count);
+  const origTimeRows = timeExportReads.timeRows;
+  const runWhileReading = async (meanwhile: () => Promise<unknown>, run: () => Promise<ReturnType<typeof file>>) => {
+    let did = false;
+    t.mock.method(timeExportReads, 'timeRows', async (...args: Parameters<typeof origTimeRows>) => {
+      if (!did) {
+        did = true;
+        await meanwhile();
+      }
+      return origTimeRows(...args);
+    });
+    try {
+      const res = await run();
+      assert.equal(did, true, 'change ran while rows were being read');
+      return res;
+    } finally {
+      t.mock.restoreAll();
+    }
+  };
+
+  try {
+    // 1. Mixed open, hidden, and deleted tasks export cleanly when nothing narrows.
+    const adminBefore = await auditCount(P.admin);
+    const mixed = await file(P.admin, { scope: 'everyone' });
+    assert.equal(mixed.status, 200, mixed.text);
+    assert.equal(mixed.lines.length, 5);
+    assert.match(mixed.text, /Plan the site/);
+    assert.match(mixed.text, /A task you can't open/);
+    assert.match(mixed.text, /Deleted task/);
+    assert.doesNotMatch(mixed.text, /hidden work/);
+    assert.equal(await auditCount(P.admin), adminBefore + 1);
+
+    // 2. Somebody else's note on a deleted task becomes unreadable mid-read: 409 CONFLICT, no audit entry.
+    const deletedNoteEntry = id();
+    await q(
+      `INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes, note) VALUES ($1, $2, $3, $4, $5, 25, 'sensitive deleted note')`,
+      [deletedNoteEntry, org, deletedTask, P.member, today],
+    );
+    const adminAfterMixed = await auditCount(P.admin);
+    const restrictedDeleted = await runWhileReading(
+      () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [deletedTask]),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(restrictedDeleted.status, 409, restrictedDeleted.text);
+    assert.equal(JSON.parse(restrictedDeleted.text).code, 'CONFLICT');
+    assert.equal(await auditCount(P.admin), adminAfterMixed);
+    await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [deletedTask]);
+    await q(`DELETE FROM task_time_entries WHERE id = $1`, [deletedNoteEntry]);
+
+    // The same change with only the viewer's own note and an empty one in the file: nothing to take back.
+    const ownNoteOnly = await runWhileReading(
+      () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}'::jsonb WHERE id = $1`, [deletedTask]),
+      () => file(P.admin, { scope: 'everyone' }),
+    );
+    assert.equal(ownNoteOnly.status, 200, ownNoteOnly.text);
+    assert.equal(ownNoteOnly.lines.length, 5);
+    assert.match(ownNoteOnly.text, /my own deleted note/);
+    await q(`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = $1`, [deletedTask]);
+
+    // 3. An hours entry deleted mid-read does not refuse the snapshot file.
+    const leadBefore = await auditCount(P.lead);
+    const entryDeletedMid = await runWhileReading(
+      () => q(`UPDATE task_time_entries SET is_deleted = true WHERE id = $1`, [webEntryId]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(entryDeletedMid.status, 200, entryDeletedMid.text);
+    assert.equal(entryDeletedMid.lines.length, 2);
+    assert.equal(await auditCount(P.lead), leadBefore + 1);
+    await q(`UPDATE task_time_entries SET is_deleted = false WHERE id = $1`, [webEntryId]);
+
+    // 4. A task deleted mid-read does not refuse the snapshot file either.
+    const taskDeletedMid = await runWhileReading(
+      () => q(`UPDATE tasks SET is_deleted = true WHERE id = $1`, [T.web1]),
+      () => file(P.lead, { scope: 'project', project_id: web }),
+    );
+    assert.equal(taskDeletedMid.status, 200, taskDeletedMid.text);
+    assert.equal(taskDeletedMid.lines.length, 2);
+    assert.equal(await auditCount(P.lead), leadBefore + 2);
+    await q(`UPDATE tasks SET is_deleted = false WHERE id = $1`, [T.web1]);
+
+    // 5. Person deactivated while the hours file is read: 403, no audit entry.
+    const memberBefore = await auditCount(P.member);
+    const deactivated = await runWhileReading(
+      () => q(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [org, P.member]),
+      () => file(P.member, { scope: 'mine' }),
+    );
+    assert.equal(deactivated.status, 403, deactivated.text);
+    assert.equal(JSON.parse(deactivated.text).code, 'ORG_MEMBERSHIP_INACTIVE');
+    assert.equal(await auditCount(P.member), memberBefore);
+  } finally {
+    await q(`UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2`, [org, P.member]);
+    await q(`UPDATE tasks SET is_deleted = false, metadata = '{}'::jsonb WHERE id = $1`, [T.web1]);
+    await q(`UPDATE task_time_entries SET is_deleted = false WHERE id = $1`, [webEntryId]);
+  }
+});
+
+test('re-checking 5,000 exported hours entries never holds each entry against every other, whatever the plan', async (t) => {
+  // Mix of open, hidden (restricted), and deleted tasks across many tasks.
+  const openTasks: string[] = [];
+  const hiddenTasks: string[] = [];
+  const deletedTasks: string[] = [];
+  for (let i = 0; i < 20; i += 1) openTasks.push(id());
+  for (let i = 0; i < 10; i += 1) hiddenTasks.push(id());
+  for (let i = 0; i < 10; i += 1) deletedTasks.push(id());
+  await q(
+    `INSERT INTO tasks (id, org_id, project_id, number, title, created_by, is_deleted, metadata)
+     SELECT tid, $1, $2, 1000 + ord, 'Open ' || ord, $3, false, '{}'::jsonb FROM unnest($4::text[]) WITH ORDINALITY AS u(tid, ord)
+     UNION ALL
+     SELECT tid, $1, $2, 2000 + ord, 'Hidden ' || ord, $3, false, '{"visibility":"restricted","visible_user_ids":[]}'::jsonb FROM unnest($5::text[]) WITH ORDINALITY AS u(tid, ord)
+     UNION ALL
+     SELECT tid, $1, $2, 3000 + ord, 'Deleted ' || ord, $3, true, '{}'::jsonb FROM unnest($6::text[]) WITH ORDINALITY AS u(tid, ord)`,
+    [org, app, P.owner, openTasks, hiddenTasks, deletedTasks],
+  );
+  await q(
+    `INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes, note)
+     SELECT 'bench-open-' || $1 || '-' || n, $2, ($3::text[])[1 + ((n - 1) % array_length($3::text[], 1))], $4, $5::date - (n % 300), 15, 'open note'
+     FROM generate_series(1, 2500) n
+     UNION ALL
+     SELECT 'bench-hid-' || $1 || '-' || n, $2, ($6::text[])[1 + ((n - 1) % array_length($6::text[], 1))], $4, $5::date - (n % 300), 15, 'secret note'
+     FROM generate_series(1, 1250) n
+     UNION ALL
+     SELECT 'bench-del-' || $1 || '-' || n, $2, ($7::text[])[1 + ((n - 1) % array_length($7::text[], 1))], $4, $5::date - (n % 300), 15, NULL
+     FROM generate_series(1, 1250) n`,
+    [tag, org, openTasks, P.member, today, hiddenTasks, deletedTasks],
+  );
+  // As in a workspace that has been running for a while: the plan is made from real numbers.
+  await q('ANALYZE task_time_entries, tasks, projects, org_members');
+
+  const readQueries: Array<{ text: string; values: unknown[] }> = [];
+  let recheckQuery: { text: string; values: unknown[] } | null = null;
+  const orig = pg.Client.prototype.query as any;
+  let inTx = false;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    if (this !== c) {
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+      const values = Array.isArray(args[1]) ? args[1] : args[0]?.values ?? [];
+      const low = text.trim().toLowerCase();
+      if (low.startsWith('begin')) inTx = true;
+      else if (low.startsWith('commit') || low.startsWith('rollback')) inTx = false;
+      else if (inTx && low.startsWith('select')) readQueries.push({ text, values });
+      else if (!inTx && low.includes('count(*)::int') && low.includes('unnest(')) recheckQuery = { text, values };
+    }
+    return orig.apply(this, args);
+  } as any;
+  try {
+    const res = await file(P.admin, { scope: 'everyone' });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.lines.length, 5001);
+  } finally {
+    pg.Client.prototype.query = orig;
+  }
+
+  assert.ok(readQueries.length > 0, 'captured reading queries');
+  assert.ok(recheckQuery !== null, 'captured unnest end re-check query');
+  const recheck = recheckQuery as { text: string; values: unknown[] };
+  assert.ok(recheck.values.some((v) => Array.isArray(v) && v.length === 5000), 're-check passes all 5,000 ids as one array parameter');
+
+  const maxNodeRows = (node: any): number => {
+    const own = Number(node['Actual Rows'] ?? 0) * Number(node['Actual Loops'] ?? 1);
+    const childMax = (node.Plans ?? []).reduce((m: number, child: any) => Math.max(m, maxNodeRows(child)), 0);
+    return Math.max(own, childMax);
+  };
+  const sqlLiteral = (value: unknown): string => {
+    if (value === null || value === undefined) return 'NULL';
+    if (typeof value === 'boolean') return value ? 'true' : 'false';
+    if (typeof value === 'number') return String(value);
+    if (typeof value === 'string') return `'${value.replace(/'/g, "''")}'`;
+    if (Array.isArray(value)) return `ARRAY[${value.map(sqlLiteral).join(',')}]`;
+    throw new Error(`Unsupported literal: ${typeof value}`);
+  };
+  const explainOne = async (stmt: { text: string; values: unknown[] }, generic = false) => {
+    if (!generic) {
+      const res = await c.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values);
+      const doc = res.rows[0]['QUERY PLAN'][0];
+      return { cost: Number(doc.Plan['Total Cost']), ms: Number(doc['Execution Time']), maxRows: maxNodeRows(doc.Plan) };
+    }
+    const prepName = `hours_check_${tag}`;
+    let prepared = false;
+    await c.query('BEGIN');
+    try {
+      await c.query(`SET LOCAL plan_cache_mode = force_generic_plan`);
+      await c.query(`PREPARE ${prepName} AS ${stmt.text}`);
+      prepared = true;
+      const args = stmt.values.map(sqlLiteral).join(', ');
+      const res = await c.query(`EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE ${prepName}(${args})`);
+      const doc = res.rows[0]['QUERY PLAN'][0];
+      return { cost: Number(doc.Plan['Total Cost']), ms: Number(doc['Execution Time']), maxRows: maxNodeRows(doc.Plan) };
+    } finally {
+      await c.query('ROLLBACK');
+      if (prepared) await c.query(`DEALLOCATE ${prepName}`);
+    }
+  };
+  let readCost = 0;
+  let readMs = 0;
+  for (const stmt of readQueries) {
+    const stat = await explainOne(stmt);
+    readCost += stat.cost;
+    readMs += stat.ms;
+  }
+  const check = await explainOne(recheck, false);
+  const generic = await explainOne(recheck, true);
+  t.diagnostic(
+    `hours 5000: readCost=${readCost.toFixed(1)} checkCost=${check.cost.toFixed(1)} ratio=${(check.cost / readCost).toFixed(4)} | readMs=${readMs.toFixed(2)} checkMs=${check.ms.toFixed(2)} genericMs=${generic.ms.toFixed(2)} maxRows=${check.maxRows}/${generic.maxRows}`,
+  );
+  // Each entry against every other would be 25 million rows at one place of the plan.
+  const limit = (5000 * 5000) / 25;
+  assert.ok(check.maxRows < limit, `rows at one place of the default plan: ${check.maxRows}`);
+  assert.ok(generic.maxRows < limit, `rows at one place of the generic plan: ${generic.maxRows}`);
 });

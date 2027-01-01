@@ -169,17 +169,19 @@ export function seriesDateOn(event: EventTimes, date: string, leftOutToo = false
 /**
  * Where a day of the series `before` lies in the series `after`, for what is
  * kept by day (the dates left out, meeting notes). With the same rhythm it is
- * the nearest date; otherwise only a day the new series has too.
+ * the nearest date when the new series has it; otherwise only a day the new series has too.
+ * With `pastEnd` the nearest date also counts after the new series' end, so a date left
+ * out stays left out when the series is made longer again.
  */
-export function movedDate(before: EventTimes, after: EventTimes): (date: string) => string | null {
+export function movedDate(before: EventTimes, after: EventTimes, pastEnd = false): (date: string) => string | null {
   const [old, next] = [rule(before), rule(after)];
   return (date) => {
-    if (!next) return null;
+    if (!next || !daySchema.safeParse(date).success) return null;
     if (!old || old.repeat.frequency !== next.repeat.frequency) return numberOn(next, date) === null ? null : date;
     const at = Date.parse(date);
     const n = next.near(at);
-    const near = [n - 1, n, n + 1].map(next.day).sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0]!;
-    return dayText(near);
+    const nearest = [n - 1, n, n + 1].sort((a, b) => Math.abs(next.day(a) - at) - Math.abs(next.day(b) - at))[0]!;
+    return next.within(nearest) || (pastEnd && nearest >= 0) ? dayText(next.day(nearest)) : null;
   };
 }
 
@@ -323,7 +325,8 @@ export function repeatingIcsLines(event: EventTimes): string[] {
   const dateOnly = isDateOnly(event);
   const line = (name: string, time: number) => dateOnly ? `${name};VALUE=DATE:${compact(time).slice(0, 8)}`
     : zone === 'UTC' ? `${name}:${written(time, zone)}` : `${name};TZID=${/[:;,]/.test(zone) ? `"${zone}"` : zone}:${written(time, zone)}`;
-  const length = lengthOf(event);
+  // The end of an all-day event is the day after its last one, as in generateICS.
+  const lasts = lengthOf(event), length = dateOnly && lasts !== null ? Math.ceil(lasts / DAY) * DAY || null : lasts;
   const start = event.timestamp.getTime();
   const monthDay = new Date(series.firstDay).getUTCDate();
   const until = repeat.until === null ? [] : [`UNTIL=${dateOnly ? repeat.until.replaceAll('-', '')

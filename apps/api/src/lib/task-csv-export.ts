@@ -21,7 +21,8 @@ import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { additionalAssigneesByTask } from './task-additional-assignees.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
-import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, type TaskTableQuery } from './task-table-sql.js';
+import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, taskVisibilityConditions, type TaskTableQuery } from './task-table-sql.js';
+import { personListRefusal } from './team-workload.js';
 
 export const TASK_EXPORT_MAX_ROWS = 10_000;
 /** The import reads these names back: do not rename or reorder them. */
@@ -112,12 +113,35 @@ export async function makeCsvFile(userId: string, signal: AbortSignal | undefine
   }
 }
 
+/** Refusal when rows written into an export file are no longer all readable by the caller. */
+export function exportAccessChangedError(): TaskExportError {
+  return new TaskExportError(409, 'CONFLICT', 'Your access changed while this export was being prepared. Try again.');
+}
+
 /** Asked once a file is made, before its entry is written: somebody still waits for it, and is still of the workspace. Answers what they are there now. */
 export async function stillAskedFor(user: Viewer, signal: AbortSignal | undefined): Promise<OrgRole> {
   signal?.throwIfAborted();
   const membership = await getActiveOrgMembership(user.org_id, user.id);
   if (!membership) throw new TaskExportError(403, 'ORG_MEMBERSHIP_INACTIVE', 'You are no longer an active member of this workspace');
   return membership.role;
+}
+
+/** Counts how many of `ids` (one array parameter) `user` may still read under the same visibility rule. */
+export async function countStillReadableTasks(
+  reader: Pick<Tx, 'select'>,
+  user: Viewer,
+  ids: readonly string[],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const [row] = await reader
+    .select({ total: sql<number>`count(*)::int` })
+    .from(tasks)
+    .innerJoin(projects, eq(tasks.project_id, projects.id))
+    .where(and(
+      ...taskVisibilityConditions(user),
+      sql`${tasks.id} = ANY(${sql.param([...ids])}::text[])`,
+    ));
+  return row?.total ?? 0;
 }
 
 export function csvFileResponse(file: TaskCsvFile): Response {
@@ -135,21 +159,29 @@ export function csvFileResponse(file: TaskCsvFile): Response {
 export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
   return makeCsvFile(user.id, signal, async (out) => {
     const days = await tableDays(requestedTz, user);
-    const { rows, projectName } = await db.transaction(async (tx) => {
+    const { ids, checkedIds, projectName } = await db.transaction(async (tx) => {
       const projectName = query.projectId ? await projectNameFor(tx, query.projectId, user) : null;
       const ids = await exportOrder(tx, query, user, days);
       if (ids.length === 0) throw new TaskExportError(422, 'NOTHING_TO_EXPORT', 'No tasks match. Change the filters and try again.');
+      const writtenParents = new Set<string>();
       // appendFile, not write: write may store only a part.
       await out.appendFile(`\uFEFF${csvLine(TASK_CSV_HEADERS)}`);
       for (let start = 0; start < ids.length; start += PAGE_ROWS) {
         signal?.throwIfAborted();
-        await out.appendFile(await csvPage(tx, ids.slice(start, start + PAGE_ROWS), user, days.tz));
+        await out.appendFile(await csvPage(tx, ids.slice(start, start + PAGE_ROWS), user, days.tz, writtenParents));
       }
-      return { rows: ids.length, projectName };
+      const checkedIds = writtenParents.size === 0 ? ids : [...new Set([...ids, ...writtenParents])];
+      return { ids, checkedIds, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // What is not sent has no entry.
+    // What is not sent has no entry: re-check membership, person-list right, asked project, and every written task/parent key freshly.
     await stillAskedFor(user, signal);
+    if (query.personId !== null) {
+      const refusal = await personListRefusal(user, query.personId);
+      if (refusal) throw new TaskExportError(refusal.status as 403 | 404, refusal.body.code, refusal.body.error);
+    }
+    if (query.projectId) await projectNameFor(db, query.projectId, user);
+    if (await countStillReadableTasks(db, user, checkedIds) < checkedIds.length) throw exportAccessChangedError();
     // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
     if (!isPausedStart()) await logAuditEvent({
@@ -159,7 +191,7 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       action: 'tasks.exported',
       entityType: inProject ? 'project' : 'user',
       entityId: inProject ? query.projectId! : query.personId ?? user.id,
-      metadata: { rows, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
+      metadata: { rows: ids.length, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
     }, db);
 
     return `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`;
@@ -230,8 +262,8 @@ export function readAndClose(file: TemporaryFile, size: number, onClosed: () => 
   }, { highWaterMark: 0 });
 }
 
-async function projectNameFor(tx: Tx, projectId: string, user: Viewer): Promise<string> {
-  const [project] = await tx.select({ name: projects.name }).from(projects)
+async function projectNameFor(reader: Pick<Tx, 'select'>, projectId: string, user: Viewer): Promise<string> {
+  const [project] = await reader.select({ name: projects.name }).from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id))).limit(1);
   if (!project) throw new TaskExportError(404, 'NOT_FOUND', 'Project not found');
   return project.name;
@@ -294,7 +326,7 @@ async function exportOrder(tx: Tx, query: TaskTableQuery, user: Viewer, days: Aw
   return [...ordered];
 }
 
-async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise<string> {
+async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string, writtenParents: Set<string>): Promise<string> {
   const rows = await tx.select({
     id: tasks.id,
     number: tasks.number,
@@ -349,6 +381,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
   const labelsOf = namesByTask(labelRows);
   const completedAt = new Map(completedRows.map((row) => [row.task_id, row.at]));
   const parentKeys = new Map(parentRows.map((row) => [row.id, `${row.prefix}-${row.number}`]));
+  for (const parentId of parentKeys.keys()) writtenParents.add(parentId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const day = dayInZone(tz);
   return ids.map((id) => {

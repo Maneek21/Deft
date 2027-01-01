@@ -658,11 +658,15 @@ export function CustomEmojiImage({
   size = 20,
   sessionScope,
   role,
+  inline = false,
+  isReaction = false,
 }: {
   emoji: CustomEmojiItem;
   size?: 18 | 20;
   sessionScope: string | null;
   role: string | undefined;
+  inline?: boolean;
+  isReaction?: boolean;
 }) {
   const roleAllowed = isActiveNonGuestRole(role);
   const isAllowed =
@@ -728,7 +732,7 @@ export function CustomEmojiImage({
   }, [activeKey, sessionScope, emoji.image_url, roleAllowed]);
 
   if (!isAllowed || (state.key === activeKey && state.status === 'failed')) {
-    return <UnavailableCustomEmoji size={size} />;
+    return inline ? <>{`:${emoji.name}:`}</> : <UnavailableCustomEmoji size={size} />;
   }
 
   const loadedUrl =
@@ -737,6 +741,20 @@ export function CustomEmojiImage({
       : null;
 
   if (!loadedUrl) {
+    if (inline) {
+      return (
+        <span
+          aria-label={`:${emoji.name}:`}
+          className="inline pointer-events-none rounded-[var(--radius-sm)] align-baseline"
+          style={{
+            paddingInline: '0.5em',
+            background: 'var(--surface-container)',
+          }}
+        >
+          {'\u2060'}
+        </span>
+      );
+    }
     return (
       <span
         aria-hidden="true"
@@ -746,10 +764,32 @@ export function CustomEmojiImage({
     );
   }
 
+  if (inline) {
+    return (
+      <img
+        src={loadedUrl}
+        alt={`:${emoji.name}:`}
+        data-custom-emoji-reaction={isReaction ? '' : undefined}
+        width={size}
+        height={size}
+        draggable={false}
+        className="inline pointer-events-none object-contain align-baseline"
+        style={{ width: '1em', height: '1em', verticalAlign: 'baseline' }}
+        onError={() => {
+          if (sessionScope) {
+            reportCustomEmojiImageError(sessionScope, emoji.image_url, loadedUrl);
+          }
+          setState({ key: activeKey, status: 'failed', url: null });
+        }}
+      />
+    );
+  }
+
   return (
     <img
       src={loadedUrl}
       alt={`:${emoji.name}:`}
+      data-custom-emoji-reaction={isReaction ? '' : undefined}
       width={size}
       height={size}
       draggable={false}
@@ -806,6 +846,7 @@ export function CustomEmojiReaction({
       size={size}
       sessionScope={sessionScope}
       role={role}
+      isReaction
     />
   ) : (
     <UnavailableCustomEmoji size={size} />

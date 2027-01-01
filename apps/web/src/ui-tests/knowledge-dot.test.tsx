@@ -201,7 +201,7 @@ test('the channel and the thread draw the dot from the same read, and a document
   assert.match(markdown, /const components = useMemo<Components>\(\(\) => \(\{[^]*\}\), \[chat, resolveHref\]\);/, 'links are not drawn again on every render');
   assert.match(markdown, /components=\{components\}/);
   assert.match(thread, /knowledgeSaveRequest\(msg\)/);
-  assert.match(thread, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'a reply saved from the thread shows its dot at once');
+  assert.match(thread, /if \(done\) \{\s*refreshKnowledgeDots\(\);/, 'a reply saved from the thread shows its dot at once');
   const hook = source('../hooks/use-message-knowledge.ts');
   assert.doesNotMatch(hook, /work-intents/, 'a capture receipt never draws a dot by itself');
   for (const event of ['knowledge:created', 'knowledge:updated', 'knowledge:deleted']) assert.match(hook, new RegExp(`socket\\.on\\('${event}'`));

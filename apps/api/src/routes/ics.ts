@@ -11,7 +11,7 @@ import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { assignedToUserSql } from '../lib/my-tasks.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
-import { notRepeatingSql, repeatingRows, seriesDates } from '../lib/event-repeat.js';
+import { isDateOnly, notRepeatingSql, repeatingRows, seriesDates } from '../lib/event-repeat.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { icsFeedLimiter, type IcsFeedRateLimiter } from '../middleware/rate-limit.js';
@@ -120,6 +120,13 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
 
   // 2. Deft-native and ICS-ingested events for this user: their own first,
   // then the nearest dates of the calendars they connected.
+  // Both reads share source, event type and null-safe cancellation filters before their limits.
+  const feedEventCondition = and(
+    liveHumanCalendarEventCondition(orgId, user.id),
+    inArray(events.source, ['native', 'ics']),
+    eq(events.event_type, 'calendar_event'),
+    sql`coalesce(lower(${events.metadata} ->> 'status'), '') NOT IN ('canceled', 'cancelled')`,
+  );
   const eventRows = await db
     .select({
       id: events.id,
@@ -132,10 +139,8 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     .from(events)
     .where(
       and(
-        liveHumanCalendarEventCondition(orgId, user.id),
+        feedEventCondition,
         notRepeatingSql,
-        inArray(events.source, ['native', 'ics']),
-        eq(events.event_type, 'calendar_event'),
         gte(events.timestamp, horizonStart),
         lte(events.timestamp, horizonEnd),
       ),
@@ -143,7 +148,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     .orderBy(sql`${events.source} = 'native' DESC`, eventDistanceSql)
     .limit(1000);
   // Repeating events with a date in that time, each as one series.
-  const seriesRows = (await repeatingRows(db, and(liveHumanCalendarEventCondition(orgId, user.id), lte(events.timestamp, horizonEnd))))
+  const seriesRows = (await repeatingRows(db, and(feedEventCondition, lte(events.timestamp, horizonEnd))))
     .filter((row) => seriesDates(row, horizonStart, horizonEnd, 1).length > 0).slice(0, 1000);
 
   const appUrl = env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -163,7 +168,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         repeating: e, url: `${appUrl}/calendar`,
       })),
       ...eventRows.map((e) => {
-        const meta = (e.metadata ?? {}) as { end?: string | null; all_day?: boolean };
+        const meta = (e.metadata ?? {}) as { end?: string | null };
         return {
           uid: `${e.source}-event-${e.id}@deft`,
           summary: e.title ?? '(untitled)',
@@ -171,7 +176,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
           location: placeOf(e.metadata),
           start: e.timestamp as Date,
           end: meta.end ? new Date(meta.end) : null,
-          all_day: Boolean(meta.all_day),
+          all_day: isDateOnly(e),
           url: e.source === 'native' ? `${appUrl}/calendar` : null,
         };
       }),

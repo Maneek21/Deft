@@ -66,6 +66,7 @@ export function activeInOrgSql(orgId: string, userId: string | SQLWrapper): SQL<
 export async function resolveAssignee(
   nameOrId: string,
   orgId: string,
+  reader: Reader = db,
 ): Promise<ResolvedAssignee | null> {
   if (!nameOrId || typeof nameOrId !== 'string') return null;
   const input = nameOrId.trim();
@@ -75,7 +76,7 @@ export async function resolveAssignee(
   // Built as a Drizzle query so org isolation is enforced once here.
   // We fetch all candidates and filter in memory — the candidate set is at
   // most the org's member + agent-employee count (tens/hundreds, not millions).
-  const candidates = await db
+  const candidates = await reader
     .select({
       id: users.id,
       name: users.name,
@@ -200,11 +201,12 @@ export async function resolveAssignableAssigneeId(
   orgId: string,
   /** The person assigning: a guest may assign only people who share a space with them; anyone else reads as unknown. */
   options: AssigneeOptions = {},
+  reader: Reader = db,
 ): Promise<ResolvedAssignee | null> {
-  const resolved = await resolveAssignee(userId, orgId);
+  const resolved = await resolveAssignee(userId, orgId, reader);
   if (resolved?.id !== userId) return null;
-  if (options.visibleTo && !canSeePerson(await visiblePersonIds(await peopleViewer(orgId, options.visibleTo)), userId)) return null;
-  if (resolved.is_agent && options.visibleTo && !(await mayAssign(userId, orgId, options))) return null;
+  if (options.visibleTo && !canSeePerson(await visiblePersonIds(await peopleViewer(orgId, options.visibleTo, reader), reader), userId)) return null;
+  if (resolved.is_agent && options.visibleTo && !(await mayAssign(userId, orgId, options, reader))) return null;
   return resolved;
 }
 
