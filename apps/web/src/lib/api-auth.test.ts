@@ -862,6 +862,44 @@ test('a file that waits while someone else signs in is not sent as them', async 
   assert.deepEqual(f.stored(), ofTheirs());
 });
 
+for (const halfWritten of [true, false]) {
+  test(`parallel Drive refusals keep a ${halfWritten ? 'partial' : 'complete'} renewal in another window`, async (t) => {
+    const f = waitWhile(t, () => {});
+    const renewed = { access: webToken('session', 'access-new'), refresh: halfWritten ? f.mine.refresh : webToken('session', 'refresh-new') };
+    const sent = trackFileSends(t);
+    api.setTokens(f.mine.access, f.mine.refresh);
+    let renewals = 0;
+    globalThis.fetch = async () => {
+      renewals++;
+      store(f.browser.local, renewed);
+      // Both files were sent together. Let the second 401 join the first renewal.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+    };
+    const answers = await Promise.all(['first', 'second'].map(name => sendFile('/api/drives/file', new Blob([name]))));
+    assert.deepEqual(answers.map(answer => answer.status), [401, 401]);
+    assert.equal(renewals, 1);
+    assert.deepEqual(sent, [`Bearer ${f.mine.access}`, `Bearer ${f.mine.access}`]);
+    assert.deepEqual(f.stored(), renewed);
+    assert.equal(f.browser.location.href, '/chat');
+  });
+}
+
+test('a late Drive refusal keeps a sign-in renewed in another window', async (t) => {
+  const f = waitWhile(t, () => {});
+  const renewed = { access: webToken('session', 'access-new'), refresh: webToken('session', 'refresh-new') };
+  const sent = trackFileSends(t);
+  api.setTokens(f.mine.access, f.mine.refresh);
+  globalThis.fetch = async () => {
+    store(f.browser.local, renewed);
+    return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+  };
+  assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
+  assert.deepEqual(sent, [`Bearer ${f.mine.access}`]);
+  assert.deepEqual(f.stored(), renewed);
+  assert.equal(f.browser.location.href, '/chat');
+});
+
 test('a Drive upload without a sign-in sends no file', async (t) => {
   installBrowserGlobals(t, '/drives');
   api.clearTokens();
@@ -881,18 +919,30 @@ test('cancelling a Drive upload during a failed renewal keeps the cancellation',
   assert.deepEqual(sent, []);
 });
 
-test('a Drive upload stops after the server declines renewal', async (t) => {
-  const f = waitWhile(t, () => {});
-  const sent = trackFileSends(t);
-  api.clearTokens();
-  f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
-  globalThis.fetch = async () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
-  assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
-  assert.deepEqual(sent, []);
-});
-
 for (const retry of [false, true]) {
   const when = retry ? 'after a 401' : 'before sending';
+  test(`a refused Drive renewal ${when} returns to sign-in and stops later files`, async (t) => {
+    const f = waitWhile(t, () => {});
+    const sent = trackFileSends(t);
+    api.clearTokens();
+    f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+    if (retry) f.browser.local.setItem('deft-access-token', f.mine.access);
+    let renewals = 0;
+    globalThis.fetch = async () => {
+      renewals++;
+      return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
+    };
+    for (const name of ['first', 'next']) {
+      assert.equal((await sendFile('/api/drives/file', new Blob([name]))).status, 401);
+    }
+    assert.deepEqual(sent, retry ? [`Bearer ${f.mine.access}`] : []);
+    assert.equal(renewals, 1);
+    assert.deepEqual(f.stored(), { access: null, refresh: null });
+    assert.equal(f.browser.location.href, '/login?expired=1');
+    const cancelled = await sendFile('/api/drives/file', new Blob(), { signal: AbortSignal.abort() });
+    assert.deepEqual(cancelled, { status: 0, body: null, aborted: true });
+  });
+
   test(`a Drive upload stops when renewal fails ${when}`, async (t) => {
     const f = waitWhile(t, () => {});
     const sent = trackFileSends(t);

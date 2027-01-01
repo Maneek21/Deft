@@ -357,7 +357,7 @@ dashboardRoutes.get('/', async (c) => {
             .where(where)
             .orderBy(desc(agentActions.created_at), desc(agentActions.id))
             .limit(12),
-        }));
+        }), { assignFallback: true });
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(({ agent_employee_id: _agent, ...row }) => redactActionContent(row)), answers));
         return shown;
       },
@@ -759,7 +759,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       .where(where)
       .orderBy(desc(agentActions.created_at), desc(agentActions.id))
       .limit(20),
-  }));
+  }), { assignFallback: true });
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);

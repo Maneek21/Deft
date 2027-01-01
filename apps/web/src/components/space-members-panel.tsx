@@ -118,7 +118,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   const mayBeGuest = !!removing && (removing.kind ?? 'human') === 'human' && (!removingRole || removingRole === 'guest');
   const stillNamed = useGuestStillNamed(spaceId, mayBeGuest ? removing?.id : undefined);
 
-  const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
+  const isDmLike = spaceType === 'dm' || spaceType === 'group_dm' || spaceType === 'agent_conversation';
   const membersChanged = useRef(onMembersChanged);
   membersChanged.current = onMembersChanged;
 
@@ -156,8 +156,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
       }
       if (nextAll) { setAllMembers(nextAll); setPeopleLoaded(true); }
       if (agentAsked.current && Array.isArray(nextAll) && Array.isArray(nextMembers)) {
-        const asked = (nextAll as Member[]).find((member) => member.id === agentAsked.current);
-        if (asked && !(nextMembers as Member[]).some((member) => member.id === asked.id)) setAgentDisclosure({ member: asked });
+        if (!isDmLike) {
+          const asked = (nextAll as Member[]).find((member) => member.id === agentAsked.current);
+          if (asked && !(nextMembers as Member[]).some((member) => member.id === asked.id)) setAgentDisclosure({ member: asked });
+        }
         agentAsked.current = null;
       }
       if (nextAgents) setAgentEmployees(nextAgents);
@@ -232,6 +234,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   const pendingAgentState = pendingAgentRow ? agentStateLabel(pendingAgentRow) : null;
 
   const addMember = async (userId: string) => {
+    if (isDmLike) return false;
     const showError = (message: string) => {
       if (agentDisclosure) {
         // A dismissed or replaced confirmation must not receive a late error.
@@ -269,6 +272,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   };
 
   const requestAddMember = (member: Member) => {
+    if (isDmLike) return;
     if (member.kind === 'agent' || member.kind === 'system') {
       setAddError(null);
       setAgentDisclosure({ member });

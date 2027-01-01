@@ -88,8 +88,8 @@ function makeService(
       guard: async () => undefined,
     },
     ...pgPorts,
-    audience: async (tx, caller, destination, taskDetails) => {
-      const value = await pgPorts.audience(tx, caller, destination, taskDetails);
+    audience: async (...args) => {
+      const value = await pgPorts.audience(...args);
       if (hooks?.afterAudience) await hooks.afterAudience();
       return value;
     },
@@ -224,6 +224,51 @@ after(async () => {
   await Promise.all([conn1.end(), conn2.end(), admin.end(), closeDb()]);
 });
 
+// Let both writers reach the first audience check, or let one proceed once the other waits for it.
+function simultaneousTransfers() {
+  let arrived = 0;
+  let releaseBoth!: () => void;
+  const bothArrived = new Promise<void>((resolve) => { releaseBoth = resolve; });
+  const barrierOnce = () => {
+    let used = false;
+    return async () => {
+      if (used) return;
+      used = true;
+      arrived += 1;
+      if (arrived >= 2) {
+        releaseBoth();
+        return;
+      }
+      await Promise.race([bothArrived, waitsForLock(conn1, conn2)]);
+    };
+  };
+
+  const serviceA = makeService(db1, { afterAudience: barrierOnce() });
+  const serviceB = makeService(db2, { afterAudience: barrierOnce() });
+  return [serviceA, serviceB] as const;
+}
+
+test('concurrent transfers into a project reserve distinct task numbers', { skip }, async () => {
+  const project = randomUUID();
+  await admin.query("INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Transfers', 'TRN')", [project, org]);
+  const input = {
+    source: sourceIdentity, destination: { kind: 'task' as const, project_id: project },
+    title: 'Follow up', mode: 'source_link' as const,
+  };
+  const a = makeCaller(alice);
+  const b = makeCaller(bob);
+  const reviewA = await makeService(db1).review(a, input);
+  const reviewB = await makeService(db2).review(b, input);
+  const [first, second] = simultaneousTransfers();
+  const results = await Promise.allSettled([
+    first.commit(a, { ...input, request_id: randomUUID(), review_digest: reviewA.review_digest }),
+    second.commit(b, { ...input, request_id: randomUUID(), review_digest: reviewB.review_digest }),
+  ]);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  const { rows } = await admin.query('SELECT number FROM tasks WHERE project_id = $1 ORDER BY number', [project]);
+  assert.deepEqual(rows.map(row => row.number), [1, 2]);
+});
+
 test('two concurrent chat transfers into the same room on two connections both succeed', { skip }, async () => {
   const callerA = makeCaller(alice);
   const callerB = makeCaller(bob);
@@ -244,31 +289,7 @@ test('two concurrent chat transfers into the same room on two connections both s
   const reviewA = await makeService(db1).review(callerA, inputA);
   const reviewB = await makeService(db2).review(callerB, inputB);
 
-  // Rendezvous right after the first audience() call in each transaction:
-  // if both connections hold only a shared room lock, both pass the barrier
-  // together and enter createNativeChatForward() simultaneously. If the room
-  // is locked FOR UPDATE inside audience(), the second waits in PostgreSQL,
-  // and the first goes on once it sees that.
-  let arrived = 0;
-  let releaseBoth!: () => void;
-  const bothArrived = new Promise<void>((resolve) => { releaseBoth = resolve; });
-  const barrierOnce = () => {
-    let used = false;
-    return async () => {
-      if (used) return;
-      used = true;
-      arrived += 1;
-      if (arrived >= 2) {
-        releaseBoth();
-        return;
-      }
-      await Promise.race([bothArrived, waitsForLock(conn1, conn2)]);
-    };
-  };
-
-  const serviceA = makeService(db1, { afterAudience: barrierOnce() });
-  const serviceB = makeService(db2, { afterAudience: barrierOnce() });
-
+  const [serviceA, serviceB] = simultaneousTransfers();
   const reqA = randomUUID();
   const reqB = randomUUID();
   const [resA, resB] = await Promise.all([

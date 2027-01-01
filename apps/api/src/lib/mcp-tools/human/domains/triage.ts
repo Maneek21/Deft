@@ -1,3 +1,4 @@
+import { ensureFallbackActionApprovers } from '../../../action-fallback-approvers.js';
 import { withContentVisible } from '../../../action-content.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
@@ -678,6 +679,14 @@ export async function humanApprovalList(args: { status?: string; limit?: number 
   const rows = await db.select(approvalColumns(ctx)).from(agentActions).where(and(eq(agentActions.org_id, ctx.org_id), reviewer, status === 'all' ? sql`true` : eq(agentActions.approval_status, status as any),
     // Pending approvals are the ones awaiting a person, as on the web.
     status === 'pending' ? inArray(agentActions.approval_tier, ['quick', 'full']) : undefined)).orderBy(desc(agentActions.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
+  if (status === 'pending' || status === 'all') {
+    const pendingIds = rows
+      .filter((row) => row.approval_status === 'pending' && row.approval_tier !== 'auto')
+      .map((row) => row.id);
+    if (pendingIds.length > 0) {
+      await ensureFallbackActionApprovers({ id: ctx.user_id, org_id: ctx.org_id }, pendingIds);
+    }
+  }
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size),
   // then D-003's redaction of content the reviewer may not read, which always wins.
   return textResult((await withContentVisible(contentViewer(ctx), rows)).map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' })));
@@ -687,6 +696,9 @@ export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanT
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.action_id) return errorResult('action_id is required');
   const own = await ownApproval(ctx, args.action_id);
+  if (own && own.approval_status === 'pending' && own.approval_tier !== 'auto') {
+    await ensureFallbackActionApprovers({ id: ctx.user_id, org_id: ctx.org_id }, [own.id]);
+  }
   const [row] = await withContentVisible(contentViewer(ctx), own ? [own] : []);
   return row ? textResult({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' }) : errorResult('Approval not found');
 }

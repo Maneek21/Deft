@@ -17,6 +17,7 @@ import {
   agentActions,
   agentEmployees,
 } from '@deft/db/schema';
+import { ensureFallbackActionApprovers } from '../lib/action-fallback-approvers.js';
 import { withContentVisible } from '../lib/action-content.js';
 import { redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
@@ -265,7 +266,7 @@ inboxRoutes.get('/', async (c) => {
       captures: sql<number>`count(*) FILTER (WHERE ${agentActions.source} = 'defty_capture')::int`,
       others: sql<number>`count(*) FILTER (WHERE ${agentActions.source} IS DISTINCT FROM 'defty_capture')::int`,
     }).from(agentActions).where(approvalWhere);
-    const approvalRows = !wantsApprovals || countOnly ? [] : (await withContentVisible(user, await db.select({
+    const rawApprovalRows = !wantsApprovals || countOnly ? [] : await db.select({
       id: agentActions.id,
       user_id: agentActions.user_id,
       action: agentActions.action,
@@ -284,16 +285,15 @@ inboxRoutes.get('/', async (c) => {
         eq(agentEmployees.org_id, user.org_id),
       ))
       .where(approvalWhere)
-      .orderBy(desc(agentActions.created_at)))).map((r) =>
-        // D-003 last, so it always wins, as on the other lists.
-        redactActionContent(documentTextParamsForViewer(r, user.id)));
+      .orderBy(desc(agentActions.created_at));
 
     const approvalKind = (r: { action_source: string | null }): InboxItemKind =>
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';
-    const wantedApprovalRows = approvalRows.filter((r) => wantsKind(approvalKind(r)));
+    const wantedApprovalRows = rawApprovalRows.filter((r) => wantsKind(approvalKind(r)));
     // The count covers every approval; the list is the page before the cursor.
     const listedApprovalRows = countOnly ? [] : wantedApprovalRows.filter((r) => !cursor
       || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
+    const rawApprovalById = new Map(listedApprovalRows.map((r) => [r.id, r]));
     const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
       const isCapture = r.action_source === 'defty_capture';
       return {
@@ -308,13 +308,12 @@ inboxRoutes.get('/', async (c) => {
         approval: {
           action_id: r.id,
           action: r.action,
-          params: (r.params ?? {}) as Record<string, unknown>,
+          params: {},
           approval_tier: r.approval_tier as 'auto' | 'quick' | 'full',
-          agent_employee_id: r.agent_employee_id,
-          employee_name: r.employee_name,
-          employee_slug: r.employee_slug,
-          employee_avatar: r.employee_avatar,
-          ...(r.content_redacted ? { content_redacted: true as const } : {}),
+          agent_employee_id: null,
+          employee_name: null,
+          employee_slug: null,
+          employee_avatar: null,
         },
       };
     });
@@ -334,9 +333,30 @@ inboxRoutes.get('/', async (c) => {
     }
 
     const items = all.slice(0, limit);
+    // Assign fallback approvers and read content visibility only for the approvals in this page.
+    const pageApprovals = items.flatMap((item) => item.approval ? [item.approval] : []);
+    const pageApprovalRows = pageApprovals
+      .map((approval) => rawApprovalById.get(approval.action_id))
+      .filter((row): row is NonNullable<typeof row> => Boolean(row));
+    if (pageApprovalRows.length > 0) {
+      await ensureFallbackActionApprovers(user, pageApprovalRows.map((row) => row.id));
+      const visibleApprovals = (await withContentVisible(user, pageApprovalRows)).map((r) =>
+        // D-003 last, so it always wins, as on the other lists.
+        redactActionContent(documentTextParamsForViewer(r, user.id)));
+      const visibleById = new Map(visibleApprovals.map((row) => [row.id, row]));
+      for (const approval of pageApprovals) {
+        const shown = visibleById.get(approval.action_id);
+        if (!shown) continue;
+        approval.params = (shown.params ?? {}) as Record<string, unknown>;
+        approval.agent_employee_id = shown.agent_employee_id;
+        approval.employee_name = shown.employee_name;
+        approval.employee_slug = shown.employee_slug;
+        approval.employee_avatar = shown.employee_avatar;
+        if (shown.content_redacted) approval.content_redacted = true;
+      }
+    }
     // Review flags only for the approvals in this page; `viewer_can_approve`
     // is absent when only the App Run approval path can tell.
-    const pageApprovals = items.flatMap((item) => item.approval ? [item.approval] : []);
     const reviewAuthority = await viewerReviewAuthority(user, pageApprovals.map((approval) => approval.action_id));
     const facts = await approvalReviewFacts(user, pageApprovals.map((approval) => approval.action_id));
     for (const approval of pageApprovals) Object.assign(approval, facts.get(approval.action_id), reviewAuthority.get(approval.action_id));
