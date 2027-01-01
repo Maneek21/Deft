@@ -17,7 +17,7 @@ import { closeDb } from '../src/lib/db.js';
 import { createDocument } from '../src/lib/documents.js';
 import { _getImpexAdmissionStatsForTest, withAwaitedImpexSlot } from '../src/lib/impex-admission.js';
 import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
-import { applySheetOpsToSnapshot } from '../src/lib/sheet-edit.js';
+import { applySheetOpsForWrite, applySheetOpsToSnapshot, SheetEditRefused, type SheetEditOp } from '../src/lib/sheet-edit.js';
 import { finishStoredValues } from '../src/lib/sheet-values.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
@@ -96,6 +96,38 @@ const open = async (id: string) => {
   await client.waitSynced();
   return client;
 };
+
+test('direct edits keep suggestion changes and undo data without preparing display values', () => {
+  const sheet = createEmptySnapshot(2, 2);
+  const row = sheet.rows[1]!;
+  sheet.cells[cellKey(row, sheet.cols[0]!)] = 3;
+  sheet.cells[cellKey(row, sheet.cols[1]!)] = '=1+1';
+  const ops = [{ op: 'set_cells' as const, cells: [{ cell: 'B2', raw: '=A2+1' }] }];
+  const direct = applySheetOpsForWrite(sheet, ops, 'same');
+  const { suggestionPayload, ...suggested } = applySheetOpsToSnapshot(sheet, ops, 'same');
+  assert.deepEqual(direct, suggested);
+  const entry = suggestionPayload.entries[direct.changedKeys[0]!]!;
+  assert.ok(entry.kind === 'cell');
+  assert.equal(entry.beforeDisplay, '2');
+  assert.equal(entry.afterDisplay, '4');
+  const structural: SheetEditOp[] = [
+    { op: 'insert_rows', after_row_index: 0, count: 1 },
+    { op: 'delete_rows', row_indices: [1] },
+    { op: 'insert_cols', after_col: 'A', columns: [{ name: 'Extra' }] },
+    { op: 'delete_cols', cols: ['B'] },
+    { op: 'set_column', col: 'B', name: 'Total' },
+  ];
+  for (const op of structural) {
+    const { suggestionPayload: payload, ...expected } = applySheetOpsToSnapshot(sheet, [op], 'same');
+    assert.ok(expected.changedKeys.length > 0);
+    assert.deepEqual(Object.keys(payload.entries), expected.changedKeys);
+    assert.deepEqual(applySheetOpsForWrite(sheet, [op], 'same'), expected);
+  }
+
+  const invalid = [{ op: 'set_cells' as const, cells: [{ cell: 'A3', raw: 1 }] }];
+  assert.throws(() => applySheetOpsForWrite(sheet, invalid, 'same'), SheetEditRefused);
+  assert.throws(() => applySheetOpsToSnapshot(sheet, invalid, 'same'), SheetEditRefused);
+});
 
 test('a full sheet nobody has open is sorted by finished values, and stored with them', options, async () => {
   const id = await make(full);
